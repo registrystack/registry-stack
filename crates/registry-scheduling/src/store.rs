@@ -35,6 +35,7 @@
 //! passes, and an outcome write only lands for the attempt that owns it.
 
 use registry_platform_config::{DatabaseTransport, DatabaseTransportError, DevelopmentWitness};
+use std::borrow::Cow;
 use std::collections::HashMap;
 #[cfg(feature = "postgres-test")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -4574,27 +4575,24 @@ pub(crate) async fn replace_facts_in_transaction(
         .iter()
         .map(|row| {
             let window_id: String = row.get(0);
-            let window = serde_json::from_value::<registry_scheduling_core::PublishedWindow>(
-                row.get(1),
-            )
-            .map_err(|_| StoreError::Corrupt)?;
+            let record: Value = row.get(1);
+            let window = PublishedWindow::deserialize(&record).map_err(|_| StoreError::Corrupt)?;
             if window.id != window_id {
                 return Err(StoreError::Corrupt);
             }
-            Ok(window)
+            Ok((window_id, WindowRevisionHead { window, record }))
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<HashMap<_, _>, _>>()?;
     for proposed in &facts.windows {
-        let Some(current) = revision_heads
-            .iter()
-            .find(|current| current.id == proposed.id)
-        else {
+        let Some(head) = revision_heads.get(&proposed.id) else {
             continue;
         };
-        if proposed != current && proposed.revision <= current.revision {
+        if proposed.revision <= head.window.revision
+            && !same_window_revision(proposed, &head.window)
+        {
             return Err(StoreError::WindowRevision {
                 window: proposed.id.clone(),
-                current: current.revision,
+                current: head.window.revision,
                 proposed: proposed.revision,
             });
         }
@@ -4693,11 +4691,20 @@ pub(crate) async fn replace_facts_in_transaction(
         }
     }
     for window in &facts.windows {
-        let record = serde_json::to_value(window).map_err(|_| StoreError::Corrupt)?;
+        // A replay at the same revision keeps the exact retained JSON,
+        // including the subquota array's order before authors used maps.
+        let record = if let Some(head) = revision_heads
+            .get(&window.id)
+            .filter(|head| head.window.revision == window.revision)
+        {
+            Cow::Borrowed(&head.record)
+        } else {
+            Cow::Owned(serde_json::to_value(window).map_err(|_| StoreError::Corrupt)?)
+        };
         transaction
             .execute(
                 "INSERT INTO scheduling_windows(window_id, window_record) VALUES($1,$2)",
-                &[&window.id, &record],
+                &[&window.id, record.as_ref()],
             )
             .await?;
         anchor_supply(transaction, &window.id, "window").await?;
@@ -4707,7 +4714,7 @@ pub(crate) async fn replace_facts_in_transaction(
                  VALUES($1,$2,now()) \
                  ON CONFLICT(window_id) DO UPDATE SET window_record=EXCLUDED.window_record, \
                  updated_at=EXCLUDED.updated_at",
-                &[&window.id, &record],
+                &[&window.id, record.as_ref()],
             )
             .await?;
     }
@@ -4756,6 +4763,36 @@ pub(crate) async fn replace_facts_in_transaction(
         )
         .await?;
     Ok(())
+}
+
+struct WindowRevisionHead {
+    window: PublishedWindow,
+    record: Value,
+}
+
+/// A retained window can be authored with its subquotas in any order. Keep
+/// the same-revision guard over every other part of the window and require
+/// distinct quota identifiers when comparing a permutation.
+fn same_window_revision(proposed: &PublishedWindow, current: &PublishedWindow) -> bool {
+    if proposed == current {
+        return true;
+    }
+    if proposed.revision != current.revision || proposed.subquotas.len() != current.subquotas.len()
+    {
+        return false;
+    }
+    let mut proposed = proposed.clone();
+    let mut current = current.clone();
+    for window in [&mut proposed, &mut current] {
+        window
+            .subquotas
+            .sort_unstable_by(|left, right| left.id.cmp(&right.id));
+    }
+    current
+        .subquotas
+        .windows(2)
+        .all(|pair| pair[0].id != pair[1].id)
+        && proposed == current
 }
 
 struct ResolvedParentRequirement<'a> {
@@ -4973,7 +5010,7 @@ async fn replace_parent_allocations(
 async fn replace_window_resource_claims(
     transaction: &deadpool_postgres::Transaction<'_>,
     facts: &SchedulingFacts,
-    prior_records: &[PublishedWindow],
+    prior_records: &HashMap<String, WindowRevisionHead>,
     policy: Option<&SchedulingPolicy>,
     policy_revision: i64,
     now: DateTime<Utc>,
@@ -5023,7 +5060,12 @@ async fn replace_window_resource_claims(
             ))
         })?;
         let prior = existing.get(&window.id);
-        let unchanged = prior.is_some() && prior_records.iter().any(|record| record == window);
+        // The records swap has already required changed window definitions
+        // to advance the revision.
+        let unchanged = prior.is_some()
+            && prior_records
+                .get(&window.id)
+                .is_some_and(|head| head.window.revision == window.revision);
         let claim_id = prior.copied().unwrap_or_else(Uuid::new_v4);
         let revision = i64::try_from(window.revision).map_err(|_| StoreError::Corrupt)?;
         let written = transaction

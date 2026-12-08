@@ -258,7 +258,13 @@ mod tests {
     #[test]
     fn physical_allocation_schemas_bound_stock_and_bundle_size() {
         let records = schema(RECORDS_SCHEMA_PATH);
-        let member = &records["$defs"]["PoolMember"];
+        let members = records
+            .pointer("/properties/pools/additionalProperties/properties/members")
+            .expect("pools and their members are keyed maps");
+        assert_eq!(members["type"], "object");
+        assert_eq!(members["maxProperties"], 256);
+        let member = &members["additionalProperties"];
+        assert!(member["properties"].get("resourceId").is_none());
         assert_eq!(member["properties"]["capacityUnits"]["minimum"], 0);
         assert_eq!(
             member["properties"]["capacityUnits"]["maximum"],
@@ -318,6 +324,28 @@ mod tests {
     }
 
     #[test]
+    fn authored_windows_and_subquotas_hold_identity_in_map_keys() {
+        let records = schema(RECORDS_SCHEMA_PATH);
+        let windows = &records["properties"]["windows"];
+        assert_eq!(windows["type"], "object");
+        assert_eq!(windows["maxProperties"], 256);
+        let window = &windows["additionalProperties"];
+        assert!(window["properties"].get("id").is_none());
+        let subquotas_ref = window["properties"]["subquotas"]["$ref"]
+            .as_str()
+            .unwrap()
+            .strip_prefix('#')
+            .unwrap();
+        let subquotas = records.pointer(subquotas_ref).unwrap();
+        assert_eq!(subquotas["type"], "object");
+        assert_eq!(subquotas["minProperties"], 1);
+        assert_eq!(subquotas["maxProperties"], 4);
+        assert!(subquotas["additionalProperties"]["properties"]
+            .get("id")
+            .is_none());
+    }
+
+    #[test]
     fn window_resource_quantities_match_the_reader_bounds() {
         for path in [RECORDS_SCHEMA_PATH, FIXTURE_SCHEMA_PATH] {
             let document = schema(path);
@@ -358,6 +386,17 @@ mod tests {
             assert_valid(&project, &yaml(&policy), &policy);
             let records_file = example.join("records.yaml");
             assert_valid(&records, &yaml(&records_file), &records_file);
+            let file = records_file.to_str().unwrap();
+            let authored = SchedulingRecords::decode(file, &std::fs::read(&records_file).unwrap())
+                .unwrap()
+                .value;
+            let rendered = serde_json::to_value(&authored).unwrap();
+            assert_valid(&records, &rendered, &records_file);
+            let read_back =
+                SchedulingRecords::decode(file, &serde_json::to_vec(&rendered).unwrap())
+                    .unwrap()
+                    .value;
+            assert_eq!(authored, read_back);
             for file in std::fs::read_dir(example.join("fixtures")).unwrap() {
                 let file = file.unwrap().path();
                 assert_valid(&fixture, &yaml(&file), &file);

@@ -87,10 +87,13 @@ decisions:
       take. It reserves nothing for that channel: an unclaimed subquota is
       available to the window's other channels up to the published total.
     alsoTrue: >-
-      Reserved floors are not implemented.
+      Reserved floors are not implemented. Reapplying a retained window
+      with the same subquotas in a different order keeps its stored record
+      and published revision.
     evidence:
       - {path: crates/registry-scheduling-core/src/admission.rs, name: subquota_channels_are_checked_before_the_total}
       - {path: crates/registry-scheduling-core/src/policy.rs, name: subquota_slices_may_not_overdraw_the_window}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, name: reapplying_a_mapped_window_retains_legacy_subquota_bytes_and_revision}
   - id: SCHEDULING-DEC-05
     subject: One staffing pool cannot back independently counted overlapping supply
     decision: >-

@@ -2,10 +2,10 @@
 apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1
 kind: SchedulingRecords
 locations:
-  - id: community-hall
+  community-hall:
     timezone: UTC
 pools:
-  - id: reservable-rooms
+  reservable-rooms:
     members:
-      - resourceId: room-a
+      room-a:
         available: true

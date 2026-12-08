@@ -26,7 +26,11 @@ These keys are not a frozen contract.
 
 `scheduling.yaml` is the authored policy: services, openings, holiday sets, offerings, the hold
 policy, and hooks. `records.yaml` holds the runtime records the policy names by identifier:
-locations, resource pools and their members, published windows, and dated exceptions. Files under `fixtures/` drive local checks. `runtime.yaml` is the operator's
+locations, resource pools and their members, published windows, and dated exceptions.
+Write each supply collection as a map. Its key is the record's identifier, the member's
+`resourceId`, or the window subquota's identifier.
+Use the same maps under `facts` in files under `fixtures/`.
+`runtime.yaml` is the operator's
 deployment file: listener, database, package, identity, task-grant status, audit, retention, and hook
 destinations.
 
@@ -36,6 +40,8 @@ fields or files.
 substitution that apply when the runtime reads `runtime.yaml`.
 
 {/* Evidence: crates/registry-scheduling/src/config.rs, SchedulingRuntimeConfig;
+    products/scheduling/generated/records/records.schema.json;
+    products/scheduling/generated/fixture/fixture.schema.json;
     crates/registry-schedulingctl/src/project.rs, check() and check_runtime_config();
     docs/site/scripts/generate-scheduling-configuration.mjs. */}
 

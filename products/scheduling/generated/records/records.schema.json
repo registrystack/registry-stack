@@ -38,55 +38,44 @@
         }
       ]
     },
+    "AuthoredWindowSubquotas": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "A per-channel ceiling within a window's published capacity.",
+        "properties": {
+          "because": {
+            "$ref": "#/$defs/DisplayText"
+          },
+          "channel": {
+            "$ref": "#/$defs/Channel"
+          },
+          "units": {
+            "format": "uint32",
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "channel",
+          "units",
+          "because"
+        ],
+        "type": "object"
+      },
+      "maxProperties": 4,
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
     "BandedInput": {
       "description": "The closed input set a banded table may read. Tier 1 reads exactly one.",
       "enum": [
         "service-recipient-count"
       ],
       "type": "string"
-    },
-    "CalendarExceptionRecord": {
-      "additionalProperties": false,
-      "description": "An owned dated exception over local wall-clock time, the record form of\n`registry_platform_calendar::CalendarException`. An exception is scoped to\none location: a closure at one counter never closes another.",
-      "properties": {
-        "authority": {
-          "type": "string"
-        },
-        "date": {
-          "description": "The local date, `YYYY-MM-DD`.",
-          "type": "string"
-        },
-        "endTime": {
-          "description": "The local end time, `HH:MM`.",
-          "type": "string"
-        },
-        "id": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "kind": {
-          "$ref": "#/$defs/ExceptionRecordKind"
-        },
-        "location": {
-          "$ref": "#/$defs/LocalId",
-          "description": "The location this exception applies to."
-        },
-        "reopens": {
-          "type": "string"
-        },
-        "startTime": {
-          "description": "The local start time, `HH:MM`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "location",
-        "kind",
-        "date",
-        "startTime",
-        "endTime"
-      ],
-      "type": "object"
     },
     "Channel": {
       "description": "The authenticated channel a subquota limits.",
@@ -132,139 +121,6 @@
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
-    },
-    "LocationRecord": {
-      "additionalProperties": false,
-      "description": "A location record: the layer of configuration an operator maintains at\nruntime, not inside the authored policy.",
-      "properties": {
-        "id": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "timezone": {
-          "description": "A named IANA timezone such as `Asia/Bangkok`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "timezone"
-      ],
-      "type": "object"
-    },
-    "PoolMember": {
-      "additionalProperties": false,
-      "description": "One interchangeable member of a resource pool.\n\n`available` carries no reason. Why a member is unavailable is private staff\ninformation; the public answer to a caller is that capacity is exhausted.",
-      "properties": {
-        "availability": {
-          "$ref": "#/$defs/ResourceAvailability"
-        },
-        "available": {
-          "type": "boolean"
-        },
-        "capabilities": {
-          "description": "The capabilities this member carries. Omitted or `[]`, it carries\nnone and serves only offerings that require none.",
-          "items": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "maxItems": 256,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "capacityUnits": {
-          "description": "Physical units this member contributes. Omitted legacy records carry\none unit. Zero records complete current loss without erasing the\nresource identifier from retained allocations.",
-          "format": "uint32",
-          "maximum": 2147483647,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "resourceId": {
-          "$ref": "#/$defs/LocalId"
-        }
-      },
-      "required": [
-        "resourceId",
-        "available"
-      ],
-      "type": "object"
-    },
-    "PublishedWindow": {
-      "additionalProperties": false,
-      "description": "A published arrival window with its capacity.",
-      "properties": {
-        "because": {
-          "$ref": "#/$defs/DisplayText"
-        },
-        "end": {
-          "format": "date-time",
-          "type": "string"
-        },
-        "id": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "leftover": {
-          "$ref": "#/$defs/LeftoverCapacityPolicy",
-          "description": "Declared intent for the window's leftover capacity. Nothing reads it\nin this version, so a declaration is refused at authoring; the field\nstays so a refusal can name it."
-        },
-        "location": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "offering": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "resources": {
-          "description": "Physical requirements reserved once for the window's span. A window\nthat reserves nothing omits the member.",
-          "items": {
-            "$ref": "#/$defs/WindowResourceRequirement"
-          },
-          "maxItems": 16,
-          "minItems": 1,
-          "type": "array"
-        },
-        "revision": {
-          "format": "uint64",
-          "maximum": 9223372036854775807,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "staffing": {
-          "$ref": "#/$defs/WindowStaffing"
-        },
-        "start": {
-          "format": "date-time",
-          "type": "string"
-        },
-        "subquotas": {
-          "description": "Per-channel ceilings within `units`. A window that limits no channel\nomits the member.",
-          "items": {
-            "$ref": "#/$defs/WindowSubquota"
-          },
-          "maxItems": 4,
-          "minItems": 1,
-          "type": "array"
-        },
-        "units": {
-          "description": "Published capacity in the unit basis the units policy defines.",
-          "format": "uint32",
-          "maximum": 2147483647,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "unitsPolicy": {
-          "$ref": "#/$defs/RequiredUnitsPolicy"
-        }
-      },
-      "required": [
-        "id",
-        "revision",
-        "offering",
-        "location",
-        "start",
-        "end",
-        "units",
-        "unitsPolicy",
-        "because"
-      ],
-      "type": "object"
     },
     "RequiredUnitsPolicy": {
       "description": "How an offering converts a party into consumed recipient units, chosen by\nits `type` member.",
@@ -395,27 +251,6 @@
       ],
       "type": "object"
     },
-    "ResourcePool": {
-      "additionalProperties": false,
-      "description": "A pool of interchangeable resources backing exact-time offerings. A pool is\nits concrete members, never an independent counter.",
-      "properties": {
-        "id": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "members": {
-          "items": {
-            "$ref": "#/$defs/PoolMember"
-          },
-          "maxItems": 256,
-          "type": "array"
-        }
-      },
-      "required": [
-        "id",
-        "members"
-      ],
-      "type": "object"
-    },
     "UnitBand": {
       "additionalProperties": false,
       "description": "One band of a banded units table: parties up to `up_to` recipients cost\n`units`.",
@@ -495,34 +330,6 @@
         "because"
       ],
       "type": "object"
-    },
-    "WindowSubquota": {
-      "additionalProperties": false,
-      "description": "A per-channel ceiling within a window's published capacity.",
-      "properties": {
-        "because": {
-          "$ref": "#/$defs/DisplayText"
-        },
-        "channel": {
-          "$ref": "#/$defs/Channel"
-        },
-        "id": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "units": {
-          "format": "uint32",
-          "maximum": 2147483647,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "id",
-        "channel",
-        "units",
-        "because"
-      ],
-      "type": "object"
     }
   },
   "$id": "https://id.registrystack.org/schemas/scheduling/records/records.v1alpha1.schema.json",
@@ -535,36 +342,208 @@
       "type": "string"
     },
     "exceptions": {
-      "items": {
-        "$ref": "#/$defs/CalendarExceptionRecord"
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "An owned dated exception over local wall-clock time, the record form of\n`registry_platform_calendar::CalendarException`. An exception is scoped to\none location: a closure at one counter never closes another.",
+        "properties": {
+          "authority": {
+            "type": "string"
+          },
+          "date": {
+            "description": "The local date, `YYYY-MM-DD`.",
+            "type": "string"
+          },
+          "endTime": {
+            "description": "The local end time, `HH:MM`.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/$defs/ExceptionRecordKind"
+          },
+          "location": {
+            "$ref": "#/$defs/LocalId",
+            "description": "The location this exception applies to."
+          },
+          "reopens": {
+            "type": "string"
+          },
+          "startTime": {
+            "description": "The local start time, `HH:MM`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "kind",
+          "date",
+          "startTime",
+          "endTime"
+        ],
+        "type": "object"
       },
-      "maxItems": 256,
-      "type": "array"
+      "maxProperties": 256,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "kind": {
       "const": "SchedulingRecords",
       "type": "string"
     },
     "locations": {
-      "items": {
-        "$ref": "#/$defs/LocationRecord"
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "A location record: the layer of configuration an operator maintains at\nruntime, not inside the authored policy.",
+        "properties": {
+          "timezone": {
+            "description": "A named IANA timezone such as `Asia/Bangkok`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "timezone"
+        ],
+        "type": "object"
       },
-      "maxItems": 256,
-      "type": "array"
+      "maxProperties": 256,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "pools": {
-      "items": {
-        "$ref": "#/$defs/ResourcePool"
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "The authoring shape of a resource pool. The record in service responses\nand runtime state carries its members as a list.",
+        "properties": {
+          "members": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "description": "One interchangeable member of a resource pool.\n\n`available` carries no reason. Why a member is unavailable is private staff\ninformation; the public answer to a caller is that capacity is exhausted.",
+              "properties": {
+                "availability": {
+                  "$ref": "#/$defs/ResourceAvailability"
+                },
+                "available": {
+                  "type": "boolean"
+                },
+                "capabilities": {
+                  "description": "The capabilities this member carries. Omitted or `[]`, it carries\nnone and serves only offerings that require none.",
+                  "items": {
+                    "$ref": "#/$defs/LocalId"
+                  },
+                  "maxItems": 256,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "capacityUnits": {
+                  "description": "Physical units this member contributes. Omitted legacy records carry\none unit. Zero records complete current loss without erasing the\nresource identifier from retained allocations.",
+                  "format": "uint32",
+                  "maximum": 2147483647,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "available"
+              ],
+              "type": "object"
+            },
+            "maxProperties": 256,
+            "propertyNames": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "members"
+        ],
+        "type": "object"
       },
-      "maxItems": 256,
-      "type": "array"
+      "maxProperties": 256,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "windows": {
-      "items": {
-        "$ref": "#/$defs/PublishedWindow"
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "A published arrival window with its capacity. The authoring and stored\nforms share field validation and differ in how they write subquota identity.",
+        "properties": {
+          "because": {
+            "$ref": "#/$defs/DisplayText"
+          },
+          "end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "leftover": {
+            "$ref": "#/$defs/LeftoverCapacityPolicy",
+            "description": "Declared intent for the window's leftover capacity. Nothing reads it\nin this version, so a declaration is refused at authoring; the field\nstays so a refusal can name it."
+          },
+          "location": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "offering": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "resources": {
+            "description": "Physical requirements reserved once for the window's span. A window\nthat reserves nothing omits the member.",
+            "items": {
+              "$ref": "#/$defs/WindowResourceRequirement"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "revision": {
+            "format": "uint64",
+            "maximum": 9223372036854775807,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "staffing": {
+            "$ref": "#/$defs/WindowStaffing"
+          },
+          "start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "subquotas": {
+            "$ref": "#/$defs/AuthoredWindowSubquotas",
+            "description": "Per-channel ceilings within `units`. A window that limits no channel\nomits the member."
+          },
+          "units": {
+            "description": "Published capacity in the unit basis the units policy defines.",
+            "format": "uint32",
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "unitsPolicy": {
+            "$ref": "#/$defs/RequiredUnitsPolicy"
+          }
+        },
+        "required": [
+          "revision",
+          "offering",
+          "location",
+          "start",
+          "end",
+          "units",
+          "unitsPolicy",
+          "because"
+        ],
+        "type": "object"
       },
-      "maxItems": 256,
-      "type": "array"
+      "maxProperties": 256,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     }
   },
   "required": [

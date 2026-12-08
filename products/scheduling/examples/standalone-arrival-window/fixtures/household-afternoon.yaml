@@ -5,10 +5,10 @@ name: household-afternoon
 now: 2026-10-09T20:00:00Z
 facts:
   locations:
-    - id: civic-hall
+    civic-hall:
       timezone: Asia/Bangkok
   windows:
-    - id: household-afternoon-window
+    household-afternoon-window:
       revision: 1
       offering: household-afternoon
       location: civic-hall

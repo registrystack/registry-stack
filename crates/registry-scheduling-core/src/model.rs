@@ -5,23 +5,24 @@
 //! admission request with its idempotent request hash.
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use registry_platform_calendar::{
     CalendarEvaluationError, CalendarException, CalendarExceptionKind,
 };
 use registry_platform_yaml::{
-    local_id_collision_diagnostics, lookalike_local_id_pairs, ApiVersion, AuthoredId, Decoded,
-    Diagnostic, EnvelopeRule, Expect, FormatSpec, Identified, Reader, RemovedKey, Report,
+    escape_pointer_segment, local_id_collision_diagnostics, lookalike_local_id_pairs, ApiVersion,
+    AuthoredId, Decoded, Diagnostic, EnvelopeRule, Expect, FormatSpec, Identified, Reader,
+    RemovedKey, Report,
 };
 
 use crate::diagnostics::{FindingArea, PolicyCheckReason, SchedulingDiagnostic};
 use crate::naming::{SCHEDULING_RECORDS_API_VERSION, SCHEDULING_RECORDS_KIND};
 use crate::party::{ManagerSelection, PartyCounts, PartyReference};
 use crate::policy::{
-    valid_hh_mm, valid_interval_end, valid_iso_date, Channel, PublishedWindow, SchedulingPolicy,
-    MAXIMUM_COLLECTION_ENTRIES,
+    valid_hh_mm, valid_interval_end, valid_iso_date, window_record_path, AuthoredWindow, Channel,
+    PublishedWindow, SchedulingPolicy, MAXIMUM_COLLECTION_ENTRIES,
 };
 use crate::resolve::{location_open_intervals, ResolveError};
 use crate::typed::{
@@ -308,6 +309,14 @@ impl PoolMember {
     }
 }
 
+impl Identified for PoolMember {
+    const KEY_MEMBER: &'static str = "resourceId";
+
+    fn id(&self) -> &str {
+        &self.resource_id
+    }
+}
+
 /// A pool of interchangeable resources backing exact-time offerings. A pool is
 /// its concrete members, never an independent counter.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -324,6 +333,52 @@ pub struct ResourcePool {
 impl Identified for ResourcePool {
     fn id(&self) -> &str {
         &self.id
+    }
+}
+
+/// The authoring shape of a resource pool. The record in service responses
+/// and runtime state carries its members as a list.
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AuthoredResourcePool {
+    #[serde(deserialize_with = "crate::typed::local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    id: String,
+    #[serde(
+        deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
+        serialize_with = "registry_platform_yaml::serialize_id_keyed"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<PoolMember, 0, 256>"
+        )
+    )]
+    members: Vec<PoolMember>,
+}
+
+impl Identified for AuthoredResourcePool {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl From<AuthoredResourcePool> for ResourcePool {
+    fn from(pool: AuthoredResourcePool) -> Self {
+        Self {
+            id: pool.id,
+            members: pool.members,
+        }
+    }
+}
+
+impl From<ResourcePool> for AuthoredResourcePool {
+    fn from(pool: ResourcePool) -> Self {
+        Self {
+            id: pool.id,
+            members: pool.members,
+        }
     }
 }
 
@@ -453,6 +508,86 @@ pub struct SchedulingFacts {
     pub exceptions: Vec<CalendarExceptionRecord>,
 }
 
+/// Fixture facts read through the same authoring shapes as `records.yaml`.
+/// The evaluator and store receive the established array-backed facts.
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(
+    remote = "SchedulingFacts",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+#[cfg_attr(feature = "schema", schemars(!remote))]
+pub(crate) struct AuthoredSchedulingFacts {
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<LocationRecord, 0, 256>"
+        )
+    )]
+    locations: Vec<LocationRecord>,
+    #[serde(
+        default,
+        deserialize_with = "read_authored_supply::<_, AuthoredResourcePool, _>",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<AuthoredResourcePool, 0, 256>"
+        )
+    )]
+    pools: Vec<ResourcePool>,
+    #[serde(
+        default,
+        deserialize_with = "read_authored_supply::<_, AuthoredWindow, _>",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<AuthoredWindow, 0, 256>"
+        )
+    )]
+    windows: Vec<PublishedWindow>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<CalendarExceptionRecord, 0, 256>"
+        )
+    )]
+    exceptions: Vec<CalendarExceptionRecord>,
+}
+
+fn read_authored_supply<'de, D, A, R>(de: D) -> Result<Vec<R>, D::Error>
+where
+    D: Deserializer<'de>,
+    A: Deserialize<'de> + Identified + Into<R>,
+{
+    registry_platform_yaml::id_keyed_by_local_id::<D, A>(de)
+        .map(|items| items.into_iter().map(Into::into).collect())
+}
+
+fn write_authored_supply<S, A, R>(items: &[R], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+    A: Serialize + Identified + From<R>,
+    R: Clone,
+{
+    let authored: Vec<A> = items.iter().cloned().map(Into::into).collect();
+    registry_platform_yaml::serialize_id_keyed(&authored, serializer)
+}
+
 impl SchedulingFacts {
     #[must_use]
     pub fn location(&self, id: &str) -> Option<&LocationRecord> {
@@ -493,10 +628,13 @@ impl SchedulingFacts {
             .iter()
             .map(|location| location.id.as_str())
             .collect();
-        for (index, location) in self.locations.iter().enumerate() {
+        for location in &self.locations {
             if location.timezone.parse::<chrono_tz::Tz>().is_err() {
                 findings.push(finding(
-                    format!("/locations/{index}/timezone"),
+                    format!(
+                        "/locations/{}/timezone",
+                        escape_pointer_segment(&location.id)
+                    ),
                     PolicyCheckReason::UnknownTimezone,
                 ));
             }
@@ -504,21 +642,25 @@ impl SchedulingFacts {
         let pools: std::collections::BTreeSet<&str> =
             self.pools.iter().map(|pool| pool.id.as_str()).collect();
         let mut resources = std::collections::BTreeSet::new();
-        for (index, pool) in self.pools.iter().enumerate() {
+        for pool in &self.pools {
+            let pool_path = format!("/pools/{}", escape_pointer_segment(&pool.id));
             if pool.members.len() > MAXIMUM_COLLECTION_ENTRIES {
                 findings.push(finding(
-                    format!("/pools/{index}/members"),
+                    format!("{pool_path}/members"),
                     PolicyCheckReason::TooManyEntries,
                 ));
             }
-            for (member_index, member) in pool.members.iter().enumerate() {
+            for member in &pool.members {
+                let member_path = format!(
+                    "{pool_path}/members/{}",
+                    escape_pointer_segment(&member.resource_id)
+                );
                 if let Some(availability) = &member.availability {
                     for (kind, intervals) in [
                         ("openings", availability.openings.as_deref().unwrap_or(&[])),
                         ("closures", availability.closures.as_slice()),
                     ] {
-                        let pointer =
-                            format!("/pools/{index}/members/{member_index}/availability/{kind}");
+                        let pointer = format!("{member_path}/availability/{kind}");
                         if intervals.len() > MAXIMUM_COLLECTION_ENTRIES {
                             findings
                                 .push(finding(pointer.clone(), PolicyCheckReason::TooManyEntries));
@@ -538,47 +680,46 @@ impl SchedulingFacts {
                     }
                 }
                 if !resources.insert(member.resource_id.as_str()) {
-                    findings.push(finding(
-                        format!("/pools/{index}/members/{member_index}/resourceId"),
-                        PolicyCheckReason::ResourceInManyPools,
-                    ));
+                    findings.push(finding(member_path, PolicyCheckReason::ResourceInManyPools));
                 }
             }
         }
         findings.extend(policy.check_window_records(&self.windows));
-        for (index, window) in self.windows.iter().enumerate() {
+        for window in &self.windows {
+            let path = window_record_path(window);
             if !locations.contains(window.location.as_str()) {
                 findings.push(finding(
-                    format!("/windows/{index}/location"),
+                    format!("{path}/location"),
                     PolicyCheckReason::UnknownLocation,
                 ));
             }
             if pools.contains(window.id.as_str()) {
                 findings.push(finding(
-                    format!("/windows/{index}/id"),
+                    path.clone(),
                     PolicyCheckReason::SupplyIdentifierCollision,
                 ));
             }
             if let Some(staffing) = &window.staffing {
                 if !pools.contains(staffing.pool.as_str()) {
                     findings.push(finding(
-                        format!("/windows/{index}/staffing/pool"),
+                        format!("{path}/staffing/pool"),
                         PolicyCheckReason::UnknownPool,
                     ));
                 }
             }
-            findings.extend(self.check_window_resources(policy, index, window));
+            findings.extend(self.check_window_resources(policy, &path, window));
         }
-        for (index, exception) in self.exceptions.iter().enumerate() {
+        for exception in &self.exceptions {
+            let path = format!("/exceptions/{}", escape_pointer_segment(&exception.id));
             if !locations.contains(exception.location.as_str()) {
                 findings.push(finding(
-                    format!("/exceptions/{index}/location"),
+                    format!("{path}/location"),
                     PolicyCheckReason::UnknownLocation,
                 ));
             }
             if !valid_iso_date(&exception.date) {
                 findings.push(finding(
-                    format!("/exceptions/{index}/date"),
+                    format!("{path}/date"),
                     PolicyCheckReason::MalformedValue,
                 ));
             }
@@ -592,7 +733,7 @@ impl SchedulingFacts {
                     valid_hh_mm(time)
                 }) {
                     findings.push(finding(
-                        format!("/exceptions/{index}/{member}"),
+                        format!("{path}/{member}"),
                         PolicyCheckReason::MalformedValue,
                     ));
                 }
@@ -604,7 +745,7 @@ impl SchedulingFacts {
                 && exception.end_time <= exception.start_time
             {
                 findings.push(finding(
-                    format!("/exceptions/{index}/endTime"),
+                    format!("{path}/endTime"),
                     PolicyCheckReason::InvertedRange,
                 ));
             }
@@ -613,7 +754,7 @@ impl SchedulingFacts {
         // its refusal is about the schedule the records and the policy make
         // together, never a malformed value it would repeat.
         if findings.is_empty() {
-            for (index, location) in self.locations.iter().enumerate() {
+            for location in &self.locations {
                 let exceptions: Vec<_> = self
                     .exceptions
                     .iter()
@@ -626,14 +767,12 @@ impl SchedulingFacts {
                     // A refusal that names one exception is placed at that
                     // exception; any other concerns the location's schedule.
                     let path = refused_exception(&error)
-                        .and_then(|id| {
-                            self.exceptions
-                                .iter()
-                                .position(|exception| exception.id == id)
-                        })
+                        .and_then(|id| self.exceptions.iter().find(|exception| exception.id == id))
                         .map_or_else(
-                            || format!("/locations/{index}"),
-                            |exception| format!("/exceptions/{exception}"),
+                            || format!("/locations/{}", escape_pointer_segment(&location.id)),
+                            |exception| {
+                                format!("/exceptions/{}", escape_pointer_segment(&exception.id))
+                            },
                         );
                     findings.push(finding(path, PolicyCheckReason::CalendarRefused));
                 }
@@ -649,7 +788,7 @@ impl SchedulingFacts {
     fn check_window_resources(
         &self,
         policy: &SchedulingPolicy,
-        index: usize,
+        path: &str,
         window: &PublishedWindow,
     ) -> Vec<SchedulingDiagnostic> {
         let mut findings = Vec::new();
@@ -667,7 +806,7 @@ impl SchedulingFacts {
             });
             if !known {
                 findings.push(SchedulingDiagnostic::records(
-                    format!("/windows/{index}/resources/{requirement_index}/resource"),
+                    format!("{path}/resources/{requirement_index}/resource"),
                     PolicyCheckReason::UnknownResource,
                 ));
             }
@@ -712,52 +851,52 @@ pub struct SchedulingRecords {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "crate::typed::unique_id_list"
+        deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
+        serialize_with = "registry_platform_yaml::serialize_id_keyed"
     )]
     #[cfg_attr(
         feature = "schema",
         schemars(
-            with = "registry_platform_yaml::UniqueIdList<LocationRecord>",
-            length(max = 256)
+            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<LocationRecord, 0, 256>"
         )
     )]
     pub locations: Vec<LocationRecord>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "crate::typed::unique_id_list"
+        deserialize_with = "read_authored_supply::<_, AuthoredResourcePool, _>",
+        serialize_with = "write_authored_supply::<_, AuthoredResourcePool, _>"
     )]
     #[cfg_attr(
         feature = "schema",
         schemars(
-            with = "registry_platform_yaml::UniqueIdList<ResourcePool>",
-            length(max = 256)
+            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<AuthoredResourcePool, 0, 256>"
         )
     )]
     pub pools: Vec<ResourcePool>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "crate::typed::unique_id_list"
+        deserialize_with = "read_authored_supply::<_, AuthoredWindow, _>",
+        serialize_with = "write_authored_supply::<_, AuthoredWindow, _>"
     )]
     #[cfg_attr(
         feature = "schema",
         schemars(
-            with = "registry_platform_yaml::UniqueIdList<PublishedWindow>",
-            length(max = 256)
+            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<AuthoredWindow, 0, 256>"
         )
     )]
     pub windows: Vec<PublishedWindow>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "crate::typed::unique_id_list"
+        deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
+        serialize_with = "registry_platform_yaml::serialize_id_keyed"
     )]
     #[cfg_attr(
         feature = "schema",
         schemars(
-            with = "registry_platform_yaml::UniqueIdList<CalendarExceptionRecord>",
-            length(max = 256)
+            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<CalendarExceptionRecord, 0, 256>"
         )
     )]
     pub exceptions: Vec<CalendarExceptionRecord>,
@@ -875,65 +1014,55 @@ fn facts_id_namespaces<'a>(
     facts: &'a SchedulingFacts,
     pointer_prefix: &str,
 ) -> Vec<FactsIdNamespace<'a>> {
-    fn list_ids<'a, T: Identified>(base: &str, values: &'a [T]) -> Vec<(&'a str, String)> {
+    fn keyed_ids<'a, T: Identified>(base: &str, values: &'a [T]) -> Vec<(&'a str, String)> {
         values
             .iter()
-            .enumerate()
-            .map(|(index, value)| (value.id(), format!("{base}/{index}/id")))
+            .map(|value| {
+                (
+                    value.id(),
+                    format!("{base}/{}", escape_pointer_segment(value.id())),
+                )
+            })
             .collect()
     }
 
-    let mut supplies = list_ids(&format!("{pointer_prefix}/pools"), &facts.pools);
-    supplies.extend(list_ids(
+    let mut supplies = keyed_ids(&format!("{pointer_prefix}/pools"), &facts.pools);
+    supplies.extend(keyed_ids(
         &format!("{pointer_prefix}/windows"),
         &facts.windows,
     ));
     let resources = facts
         .pools
         .iter()
-        .enumerate()
-        .flat_map(|(pool_index, pool)| {
-            pool.members
-                .iter()
-                .enumerate()
-                .map(move |(member_index, member)| {
-                    (
-                        member.resource_id.as_str(),
-                        format!(
-                            "{pointer_prefix}/pools/{pool_index}/members/{member_index}/resourceId"
-                        ),
-                    )
-                })
+        .flat_map(|pool| {
+            keyed_ids(
+                &format!(
+                    "{pointer_prefix}/pools/{}/members",
+                    escape_pointer_segment(&pool.id)
+                ),
+                &pool.members,
+            )
         })
         .collect::<Vec<_>>();
     let mut namespaces = vec![
         (
             "location-id-collision",
-            list_ids(&format!("{pointer_prefix}/locations"), &facts.locations),
+            keyed_ids(&format!("{pointer_prefix}/locations"), &facts.locations),
         ),
         (
             "exception-id-collision",
-            list_ids(&format!("{pointer_prefix}/exceptions"), &facts.exceptions),
+            keyed_ids(&format!("{pointer_prefix}/exceptions"), &facts.exceptions),
         ),
         ("supply-id-collision", supplies),
         ("pool-member-id-collision", resources),
     ];
-    for (window_index, window) in facts.windows.iter().enumerate() {
+    for window in &facts.windows {
         namespaces.push((
             "window-subquota-id-collision",
-            window
-                .subquotas
-                .iter()
-                .enumerate()
-                .map(|(subquota_index, subquota)| {
-                    (
-                        subquota.id.as_str(),
-                        format!(
-                            "{pointer_prefix}/windows/{window_index}/subquotas/{subquota_index}/id"
-                        ),
-                    )
-                })
-                .collect(),
+            keyed_ids(
+                &format!("{pointer_prefix}{}/subquotas", window_record_path(window)),
+                &window.subquotas,
+            ),
         ));
     }
     namespaces
@@ -961,7 +1090,7 @@ pub(crate) fn facts_integrity_diagnostics(
         .flat_map(|(suffix, values)| {
             let entries = values
                 .iter()
-                .map(|(id, pointer)| AuthoredId::at_value(id, pointer))
+                .map(|(id, pointer)| AuthoredId::at_key(id, pointer))
                 .collect::<Vec<_>>();
             local_id_collision_diagnostics(document, &format!("{code_prefix}.{suffix}"), &entries)
         })
@@ -1762,12 +1891,64 @@ holdPolicy:
     const RECORDS_HEAD: &str =
         "apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1\n\
         kind: SchedulingRecords\n\
-        locations:\n  - id: north-counter\n    timezone: Asia/Bangkok\n";
+        locations:\n  north-counter:\n    timezone: Asia/Bangkok\n";
 
     fn records_policy() -> SchedulingPolicy {
         SchedulingPolicy::read(crate::AUTHORED_POLICY_FILE, RECORDS_PROJECT.as_bytes())
             .unwrap_or_else(|report| panic!("{}", report.render_human()))
             .value
+    }
+
+    #[test]
+    fn authored_supply_lists_are_refused_with_the_map_shape() {
+        let records = concat!(
+            "apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1\n",
+            "kind: SchedulingRecords\n",
+        );
+        let fixture = concat!(
+            "apiVersion: id.registrystack.org/formats/scheduling/fixture/v1alpha1\n",
+            "kind: SchedulingFixture\nname: shape-check\nnow: 2026-10-05T00:00:00Z\nfacts:\n",
+        );
+        for (body, pointer) in [
+            ("locations: [{id: office, timezone: UTC}]", "/locations"),
+            ("pools: [{id: stations, members: []}]", "/pools"),
+            ("windows: []", "/windows"),
+            ("exceptions: []", "/exceptions"),
+            (
+                "pools: {stations: {members: [{resourceId: station-1, available: true}]}}",
+                "/pools/stations/members",
+            ),
+            (
+                "windows: {morning: {subquotas: []}}",
+                "/windows/morning/subquotas",
+            ),
+        ] {
+            let report = SchedulingRecords::decode(
+                SCHEDULING_RECORDS_FILE,
+                format!("{records}{body}\n").as_bytes(),
+            )
+            .expect_err("authored records require id-keyed supply");
+            let fixture_body = format!("{fixture}  {body}\ncases: []\n");
+            let fixture_report =
+                crate::SchedulingFixture::decode("fixture.yaml", fixture_body.as_bytes())
+                    .expect_err("fixture facts require id-keyed supply");
+            for (report, pointer) in [
+                (report, pointer.to_owned()),
+                (fixture_report, format!("/facts{pointer}")),
+            ] {
+                assert!(
+                    report
+                        .diagnostics()
+                        .iter()
+                        .any(|finding| finding.path == pointer
+                            && finding.code == "config.invalid-type"
+                            && finding.message.contains("expected a mapping keyed")
+                            && finding.message.contains("list")),
+                    "{pointer}: {}",
+                    report.render_human(),
+                );
+            }
+        }
     }
 
     /// The diagnostics a refused records document reports, as `pointer code`.
@@ -1785,9 +1966,9 @@ holdPolicy:
     #[test]
     fn a_consistent_records_document_reads() {
         let yaml = format!(
-            "{RECORDS_HEAD}pools:\n  - id: stations\n    members:\n      - resourceId: station-1\n\
+            "{RECORDS_HEAD}pools:\n  stations:\n    members:\n      station-1:\n\
              \x20       capabilities: []\n        available: true\n\
-             exceptions:\n  - id: training\n    location: north-counter\n    kind: closure\n\
+             exceptions:\n  training:\n    location: north-counter\n    kind: closure\n\
              \x20   date: '2026-10-07'\n    startTime: '09:00'\n    endTime: '12:30'\n"
         );
         assert_eq!(records_refusals(&yaml), Vec::<String>::new());
@@ -1862,9 +2043,9 @@ holdPolicy:
 
     fn workshop_records(resource: &str) -> String {
         format!(
-            "{RECORDS_HEAD}pools:\n  - id: rooms\n    members:\n      - resourceId: room-a\n\
+            "{RECORDS_HEAD}pools:\n  rooms:\n    members:\n      room-a:\n\
              \x20       capabilities: []\n        available: true\n\
-             windows:\n  - id: workshop-12\n    revision: 1\n    offering: workshop\n\
+             windows:\n  workshop-12:\n    revision: 1\n    offering: workshop\n\
              \x20   location: north-counter\n    start: 2026-10-12T03:00:00Z\n\
              \x20   end: 2026-10-12T04:00:00Z\n    units: 12\n\
              \x20   unitsPolicy:\n      type: fixed\n      units: 1\n      because: One unit per booking.\n\
@@ -1898,28 +2079,31 @@ holdPolicy:
         let refused = workshop_refusals(&workshop_records("room-z"));
         assert!(
             refused.contains(
-                &"/windows/0/resources/0/resource scheduling.records.unknown-resource".to_owned()
+                &"/windows/workshop-12/resources/0/resource scheduling.records.unknown-resource"
+                    .to_owned()
             ),
             "{refused:?}"
         );
         let unknown_offering =
             workshop_records("room-a").replace("offering: room-hire", "offering: room-rental");
         assert!(workshop_refusals(&unknown_offering).contains(
-            &"/windows/0/resources/0/offering scheduling.records.unknown-offering".to_owned()
+            &"/windows/workshop-12/resources/0/offering scheduling.records.unknown-offering"
+                .to_owned()
         ));
         // The parent reservation spans the window, so the resource offering
         // must sell that duration.
         let unsellable = workshop_records("room-a")
             .replace("end: 2026-10-12T04:00:00Z", "end: 2026-10-12T04:30:00Z");
         assert!(workshop_refusals(&unsellable).contains(
-            &"/windows/0/resources/0/offering scheduling.records.mismatched-reference".to_owned()
+            &"/windows/workshop-12/resources/0/offering scheduling.records.mismatched-reference"
+                .to_owned()
         ));
     }
 
     #[test]
     fn records_integrity_uses_the_supply_and_global_resource_namespaces() {
         let yaml = format!(
-            "{RECORDS_HEAD}pools:\n  - id: service-pool\n    members:\n      - resourceId: station-1\n        available: true\n  - id: reserve-pool\n    members:\n      - resourceId: station_1\n        available: true\nwindows:\n  - id: service_pool\n    revision: 1\n    offering: missing-arrival-offering\n    location: north-counter\n    start: 2026-10-10T01:00:00Z\n    end: 2026-10-10T02:00:00Z\n    units: 1\n    unitsPolicy:\n      type: fixed\n      units: 1\n      because: One party uses one unit.\n    because: A published test window.\n"
+            "{RECORDS_HEAD}pools:\n  service-pool:\n    members:\n      station-1:\n        available: true\n  reserve-pool:\n    members:\n      station_1:\n        available: true\nwindows:\n  service_pool:\n    revision: 1\n    offering: missing-arrival-offering\n    location: north-counter\n    start: 2026-10-10T01:00:00Z\n    end: 2026-10-10T02:00:00Z\n    units: 1\n    unitsPolicy:\n      type: fixed\n      units: 1\n      because: One party uses one unit.\n    because: A published test window.\n"
         );
         let report =
             SchedulingRecords::read(SCHEDULING_RECORDS_FILE, yaml.as_bytes(), &records_policy())
@@ -1928,15 +2112,15 @@ holdPolicy:
         for (code, path, related, first, second) in [
             (
                 "scheduling.records.supply-id-collision",
-                "/windows/0/id",
-                "/pools/0/id",
+                "/windows/service_pool",
+                "/pools/service-pool",
                 "service-pool",
                 "service_pool",
             ),
             (
                 "scheduling.records.pool-member-id-collision",
-                "/pools/1/members/0/resourceId",
-                "/pools/0/members/0/resourceId",
+                "/pools/service-pool/members/station-1",
+                "/pools/reserve-pool/members/station_1",
                 "station-1",
                 "station_1",
             ),
@@ -1959,50 +2143,51 @@ holdPolicy:
             (
                 "apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1\n\
                  kind: SchedulingRecords\n\
-                 locations:\n  - id: north-counter\n    timezone: Asia/Bangkok\n\
-                 \x20 - id: north-counter\n    timezone: Asia/Bangkok\n"
+                 locations:\n  north-counter:\n    timezone: Asia/Bangkok\n\
+                 \x20 north-counter:\n    timezone: Asia/Bangkok\n"
                     .to_owned(),
-                "/locations/1/id config.duplicate-id",
+                "/locations/north-counter yaml.duplicate-key",
             ),
             (
                 RECORDS_HEAD.replace("Asia/Bangkok", "Mars/Olympus"),
-                "/locations/0/timezone scheduling.records.unknown-timezone",
+                "/locations/north-counter/timezone scheduling.records.unknown-timezone",
             ),
             (
                 format!(
-                    "{RECORDS_HEAD}pools:\n  - id: stations\n    members:\n      - resourceId: r1\n\
-                     \x20       capabilities: []\n        available: true\n      - resourceId: r1\n\
+                    "{RECORDS_HEAD}pools:\n  stations:\n    members:\n      r1:\n\
+                     \x20       capabilities: []\n        available: true\n\
+                     \x20 stations-other:\n    members:\n      r1:\n\
                      \x20       capabilities: []\n        available: true\n"
                 ),
-                "/pools/0/members/1/resourceId scheduling.records.resource-in-many-pools",
+                "/pools/stations-other/members/r1 scheduling.records.resource-in-many-pools",
             ),
             (
                 format!(
-                    "{RECORDS_HEAD}exceptions:\n  - id: x\n    location: elsewhere\n    kind: closure\n\
+                    "{RECORDS_HEAD}exceptions:\n  x:\n    location: elsewhere\n    kind: closure\n\
                      \x20   date: '2026-10-07'\n    startTime: '09:00'\n    endTime: '12:30'\n"
                 ),
-                "/exceptions/0/location scheduling.records.unknown-location",
+                "/exceptions/x/location scheduling.records.unknown-location",
             ),
             (
                 format!(
-                    "{RECORDS_HEAD}exceptions:\n  - id: x\n    location: north-counter\n    kind: closure\n\
+                    "{RECORDS_HEAD}exceptions:\n  x:\n    location: north-counter\n    kind: closure\n\
                      \x20   date: '2026-10-7'\n    startTime: '09:00'\n    endTime: '12:30'\n"
                 ),
-                "/exceptions/0/date scheduling.records.malformed-value",
+                "/exceptions/x/date scheduling.records.malformed-value",
             ),
             (
                 format!(
-                    "{RECORDS_HEAD}exceptions:\n  - id: x\n    location: north-counter\n    kind: closure\n\
+                    "{RECORDS_HEAD}exceptions:\n  x:\n    location: north-counter\n    kind: closure\n\
                      \x20   date: '2026-10-07'\n    startTime: '9:00'\n    endTime: '12:30'\n"
                 ),
-                "/exceptions/0/startTime scheduling.records.malformed-value",
+                "/exceptions/x/startTime scheduling.records.malformed-value",
             ),
             (
                 format!(
-                    "{RECORDS_HEAD}exceptions:\n  - id: x\n    location: north-counter\n    kind: closure\n\
+                    "{RECORDS_HEAD}exceptions:\n  x:\n    location: north-counter\n    kind: closure\n\
                      \x20   date: '2026-10-07'\n    startTime: '11:00'\n    endTime: '10:00'\n"
                 ),
-                "/exceptions/0/endTime scheduling.records.inverted-range",
+                "/exceptions/x/endTime scheduling.records.inverted-range",
             ),
             (
                 format!("{RECORDS_HEAD}schedule: daily\n"),
@@ -2021,30 +2206,30 @@ holdPolicy:
         let cases = [
             (
                 "opening without a named closure",
-                "  - id: reopening\n    location: north-counter\n    kind: opening\n    date: '2026-10-07'\n    startTime: '09:30'\n    endTime: '10:00'\n",
-                "/exceptions/0",
+                "  reopening:\n    location: north-counter\n    kind: opening\n    date: '2026-10-07'\n    startTime: '09:30'\n    endTime: '10:00'\n",
+                "/exceptions/reopening",
             ),
             (
                 "opening without authority",
-                "  - id: closure\n    location: north-counter\n    kind: closure\n    date: '2026-10-07'\n    startTime: '09:00'\n    endTime: '11:00'\n\
-                 \x20 - id: reopening\n    location: north-counter\n    kind: opening\n    date: '2026-10-07'\n    startTime: '09:30'\n    endTime: '10:00'\n    reopens: closure\n",
-                "/exceptions/1",
+                "  closure:\n    location: north-counter\n    kind: closure\n    date: '2026-10-07'\n    startTime: '09:00'\n    endTime: '11:00'\n\
+                 \x20 reopening:\n    location: north-counter\n    kind: opening\n    date: '2026-10-07'\n    startTime: '09:30'\n    endTime: '10:00'\n    reopens: closure\n",
+                "/exceptions/reopening",
             ),
             (
                 "opening names an unknown closure",
-                "  - id: reopening\n    location: north-counter\n    kind: opening\n    date: '2026-10-07'\n    startTime: '09:30'\n    endTime: '10:00'\n    reopens: absent\n    authority: office-manager\n",
-                "/exceptions/0",
+                "  reopening:\n    location: north-counter\n    kind: opening\n    date: '2026-10-07'\n    startTime: '09:30'\n    endTime: '10:00'\n    reopens: absent\n    authority: office-manager\n",
+                "/exceptions/reopening",
             ),
             (
                 "closure carries reopening fields",
-                "  - id: closure\n    location: north-counter\n    kind: closure\n    date: '2026-10-07'\n    startTime: '09:00'\n    endTime: '10:00'\n    reopens: another\n    authority: office-manager\n",
-                "/exceptions/0",
+                "  closure:\n    location: north-counter\n    kind: closure\n    date: '2026-10-07'\n    startTime: '09:00'\n    endTime: '10:00'\n    reopens: another\n    authority: office-manager\n",
+                "/exceptions/closure",
             ),
             (
                 "reopening outside the pattern",
-                "  - id: early-closure\n    location: north-counter\n    kind: closure\n    date: '2026-10-07'\n    startTime: '08:00'\n    endTime: '10:00'\n\
-                 \x20 - id: early-reopening\n    location: north-counter\n    kind: opening\n    date: '2026-10-07'\n    startTime: '08:00'\n    endTime: '08:30'\n    reopens: early-closure\n    authority: office-manager\n",
-                "/exceptions/1",
+                "  early-closure:\n    location: north-counter\n    kind: closure\n    date: '2026-10-07'\n    startTime: '08:00'\n    endTime: '10:00'\n\
+                 \x20 early-reopening:\n    location: north-counter\n    kind: opening\n    date: '2026-10-07'\n    startTime: '08:00'\n    endTime: '08:30'\n    reopens: early-closure\n    authority: office-manager\n",
+                "/exceptions/early-reopening",
             ),
         ];
         for (name, exceptions, pointer) in cases {
@@ -2059,16 +2244,16 @@ holdPolicy:
         assert_eq!(
             records_refusals(&format!(
                 "{RECORDS_HEAD}exceptions:\n\
-                 \x20 - id: repeated\n    location: north-counter\n    kind: closure\n    date: '2026-10-07'\n    startTime: '09:00'\n    endTime: '10:00'\n\
-                 \x20 - id: repeated\n    location: north-counter\n    kind: closure\n    date: '2026-10-07'\n    startTime: '10:00'\n    endTime: '11:00'\n"
+                 \x20 repeated:\n    location: north-counter\n    kind: closure\n    date: '2026-10-07'\n    startTime: '09:00'\n    endTime: '10:00'\n\
+                 \x20 repeated:\n    location: north-counter\n    kind: closure\n    date: '2026-10-07'\n    startTime: '10:00'\n    endTime: '11:00'\n"
             )),
-            ["/exceptions/1/id config.duplicate-id"]
+            ["/exceptions/repeated yaml.duplicate-key"]
         );
     }
 
     #[test]
     fn a_records_document_without_its_envelope_is_refused() {
-        let bare = "locations:\n  - id: north-counter\n    timezone: Asia/Bangkok\n";
+        let bare = "locations:\n  north-counter:\n    timezone: Asia/Bangkok\n";
         let refusals = records_refusals(bare);
         assert!(
             refusals

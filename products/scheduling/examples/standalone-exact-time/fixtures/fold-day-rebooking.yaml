@@ -9,15 +9,15 @@ now: 2026-11-01T04:00:00Z
 # start to 04:45Z, so the 30-minute grid anchors there: 04:45, 05:15, 05:45...
 facts:
   locations:
-    - id: new-york-hall
+    new-york-hall:
       timezone: America/New_York
   pools:
-    - id: hall-stations
+    hall-stations:
       members:
-        - resourceId: hall-station-1
+        hall-station-1:
           available: true
   exceptions:
-    - id: hall-prep
+    hall-prep:
       location: new-york-hall
       kind: closure
       date: "2026-11-01"

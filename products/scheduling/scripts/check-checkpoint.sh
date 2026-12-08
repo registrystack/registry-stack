@@ -63,7 +63,7 @@ def require(condition, detail):
         sys.exit(f"{project.name}: {detail} for UTC init dates {first_day} to {last_day}")
 
 if project.name == "standalone-arrival-window":
-    starts = {window["start"].date() for window in records["windows"]}
+    starts = {window["start"].date() for window in records["windows"].values()}
     require(len(starts) == 1, "arrival windows must share one date")
     start = starts.pop()
     earliest = first_day + timedelta(days=7)
@@ -78,7 +78,7 @@ else:
         label = "New York fold opening"
     else:
         opening = openings["hall-hours"]
-        maintenance = next(item for item in records["exceptions"] if item["id"] == "maintenance-day")
+        maintenance = records["exceptions"]["maintenance-day"]
         future_day = maintenance["date"]
         label = "New York maintenance closure"
     first_covered = max(first_day, date.fromisoformat(opening["effectiveFrom"]))
@@ -155,7 +155,7 @@ import yaml
 
 path = Path(sys.argv[1])
 document = yaml.safe_load(path.read_text(encoding="utf-8"))
-for window in document["windows"]:
+for window in document["windows"].values():
     window["unitsPolicy"] = {
         "type": "banded-table",
         "input": "service-recipient-count",

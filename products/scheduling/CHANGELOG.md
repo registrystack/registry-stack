@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- BREAKING: Write `locations`, `pools`, `windows`, and `exceptions` as
+  id-keyed maps in `records.yaml` and fixture `facts`. Move the `id` from
+  each list entry to its map key. In each pool, move each member's
+  `resourceId` to its key. In each window, move each subquota's `id` to its
+  key. Replace any explicit empty supply list with `{}` or omit the
+  collection. A window with no subquotas omits `subquotas`. Run
+  `schedulingctl check PROJECT` and `schedulingctl test PROJECT` after
+  conversion. Apply the converted records against the active package with
+  `schedulingctl records apply --runtime-config ABSOLUTE_RUNTIME_CONFIG PROJECT/records.yaml`.
+  The conversion preserves the policy package digest and existing window
+  revisions.
+
+  Before conversion
+
+  ```yaml
+  pools:
+    - id: stations
+      members:
+        - resourceId: station-1
+          available: true
+  ```
+
+  After conversion
+
+  ```yaml
+  pools:
+    stations:
+      members:
+        station-1:
+          available: true
+  ```
+
 - BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
   `sslmode=verify-full` are refused under a plaintext transport. Set
   `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from

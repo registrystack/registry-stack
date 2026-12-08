@@ -80,19 +80,19 @@ holdPolicy:
 const FIRST_RECORDS: &str = r#"apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1
 kind: SchedulingRecords
 locations:
-  - id: bangkok-counter
+  bangkok-counter:
     timezone: Asia/Bangkok
 pools:
-  - id: update-stations
+  update-stations:
     members:
-      - resourceId: station-1
+      station-1:
         capabilities: []
         available: true
-      - resourceId: station-2
+      station-2:
         capabilities: []
         available: true
 windows:
-  - id: morning-arrivals
+  morning-arrivals:
     revision: 1
     offering: registry-arrivals
     location: bangkok-counter
@@ -102,7 +102,7 @@ windows:
     unitsPolicy: {type: fixed, units: 1, because: Each arrival consumes one unit.}
     because: The operator published the morning arrival block.
 exceptions:
-  - id: staff-training
+  staff-training:
     location: bangkok-counter
     kind: closure
     date: "2026-10-07"
@@ -113,18 +113,18 @@ exceptions:
 const SECOND_RECORDS: &str = r#"apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1
 kind: SchedulingRecords
 locations:
-  - id: bangkok-counter
+  bangkok-counter:
     timezone: Asia/Bangkok
-  - id: chiang-mai-counter
+  chiang-mai-counter:
     timezone: Asia/Bangkok
 pools:
-  - id: update-stations
+  update-stations:
     members:
-      - resourceId: station-1
+      station-1:
         capabilities: []
         available: true
 windows:
-  - id: morning-arrivals
+  morning-arrivals:
     revision: 2
     offering: registry-arrivals
     location: bangkok-counter

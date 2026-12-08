@@ -177,9 +177,9 @@ async fn records_apply_requires_fresh_coverage_from_configured_busy_sources() {
         format!(
             "apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1\n\
              kind: SchedulingRecords\n\
-             locations:\n  - id: north-counter\n    timezone: UTC\n\
-             pools:\n  - id: rooms\n    members:\n      - resourceId: room-1\n        capabilities: []\n        available: true\n\
-             windows:\n  - id: midday-session\n    revision: 1\n\
+             locations:\n  north-counter:\n    timezone: UTC\n\
+             pools:\n  rooms:\n    members:\n      room-1:\n        capabilities: []\n        available: true\n\
+             windows:\n  midday-session:\n    revision: 1\n\
              \x20   offering: registry-sessions\n    location: north-counter\n\
              \x20   start: {}\n    end: {}\n    units: 5\n\
              \x20   unitsPolicy: {{type: fixed, units: 1, because: test}}\n\

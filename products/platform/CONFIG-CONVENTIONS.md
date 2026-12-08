@@ -526,6 +526,8 @@ nothing defines, written at the registry's `reference` role).
 **CFG-ID-5 (MUST). Named items are a list of mappings, each with an `id`
 member, when their order carries meaning, and an id-keyed mapping when it
 does not.** Either way identifiers are unique and a duplicate is refused.
+This rule covers named items with bodies. A list of references follows
+CFG-ID-6 when it represents a set.
 *Enforced by:* product CLI tests; the conformance corpus (the first item of
 the list at the registry's `idList` role copied after its last item, refused
 with `config.duplicate-id` at the copy's `id`).

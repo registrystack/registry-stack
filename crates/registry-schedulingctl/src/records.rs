@@ -297,10 +297,10 @@ mod tests {
             "records.yaml",
             b"apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1\n\
               kind: SchedulingRecords\n\
-              locations:\n  - id: north-counter\n    timezone: Asia/Bangkok\n\
-              pools:\n  - id: stations\n    members:\n      - resourceId: station-1\n\
+              locations:\n  north-counter:\n    timezone: Asia/Bangkok\n\
+              pools:\n  stations:\n    members:\n      station-1:\n\
               \x20       capabilities: []\n        available: true\n\
-              exceptions:\n  - id: training\n    location: north-counter\n    kind: closure\n\
+              exceptions:\n  training:\n    location: north-counter\n    kind: closure\n\
               \x20   date: '2026-10-07'\n    startTime: '09:00'\n    endTime: '12:30'\n",
         )
         .unwrap()

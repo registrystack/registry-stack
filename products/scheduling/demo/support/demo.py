@@ -304,23 +304,23 @@ DEMO_RECORDS = """\
 apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1
 kind: SchedulingRecords
 locations:
-  - id: bangkok-counter
+  bangkok-counter:
     timezone: Asia/Bangkok
-  - id: new-york-hall
+  new-york-hall:
     timezone: America/New_York
 pools:
-  - id: update-stations
+  update-stations:
     members:
-      - resourceId: station-1
+      station-1:
         capabilities: []
         available: true
-  - id: hall-stations
+  hall-stations:
     members:
-      - resourceId: hall-station-1
+      hall-station-1:
         capabilities: []
         available: true
 exceptions:
-  - id: hall-prep
+  hall-prep:
     location: new-york-hall
     kind: closure
     date: "2026-11-01"

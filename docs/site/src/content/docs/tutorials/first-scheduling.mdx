@@ -145,15 +145,17 @@ schedulingctl explain ./scheduling --format json
 `registry-update-30` is a 30-minute appointment at `bangkok-counter`, starting on the half hour,
 bookable from two hours to 60 days ahead, with five minutes kept free on each side. Each booking
 takes one station from `update-stations`, a [resource pool](../../reference/glossary/#resource-pool)
-of interchangeable stations. The policy names the pool; `records.yaml` lists its members:
+of interchangeable stations. The policy names the pool. In `records.yaml`, each pool and
+member is keyed by its identifier.
 
 ```yaml title="scheduling/records.yaml" test-excerpt="scheduling/records.yaml"
-- id: update-stations
-  members:
-    - resourceId: station-1
-      available: true
-    - resourceId: station-2
-      available: true
+pools:
+  update-stations:
+    members:
+      station-1:
+        available: true
+      station-2:
+        available: true
 ```
 
 {/* Evidence: crates/registry-schedulingctl/src/project.rs, init(), check() and explain();
@@ -208,7 +210,7 @@ idempotency key returns the first answer instead.
 Suppose `station-2` is out of service that morning. Say so in the fixture's facts:
 
 ```diff test-edit title="scheduling/fixtures/counter-stations.yaml"
- - resourceId: station-2
+ station-2:
 -  available: true
 +  available: false
 ```

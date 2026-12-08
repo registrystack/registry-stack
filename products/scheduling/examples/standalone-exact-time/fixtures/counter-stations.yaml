@@ -5,14 +5,14 @@ name: counter-stations
 now: 2026-10-05T00:00:00Z
 facts:
   locations:
-    - id: bangkok-counter
+    bangkok-counter:
       timezone: Asia/Bangkok
   pools:
-    - id: update-stations
+    update-stations:
       members:
-        - resourceId: station-1
+        station-1:
           available: true
-        - resourceId: station-2
+        station-2:
           available: true
 cases:
   - name: first-caller-takes-a-station

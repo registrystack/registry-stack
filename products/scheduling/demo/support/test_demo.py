@@ -132,7 +132,7 @@ class HoldTtlTest(unittest.TestCase):
 class DemoRecordsTest(unittest.TestCase):
     def test_the_records_document_carries_one_station_per_pool(self):
         import re
-        members = re.findall(r"resourceId: (\S+)", demo.DEMO_RECORDS)
+        members = re.findall(r"^      ([a-z0-9-]+):$", demo.DEMO_RECORDS, re.MULTILINE)
         self.assertEqual(members, ["station-1", "hall-station-1"])
         # The fold-day closure the AT-19 grid assertions depend on.
         self.assertIn('date: "2026-11-01"', demo.DEMO_RECORDS)
