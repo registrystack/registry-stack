@@ -52,6 +52,22 @@ test('BReg generates a typed call for Record revision reads', () => {
   const unsupported = { ...input, paths: { [path.replace('{revision}', '{other}')]: input.paths[path] } }
   assert.throws(() => generate(JSON.stringify(unsupported), { breg: true }), /outside BReg route scheme/u)
 })
+test('BReg generates a typed call for a Proposal additional form', () => {
+  const path = '/v1/proposals/{proposal_id}/additional-forms/{form_id}'
+  const operation = {
+    operationId: 'readProposalAdditionalForm',
+    parameters: [
+      { in: 'path', name: 'proposal_id', required: true, schema: { type: 'string', format: 'uuid' } },
+      { in: 'path', name: 'form_id', required: true, schema: { type: 'string' } },
+    ],
+    responses: success,
+  }
+  const input = { ...document({ type: 'string' }), paths: { [path]: { get: operation } } }
+  const output = generate(JSON.stringify(input), { breg: true })
+  assert.match(output, /"readProposalAdditionalForm": \{ input:.*"proposal_id": \(string\); "form_id": \(string\)/u)
+  assert.ok(output.includes(path))
+})
+
 test('BReg accepts the route families emitted by the native fixture set', () => {
   for (const path of [
     '/v1/statistics/entry-counts/releases/{period}/versions',
