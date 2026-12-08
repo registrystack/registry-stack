@@ -8,12 +8,14 @@
   `resourceId` to its key. Keep `windows` in their authored list order with
   an `id` in each entry. In each window, move each subquota's `id` to its
   key. Use `{}` or omit an empty `locations`, `pools`, or `exceptions`
-  collection. A window with no subquotas omits `subquotas`. Run
-  `schedulingctl check PROJECT` and `schedulingctl test PROJECT` after
-  conversion. Apply the converted records against the active package with
+  collection. A window with no subquotas omits `subquotas`. If a window
+  reuses a subquota ID, give each subquota a distinct ID and keep its
+  channel and units. Advance that window's revision before applying the
+  records. Keep the existing revisions for windows with distinct subquota
+  IDs. After conversion, run `schedulingctl check PROJECT` and
+  `schedulingctl test PROJECT`. Apply the converted records against the active package with
   `schedulingctl records apply --runtime-config ABSOLUTE_RUNTIME_CONFIG PROJECT/records.yaml`.
-  The conversion preserves the policy package digest and existing window
-  revisions.
+  Use the same policy package digest during conversion.
 
   Before conversion
 
