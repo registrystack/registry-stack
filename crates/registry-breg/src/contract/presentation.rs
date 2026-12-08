@@ -124,10 +124,9 @@ pub(crate) fn promote_archived_display(
     Ok(true)
 }
 
-/// A v0.55.x module lock covers normalized source with its original display
-/// shape, including empty display objects where serialization wrote them.
-#[cfg(all(feature = "tooling", feature = "runtime"))]
-pub(crate) fn restore_archived_module_display(root: &mut Value) {
+/// Module locks retain the original normalized display shape, including the
+/// empty display objects written for Record fields and Action inputs.
+pub(crate) fn retain_module_lock_display(root: &mut Value) {
     visit_authored(root, |node, _, layout| {
         retain_compiled_display(node, layout)
     });

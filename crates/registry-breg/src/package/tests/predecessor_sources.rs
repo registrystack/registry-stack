@@ -554,7 +554,7 @@ fn predecessor_sources_read_the_original_display_shape_and_lock() {
     .unwrap();
     let (module, translated) = PackageSourceMode::Predecessor.module(&module).unwrap();
     assert!(translated.legacy_display);
-    let digest = predecessor_module_digest(&module, &translated, &[], true).unwrap();
+    let predecessor_digest = predecessor_module_digest(&module, &translated, &[]).unwrap();
     let mut sealed_form = serde_json::to_value(&module).unwrap();
     let entry = sealed_form["recordTypes"]["entry"].as_object_mut().unwrap();
     entry.remove("label");
@@ -564,7 +564,92 @@ fn predecessor_sources_read_the_original_display_shape_and_lock() {
         json!({"label":"Entry","purpose":"domain"}),
     );
     entry.get_mut("fields").unwrap()[0]["display"] = json!({});
-    assert_eq!(digest, module_source_digest(&module.id, sealed_form, &[]));
+    let members = sealed_form.as_object_mut().unwrap();
+    assert_eq!(members.remove("actionPlans"), Some(json!({})));
+    members.insert("functions".to_owned(), json!({}));
+    assert_eq!(
+        predecessor_digest,
+        digest(&canonicalize_json(&sealed_form).unwrap())
+    );
+    assert_eq!(crate::compiler::module_digest(&module), predecessor_digest);
+}
+
+#[test]
+fn a_format_only_successor_preserves_a_retained_module_lock() {
+    let project = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/breg/fixtures/generic-operator-workflows/registry.yaml"
+    ));
+    let module = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/breg/fixtures/generic-operator-workflows/modules/record-notes/module.yaml"
+    ));
+    let module_path = "source/modules/record-notes/module.yaml";
+    let request = PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "generic-registry-0.1.0".to_owned(),
+        schema_fingerprint:
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".to_owned(),
+            bytes: project.to_vec(),
+        },
+        modules: vec![PackageModuleSource {
+            id: "record-notes".to_owned(),
+            path: module_path.to_owned(),
+            bytes: module.as_bytes().to_vec(),
+            assets: Vec::new(),
+        }],
+        fixture_journeys: PackageSourceFile {
+            path: FIXTURE_JOURNEYS_PATH.to_owned(),
+            bytes: b"journeys: []".to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    };
+    let mut archived = prepare_package(request.clone()).expect("the committed lock still compiles");
+    let historical = module.replace(
+        "        type: string\n",
+        "        type: string\n        display: {}\n",
+    );
+    assert_ne!(module, historical);
+    let bytes = historical.into_bytes();
+    let entry = archived
+        .manifest
+        .files
+        .iter_mut()
+        .find(|entry| entry.path == module_path)
+        .unwrap();
+    *entry = file_entry(module_path, PackageFileRole::SourceModule, &bytes).unwrap();
+    archived.files.insert(module_path.to_owned(), bytes);
+
+    let root = tempfile::tempdir().unwrap();
+    let predecessor = root.path().join("predecessor");
+    archived.publish_to_directory(&predecessor).unwrap();
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+    let (baseline, rehearsed) = load_predecessor_rehearsal_baseline(&predecessor, &context)
+        .expect("the archived seal and module lock verify together");
+    let successor = prepare_package(PackageBuildRequest {
+        from_package_digest: Some(baseline.package_digest().to_owned()),
+        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(baseline.migration_baseline().clone()),
+        },
+        ..request
+    })
+    .unwrap();
+    let successor_root = root.path().join("successor");
+    successor.publish_to_directory(&successor_root).unwrap();
+    let verified =
+        load_package(&successor_root, &context).expect("the module-bearing successor verifies");
+    assert_eq!(
+        verified.registry().module_closure(),
+        rehearsed.module_closure()
+    );
+    assert_eq!(rehearsed.module_closure().len(), 1);
+    assert_eq!(verified.registry().ddl(), rehearsed.ddl());
+    assert!(verified.manifest().migration_plan.changes.is_empty());
+    assert!(verified.manifest().migration_plan.statements.is_empty());
 }
 
 #[cfg(feature = "runtime")]
@@ -1158,7 +1243,7 @@ fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields
         bytes: b"fn plan(ctx) { #{effects: []} }".to_vec(),
     }];
     let original_digest =
-        predecessor_module_digest(&original, &original_memberships, &assets, false).unwrap();
+        predecessor_module_digest(&original, &original_memberships, &assets).unwrap();
     assert_ne!(
         original_digest,
         crate::compiler::module_digest_with_assets(&original, &assets)
@@ -1194,7 +1279,7 @@ fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields
         module_memberships: vec![PredecessorMemberships::default(), changed_memberships],
     };
     assert_eq!(
-        validate_predecessor_module_locks(&changed_sources, &assets, false),
+        validate_predecessor_module_locks(&changed_sources, &assets),
         Err(PackageError::Derivation)
     );
 
@@ -1204,9 +1289,9 @@ fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields
         project_memberships: PredecessorMemberships::default(),
         module_memberships: vec![PredecessorMemberships::default(), original_memberships],
     };
-    validate_predecessor_module_locks(&original_sources, &assets, false).unwrap();
+    validate_predecessor_module_locks(&original_sources, &assets).unwrap();
     assert_eq!(
-        validate_predecessor_module_locks(&original_sources, &[], false),
+        validate_predecessor_module_locks(&original_sources, &[]),
         Err(PackageError::Derivation)
     );
     assert_eq!(

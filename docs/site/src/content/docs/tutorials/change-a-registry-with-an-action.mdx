@@ -55,9 +55,8 @@ effects. Open `registry.yaml` and find `actions`:
 ```yaml title="registry.yaml" test-excerpt="registry.yaml"
 actions:
   update-contact-email:
-    display:
-      label: Update contact email
-      description: Replace one contact's email address as soon as the Action is invoked.
+    label: Update contact email
+    description: Replace one contact's email address as soon as the Action is invoked.
     execution:
       mode: immediate
     inputs:
@@ -92,9 +91,8 @@ that invokes the Action.
 
 ```yaml title="registry.yaml" test-excerpt="registry.yaml"
   register-contact:
-    display:
-      label: Register contact
-      description: Create one contact through a Proposal that applies on submit without external review.
+    label: Register contact
+    description: Create one contact through a Proposal that applies on submit without external review.
     execution:
       mode: proposal
       proposal:

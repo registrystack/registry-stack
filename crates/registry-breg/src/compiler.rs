@@ -3494,6 +3494,7 @@ pub(crate) fn module_source_digest(
     mut value: serde_json::Value,
     assets: &[ModuleAssetSource],
 ) -> String {
+    crate::contract::presentation::retain_module_lock_display(&mut value);
     // Both module digest domains use the sealed Action Plan vocabulary.
     // Project and module authoring use the current names independently.
     let members = value

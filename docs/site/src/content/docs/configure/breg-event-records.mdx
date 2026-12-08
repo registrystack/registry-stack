@@ -250,13 +250,13 @@ You may use all of them on the same fields; none reads the others.
 
 ## Explain the descriptor
 
-`bregctl explain model` reports the declared descriptor in `recordTypes[].eventRecord` (`null` when undeclared) and the display grouping in `recordTypes[].grouping` and `actions[].grouping`.
-The explanation keeps explicit nulls for undeclared members, and shows the `sourceEventId` `constraint` that runtime metadata does not serve.
-These members arrive with model explanation `v1alpha7`.
-The version string is part of the document file name and envelope, so a reader that accepts only an earlier version refuses the document; there is no partial view.
+`bregctl explain model` reports the descriptor in `recordTypes[].eventRecord` (`null` when undeclared).
+The model explanation `v2` reports authored grouping in `recordTypes[].presentation` and `actions[].presentation` when supplied.
+The explanation includes the `sourceEventId` object's `constraint`.
 [bregctl explain output](../../reference/bregctl-explain/) describes the contract.
 
-{/* TODO[evidence]: explanation version v1alpha7 and recordTypes[].eventRecord member; search the explain contract schema for the member. */}
+{/* Evidence: products/breg/contracts/explain/ModelExplanation.schema.json;
+    crates/registry-breg/src/artifacts.rs inspect_registry, inspect_action. */}
 
 ## Read the descriptor in runtime metadata
 
