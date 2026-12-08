@@ -90,7 +90,7 @@ recordTypes:
 
 | Member | Required | Meaning |
 |---|---|---|
-| `label` | no | Display text for the event record. Defaults to the Record type display label, then its id. |
+| `label` | no | Display text for the event record. Defaults to the Record type's `label`, then its ID. |
 | `subjects` | yes, 1 to 16 | What the event record is about. Each item maps a `role` to a field. |
 | `summary` | no | A `string` or `text` field holding a human description. The descriptor never generates prose. |
 | `occurredAt` | no | When it happened: a point or an interval. |
@@ -408,13 +408,17 @@ The validation codes are:
 - `config.unknown-variant`: `purpose` outside the four values.
 - `breg.display.purpose-surface`: `synthetic-seed` on a Record type.
 - `breg.display-text.invalid`: unsafe characters in `group`.
-- `config.unknown-key`: `purpose` or `group` on any other display surface (fields, inputs, datasets, review authorities).
+- `config.unknown-key`: `presentation` on other declarations such as fields, inputs, datasets or review authorities.
 
 A group with one member is valid, groups may mix purposes, and a Record type and an Action may share a group string.
 Grouping is excluded from Record and Action definition revisions, migration review revisions and Proposal fingerprints; it is included in the effective model, so it changes the registry revision.
-It is reported by `bregctl explain model` (`v1alpha7`) and not by runtime metadata.
+In `bregctl explain model` (`v2`), Record types and Actions with authored grouping carry
+`presentation`. An undeclared `purpose` or `group` within it is `null`.
+Runtime metadata omits grouping.
 
-A consumer shows `grouping: null` as ungrouped with no badge, shows a `group` without a `purpose` as grouped with no badge, and shows an unrecognised future `purpose` as unsupported while keeping the item visible.
+Treat an omitted `presentation` as ungrouped with no badge. Show a `group` with `purpose: null`
+as grouped with no badge. Mark an unrecognised `purpose` in a later format version as unsupported
+and keep the item visible.
 Grouping never hides an item.
 
 {/* Evidence: crates/registry-breg/tests/event_record_compiler.rs display_purpose_and_group_are_validated_on_records_and_actions_only;

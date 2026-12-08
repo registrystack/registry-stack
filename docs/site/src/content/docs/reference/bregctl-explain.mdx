@@ -78,8 +78,16 @@ The local development runner (`rstack dev`) reads Model `requiresPostgis` and Ac
 
 ### Model
 
-- `v2` uses `label` and `description` on inspected objects. Check authored presentation at `/label`
-  or `/description` relative to the source binding in `authoring.documents`.
+- `v2` moves `label`, `description` and, where supported, `titleField` out of `display` and onto
+  the inspected object. Record types and Actions replace `grouping` with optional `presentation`.
+  The report omits `presentation` when neither `purpose` nor `group` is authored. Within an
+  emitted `presentation`, an undeclared `purpose` or `group` is `null`.
+  - To check whether a member was authored, find the object's binding in `authoring.documents`.
+    Append the member's path, such as `/label`, `/description`, `/titleField` on a Record type,
+    or `/presentation/purpose`, to the binding's `sourcePointer`. Look for that exact path in
+    the same document's `authoredPaths`. The same check works for a stored field's `/required`.
+    Compiled members such as `revision`, `canonicalId` and `schema` have no implied source
+    counterpart.
 - `v1alpha8` adds the required `requiresPostgis`, true when the compiled model needs PostGIS for a
   bounding-box query, a CRS84 polygon field or a CRS84 polygon Action input.
 - `v1alpha7` adds `recordTypes[].eventRecord`, `recordTypes[].grouping` and `actions[].grouping`.
@@ -96,9 +104,9 @@ The local development runner (`rstack dev`) reads Model `requiresPostgis` and Ac
     reference) are omitted, never `null`.
   - `recordedTime` is always `{"source": "creation-revision"}`, because recorded time is read from
     record history and is never authored.
-  - `grouping` is `null` unless the Record type or Action authors `display.purpose` or
-    `display.group`. It is presentation only and never changes identity, access or execution. Do not
-    infer a purpose or an event record from names, routes, dates or references.
+  - In `v1alpha7`, `grouping` was `null` unless the Record type or Action authored
+    `display.purpose` or `display.group`. Grouping only affects presentation. Use explicit
+    report members to identify a purpose or an event record.
 - `v1alpha6` adds dataset display inventories, retains field display and module origins, and adds
   `authoring.documents`.
   - Each document names a project-relative file and lists the RFC 6901 JSON Pointers present in the
@@ -111,12 +119,7 @@ The local development runner (`rstack dev`) reads Model `requiresPostgis` and Ac
     explanation binds to `/project`.
   - Bindings cover datasets, project access profiles, review authorities, Record types, stored and
     derived fields, record hooks, Actions, inputs, Proposal hooks and statistical datasets.
-  - To test authored display, find the object's binding and append `/display/label` or
-    `/display/description` to its source pointer, then look for that exact path in the same
-    document's `authoredPaths`. Use the same approach for an unchanged source member such as a
-    stored field's `required`. Absence means the source did not author that member; it does not mean
-    every generated member has a default. Compiled names such as `revision`, `canonicalId` and
-    `schema` have no implied source counterpart.
+  - Source pointers in `v1alpha6` reflected that version's authored `display` blocks.
 - `v1alpha5` names the native model and Proposal contracts. Model inspection returns source-free
   `recordTypes`, `actions` and the compiled `revision`.
   - Model field entries always include `id`, `apiName`, `required`, `classification`, `schema` and
@@ -160,13 +163,14 @@ previewed profile on the Record type, present only when one does. It names no li
 
 ### Actions and Proposals
 
-- `v2` uses flat presentation fields. Action inputs still fall back to `apiName` for `label` when
-  you omit an authored label.
+- `v2` uses flat `label`, `description` and, where supported, `titleField`. Both reports show
+  optional `presentation` on Actions with authored `purpose` or `group`. Action input `label`
+  defaults to `apiName` when you omit an authored label.
 - Actions `v1alpha7` and Proposals `v1alpha3` add `migrationReviewRevision`, the digest of the
   Action behaviour contract used to decide whether an activation change requires migration review.
-- Actions `v1alpha6` and Proposals `v1alpha2` retain optional authored input `display` separately
-  from the existing `label`, whose fallback remains `apiName`. Display text is presentation metadata
-  and never changes identity, matching or authority. Keep the id alongside any label in selection
+- Actions `v1alpha6` and Proposals `v1alpha2` kept optional authored input `display` alongside
+  `label`, which defaulted to `apiName`. Display text is presentation metadata
+  and never changes identity, matching or authority. Keep the ID alongside any label in selection
   and approval interfaces.
 - At `v1alpha5`, Action inspection uses the same normalised definitions as Model inspection,
   including execution policy, Plan, commit guards, dependencies and bounds.

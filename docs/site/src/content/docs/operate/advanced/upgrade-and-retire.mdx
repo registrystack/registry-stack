@@ -534,8 +534,9 @@ package digest while the deployment keeps its database and Record identifiers.
 
 1. Use Python 3 with PyYAML installed to run the
    [BReg display converter](https://github.com/registrystack/registry-stack/blob/main/products/breg/scripts/convert-display.py).
-   Pass your authored project and module YAML files to list which files would change.
-   Run again with `--write` in a version-controlled working copy, then review the YAML changes with `git diff`.
+   Pass the explicit paths to your authored project and module YAML files. The converter lists
+   the files that would change. Run again with `--write` in a version-controlled working copy,
+   then review the YAML changes with `git diff`.
 2. With the v0.56.0 tools, run `bregctl test` and `bregctl package` with the original
    seal as `--baseline-package`. Use the test receipt to seal the successor.
 3. Rehearse on an isolated restored copy. In your maintenance window, plan and
@@ -544,6 +545,9 @@ package digest while the deployment keeps its database and Record identifiers.
 4. Restart BReg with the successor runtime file. Check `/ready`, confirm the new
    active digest with `bregctl status`, and read a Record from before the upgrade.
    Check its generated identifier when the Record type allocates one.
+
+Regenerate any Model, Access, Actions or Proposals explanations you consume with the v0.56.0
+tools. Update their readers and validators for the [v2 explain formats](../../../reference/bregctl-explain/).
 
 {/* Evidence: products/breg/scripts/convert-display.py;
     crates/registry-breg/src/package.rs;
@@ -645,6 +649,9 @@ an editor schema, use its `.v1.schema.json` association and refresh any local sc
 Regenerate exports, reports, and indexes with the matching tools. Keep historical artifacts and
 their validators at the version that produced them.
 
+The table records the transition from alpha format identifiers to `v1`. See
+[BReg explanations](../../../reference/bregctl-explain/) for the current report versions.
+
 | Product | Formats moving to `v1` | Previous suffix |
 | --- | --- | --- |
 | BReg | `project`, `module`, `runtime`, `model-selection`, `event-record-view` | `v1alpha1` |
@@ -689,7 +696,7 @@ its pin. Select the successor with `--package` and its verified digest with `--e
 A rebuild with the same governed model, DDL, and schema fingerprint can yield
 `apply.package.empty-plan` even when its generated OpenAPI differs. If the rehearsal with the retained
 package also fails, keep the previous deployment active until you have an approved change.
-A reviewed edit to `project.display.label` can produce a
+A reviewed edit to `project.label` with the v0.56.0 tools can produce a
 metadata-only successor with the same access rules and schema fingerprint. Keep
 `project.version` for the lifetime of the database.
 
@@ -710,8 +717,9 @@ guard. Keep the pre-upgrade backup and account for guarded submissions when deci
 roll back. See [Require a filing channel to attest identity](../../../configure/breg-proposals/#require-a-filing-channel-to-attest-identity).
 
 Rerun `bregctl --format json explain` for the explanation documents you consume. Update their
-readers and validators to `v1`. The outer `BRegCtlReport` keeps its own identifier. Update the SDK
-and event view consumers to expect `id.registrystack.org/formats/breg/event-record-view/v1` in
+readers and validators for the `apiVersion` each report emits. The outer `BRegCtlReport` keeps its
+own identifier. Update the SDK and event view consumers to expect
+`id.registrystack.org/formats/breg/event-record-view/v1` in
 `contract`. The view's fields keep their meanings and `descriptorVersion` stays `1`. Use the
 preceding schema for retained v1alpha1 views. See [BReg explanations](../../../reference/bregctl-explain/)
 and the [event record view](../../../configure/breg-event-records/#project-the-client-event-record-view).
