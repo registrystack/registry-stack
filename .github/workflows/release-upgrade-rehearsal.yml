@@ -73,7 +73,8 @@ jobs:
           cargo build --locked --profile ci \
             -p registry-evidence -p registry-evidencectl \
             -p registry-messaging -p registry-messagingctl \
-            -p registry-breg -p registry-bregctl --bins
+            -p registry-casework -p registry-caseworkctl \
+            -p registry-breg -p registry-bregctl --features registry-breg/runtime --bins
 
       - name: Rehearse the upgrade from verified release assets
         shell: bash
@@ -90,6 +91,7 @@ jobs:
             python3 release/scripts/rehearse-upgrade.py \
             "${from_tag[@]}" \
             --breg-v055-bridge \
+            --casework-v053-migration \
             --platform linux-amd64 \
             --to-bin-dir target/ci \
             --work-dir "${RUNNER_TEMP}/upgrade-rehearsal" \
