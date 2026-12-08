@@ -1070,11 +1070,25 @@ impl Watcher {
 
     fn publish_failure(&mut self, error: BuildDiagnostic) -> Result<()> {
         self.build_error = Some(error.clone());
+        let generation = self.state.attempted + 1;
         if !self.host && self.page.is_none() {
+            // A forwarded page has no generation pointer. Discard its failed
+            // staging directory and consume the attempt before the next save.
+            let directory = self.root.join(format!("generation-{generation}"));
+            match fs::remove_dir_all(directory) {
+                Ok(()) => self.state.attempted = generation,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    self.state.attempted = generation;
+                    eprintln!(
+                        "Cannot discard failed preview generation {generation} ({:?}).",
+                        error.kind()
+                    );
+                }
+            }
             self.refresh_diagnostic();
             return write_state(&self.root, &self.state);
         }
-        let generation = self.state.attempted + 1;
         self.publish(generation, Some(error))
     }
 

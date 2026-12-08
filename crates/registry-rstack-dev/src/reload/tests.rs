@@ -505,6 +505,166 @@ fn a_post_build_scan_error_keeps_watching_and_retries_the_candidate() {
 }
 
 #[test]
+fn failed_first_function_attempts_skip_their_staged_directory_without_a_pointer() {
+    let root = tempfile::tempdir().unwrap();
+    let live = root.path().join("application-preview");
+    fs::create_dir(&live).unwrap();
+    let mut watcher = Watcher {
+        root: root.path().to_owned(),
+        dev: json!({}),
+        service: json!({}),
+        host: false,
+        page: None,
+        state: WatchState::new(true),
+        build_error: None,
+        declaration_error: None,
+        inputs: BTreeSet::new(),
+        secrets: BTreeSet::new(),
+        session_file: None,
+        snapshot: BTreeMap::new(),
+        pending: None,
+        session_plan: None,
+        refused_declaration: None,
+        next_poll: Instant::now(),
+    };
+
+    for (generation, error) in [
+        (2, BuildDiagnostic::generic()),
+        (3, BuildDiagnostic::input_scan()),
+    ] {
+        let failed = root.path().join(format!("generation-{generation}"));
+        fs::create_dir(&failed).unwrap();
+        fs::write(failed.join(INPUTS), "[]").unwrap();
+        std::os::unix::fs::symlink(&live, failed.join("linked-preview")).unwrap();
+        watcher.publish_failure(error.clone()).unwrap();
+
+        assert_eq!(watcher.state.attempted, generation);
+        assert!(!failed.exists());
+        assert!(live.is_dir());
+        assert!(!root.path().join(POINTER).exists());
+        let mut report = json!({"status": "ready"});
+        add_status(root.path(), &mut report).unwrap();
+        assert_eq!(report["functionReload"]["generation"], 1);
+        assert_eq!(report["functionReload"]["buildError"], json!(error));
+    }
+
+    watcher
+        .publish_failure(BuildDiagnostic::input_scan())
+        .unwrap();
+    assert_eq!(watcher.state.attempted, 3);
+}
+
+#[test]
+fn a_forwarded_sessions_first_function_retries_after_a_post_build_scan_error() {
+    use crate::preview::{self, Build};
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::AtomicBool;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let project = base.join("project");
+    let root = base.join("run");
+    let registry = project.join("registry");
+    fs::create_dir_all(&registry).unwrap();
+    fs::write(registry.join("registry.yaml"), "{}").unwrap();
+    fs::write(project.join("manifest.yaml"), "{}").unwrap();
+    fs::create_dir(project.join("web")).unwrap();
+    crate::private_directory(&root).unwrap();
+    let service_file = project.join("service.yaml");
+    let settings = json!({"actor": "tester", "page": "/", "breg": {}});
+    let dev =
+        json!({"issuer": "run", "preview": settings, "people": {"tester": {"roles": ["reader"]}}});
+    let mut service = json!({
+        "apiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
+        "kind": "RStackService",
+        "service": {"publicService": "directory", "manifest": "manifest.yaml"},
+        "products": {"breg": {"projects": {"directory": {"path": "registry"}}}},
+        "ui": {"project": "web", "output": "dist",
+               "dev": {"command": ["node", "--version"], "url": "http://127.0.0.1:5173/"}},
+        "roles": {"reader": {"actorKind": "human", "accessProfiles": {"breg": ["reader"]}}},
+    });
+    fs::write(project.join("dev.yaml"), dev.to_string()).unwrap();
+    fs::write(&service_file, service.to_string()).unwrap();
+    let helper = project.join("build-fixture.sh");
+    fs::write(
+        &helper,
+        "#!/usr/bin/env bash\nset -euo pipefail\n/bin/mkdir \"$3\"\nprintf '%s' '[\"imports/input.ts\"]' > \"$3/function-inputs.json\"\n",
+    )
+    .unwrap();
+    let mut input: RunInput = serde_json::from_value(json!({
+        "run_id": "0123456789abcdef0123456789abcdef", "project": project,
+        "ttl_seconds": 300, "application_node": "/bin/bash", "session_binary": "/bin/true",
+        "plan": {"issuer": "run", "products": [
+            {"product": "breg", "project": "registry", "audience": "registry"}
+        ], "people": {"tester": {"subject": "tester", "client": "tester-client", "grants": {
+            "breg": {"profile": "reader", "scopes": ["records:read"]}
+        }}}, "journeyFile": "dev-journeys.yaml", "preview": settings},
+        "schema_people": [], "casework_principals": {},
+        "binaries": {"breg": {"runtime": "/bin/true", "tool": "/bin/true"}}
+    }))
+    .unwrap();
+    let checked = input
+        .plan
+        .preview
+        .as_ref()
+        .unwrap()
+        .build_plan(&project, &input.plan, &plan::person_roles(&dev))
+        .unwrap();
+    let (_, dev_digest) = read_authored_bytes(&project, "dev.yaml").unwrap();
+    let (_, service_digest) = read_authored_bytes(&project, "service.yaml").unwrap();
+    input.authored_digests = Some(plan::AuthoredDigests {
+        dev: dev_digest,
+        service: Some(service_digest),
+        preview_native: Some(preview::native_source_digest(&registry).unwrap()),
+        preview_projects: BTreeMap::new(),
+    });
+    input.preview = Some(Build {
+        helper,
+        plan: checked,
+    });
+    let input = Arc::new(input);
+    let stop = AtomicBool::new(false);
+    let mut products = ProductRunner::new(Arc::clone(&input), &root, &stop).unwrap();
+    products.capture_preview_project().unwrap();
+    let mut watcher = Watcher::start(&root, &input).unwrap().unwrap();
+    assert!(!watcher.host && watcher.page.is_none());
+
+    service["functions"] = json!({"draft": {"callers": {"page": {"roles": ["reader"]}}}});
+    fs::write(&service_file, service.to_string()).unwrap();
+    let code = project.join("functions/draft/index.ts");
+    fs::create_dir_all(code.parent().unwrap()).unwrap();
+    fs::write(code, "export {}\n").unwrap();
+    let imports = project.join("imports");
+    symlink("imports", &imports).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut poll = |watcher: &mut Watcher| {
+        watcher.next_poll = Instant::now();
+        watcher.poll(&input, &mut products, None, deadline)
+    };
+
+    poll(&mut watcher).unwrap();
+    assert_eq!(
+        watcher.state.build_error,
+        Some(BuildDiagnostic::input_scan())
+    );
+    assert_eq!(watcher.state.attempted, 2);
+    assert!(!root.join("generation-2").exists());
+    assert!(!root.join(POINTER).exists());
+
+    fs::rename(&imports, base.join("transient-loop")).unwrap();
+    fs::create_dir(&imports).unwrap();
+    fs::write(imports.join("input.ts"), "export {}\n").unwrap();
+    // The test stops at Session activation after successfully staging the retry.
+    let activation = poll(&mut watcher).unwrap_err();
+    assert_eq!(
+        activation.to_string(),
+        "missing preview issuer for Session replacement"
+    );
+    assert!(root.join("generation-3/function-inputs.json").is_file());
+    assert!(!root.join(POINTER).exists());
+}
+
+#[test]
 fn no_watch_records_disabled_without_writing_a_generation_pointer() {
     let root = tempfile::tempdir().unwrap();
     let mut report = json!({"status":"ready"});
