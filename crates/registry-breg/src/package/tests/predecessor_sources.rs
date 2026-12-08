@@ -430,7 +430,7 @@ fn unmarked_predecessors_are_supported_only_during_the_v055_release_line() {
         profile: PackageCompileProfile::Production,
         release: None,
     };
-    for release in ["0.55.0", "0.55.1"] {
+    for release in ["0.55.0", "0.55.1", "0.55.2"] {
         assert_eq!(
             validate_predecessor_compiler_release(&compiler, release),
             Ok(())
@@ -457,6 +457,10 @@ fn marked_predecessors_follow_the_forward_release_policy() {
     };
     for (producer, reader) in [
         ("0.55.0", "0.55.0"),
+        ("0.55.0", "0.55.1"),
+        ("0.55.0", "0.55.2"),
+        ("0.55.0", "0.55.7"),
+        ("0.55.2", "0.55.3"),
         ("0.55.1", "0.56.0"),
         ("0.56.1", "0.56.2"),
     ] {
@@ -467,6 +471,10 @@ fn marked_predecessors_follow_the_forward_release_policy() {
         );
     }
     for (producer, reader) in [
+        ("0.54.0", "0.55.2"),
+        ("0.55.1", "0.55.3"),
+        ("0.55.3", "0.55.2"),
+        ("0.55.0", "0.56.1"),
         ("0.55.0", "0.57.0"),
         ("0.55.3", "0.56.1"),
         ("0.56.0", "0.56.2"),
@@ -476,9 +484,15 @@ fn marked_predecessors_follow_the_forward_release_policy() {
     ] {
         compiler.release = Some(producer.to_owned());
         let refusal = validate_predecessor_compiler_release(&compiler, reader)
-            .expect_err("the producer is outside the supported upgrade path")
-            .to_string();
-        assert!(refusal.contains(&format!("v{producer}")), "{refusal}");
+            .expect_err("the producer is outside the supported upgrade path");
+        assert!(matches!(
+            refusal,
+            PackageError::PredecessorReleaseUnsupported { .. }
+        ));
+        assert!(
+            refusal.to_string().contains(&format!("v{producer}")),
+            "{refusal}"
+        );
     }
     for malformed in [
         "",
