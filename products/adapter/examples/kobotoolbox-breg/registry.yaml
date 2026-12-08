@@ -17,27 +17,24 @@ project:
   canonicalBaseIri: https://households.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Kobo households
-    description: Households registered from KoboToolbox submissions through the Adapter.
+  label: Kobo households
+  description: Households registered from KoboToolbox submissions through the Adapter.
 
 package:
   sourceRevision: kobo-households-0.1.0
 
 datasets:
   households:
-    display:
-      label: Households
-      description: Households registered from field submissions.
+    label: Households
+    description: Households registered from field submissions.
 
 recordTypes:
   household:
     route: households
     primaryDataset: households
     mutationMode: mutable
-    display:
-      label: Household
-      description: One household registered from one Kobo submission.
+    label: Household
+    description: One household registered from one Kobo submission.
     fields:
       # The ingestion principal owns every record it creates. The row boundary
       # below keeps the service to its own rows.
@@ -78,9 +75,8 @@ actionPlans:
 
 actions:
   register-household:
-    display:
-      label: Register household
-      description: Create one household from one ingested submission.
+    label: Register household
+    description: Create one household from one ingested submission.
     execution:
       mode: proposal
       proposal:

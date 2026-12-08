@@ -38,9 +38,8 @@ of effects, and optional `commitGuards`. `deactivate-facility` holds all four:
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
   deactivate-facility:
-    display:
-      label: Deactivate facility
-      description: Submit a durable deactivation that requires no external review.
+    label: Deactivate facility
+    description: Submit a durable deactivation that requires no external review.
     execution:
       mode: proposal
       proposal:
@@ -238,9 +237,8 @@ The project names each review authority it relies on:
 reviewAuthorities:
   casework:
     protocol: id.registrystack.org/protocols/review/v1
-    display:
-      label: Casework review authority
-      description: Logical authenticated review authority resolved by deployment configuration.
+    label: Casework review authority
+    description: Logical authenticated review authority resolved by deployment configuration.
 ```
 
 The deployment binds that `id` to a running service. The template's README shows the binding to

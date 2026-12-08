@@ -5,27 +5,24 @@ project:
   canonicalBaseIri: https://identifiers.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Generated identifiers
-    description: Scoped sequential numbers and random public codes.
+  label: Generated identifiers
+  description: Scoped sequential numbers and random public codes.
 
 package:
   sourceRevision: generated-identifiers-0.1.0
 
 datasets:
   applications:
-    display:
-      label: Applications
-      description: Sample application records.
+    label: Applications
+    description: Sample application records.
 
 recordTypes:
   application:
     route: applications
     primaryDataset: applications
     mutationMode: mutable
-    display:
-      label: Application
-      description: An application with two public identifiers.
+    label: Application
+    description: An application with two public identifiers.
     fields:
       - id: jurisdiction
         type: string
@@ -63,9 +60,8 @@ recordTypes:
 
 actions:
   register-application:
-    display:
-      label: Register application
-      description: Create an application through a Proposal.
+    label: Register application
+    description: Create an application through a Proposal.
     execution:
       mode: proposal
       proposal:

@@ -6,18 +6,16 @@ project:
   canonicalBaseIri: https://record-timer.example.test
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Record timer native fixture
-    description: A generic future activation exercised by independent BReg processes.
+  label: Record timer native fixture
+  description: A generic future activation exercised by independent BReg processes.
 
 package:
   sourceRevision: record-timer-native-0.1.0
 
 datasets:
   services:
-    display:
-      label: Services
-      description: Synthetic future-effective service records.
+    label: Services
+    description: Synthetic future-effective service records.
 
 vocabularies:
   service-status:
@@ -29,9 +27,8 @@ recordTypes:
     primaryDataset: services
     mutationMode: mutable
     tombstone: true
-    display:
-      label: Service
-      description: A synthetic service with a future activation instant.
+    label: Service
+    description: A synthetic service with a future activation instant.
     fields:
       - id: status
         type: vocabulary-code
@@ -102,9 +99,8 @@ timerGrants:
 
 actions:
   activate-service:
-    display:
-      label: Activate service
-      description: Materialize a previously authorized future activation.
+    label: Activate service
+    description: Materialize a previously authorized future activation.
     execution:
       mode: immediate
     inputs:

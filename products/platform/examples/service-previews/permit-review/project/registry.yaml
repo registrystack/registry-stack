@@ -8,28 +8,25 @@ project:
   canonicalBaseIri: https://permit-register.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Permit register
-    description: Authoritative permit application Records.
+  label: Permit register
+  description: Authoritative permit application Records.
 
 package:
   sourceRevision: permit-register-0.1.0
 
 datasets:
   applications:
-    display:
-      label: Permit applications
-      description: Applications submitted for a permit.
+    label: Permit applications
+    description: Applications submitted for a permit.
 
 recordTypes:
   permit-application:
     route: permit-applications
     primaryDataset: applications
     mutationMode: mutable
-    display:
-      label: Permit application
-      titleField: activity
-      description: One application for a permit.
+    label: Permit application
+    titleField: activity
+    description: One application for a permit.
     fields:
       - id: activity
         type: string
@@ -57,9 +54,8 @@ recordTypes:
 
 actions:
   submit-application:
-    display:
-      label: Submit application
-      description: Create a submitted permit application from bounded applicant input.
+    label: Submit application
+    description: Create a submitted permit application from bounded applicant input.
     execution:
       mode: immediate
     inputs:
@@ -92,9 +88,8 @@ actions:
             status:
               value: submitted
   approve-application:
-    display:
-      label: Approve application
-      description: Record an approved review decision on one submitted application.
+    label: Approve application
+    description: Record an approved review decision on one submitted application.
     execution:
       mode: immediate
     inputs:
@@ -147,9 +142,8 @@ actions:
             status:
               value: approved
   refuse-application:
-    display:
-      label: Refuse application
-      description: Record a refused review decision on one submitted application.
+    label: Refuse application
+    description: Record a refused review decision on one submitted application.
     execution:
       mode: immediate
     inputs:
@@ -206,9 +200,8 @@ accessProfiles:
   permit-applicant:
     actorKind: human
     requesterClients: [permit-applicant]
-    display:
-      label: Permit applicant
-      description: Submits permit applications. Reads none; the applicant follows its review run.
+    label: Permit applicant
+    description: Submits permit applications. Reads none; the applicant follows its review run.
     principalClaim: sub
     requiredScopes: ["registry:permit:apply"]
     permissions:
@@ -225,9 +218,8 @@ accessProfiles:
   permit-reader:
     actorKind: human
     requesterClients: [permit-officer]
-    display:
-      label: Permit reader
-      description: Reads permit applications in the office.
+    label: Permit reader
+    description: Reads permit applications in the office.
     principalClaim: sub
     requiredScopes: ["registry:permit:read"]
     permissions:
@@ -242,9 +234,8 @@ accessProfiles:
   permit-coordinator:
     actorKind: service
     requesterClients: [permit-coordinator]
-    display:
-      label: Permit Coordinator
-      description: Records reviewed decisions on submitted applications.
+    label: Permit Coordinator
+    description: Records reviewed decisions on submitted applications.
     principalClaim: sub
     requiredScopes: ["registry:permit:decide"]
     permissions:

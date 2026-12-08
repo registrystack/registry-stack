@@ -6,18 +6,16 @@ project:
   canonicalBaseIri: https://g2p-disbursement.example.test
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: G2P disbursement instructions
-    description: Synthetic authoritative instructions with one Adapter-bound payout attempt and an exact provider confirmation.
+  label: G2P disbursement instructions
+  description: Synthetic authoritative instructions with one Adapter-bound payout attempt and an exact provider confirmation.
 
 package:
   sourceRevision: g2p-disbursement-0.1.0
 
 datasets:
   g2p-disbursements:
-    display:
-      label: G2P disbursements
-      description: Authoritative instruction, payout binding, and provider-reported completion facts.
+    label: G2P disbursements
+    description: Authoritative instruction, payout binding, and provider-reported completion facts.
 
 vocabularies:
   disbursement-state:
@@ -53,9 +51,8 @@ recordTypes:
         field: currency-scale
         minimum: 0
         maximum: 6
-    display:
-      label: Disbursement instruction
-      description: One authority-owned instruction whose payment facts never change after creation.
+    label: Disbursement instruction
+    description: One authority-owned instruction whose payment facts never change after creation.
     fields:
       - id: instruction-id
         apiName: instructionId
@@ -186,9 +183,8 @@ recordTypes:
 
 actions:
   create-disbursement-instruction:
-    display:
-      label: Create disbursement instruction
-      description: Freeze one authority-owned instruction before payment processing begins.
+    label: Create disbursement instruction
+    description: Freeze one authority-owned instruction before payment processing begins.
     execution:
       mode: immediate
     inputs:
@@ -312,9 +308,8 @@ actions:
               value: instruction-ready
 
   bind-payout-attempt:
-    display:
-      label: Bind payout attempt
-      description: Bind exactly one Adapter attempt and provider configuration before dispatch.
+    label: Bind payout attempt
+    description: Bind exactly one Adapter attempt and provider configuration before dispatch.
     execution:
       mode: immediate
     inputs:
@@ -478,9 +473,8 @@ actions:
               value: attempt-bound
 
   record-provider-confirmation:
-    display:
-      label: Record provider confirmation
-      description: Record the exact provider-reported completion for the one frozen payout attempt.
+    label: Record provider confirmation
+    description: Record the exact provider-reported completion for the one frozen payout attempt.
     execution:
       mode: immediate
     inputs:

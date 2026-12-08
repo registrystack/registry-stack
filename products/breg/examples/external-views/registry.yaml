@@ -6,15 +6,13 @@ project:
   version: "0.1.0"
   defaultLanguage: en
   canonicalBaseIri: https://licensing.example.test
-  display:
-    label: Synthetic licensing registry
-    description: Local licences and licensed businesses with separately granted external views.
+  label: Synthetic licensing registry
+  description: Local licences and licensed businesses with separately granted external views.
 package:
   sourceRevision: synthetic-licensing-0.1.0
 datasets:
   licensing:
-    display:
-      label: Licensing
+    label: Licensing
 
 recordTypes:
   licence:
@@ -22,8 +20,7 @@ recordTypes:
     primaryDataset: licensing
     mutationMode: mutable
     classification: internal
-    display:
-      label: Licence
+    label: Licence
     fields:
       - id: licence-number
         type: string
@@ -45,8 +42,7 @@ recordTypes:
     primaryDataset: licensing
     mutationMode: mutable
     classification: internal
-    display:
-      label: Licensed business
+    label: Licensed business
     fields:
       - id: licence-number
         type: string
@@ -68,8 +64,7 @@ externalRecordTypes:
   person:
     authority: urn:example:population-register
     identifierScheme: urn:example:person-number
-    display:
-      label: Person
+    label: Person
     fields:
       - id: given-name
         type: string
@@ -80,8 +75,7 @@ externalRecordTypes:
   holding:
     authority: urn:example:business-register
     identifierScheme: urn:example:holding-number
-    display:
-      label: Shareholding
+    label: Shareholding
     fields:
       - id: share-class
         type: string

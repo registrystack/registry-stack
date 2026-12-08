@@ -375,21 +375,21 @@ Declare a descriptor over a mutable Record type only when its fields may change;
 
 ## Display purpose and grouping
 
-Record types and Actions may declare `display.purpose` and `display.group`.
+Record types and Actions may declare `presentation.purpose` and `presentation.group`.
 They are presentation only: they never grant, hide, order execution, gate activation or change Action, Access or Proposal behaviour.
 A missing declaration gives an ungrouped list with no purpose claim; purpose is never inferred from a name, route or mutation mode.
 
 ```yaml
 recordTypes:
   entry:
-    display:
-      label: Entry
+    label: Entry
+    presentation:
       purpose: domain
       group: Register
 actions:
   seed-demonstration-entries:
-    display:
-      label: Seed demonstration entries
+    label: Seed demonstration entries
+    presentation:
       purpose: synthetic-seed
       group: Demonstration data
 ```

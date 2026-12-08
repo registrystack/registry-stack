@@ -88,15 +88,15 @@ Use `bregctl --format json explain model <project>` when a tool needs to disting
 value from a compiled default. `authoring.documents` lists the project and each module file,
 with the RFC 6901 JSON Pointers present before defaults and module composition. Each document's `bindings` links an `explanationPointer` in the explanation to a
 `sourcePointer` in that file, including members contributed by module extensions. Find the
-object's binding, append `/display/label` to its source pointer, and check that exact path in
+object's binding, append `/label` to its source pointer, and check that exact path in
 that document's `authoredPaths`. An absent path means the source omitted the label. The same
 rule applies to unchanged source members such as a stored field's `required`; generated
 fields and other derived output are not necessarily defaults.
 
-`display.label` and `display.description` describe authored objects without changing their
+`label` and `description` describe authored objects without changing their
 IDs or permissions. Keep IDs visible alongside labels in selection and approval interfaces.
-Action inputs keep their existing `label` fallback to `apiName`; the separate optional
-`display` member tells you whether display was authored.
+An Action input without an authored `label` uses `apiName` for display. Check its source
+binding and `authoredPaths` when you need to distinguish the fallback.
 `check` warns when two access profiles in the same namespace have equivalent labels,
 naming both IDs. Use `check --deny-warnings` when that warning must block a review.
 
@@ -136,7 +136,7 @@ with; they fail a check only under `--deny-warnings`.
 optional map keyed by measure ID. Its values are `{type: count}`, `{type: sum, field}`, `{type: mean, field, scale}`,
 `{type: distinct-count, field}`, `{type: ratio, numerator, denominator, scale}`, and
 `{type: percentile, field, percentile, scale}`. `scale` is an integer from 0 to 38 and `percentile` is an
-integer from 1 to 99. A dataset and its measures may each declare `display` with `label` and `description`.
+integer from 1 to 99. A dataset and its measures may each declare `label` and `description`.
 Omitting `measures` declares one count measure with the ID `count`. BReg refuses an empty map
 (`breg.statistical-dataset.measures-empty`), duplicate mapping keys (`yaml.duplicate-key`), IDs that differ
 only by `-` versus `_` (`breg.statistical-dataset.measure-id-collision`), and more than one `count` measure

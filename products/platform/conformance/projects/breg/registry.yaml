@@ -6,23 +6,24 @@ project:
   canonicalBaseIri: https://directory.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Local directory
-    description: A small registry maintained through generated CRUD.
+  label: Local directory
+  description: A small registry maintained through generated CRUD.
 
 package:
   sourceRevision: local-directory-0.1.0
 
 datasets:
   directory:
-    display: {label: Directory, description: Institutional contact records.}
+    label: Directory
+    description: Institutional contact records.
 
 recordTypes:
   contact:
     route: contacts
     primaryDataset: directory
     mutationMode: mutable
-    display: {label: Contact, description: A named institutional contact.}
+    label: Contact
+    description: A named institutional contact.
     fields:
       - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
       - {id: email, type: string, required: true, minimumLength: 1, maximumLength: 254, classification: internal}

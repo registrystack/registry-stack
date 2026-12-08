@@ -5,24 +5,21 @@ project:
   canonicalBaseIri: https://licensing.example.test
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Licensing registry
-    description: Synthetic professional licence applications.
+  label: Licensing registry
+  description: Synthetic professional licence applications.
 package:
   sourceRevision: licensing-example-0.1.0
 datasets:
   licensing:
-    display:
-      label: Licensing
-      description: Applications awaiting an independent review.
+    label: Licensing
+    description: Applications awaiting an independent review.
 recordTypes:
   application:
     route: applications
     primaryDataset: licensing
     mutationMode: mutable
-    display:
-      label: Application
-      description: One licence application.
+    label: Application
+    description: One licence application.
     fields:
       - id: reference
         type: string

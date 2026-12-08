@@ -6,18 +6,16 @@ project:
   canonicalBaseIri: https://payment-fee-issuance.example.test
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Payment-gated service issuance
-    description: A synthetic fee-before-issuance registry with one authoritative bill and one bound collection attempt.
+  label: Payment-gated service issuance
+  description: A synthetic fee-before-issuance registry with one authoritative bill and one bound collection attempt.
 
 package:
   sourceRevision: payment-fee-issuance-0.1.0
 
 datasets:
   service-billing:
-    display:
-      label: Service billing
-      description: Authoritative service fee, collection binding, receipt, and single-use issuance facts.
+    label: Service billing
+    description: Authoritative service fee, collection binding, receipt, and single-use issuance facts.
 
 vocabularies:
   payment-state:
@@ -56,9 +54,8 @@ recordTypes:
         field: currency-scale
         minimum: 0
         maximum: 6
-    display:
-      label: Service fee bill
-      description: One service-owned bill whose collection binding, exact receipt, and issuance are immutable state transitions.
+    label: Service fee bill
+    description: One service-owned bill whose collection binding, exact receipt, and issuance are immutable state transitions.
     fields:
       - id: institution-id
         apiName: institutionId
@@ -195,9 +192,8 @@ recordTypes:
 
 actions:
   create-fee-bill:
-    display:
-      label: Create service fee bill
-      description: Create the one authoritative bill for a service request from the service-owned synthetic tariff.
+    label: Create service fee bill
+    description: Create the one authoritative bill for a service request from the service-owned synthetic tariff.
     execution:
       mode: immediate
     inputs:
@@ -288,9 +284,8 @@ actions:
               value: due-unbound
 
   bind-payment-attempt:
-    display:
-      label: Bind payment collection attempt
-      description: Freeze one Adapter collection and provider binding before provider dispatch.
+    label: Bind payment collection attempt
+    description: Freeze one Adapter collection and provider binding before provider dispatch.
     execution:
       mode: immediate
     inputs:
@@ -463,9 +458,8 @@ actions:
               value: attempt-bound
 
   record-payment-receipt:
-    display:
-      label: Record exact payment receipt
-      description: Record one receipt only when every bill, collection, provider, and money fact matches the frozen binding.
+    label: Record exact payment receipt
+    description: Record one receipt only when every bill, collection, provider, and money fact matches the frozen binding.
     execution:
       mode: immediate
     inputs:
@@ -668,9 +662,8 @@ actions:
               value: paid
 
   issue-paid-service:
-    display:
-      label: Issue paid service
-      description: Mark the service request issued once, only for its exact paid bill and receipt.
+    label: Issue paid service
+    description: Mark the service request issued once, only for its exact paid bill and receipt.
     execution:
       mode: immediate
     inputs:

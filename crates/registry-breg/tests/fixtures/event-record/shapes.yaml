@@ -11,7 +11,10 @@ recordTypes:
     route: entries
     mutationMode: mutable
     classification: restricted
-    display: {label: Entry, purpose: domain, group: Register}
+    label: Entry
+    presentation:
+      purpose: domain
+      group: Register
     fields:
       - {id: entry-number, type: string, minimumLength: 1, maximumLength: 40, required: true, classification: restricted}
       - {id: name, type: string, minimumLength: 1, maximumLength: 200, required: true, classification: restricted}
@@ -22,7 +25,10 @@ recordTypes:
     route: entry-registrations
     mutationMode: create-only
     classification: restricted
-    display: {label: Entry registration, purpose: domain, group: Register}
+    label: Entry registration
+    presentation:
+      purpose: domain
+      group: Register
     fields:
       - {id: entry, type: reference, target: entry, required: true, classification: restricted}
       - {id: source-reference, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
@@ -52,7 +58,10 @@ recordTypes:
     route: grants
     mutationMode: mutable
     classification: restricted
-    display: {label: Grant, purpose: domain, group: Grants}
+    label: Grant
+    presentation:
+      purpose: domain
+      group: Grants
     mutationPolicy: {patch: proposal-required}
     fields:
       - {id: grant-number, type: string, minimumLength: 1, maximumLength: 40, required: true, classification: restricted}
@@ -62,7 +71,10 @@ recordTypes:
     route: grant-pause-decisions
     mutationMode: create-only
     classification: restricted
-    display: {label: Grant pause decision, purpose: domain, group: Grants}
+    label: Grant pause decision
+    presentation:
+      purpose: domain
+      group: Grants
     fields:
       - {id: grant, type: reference, target: grant, required: true, classification: restricted}
       - {id: decided-on, type: date, required: true, classification: restricted}
@@ -88,7 +100,10 @@ recordTypes:
     route: items
     mutationMode: mutable
     classification: restricted
-    display: {label: Item, purpose: domain, group: Custody}
+    label: Item
+    presentation:
+      purpose: domain
+      group: Custody
     fields:
       - {id: item-number, type: string, minimumLength: 1, maximumLength: 40, required: true, classification: restricted}
       - {id: current-custody, type: reference, target: custody-record, required: false, classification: restricted}
@@ -97,7 +112,10 @@ recordTypes:
     route: custody-records
     mutationMode: mutable
     classification: restricted
-    display: {label: Custody record, purpose: domain, group: Custody}
+    label: Custody record
+    presentation:
+      purpose: domain
+      group: Custody
     fields:
       - {id: item, type: reference, target: item, required: true, classification: restricted}
       - {id: holder-reference, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
@@ -107,7 +125,10 @@ recordTypes:
     route: custody-handovers
     mutationMode: create-only
     classification: restricted
-    display: {label: Custody handover, purpose: domain, group: Custody}
+    label: Custody handover
+    presentation:
+      purpose: domain
+      group: Custody
     fields:
       - {id: item, type: reference, target: item, required: true, classification: restricted}
       - {id: previous-custody, type: reference, target: custody-record, required: true, classification: restricted}
@@ -139,14 +160,20 @@ recordTypes:
     route: review-notes
     mutationMode: mutable
     classification: restricted
-    display: {label: Review note, purpose: processing, group: Register}
+    label: Review note
+    presentation:
+      purpose: processing
+      group: Register
     fields:
       - {id: entry, type: reference, target: entry, required: true, classification: restricted}
       - {id: noted-on, type: date, required: true, classification: restricted}
       - {id: note, type: text, maximumLength: 2000, required: true, classification: restricted}
 actions:
   record-grant-pause:
-    display: {label: Record grant pause, purpose: domain, group: Grants}
+    label: Record grant pause
+    presentation:
+      purpose: domain
+      group: Grants
     execution: {mode: immediate}
     inputs:
       - {id: grant-ref, apiName: grantId, type: reference, target: grant, required: true, classification: restricted}
@@ -163,7 +190,10 @@ actions:
             decided-on: {fromInput: decided-on}
             effective-from: {fromInput: effective-from}
   seed-demonstration-entries:
-    display: {label: Seed demonstration entries, purpose: synthetic-seed, group: Demonstration data}
+    label: Seed demonstration entries
+    presentation:
+      purpose: synthetic-seed
+      group: Demonstration data
     execution: {mode: immediate}
     inputs:
       - {id: entry-number, apiName: entryNumber, type: string, minimumLength: 1, maximumLength: 40, required: true, classification: restricted}
@@ -177,7 +207,10 @@ actions:
             entry-number: {fromInput: entry-number}
             name: {value: Demonstration entry}
   correct-grant-number:
-    display: {label: Correct grant number, purpose: processing, group: Grants}
+    label: Correct grant number
+    presentation:
+      purpose: processing
+      group: Grants
     execution:
       mode: proposal
       proposal:
