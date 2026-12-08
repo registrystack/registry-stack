@@ -2029,6 +2029,33 @@ functions:
     }
 
     #[test]
+    fn a_proposal_author_outside_the_browser_actor_map_is_not_exported() {
+        let start = "/v1/actions/submit-application/proposals";
+        let mut preview = actors();
+        preview["actors"]["applicant"]["breg"]["post"] = json!([start]);
+        let authored = build(preview.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&authored).unwrap()["proposalAuthorProfiles"],
+            json!(["permit-applicant"])
+        );
+
+        // The applicant's development grant still exists, but that person no
+        // longer has a browser origin.
+        preview["actors"]
+            .as_object_mut()
+            .unwrap()
+            .remove("applicant");
+        let authorless = build(preview).unwrap();
+        let exported = serde_json::to_value(&authorless).unwrap();
+        assert!(exported.get("proposalAuthorProfiles").is_none());
+        assert!(exported["preview"]["actors"].get("applicant").is_none());
+        assert_eq!(
+            exported["preview"]["actors"]["officer"]["breg"]["post"],
+            json!([])
+        );
+    }
+
+    #[test]
     fn captured_preview_plan_preserves_checked_deployment_digest() {
         let built = build_with(actors(), |root| {
             let original_ui = "ui: {project: web, output: dist}";
