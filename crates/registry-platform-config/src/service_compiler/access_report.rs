@@ -94,6 +94,8 @@ struct Callers {
     #[serde(skip_serializing_if = "Option::is_none")]
     machine: Option<RoleCallers>,
     coordinator: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    public: bool,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -451,6 +453,7 @@ impl FunctionAccess {
                     .as_ref()
                     .map(|machine| roles(&machine.roles)),
                 coordinator: function.callers.coordinator,
+                public: function.callers.public,
             },
             as_caller: product_names(&function.as_caller),
             as_service: function
@@ -473,7 +476,23 @@ impl FunctionAccess {
     }
 
     fn facts(&self) -> [String; 13] {
-        let page = caller_names(self.callers.page.as_ref(), "any signed-in person");
+        let (page_callers, service_initiation) = if self.callers.public {
+            (
+                "Public callers: anyone without sign-in".into(),
+                "An unsigned visitor can start a call made as the service: yes".into(),
+            )
+        } else {
+            let page = caller_names(self.callers.page.as_ref(), "any signed-in person");
+            let person_call = if self.person_can_start_service_call {
+                "yes"
+            } else {
+                "no"
+            };
+            (
+                format!("Page callers: {page}"),
+                format!("A person can start a call made as the service: {person_call}"),
+            )
+        };
         let machine = caller_names(
             self.callers.machine.as_ref(),
             "default service caller client",
@@ -487,19 +506,14 @@ impl FunctionAccess {
             || "none".into(),
             |service| format!("{} ({})", service.role, list(&service.products)),
         );
-        let person_call = if self.person_can_start_service_call {
-            "yes"
-        } else {
-            "no"
-        };
         let connections = self.connections.iter().map(connection_name);
         [
-            format!("Page callers: {page}"),
+            page_callers,
             format!("Machine callers: {machine}"),
             format!("Coordinator callers: {coordinator}"),
             format!("As the person: {}", list(&self.as_caller)),
             format!("As the service: {service}"),
-            format!("A person can start a call made as the service: {person_call}"),
+            service_initiation,
             format!("Secrets: {}", list(&self.secrets)),
             format!("Connections: {}", list(connections)),
             format!("Timeout: {} s", self.limits.timeout_seconds),
@@ -537,6 +551,13 @@ impl FunctionAccess {
             "Coordinator callers",
             earlier.callers.coordinator,
             self.callers.coordinator,
+            changes,
+        );
+        compare_flag(
+            &self.id,
+            "public callers",
+            earlier.callers.public,
+            self.callers.public,
             changes,
         );
 

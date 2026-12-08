@@ -11,6 +11,9 @@
         },
         "page": {
           "$ref": "#/$defs/RoleCallers"
+        },
+        "public": {
+          "type": "boolean"
         }
       },
       "required": [

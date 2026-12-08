@@ -521,6 +521,63 @@ fn access_report_diffs_distinguish_page_wildcards_and_the_default_machine_client
 }
 
 #[test]
+fn access_report_shows_public_authority_and_compares_signed_and_public_baselines() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let previous = stdout(report(root, &["--format", "json"]));
+    let previous_report: Value = serde_json::from_str(&previous).unwrap();
+    assert!(previous_report["functions"][2]["callers"]
+        .get("public")
+        .is_none());
+    fs::write(root.join("signed.json"), previous).unwrap();
+
+    let public = SERVICE
+        .replace(
+            "  scheduler:\n",
+            "  directory-reader:\n    actorKind: service\n    accessProfiles: {breg: [read]}\n  scheduler:\n",
+        )
+        .replace(
+            "  visit: {}\n",
+            "  visit:\n    callers: {public: {}}\n    asService: {role: directory-reader, products: [permits]}\n",
+        );
+    fs::write(root.join("service.yaml"), public).unwrap();
+    let human = stdout(report(root, &["--function", "visit"]));
+    assert!(
+        human.contains("Public callers: anyone without sign-in"),
+        "{human}"
+    );
+    assert!(
+        human.contains("An unsigned visitor can start a call made as the service: yes"),
+        "{human}"
+    );
+    let json = stdout(report(root, &["--format", "json"]));
+    let public_report: Value = serde_json::from_str(&json).unwrap();
+    let entry = &public_report["functions"][2];
+    assert_eq!(entry["callers"]["public"], true);
+    assert!(entry["callers"]["page"].is_null());
+    assert_eq!(entry["asCaller"], serde_json::json!([]));
+    assert_eq!(entry["asService"]["role"], "directory-reader");
+    fs::write(root.join("public.json"), json).unwrap();
+
+    let widened = stdout(report(root, &["--against", "signed.json"]));
+    assert!(
+        widened
+            .lines()
+            .any(|line| line == "widened: visit admits public callers"),
+        "{widened}"
+    );
+
+    fs::write(root.join("service.yaml"), SERVICE).unwrap();
+    let narrowed = stdout(report(root, &["--against", "public.json"]));
+    assert!(
+        narrowed
+            .lines()
+            .any(|line| line == "narrowed: visit no longer admits public callers"),
+        "{narrowed}"
+    );
+}
+
+#[test]
 fn a_kept_report_is_optional_until_written_and_fails_closed_when_stale() {
     let fixture = fixture();
     let root = fixture.path();

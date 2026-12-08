@@ -860,6 +860,7 @@ rstack service access-report service.yaml
 
 The report lists each service identity, the products it reaches, and the functions that share it.
 For each function it shows who may call it and what it can reach as the person or as the service.
+For a public function, it states that callers can invoke it without sign-in and names its dedicated service role.
 It lists secret and connection names, effective call limits, and outbound hosts marked
 `declared, not enforced`. `rstack dev check` summarises each function on one line.
 
