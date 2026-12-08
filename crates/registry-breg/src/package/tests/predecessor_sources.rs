@@ -1397,6 +1397,7 @@ fn predecessor_checks_its_closed_seal_before_loading_a_later_releases_features()
     let root = list_form_package_with_manifest(parent.path(), |manifest| {
         manifest["compiler"]["release"] = serde_json::json!(producer);
         manifest["engineFeatures"] = serde_json::json!(["future_engine_feature"]);
+        manifest["files"][0]["role"] = json!("future_file_role");
     });
     let context = PackageLoadContext {
         posture: registry_platform_config::Posture::Development,
@@ -1417,6 +1418,22 @@ fn predecessor_checks_its_closed_seal_before_loading_a_later_releases_features()
     assert_eq!(
         load_predecessor_package(&root, &context).err(),
         Some(PackageError::Integrity)
+    );
+}
+
+#[test]
+fn predecessor_within_the_release_window_still_refuses_an_unknown_file_role() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = list_form_package_with_manifest(parent.path(), |manifest| {
+        manifest["compiler"]["release"] = json!(env!("CARGO_PKG_VERSION"));
+        manifest["files"][0]["role"] = json!("future_file_role");
+    });
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+    assert_eq!(
+        load_predecessor_package(&root, &context).err(),
+        Some(PackageError::CanonicalJson)
     );
 }
 

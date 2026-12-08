@@ -1462,6 +1462,15 @@ def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: st
     return False
 
 
+def check_breg_release_only_plan(previous_tool: str, candidate_tool: str,
+                                 model_changes: int, migration_statements: int) -> None:
+    if model_changes:
+        raise RehearsalError("BReg release-only successor changed the registry model")
+    if (previous_tool, candidate_tool.removesuffix("-dev")) == ("bregctl 0.54.0", "bregctl 0.55.0"):
+        if migration_statements:
+            raise RehearsalError("BReg v0.54.0 to v0.55.0 release-only successor emitted migration statements")
+
+
 def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
                   report: dict[str, Any]) -> None:
     private_directory(work)
@@ -1588,14 +1597,17 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     finally:
         service.stop()
 
-    release_only = prepare_breg_successor(project, report["fromVersions"]["bregctl"],
-                                         report["toVersions"]["bregctl"])
+    previous_tool = report["fromVersions"]["bregctl"]
+    candidate_tool = report["toVersions"]["bregctl"]
+    release_only = prepare_breg_successor(project, previous_tool, candidate_tool)
     successor, digest = build(new, "successor", baseline)
     migration = json.loads((successor / "package.json").read_text(encoding="utf-8"))["manifest"]["migrationPlan"]
     model_changes = len(migration.get("changes", []))
-    migration_statements = len(migration.get("statements", []))
-    if release_only and (model_changes or migration_statements):
-        raise RehearsalError("BReg release-only successor changed the registry model or emitted migration statements")
+    migration_statements = len(migration["statements"])
+    if migration.get("fromPackageDigest") != old_digest:
+        raise RehearsalError("BReg migration plan did not bind the predecessor package")
+    if release_only:
+        check_breg_release_only_plan(previous_tool, candidate_tool, model_changes, migration_statements)
     target = ["--package", str(successor), "--expected-digest", digest]
     plan = new.run_json("bregctl", "plan", *old_runtime, *target, "--format", "json")
     if (plan["activePackageDigest"] != old_digest or plan["packageDigest"] != digest

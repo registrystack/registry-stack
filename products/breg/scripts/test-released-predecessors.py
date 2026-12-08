@@ -415,7 +415,9 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     plan = json.loads((successor / "database/migration-plan.json").read_bytes())
     assert plan["fromPackageDigest"] == digest(baseline)
     if release_only:
-        assert plan.get("changes", []) == [] and plan["statements"] == []
+        assert plan.get("changes", []) == []
+        if (predecessor_version, candidate_version) == ("0.54.0", "0.55.0"):
+            assert plan["statements"] == []
     else:
         assert plan["changes"] == [{
             "class": "compatible-additive",

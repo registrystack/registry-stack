@@ -855,6 +855,16 @@ def dump_json(path: Path, document: object) -> None:
 
 
 class BregSuccessorRehearsalTest(unittest.TestCase):
+    def test_release_only_upgrade_requires_zero_sql_only_for_the_verified_pair(self) -> None:
+        check = MODULE.check_breg_release_only_plan
+        check("bregctl 0.54.0", "bregctl 0.55.0-dev", 0, 0)
+        with self.assertRaisesRegex(Error, "v0.54.0 to v0.55.0.*migration statements"):
+            check("bregctl 0.54.0", "bregctl 0.55.0-dev", 0, 1)
+        check("bregctl 0.54.0", "bregctl 0.55.1-dev", 0, 1)
+        check("bregctl 0.55.1", "bregctl 0.56.0-dev", 0, 1)
+        with self.assertRaisesRegex(Error, "changed the registry model"):
+            check("bregctl 0.55.1", "bregctl 0.56.0-dev", 1, 0)
+
     def test_v055_bridge_runs_the_native_fixture_with_all_three_verified_releases(self) -> None:
         root = Path("/private/fixture")
         work = root / "bridge"

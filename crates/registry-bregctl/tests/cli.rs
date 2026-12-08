@@ -10723,6 +10723,41 @@ fn field_encryption_preflight_refuses_a_package_that_does_not_succeed_the_active
     );
 }
 
+#[test]
+fn field_encryption_preflight_reports_the_release_that_sealed_the_active_package() {
+    let fixture = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
+    let active = fixture.directory.path().join("future-package");
+    copy_package(&fixture.package, &active);
+    rewrite_package_manifest(&active, |manifest| {
+        manifest["compiler"]["release"] = json!("999.0.0");
+        manifest["files"][0]["role"] = json!("future_file_role");
+    });
+    let config = fixture.variant("future-package", path(&fixture.package), path(&active));
+    let output = bregctl(&[
+        "--format",
+        "json",
+        "field-encryption",
+        "preflight",
+        "--runtime-config",
+        path(&config),
+        "--package",
+        path(&fixture.package),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty());
+    let report = json_stdout(&output);
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(
+        diagnostic["code"],
+        "field-encryption.preflight.predecessor-package.refused"
+    );
+    assert!(diagnostic["message"]
+        .as_str()
+        .unwrap()
+        .contains("v999.0.0, outside this release's supported upgrade path"));
+    assert_tool_diagnostic(diagnostic, "verified-package", "verify-package-integrity");
+}
+
 /// Publishes the fixture's registry again as a successor that names
 /// `from_package_digest` as its predecessor and changes nothing else.
 fn publish_unchanged_successor(
