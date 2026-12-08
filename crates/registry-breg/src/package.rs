@@ -4735,7 +4735,8 @@ fn validate_predecessor_compiler_release(
         };
     // The v0.55 bridge also accepts the line's first marked seal as a
     // predecessor for later v0.55 patches.
-    let v055_initial_predecessor = producer == [0, 55, 0] && matches!(reader, [0, 55, 2..]);
+    let v055_initial_predecessor =
+        producer == [0, 55, 0] && reader_major == 0 && reader_minor == 55 && reader_patch >= 2;
     if producer == reader || immediate_predecessor || v055_initial_predecessor {
         Ok(())
     } else {
