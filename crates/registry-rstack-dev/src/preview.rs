@@ -4,7 +4,9 @@ use super::{
     bindings::SessionServiceKeyRefs, clock, issuer, plan, write_private, Issuer, Product, RunInput,
 };
 use anyhow::{ensure, Context, Result};
-use registry_platform_config::service_compiler::{self as service, ProductKind, UiReference};
+use registry_platform_config::service_compiler::{
+    self as service, access_report::AccessReport, ProductKind, UiReference,
+};
 use registry_platform_config::session_functions::{PassCaps, SessionFunctionsBlock};
 use registry_platform_config::{SecretProvider, SecretReference};
 use registry_platform_httputil::client::{
@@ -236,6 +238,9 @@ pub(super) struct BuildPlan {
     /// Service declaration warnings for the CLI.
     #[serde(skip)]
     pub warnings: Vec<Diagnostic>,
+    /// Authority facts needed only by check and export before starting a supervisor.
+    #[serde(skip)]
+    pub(super) access_report: Option<AccessReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub route_products: Vec<RouteProduct>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -966,6 +971,7 @@ impl Preview {
         )?;
         let declaration_digest = service.declaration_digest().to_owned();
         let deployment_declaration_digest = service.deployment_declaration_digest().to_owned();
+        let access_report = AccessReport::from(&service);
         super::connections::check_mappings(&service.connections, &native.connections)?;
         if service.service_id().is_none()
             && service
@@ -1334,6 +1340,7 @@ impl Preview {
             authored_session,
             deployment_declaration_digest,
             warnings: service.warnings,
+            access_report: Some(access_report),
             proposal_author_profiles,
             registers,
             route_products,

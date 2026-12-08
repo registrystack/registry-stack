@@ -1,0 +1,121 @@
+{
+  "reportVersion": 1,
+  "declarationDigest": "e64b351d62df51aa7741721fa5e120e4214cfd65de19073eab243bd244e05d14",
+  "identities": [
+    {
+      "role": "reader",
+      "products": [
+        "coordinator",
+        "permits"
+      ],
+      "functions": [
+        "daily",
+        "renewal"
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "id": "daily",
+      "callers": {
+        "page": null,
+        "machine": {
+          "roles": []
+        },
+        "coordinator": false
+      },
+      "asCaller": [],
+      "asService": {
+        "role": "reader",
+        "products": [
+          "coordinator"
+        ]
+      },
+      "personCanStartServiceCall": false,
+      "secrets": [],
+      "connections": [],
+      "limits": {
+        "timeoutSeconds": 10,
+        "bodyBytes": 1048576,
+        "perCaller": 8,
+        "total": 32
+      },
+      "outbound": {
+        "hosts": [],
+        "enforced": false
+      }
+    },
+    {
+      "id": "renewal",
+      "callers": {
+        "page": {
+          "roles": [
+            "clerk"
+          ]
+        },
+        "machine": {
+          "roles": [
+            "scheduler"
+          ]
+        },
+        "coordinator": true
+      },
+      "asCaller": [
+        "permits"
+      ],
+      "asService": {
+        "role": "reader",
+        "products": [
+          "permits"
+        ]
+      },
+      "personCanStartServiceCall": true,
+      "secrets": [
+        "sms-api-key"
+      ],
+      "connections": [
+        {
+          "name": "address-book",
+          "kind": "postgres"
+        }
+      ],
+      "limits": {
+        "timeoutSeconds": 30,
+        "bodyBytes": 512,
+        "perCaller": 2,
+        "total": 4
+      },
+      "outbound": {
+        "hosts": [
+          "status.example.test"
+        ],
+        "enforced": false
+      }
+    },
+    {
+      "id": "visit",
+      "callers": {
+        "page": {
+          "roles": []
+        },
+        "machine": null,
+        "coordinator": false
+      },
+      "asCaller": [],
+      "asService": null,
+      "personCanStartServiceCall": false,
+      "secrets": [],
+      "connections": [],
+      "limits": {
+        "timeoutSeconds": 10,
+        "bodyBytes": 1048576,
+        "perCaller": 8,
+        "total": 32
+      },
+      "outbound": {
+        "hosts": [],
+        "enforced": false
+      }
+    }
+  ]
+}

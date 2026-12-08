@@ -1,0 +1,716 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The reviewable function authority declared in service.yaml.
+
+use super::{
+    compile_products, declaration_digest, decode_service, deployment_digest, host_name,
+    manifest_connections, resolve_connections, resolve_functions, CompiledConnection,
+    CompiledFunction, CompiledLimits, ConnectionKind, ManifestConnection, ProductRef, ServicePlan,
+};
+use registry_platform_yaml::{Diagnostic, LocalId, Related, Report, Source};
+use rustix::fs::{open, Mode, OFlags};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read, Write as _};
+use std::path::Path;
+
+pub const REPORT_VERSION: u32 = 1;
+pub const BUNDLE_FILE: &str = "access-report.json";
+const KEPT_FILE: &str = "access-report.txt";
+// Reports expand compact function declarations with their effective defaults.
+const MAXIMUM_REPORT_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccessReport {
+    report_version: u32,
+    declaration_digest: String,
+    identities: Vec<Identity>,
+    functions: Vec<FunctionAccess>,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Identity {
+    role: LocalId,
+    products: BTreeSet<LocalId>,
+    functions: BTreeSet<LocalId>,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FunctionAccess {
+    id: LocalId,
+    callers: Callers,
+    as_caller: BTreeSet<LocalId>,
+    as_service: Option<ServiceAuthority>,
+    person_can_start_service_call: bool,
+    secrets: BTreeSet<LocalId>,
+    connections: Vec<ManifestConnection>,
+    limits: CompiledLimits,
+    outbound: Outbound,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Callers {
+    page: Option<RoleCallers>,
+    machine: Option<RoleCallers>,
+    coordinator: bool,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RoleCallers {
+    roles: BTreeSet<LocalId>,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceAuthority {
+    role: LocalId,
+    products: BTreeSet<LocalId>,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Outbound {
+    hosts: BTreeSet<String>,
+    enforced: bool,
+}
+
+impl From<&ServicePlan> for AccessReport {
+    fn from(plan: &ServicePlan) -> Self {
+        Self::from_functions(
+            plan.deployment_declaration_digest().to_owned(),
+            &plan.compiled_functions,
+            &plan.connections,
+        )
+    }
+}
+
+impl AccessReport {
+    /// Compile historical declarations without resolving paths in the current
+    /// working tree. Product and role names are validated against that declaration.
+    pub fn from_declaration(source: &str, bytes: &[u8]) -> Result<Self, Report> {
+        let (decoded, roles) = decode_service(source, bytes)?;
+        let document = &decoded.document;
+        let declaration = decoded.value;
+        let products = declaration
+            .products
+            .map(|products| compile_products(products, document, |path, _, _| Ok(path.into())))
+            .transpose()?
+            .unwrap_or_default();
+        let connections = resolve_connections(
+            document,
+            declaration.connections,
+            declaration.store.is_some(),
+        )?;
+        let (functions, _) = resolve_functions(
+            document,
+            declaration.functions,
+            declaration.service.is_some(),
+            &products,
+            &roles,
+            &connections,
+        )?;
+        let digest = deployment_digest(bytes, document, &declaration_digest(bytes))?;
+        Ok(Self::from_functions(digest, &functions, &connections))
+    }
+
+    fn from_functions(
+        declaration_digest: String,
+        compiled: &[CompiledFunction],
+        connections: &BTreeMap<LocalId, CompiledConnection>,
+    ) -> Self {
+        let mut identities = BTreeMap::new();
+        let mut functions = Vec::with_capacity(compiled.len());
+        for function in compiled {
+            let access = FunctionAccess::from_function(function, connections);
+            if let Some(authority) = &access.as_service {
+                let identity =
+                    identities
+                        .entry(authority.role.clone())
+                        .or_insert_with(|| Identity {
+                            role: authority.role.clone(),
+                            products: BTreeSet::new(),
+                            functions: BTreeSet::new(),
+                        });
+                identity.products.extend(authority.products.iter().cloned());
+                identity.functions.insert(access.id.clone());
+            }
+            functions.push(access);
+        }
+        Self {
+            report_version: REPORT_VERSION,
+            declaration_digest,
+            identities: identities.into_values().collect(),
+            functions,
+        }
+    }
+
+    pub fn functions(&self) -> &[FunctionAccess] {
+        &self.functions
+    }
+
+    /// Keep a function's own facts and the shared service identity header.
+    pub fn retain_function(&mut self, id: &str) {
+        self.functions.retain(|function| function.id.as_str() == id);
+    }
+
+    pub fn read_baseline(path: &Path) -> Result<Self, Report> {
+        let read = || {
+            baseline_error(
+                path,
+                "The comparison report could not be read as a bounded regular JSON file.",
+            )
+        };
+        let invalid = || {
+            baseline_error(
+                path,
+                "The comparison report must contain a valid function access report of version 1.",
+            )
+        };
+        let bytes = read_report(path).map_err(|_| read())?;
+        let report: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let ids = report.functions.iter().map(|function| &function.id);
+        if report.report_version != REPORT_VERSION
+            || report.declaration_digest.len() != 64
+            || !report
+                .declaration_digest
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            || ids.collect::<BTreeSet<_>>().len() != report.functions.len()
+            || report.functions.iter().any(|function| {
+                function.outbound.enforced
+                    || !function.outbound.hosts.iter().all(|host| host_name(host))
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(report)
+    }
+
+    pub fn check_kept(&self, service_file: &Path) -> Result<(), Report> {
+        let path = service_file.with_file_name(KEPT_FILE);
+        let kept = match read_report(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(file_error(
+                &path,
+                "rstack.service.access-report-read",
+                "The kept access report could not be read as a bounded regular file.",
+                "Restore access-report.txt or regenerate it with rstack service access-report --write.",
+            )),
+        };
+        let current = self.to_string();
+        if kept == current.as_bytes() {
+            return Ok(());
+        }
+        let mut report = file_error(
+            &path,
+            "rstack.service.access-report-stale",
+            "The kept function access report differs from the checked service declaration.",
+            "Review the differences and run rstack service access-report with the service file and --write.",
+        );
+        let diagnostic = &mut report.diagnostics_mut()[0];
+        let note = |line, message| Related {
+            file: path.display().to_string(),
+            line,
+            column: None,
+            path: String::new(),
+            message,
+        };
+        // Name the lines that change and show only current, validated facts.
+        // A manually edited kept file may contain arbitrary text.
+        if let Ok(kept) = std::str::from_utf8(&kept) {
+            let mut existing = kept.split_terminator('\n');
+            for (index, line) in current.split_terminator('\n').enumerate() {
+                let prior = existing.next();
+                if prior != Some(line) {
+                    let action = if prior.is_some() {
+                        "Replace with"
+                    } else {
+                        "Add"
+                    };
+                    let replacement = if line.is_empty() {
+                        "[blank line]"
+                    } else {
+                        line.trim_start()
+                    };
+                    diagnostic
+                        .related
+                        .push(note(Some(index + 1), format!("{action} {replacement}")));
+                }
+            }
+            let trailing = existing.count();
+            if trailing != 0 {
+                diagnostic
+                    .related
+                    .push(note(None, format!("Remove {trailing} trailing line(s).")));
+            }
+            if diagnostic.related.is_empty() {
+                diagnostic
+                    .related
+                    .push(note(None, "Restore the final newline.".into()));
+            }
+        } else {
+            diagnostic
+                .related
+                .push(note(None, "The kept report is not UTF-8.".into()));
+        }
+        Err(report)
+    }
+
+    pub fn write_kept(&self, service_file: &Path) -> Result<(), Report> {
+        let path = service_file.with_file_name(KEPT_FILE);
+        let write = || -> io::Result<()> {
+            let directory = path.parent().expect("checked service file has a parent");
+            let mut file = tempfile::NamedTempFile::new_in(directory)?;
+            write!(file, "{self}")?;
+            file.persist(&path).map_err(|failure| failure.error)?;
+            Ok(())
+        };
+        write().map_err(|_| file_error(
+            &path,
+            "rstack.service.access-report-write",
+            "The kept function access report could not be written.",
+            "Make the service directory writable, then run rstack service access-report with --write again.",
+        ))
+    }
+
+    pub fn changes_from(&self, prior: &Self) -> Vec<Change> {
+        let earlier: BTreeMap<_, _> = prior
+            .functions
+            .iter()
+            .map(|entry| (&entry.id, entry))
+            .collect();
+        let current: BTreeMap<_, _> = self
+            .functions
+            .iter()
+            .map(|entry| (&entry.id, entry))
+            .collect();
+        let ids: BTreeSet<_> = earlier.keys().chain(current.keys()).copied().collect();
+        let mut changes = Vec::new();
+        for id in ids {
+            match (earlier.get(id), current.get(id)) {
+                (Some(earlier), Some(current)) => current.compare(earlier, &mut changes),
+                (Some(_), None) => changes.push(Change::narrowed(format!("function {id} removed"))),
+                (None, Some(_)) => changes.push(Change::widened(format!("function {id} added"))),
+                (None, None) => unreachable!("ID came from a report"),
+            }
+        }
+        changes
+    }
+}
+
+impl fmt::Display for AccessReport {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(output, "Function access report v{}", self.report_version)?;
+        writeln!(output, "Declaration digest: {}", self.declaration_digest)?;
+        if !self.identities.is_empty() {
+            writeln!(output)?;
+        }
+        for identity in &self.identities {
+            writeln!(
+                output,
+                "Service identity {} (products: {} | functions: {})",
+                identity.role,
+                list(&identity.products),
+                list(&identity.functions)
+            )?;
+        }
+        for function in &self.functions {
+            writeln!(output, "\nFunction {}", function.id)?;
+            for fact in function.facts() {
+                writeln!(output, "  {fact}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl FunctionAccess {
+    pub fn id(&self) -> &LocalId {
+        &self.id
+    }
+
+    fn from_function(
+        function: &CompiledFunction,
+        inventory: &BTreeMap<LocalId, CompiledConnection>,
+    ) -> Self {
+        let mut connections = manifest_connections(inventory, function);
+        connections.sort_by(|left, right| left.name.cmp(&right.name));
+        let roles = |ids: &[LocalId]| RoleCallers {
+            roles: ids.iter().cloned().collect(),
+        };
+        Self {
+            id: function.id.clone(),
+            callers: Callers {
+                page: function
+                    .callers
+                    .page
+                    .as_ref()
+                    .map(|page| roles(&page.roles)),
+                machine: function
+                    .callers
+                    .machine
+                    .as_ref()
+                    .map(|machine| roles(&machine.roles)),
+                coordinator: function.callers.coordinator,
+            },
+            as_caller: product_names(&function.as_caller),
+            as_service: function
+                .as_service
+                .as_ref()
+                .map(|service| ServiceAuthority {
+                    role: service.role.clone(),
+                    products: product_names(&service.products),
+                }),
+            person_can_start_service_call: function.callers.page.is_some()
+                && function.as_service.is_some(),
+            secrets: function.secrets.iter().cloned().collect(),
+            connections,
+            limits: function.limits.clone(),
+            outbound: Outbound {
+                hosts: function.outbound.iter().cloned().collect(),
+                enforced: false,
+            },
+        }
+    }
+
+    fn facts(&self) -> [String; 13] {
+        let page = caller_names(self.callers.page.as_ref(), "any signed-in person");
+        let machine = caller_names(
+            self.callers.machine.as_ref(),
+            "default service caller client",
+        );
+        let coordinator = if self.callers.coordinator {
+            "any declared Coordinator project"
+        } else {
+            "none"
+        };
+        let service = self.as_service.as_ref().map_or_else(
+            || "none".into(),
+            |service| format!("{} ({})", service.role, list(&service.products)),
+        );
+        let person_call = if self.person_can_start_service_call {
+            "yes"
+        } else {
+            "no"
+        };
+        let connections = self.connections.iter().map(connection_name);
+        [
+            format!("Page callers: {page}"),
+            format!("Machine callers: {machine}"),
+            format!("Coordinator callers: {coordinator}"),
+            format!("As the person: {}", list(&self.as_caller)),
+            format!("As the service: {service}"),
+            format!("A person can start a call made as the service: {person_call}"),
+            format!("Secrets: {}", list(&self.secrets)),
+            format!("Connections: {}", list(connections)),
+            format!("Timeout: {} s", self.limits.timeout_seconds),
+            format!("Body limit: {} bytes", self.limits.body_bytes),
+            format!("Concurrent calls per caller: {}", self.limits.per_caller),
+            format!("Concurrent calls in all: {}", self.limits.total),
+            format!(
+                "Outbound hosts (declared, not enforced): {}",
+                list(&self.outbound.hosts)
+            ),
+        ]
+    }
+
+    pub fn summary(&self) -> String {
+        format!("Function {} | {}", self.id, self.facts().join(" | "))
+    }
+
+    fn compare(&self, earlier: &Self, changes: &mut Vec<Change>) {
+        compare_callers(
+            &self.id,
+            "page",
+            earlier.callers.page.as_ref(),
+            self.callers.page.as_ref(),
+            changes,
+        );
+        compare_callers(
+            &self.id,
+            "machine",
+            earlier.callers.machine.as_ref(),
+            self.callers.machine.as_ref(),
+            changes,
+        );
+        compare_flag(
+            &self.id,
+            "Coordinator callers",
+            earlier.callers.coordinator,
+            self.callers.coordinator,
+            changes,
+        );
+
+        compare_set(
+            &self.id,
+            "person product",
+            &earlier.as_caller,
+            &self.as_caller,
+            changes,
+        );
+        let roles = |authority: &Option<ServiceAuthority>| {
+            authority
+                .iter()
+                .map(|authority| authority.role.clone())
+                .collect::<BTreeSet<_>>()
+        };
+        compare_set(
+            &self.id,
+            "service role",
+            &roles(&earlier.as_service),
+            &roles(&self.as_service),
+            changes,
+        );
+        let empty = BTreeSet::new();
+        let old_products = earlier
+            .as_service
+            .as_ref()
+            .map_or(&empty, |authority| &authority.products);
+        let new_products = self
+            .as_service
+            .as_ref()
+            .map_or(&empty, |authority| &authority.products);
+        compare_set(
+            &self.id,
+            "service product",
+            old_products,
+            new_products,
+            changes,
+        );
+        compare_flag(
+            &self.id,
+            "person-started service calls",
+            earlier.person_can_start_service_call,
+            self.person_can_start_service_call,
+            changes,
+        );
+        compare_set(&self.id, "secret", &earlier.secrets, &self.secrets, changes);
+        let old_connections = earlier.connections.iter().map(connection_name).collect();
+        let connections = self.connections.iter().map(connection_name).collect();
+        compare_set(
+            &self.id,
+            "connection",
+            &old_connections,
+            &connections,
+            changes,
+        );
+        for (name, old, current) in [
+            (
+                "timeoutSeconds",
+                earlier.limits.timeout_seconds,
+                self.limits.timeout_seconds,
+            ),
+            (
+                "bodyBytes",
+                earlier.limits.body_bytes,
+                self.limits.body_bytes,
+            ),
+            (
+                "concurrency.perCaller",
+                earlier.limits.per_caller,
+                self.limits.per_caller,
+            ),
+            ("concurrency.total", earlier.limits.total, self.limits.total),
+        ] {
+            if old != current {
+                let detail = format!("{} changes {name} from {old} to {current}", self.id);
+                changes.push(if old < current {
+                    Change::widened(detail)
+                } else {
+                    Change::narrowed(detail)
+                });
+            }
+        }
+    }
+}
+
+fn product_names(products: &[ProductRef]) -> BTreeSet<LocalId> {
+    products
+        .iter()
+        .map(|product| product.name.clone())
+        .collect()
+}
+
+fn list(items: impl IntoIterator<Item = impl fmt::Display>) -> String {
+    let list = items
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if list.is_empty() {
+        "(none)".into()
+    } else {
+        list
+    }
+}
+
+fn caller_names(callers: Option<&RoleCallers>, default: &str) -> String {
+    match callers {
+        None => "(none)".into(),
+        Some(callers) if callers.roles.is_empty() => default.into(),
+        Some(callers) => list(&callers.roles),
+    }
+}
+
+fn connection_name(connection: &ManifestConnection) -> String {
+    let kind = match connection.kind {
+        ConnectionKind::Postgres => "postgres",
+        ConnectionKind::Tcp => "tcp",
+    };
+    format!("{} ({kind})", connection.name)
+}
+
+#[derive(Serialize)]
+pub struct Change {
+    direction: Direction,
+    detail: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Direction {
+    Widened,
+    Narrowed,
+}
+
+impl Change {
+    fn widened(detail: String) -> Self {
+        Self {
+            direction: Direction::Widened,
+            detail,
+        }
+    }
+
+    fn narrowed(detail: String) -> Self {
+        Self {
+            direction: Direction::Narrowed,
+            detail,
+        }
+    }
+}
+
+impl fmt::Display for Change {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let direction = match self.direction {
+            Direction::Widened => "widened",
+            Direction::Narrowed => "narrowed",
+        };
+        write!(output, "{direction}: {}", self.detail)
+    }
+}
+
+fn compare_set<T: fmt::Display + Ord>(
+    id: &LocalId,
+    name: &str,
+    earlier: &BTreeSet<T>,
+    current: &BTreeSet<T>,
+    changes: &mut Vec<Change>,
+) {
+    for added in current.difference(earlier) {
+        changes.push(Change::widened(format!("{id} adds {name} {added}")));
+    }
+    for removed in earlier.difference(current) {
+        changes.push(Change::narrowed(format!("{id} removes {name} {removed}")));
+    }
+}
+
+fn compare_flag(id: &LocalId, name: &str, earlier: bool, current: bool, changes: &mut Vec<Change>) {
+    if earlier != current {
+        changes.push(if current {
+            Change::widened(format!("{id} admits {name}"))
+        } else {
+            Change::narrowed(format!("{id} no longer admits {name}"))
+        });
+    }
+}
+
+fn compare_callers(
+    id: &LocalId,
+    kind: &str,
+    earlier: Option<&RoleCallers>,
+    current: Option<&RoleCallers>,
+    changes: &mut Vec<Change>,
+) {
+    match (earlier, current) {
+        (None, Some(_)) | (Some(_), None) => {
+            compare_flag(
+                id,
+                &format!("{kind} callers"),
+                earlier.is_some(),
+                current.is_some(),
+                changes,
+            );
+        }
+        (Some(earlier), Some(current)) => {
+            if kind == "page" && (earlier.roles.is_empty() || current.roles.is_empty()) {
+                compare_flag(
+                    id,
+                    "any signed-in person",
+                    earlier.roles.is_empty(),
+                    current.roles.is_empty(),
+                    changes,
+                );
+            } else {
+                if kind == "machine" {
+                    compare_flag(
+                        id,
+                        "the default service caller client",
+                        earlier.roles.is_empty(),
+                        current.roles.is_empty(),
+                        changes,
+                    );
+                }
+                compare_set(
+                    id,
+                    &format!("{kind} role"),
+                    &earlier.roles,
+                    &current.roles,
+                    changes,
+                );
+            }
+        }
+        (None, None) => {}
+    }
+}
+
+fn read_report(path: &Path) -> io::Result<Vec<u8>> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(open(path, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAXIMUM_REPORT_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAXIMUM_REPORT_BYTES {
+        return Err(io::Error::other("report exceeds the size limit"));
+    }
+    Ok(bytes)
+}
+
+fn baseline_error(path: &Path, message: &str) -> Report {
+    file_error(
+        path,
+        "rstack.service.access-report-baseline",
+        message,
+        "Use JSON from rstack service access-report --format json.",
+    )
+}
+
+fn file_error(path: &Path, code: &str, message: &str, remedy: &str) -> Report {
+    let mut diagnostic = Diagnostic::error(code, "", message, remedy);
+    diagnostic.source = Some(Source {
+        file: path.display().to_string(),
+        line: None,
+        column: None,
+    });
+    Report::new(vec![diagnostic])
+}

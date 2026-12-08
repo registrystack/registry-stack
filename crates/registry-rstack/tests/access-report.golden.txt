@@ -1,0 +1,49 @@
+Function access report v1
+Declaration digest: e64b351d62df51aa7741721fa5e120e4214cfd65de19073eab243bd244e05d14
+
+Service identity reader (products: coordinator, permits | functions: daily, renewal)
+
+Function daily
+  Page callers: (none)
+  Machine callers: default service caller client
+  Coordinator callers: none
+  As the person: (none)
+  As the service: reader (coordinator)
+  A person can start a call made as the service: no
+  Secrets: (none)
+  Connections: (none)
+  Timeout: 10 s
+  Body limit: 1048576 bytes
+  Concurrent calls per caller: 8
+  Concurrent calls in all: 32
+  Outbound hosts (declared, not enforced): (none)
+
+Function renewal
+  Page callers: clerk
+  Machine callers: scheduler
+  Coordinator callers: any declared Coordinator project
+  As the person: permits
+  As the service: reader (permits)
+  A person can start a call made as the service: yes
+  Secrets: sms-api-key
+  Connections: address-book (postgres)
+  Timeout: 30 s
+  Body limit: 512 bytes
+  Concurrent calls per caller: 2
+  Concurrent calls in all: 4
+  Outbound hosts (declared, not enforced): status.example.test
+
+Function visit
+  Page callers: any signed-in person
+  Machine callers: (none)
+  Coordinator callers: none
+  As the person: (none)
+  As the service: none
+  A person can start a call made as the service: no
+  Secrets: (none)
+  Connections: (none)
+  Timeout: 10 s
+  Body limit: 1048576 bytes
+  Concurrent calls per caller: 8
+  Concurrent calls in all: 32
+  Outbound hosts (declared, not enforced): (none)

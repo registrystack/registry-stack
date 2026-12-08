@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Review declared function authority with `rstack service access-report`. Keep
+  `access-report.txt` beside `service.yaml` to require a current report when
+  checking the service or exporting its preview. Preview exports include
+  `access-report.json` in the bundle digest.
 - Local preview sign-in pages make the next action visible, and the Registry Session signed-out page links back to sign-in for a configured application page.
 
 ## 0.55.1

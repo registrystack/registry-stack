@@ -24,6 +24,8 @@ use std::sync::{
     Arc,
 };
 
+#[path = "access_report.rs"]
+mod access_report;
 #[path = "function_call.rs"]
 mod function_call;
 #[path = "session_functions.rs"]
@@ -212,8 +214,10 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ServiceCommand {
-    /// Show the supported service file and plan output versions.
+    /// Show the supported service file, plan and function access report versions.
     Capabilities,
+    /// Report the access declared for each function of a service.
+    AccessReport(access_report::Args),
     /// Check an authored service declaration offline.
     Check {
         /// Authored service.yaml file.
@@ -1201,10 +1205,11 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
             command: ServiceCommand::Capabilities,
         }) => match format {
             ReportFormat::Human => reportln!(
-                "{} plan {} ({})",
+                "{} plan {} ({})\nFunction access report {}",
                 service_plan::SERVICE_FORMAT.kind,
                 service_plan::SERVICE_PLAN_VERSION,
-                service_plan::SERVICE_API_VERSION
+                service_plan::SERVICE_API_VERSION,
+                service_plan::access_report::REPORT_VERSION,
             ),
             ReportFormat::Json => reportln!(
                 "{}",
@@ -1212,9 +1217,13 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     "planVersion": service_plan::SERVICE_PLAN_VERSION,
                     "serviceApiVersion": service_plan::SERVICE_API_VERSION,
                     "serviceKind": service_plan::SERVICE_FORMAT.kind,
+                    "accessReportVersion": service_plan::access_report::REPORT_VERSION,
                 })
             ),
         },
+        Some(Command::Service {
+            command: ServiceCommand::AccessReport(args),
+        }) => access_report::run(args, format)?,
         Some(Command::Service {
             command:
                 ServiceCommand::SessionFunctions {
@@ -1239,6 +1248,11 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
             },
         ) {
             Ok(plan) => {
+                if let Err(report) =
+                    service_plan::access_report::AccessReport::from(&plan).check_kept(&plan.file)
+                {
+                    return refuse_service(report, format);
+                }
                 let warnings = Report::new(plan.warnings);
                 if *deny_warnings
                     && registry_platform_config::has_denied_warnings(warnings.diagnostics())

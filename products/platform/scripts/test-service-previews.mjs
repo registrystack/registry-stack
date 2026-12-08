@@ -1116,9 +1116,13 @@ async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch })
   assert.equal(manifest.serviceId, 'register-business')
   assert.equal(manifest.declarationDigest, sha256(await readFile(join(project, 'service.yaml'))))
   assert.equal(manifest.declarationDigest, report.declarationDigest)
+  assert.deepEqual(JSON.parse(await readFile(join(output, 'access-report.json'), 'utf8')), {
+    reportVersion: 1, declarationDigest: manifest.declarationDigest, identities: [], functions: [],
+  })
   const staticOutput = 'project/web/dist'
   assert.equal(manifest.staticOutput, staticOutput)
-  const files = ['manifest.json', ...['app.js', 'index.html', 'service.css'].map(name => `${staticOutput}/${name}`)]
+  const files = ['access-report.json', 'manifest.json',
+    ...['app.js', 'index.html', 'service.css'].map(name => `${staticOutput}/${name}`)]
   assert.deepEqual(report.files, files)
   const entries = (await readdir(output, { recursive: true, withFileTypes: true })).map(entry => {
     const path = relative(output, join(entry.parentPath, entry.name))
@@ -1230,6 +1234,20 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
     assert.ok((await readFile(join(first.output, file))).equals(await readFile(join(second.output, file))), file)
   }
   const manifest = await readFile(join(first.output, 'manifest.json'), 'utf8')
+  const accessPath = join(first.output, 'access-report.json')
+  const accessBytes = await readFile(accessPath)
+  const access = JSON.parse(accessBytes)
+  assert.deepEqual(access, JSON.parse(await command(rstack,
+    ['service', 'access-report', join(project, 'service.yaml'), '--format', 'json'], env)))
+  assert.equal(access.declarationDigest, first.report.declarationDigest)
+  const check = JSON.parse(await command(rstack, devArgs('check', project), env))
+  assert.deepEqual(check.functionAccess, access.functions)
+  const human = await command(rstack, devArgs('check', project).slice(0, -2), env)
+  const accessLines = human.split('\n').filter(line => line.startsWith('  Function '))
+  assert.equal(accessLines.length, access.functions.length)
+  for (const [index, entry] of access.functions.entries()) {
+    assert.ok(accessLines[index].startsWith(`  Function ${entry.id} | `))
+  }
   assert.equal(first.report.declarationDigest, createHash('sha256')
     .update(await readFile(join(project, 'service.yaml'))).digest('hex'))
   assert.equal(JSON.parse(manifest).declarationDigest, first.report.declarationDigest)
@@ -1260,6 +1278,22 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
 
   const { bundleDigest, startHost } = await installReferenceHost(join(scratch, 'reference-host'))
   assert.equal(await bundleDigest(first.output), first.report.bundleDigest)
+  try {
+    await writeFile(accessPath, Buffer.concat([accessBytes, Buffer.from('\n')]))
+    assert.notEqual(await bundleDigest(first.output), first.report.bundleDigest)
+  } finally {
+    await writeFile(accessPath, accessBytes)
+  }
+  const kept = join(project, 'access-report.txt')
+  const staleExport = join(scratch, 'export-stale-access-report')
+  await writeFile(kept, 'stale synthetic report\n', { flag: 'wx' })
+  try {
+    await assert.rejects(execute(rstack, devArgs('export-preview', project, '--output', staleExport), { env }),
+      error => error.code === 1 && JSON.parse(error.stdout).error.message.includes('rstack.service.access-report-stale'))
+    await assert.rejects(stat(staleExport), { code: 'ENOENT' })
+  } finally {
+    await rm(kept)
+  }
   // These checks serve static bytes and refuse anonymous calls. No request
   // reaches the product door.
   const referenceOptions = {
