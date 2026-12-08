@@ -1045,6 +1045,22 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     self.assertEqual((project / "registry.yaml").read_bytes(),
                                      (MODULE.BREG_EXAMPLE / "registry.yaml").read_bytes())
 
+    def test_v055_bridge_copies_and_converts_only_candidate_authored_source(self) -> None:
+        script = ROOT / "products/breg/scripts/test-released-predecessors.py"
+        spec = importlib.util.spec_from_file_location("breg_released_predecessors", script)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            predecessor = bridge.fixture(root / "predecessor")
+            original = (predecessor / "registry.yaml").read_bytes()
+            copied = bridge.candidate_fixture(predecessor, root / "candidate")
+            current = MODULE.load_yaml(copied / "registry.yaml")
+            self.assertEqual(current["project"]["label"], "Retained fixture")
+            self.assertEqual(current["recordTypes"]["entry"]["label"], "Entry")
+            self.assertNotIn("display", current["project"])
+            self.assertEqual((predecessor / "registry.yaml").read_bytes(), original)
+
     def test_v055_bridge_runs_the_native_fixture_with_all_three_verified_releases(self) -> None:
         root = Path("/private/fixture")
         work = root / "bridge"

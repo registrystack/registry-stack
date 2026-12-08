@@ -12,6 +12,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -140,6 +141,13 @@ journeys:
 """,
         encoding="utf-8",
     )
+    return project
+
+
+def candidate_fixture(predecessor, project):
+    shutil.copytree(predecessor, project)
+    run(sys.executable, REPO / "products/breg/scripts/convert-display.py",
+        "--write", project / "registry.yaml")
     return project
 
 
@@ -411,17 +419,15 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     assert ctl(candidate[0], "status", "--runtime-config", restored)[
         "activePackageDigest"
     ] == digest(baseline)
-    # Verify the marked seal's original build with the tools that sealed it.
-    ctl(
-        legacy[0] if release == "55" else candidate[0],
-        "verify",
-        "--runtime-config",
-        restored,
-        refusal="verify.package.build-mismatch" if release == "53" else None,
-    )
-    diff = ctl(candidate[0], "diff", project, "--runtime-config", restored)
+    # Verify the original authored layout with the tools that sealed it.
+    ctl(legacy[0], "verify", "--runtime-config", restored)
+    if release != "55":
+        ctl(candidate[0], "verify", "--runtime-config", restored,
+            refusal="verify.package.predecessor-sources-refused")
+    converted = candidate_fixture(project, root / "converted-project")
+    diff = ctl(candidate[0], "diff", converted, "--runtime-config", restored)
     assert diff["changes"] == [], diff["changes"]
-    direct_diff = ctl(candidate[0], "diff", project, "--package", baseline)
+    direct_diff = ctl(candidate[0], "diff", converted, "--package", baseline)
     assert direct_diff["changes"] == diff["changes"]
     assert direct_diff["baselinePackageRevision"] == diff["baselinePackageRevision"] == digest(baseline)
     assert direct_diff["baselineAssurance"] == "integrity-only"
@@ -430,7 +436,9 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     candidate_version = run(candidate[0], "--version").decode().split()[-1].removesuffix("-dev")
     release_only = compiler_release != candidate_version
     # A matching compiler needs an additive change to exercise activation.
-    candidate_project = project if release_only else fixture(build, add_optional_field=True)
+    candidate_project = converted if release_only else candidate_fixture(
+        fixture(build, add_optional_field=True), build / "converted-project"
+    )
     rehearsal = runtime(root, f"r{release}_rehearsal", postgres_port, baseline)
     successor, baseline_fingerprint_drift = package(
         candidate[0], candidate_project, rehearsal, build, binding, baseline
