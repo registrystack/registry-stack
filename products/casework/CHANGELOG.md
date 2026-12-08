@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Review stages can require an applicant answer before approval with `asks.requireAnswerBeforeApproval`. Casework returns `review.ask-answer-required` for a waiting or expired ask.
+
 - Current-source bindings can select `humanSourceReads.mode: session` to send
   human BReg reads through a private session gateway. Set its `readUrl` and
   `accessProfile` and omit `humanSourceAuthentication` in this mode.

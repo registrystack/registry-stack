@@ -17,7 +17,8 @@ and [CLI report contract](contracts/cli/README.md) own exact wire shapes.
 The [stage outcomes example](examples/stage-outcomes/README.md) keeps one review
 history while offering different decisions at local and final review.
 The [applicant asks example](examples/applicant-asks/README.md) shows how stages
-offer asks with and without an answer deadline.
+offer asks with and without an answer deadline, and how a stage can require an
+answer before approval.
 
 ## Start a development run
 
@@ -151,6 +152,15 @@ the approval that meets its threshold; earlier stages' outcomes and reasons,
 and other approvers' public reasons, are kept for accountability and not
 released. Decisions and task holdings are revision-fenced; an old
 response cannot authorize a later state.
+
+A stage whose `asks` policy sets `requireAnswerBeforeApproval: true` refuses an
+`approve` decision while the task's latest ask marker is `waiting` or
+`expired`. Casework returns 409 `review.ask-answer-required` without recording
+the decision. Answering the ask changes the marker to `answered` and permits a
+revision-fenced approval. `reject` and `changes-requested` remain available so
+an office can end or return work when the applicant cannot supply the reply.
+Omitting the field, or setting it to `false`, preserves the earlier approval
+behavior and policy bytes.
 
 Each stage may set `outcomes` to the non-empty subset of policy outcome ids it
 offers. Omitting the field offers every policy outcome, preserving existing

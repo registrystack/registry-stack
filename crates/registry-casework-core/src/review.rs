@@ -291,6 +291,11 @@ pub struct ReviewStageAsksPolicy {
     pub on_due: ReviewAskOnDue,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pause_clocks: bool,
+    /// Refuses an approval while this task's latest ask is waiting or expired.
+    /// Rejection and changes-requested decisions remain available so an office
+    /// can end or return work that cannot be completed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_answer_before_approval: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -4861,7 +4866,8 @@ mod tests {
         configured["stages"][0]["asks"] = json!({
             "answerWithin": {"hours": 48},
             "onDue": "return-to-reviewer",
-            "pauseClocks": true
+            "pauseClocks": true,
+            "requireAnswerBeforeApproval": true
         });
         configured["resubmission"] = json!("resume-at-returning-stage");
         let policy: ReviewPolicy = serde_json::from_value(configured).expect("timing options");
@@ -4871,6 +4877,10 @@ mod tests {
             json!({"hours": 48})
         );
         assert_eq!(encoded["stages"][0]["asks"]["pauseClocks"], true);
+        assert_eq!(
+            encoded["stages"][0]["asks"]["requireAnswerBeforeApproval"],
+            true
+        );
         assert_eq!(encoded["resubmission"], "resume-at-returning-stage");
         assert_ne!(policy.digest_with(&dependencies).unwrap(), original_digest);
         let mut defaults = original_bytes.clone();

@@ -2233,6 +2233,32 @@
           }
         ]
       },
+      "ProblemReviewAskAnswerRequired": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "review.ask-answer-required"
+              },
+              "detail": {
+                "const": "Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes."
+              },
+              "status": {
+                "const": 409
+              },
+              "title": {
+                "const": "Review ask answer required"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/review/ask-answer-required"
+              }
+            }
+          }
+        ]
+      },
       "ProblemReviewAskAnswerTimeInvalid": {
         "allOf": [
           {
@@ -4948,6 +4974,10 @@
             "$ref": "#/components/schemas/ReviewAskOnDue"
           },
           "pauseClocks": {
+            "type": "boolean"
+          },
+          "requireAnswerBeforeApproval": {
+            "description": "Refuses an approval while this task's latest ask is waiting or expired.\nRejection and changes-requested decisions remain available so an office\ncan end or return work that cannot be completed.",
             "type": "boolean"
           }
         },
@@ -21989,6 +22019,9 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemReviewAskAnswerRequired"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
                     },
                     {
@@ -22001,7 +22034,7 @@
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict, review.task-not-held",
+            "description": "Problem: idempotency.key-reused, review.ask-answer-required, review.policy-mismatch, review.submission-conflict, review.task-not-held",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"

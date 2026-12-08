@@ -149,6 +149,7 @@ export type KnownCaseworkProblemCode =
   | 'request.unsupported-media-type'
   | 'review.distinct-approver-required'
   | 'review.ask-already-open'
+  | 'review.ask-answer-required'
   | 'review.ask-answer-time-invalid'
   | 'review.ask-form-unknown'
   | 'review.ask-limit-reached'
@@ -441,7 +442,7 @@ export interface ReviewAccountabilityRecord {
   occurredAt: string; retainedUntil: string
   decisionReceipt?: ReviewDecisionReceipt
 }
-export interface ReviewStageAsksPolicy { answerWithin?: ElapsedDuration; onDue?: 'return-to-reviewer'; pauseClocks?: boolean }
+export interface ReviewStageAsksPolicy { answerWithin?: ElapsedDuration; onDue?: 'return-to-reviewer'; pauseClocks?: boolean; requireAnswerBeforeApproval?: boolean }
 export interface ReviewStagePolicy { id: string; label?: string; publicProgressCode?: string; queue: string; decidingProfiles: ReadonlyArray<string>; requiredApprovals: SafeInteger; outcomes?: ReadonlyArray<string>; negativeDecisions?: 'settle' | 'advise'; asks?: ReviewStageAsksPolicy; excludeInitiator?: boolean; excludePreviousStageReviewers?: boolean }
 export interface ReviewRetentionPolicy { terminalRetentionDays: SafeInteger; accountabilityRetentionDays: SafeInteger }
 export interface ReviewContextContract { id: string; revision: ContentDigest; schemaDigest: ContentDigest }

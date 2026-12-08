@@ -2,7 +2,7 @@ import type { ReviewClockOccurrence, ReviewContextAsk, ReviewPolicyClosure, Revi
 
 const marker: ReviewTaskMarker = 'expired'
 const state: ReviewClockOccurrence['state'] = 'paused'
-const asks: ReviewStageAsksPolicy = { answerWithin: { hours: 48 }, onDue: 'return-to-reviewer', pauseClocks: true }
+const asks: ReviewStageAsksPolicy = { answerWithin: { hours: 48 }, onDue: 'return-to-reviewer', pauseClocks: true, requireAnswerBeforeApproval: true }
 const resubmission: ReviewPolicyClosure['resubmission'] = 'resume-at-returning-stage'
 void marker; void state; void asks; void resubmission
 const dueAt: ReviewContextAsk['dueAt'] = '2026-11-27T01:00:00Z'

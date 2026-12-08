@@ -120,3 +120,21 @@ test('Casework accepts source threads with absent optional fields and still requ
   const { id: _id, ...withoutIdentity } = official
   await assert.rejects(readContext({ ...thread, items: [withoutIdentity] }), { kind: 'unexpected', reason: 'schema', status: 200 })
 })
+
+test('deciding a task surfaces the required answer as a typed refusal', async () => {
+  const problem = {
+    type: 'https://id.registrystack.org/problems/registry-casework/review/ask-answer-required',
+    title: 'Review ask answer required',
+    detail: "Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes.",
+    code: 'review.ask-answer-required', status: 409, traceId,
+  }
+  const casework = client(409, JSON.stringify(problem), {
+    'content-type': 'application/problem+json', traceparent,
+  })
+  await assert.rejects(casework.call('decideReviewTask', {
+    path: { taskId: id },
+    headers: { 'If-Match': '"3"' },
+    idempotencyKey: 'fixture',
+    body: { decision: { type: 'approve', outcome: 'approved' } },
+  }), { kind: 'refused', status: 409, problem, outcomeUnknown: false })
+})

@@ -445,6 +445,10 @@
         },
         "pauseClocks": {
           "type": "boolean"
+        },
+        "requireAnswerBeforeApproval": {
+          "description": "Refuses an approval while this task's latest ask is waiting or expired.\nRejection and changes-requested decisions remain available so an office\ncan end or return work that cannot be completed.",
+          "type": "boolean"
         }
       },
       "type": "object"

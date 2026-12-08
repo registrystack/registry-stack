@@ -70,6 +70,12 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
       delegated_institutional_reads_carry_neither_asks_nor_markers;
       crates/registry-casework-breg/tests/context_provider.rs,
       preflight_omits_answers_and_only_display_opts_in_under_the_same_human_bearer. */}
+- A stage with `asks.requireAnswerBeforeApproval` refuses approval on a task while its latest ask is waiting or expired.
+  Casework checks the frozen policy and the task marker inside the decision transaction, after checking the caller holds the task.
+  The refusal writes no decision. The holder can still reject the request or return it for changes (`CASEWORK-SEC-49`).
+  {/* Evidence: crates/registry-casework/tests/review_postgres.rs,
+      an_answer_required_stage_refuses_approval_until_the_ask_is_answered;
+      crates/registry-casework/tests/review_http.rs, an_unanswered_required_ask_refuses_approval_over_http. */}
 - Form asks: Casework confirms the form ID through the reviewer's current
   source authorization before it stores an ask. It stores the form name
   in the want. The reviewer's task context reads cited form values live.

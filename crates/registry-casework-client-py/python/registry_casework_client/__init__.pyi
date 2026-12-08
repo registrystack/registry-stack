@@ -357,6 +357,7 @@ KnownCaseworkProblemCode: TypeAlias = Literal[
     "request.unprocessable",
     "request.unsupported-media-type",
     "review.ask-already-open",
+    "review.ask-answer-required",
     "review.ask-answer-time-invalid",
     "review.ask-form-unknown",
     "review.ask-limit-reached",
@@ -830,6 +831,7 @@ class ReviewStageAsksPolicy(TypedDict, total=False):
     answerWithin: ElapsedDuration
     onDue: Literal["return-to-reviewer"]
     pauseClocks: bool
+    requireAnswerBeforeApproval: bool
 class ReviewStagePolicy(TypedDict):
     id: str
     label: NotRequired[str]

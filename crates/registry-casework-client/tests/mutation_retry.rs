@@ -291,6 +291,47 @@ async fn a_timed_out_absence_is_resent_identically_under_the_same_key() {
     server.abort();
 }
 
+#[tokio::test]
+async fn deciding_with_an_unanswered_ask_returns_the_typed_problem_without_retrying() {
+    let (address, script, server) = serve(&[Answer::Problem(
+        Problem {
+            code: "review.ask-answer-required",
+            status: 409,
+            title: "Review ask answer required",
+            detail: "Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes.",
+        },
+        None,
+    )])
+    .await;
+    let token = token();
+    let error = client(config(&address))
+        .decide_review_task(
+            CaseworkAuth::new(&token, "staff"),
+            Uuid::from_u128(11),
+            4,
+            "task-decide-1",
+            &ReviewTaskDecisionRequest {
+                decision: DecisionKind::Approve {
+                    outcome: "approved".into(),
+                    public_reason: None,
+                },
+            },
+        )
+        .await
+        .expect_err("approval must wait for the applicant");
+    assert!(matches!(
+        error,
+        CaseworkClientError::Problem {
+            status: 409,
+            code: CaseworkProblemCode::ReviewAskAnswerRequired,
+            detail: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(script.observations().len(), 1);
+    server.abort();
+}
+
 /// Each keyed send path resends a 5xx answer under the same key. A path whose
 /// answer this fixture cannot satisfy ends in a refusal, which keeps the
 /// earlier unknown outcome, so the identical resend is still observed.
