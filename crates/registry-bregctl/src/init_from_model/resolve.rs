@@ -655,10 +655,20 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
 }
 
 fn add_jurisdiction(entity: &mut PlannedEntity, path: &str) -> Result<(), Diagnostic> {
-    if entity.all_fields().any(|field| field.id == JURISDICTION) {
+    let claims_name = |field: &PlannedField| {
+        default_api_name(&field.id) == JURISDICTION || default_sql_name(&field.id) == JURISDICTION
+    };
+    let conflict = if claims_name(&entity.identifier) {
+        Some("identifierField")
+    } else if entity.fields.iter().any(claims_name) {
+        Some("properties")
+    } else {
+        None
+    };
+    if let Some(conflict) = conflict {
         return Err(diagnostic(
             "init.selection.issued-permission-field",
-            path,
+            &format!("{path}/{conflict}"),
             "issued-permission mode adds its own jurisdiction field for the verified claim. Choose a different identifying field or omit the conflicting property.",
         ));
     }

@@ -107,6 +107,10 @@ fn issued_permission_selection_derives_a_strict_standalone_project() {
     assert_eq!(field(authorization, "valid-from")["type"], "date");
     assert_eq!(field(authorization, "valid-from")["required"], true);
     assert_eq!(field(authorization, "valid-to")["required"], Value::Null);
+    assert_eq!(
+        authorization["constraints"][0],
+        json!({"type": "unique", "fields": ["jurisdiction", "authorization-code"]})
+    );
     for id in ["registration-authority", "registration-jurisdiction"] {
         let uri = field(authorization, id);
         assert_eq!(uri["type"], "string");
@@ -200,6 +204,10 @@ recordTypes:
     );
     assert_eq!(field(record, "formation-date")["required"], Value::Null);
     assert_eq!(
+        record["constraints"][0],
+        json!({"type": "unique", "fields": ["organization-code"]})
+    );
+    assert_eq!(
         registry["accessProfiles"]["operator"]["permissions"]["records"][0]["operations"],
         json!(["create", "get", "list", "patch"])
     );
@@ -253,6 +261,38 @@ fn selection_refuses_invalid_property_options() {
             "{report}"
         );
     }
+}
+
+#[test]
+fn issued_permission_selection_reserves_the_normalized_jurisdiction_name() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("selection.yaml");
+    fs::write(
+        &source,
+        SELECTION.replace(
+            "classification: restricted",
+            "classification: restricted\n    identifierField: jurisdiction_",
+        ),
+    )
+    .unwrap();
+    let output = bregctl()
+        .args(["--format", "json", "check", "--file"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["code"] == "init.selection.issued-permission-field"
+                    && entry["path"] == "/recordTypes/0/identifierField"
+            }),
+        "{report}"
+    );
 }
 
 #[test]

@@ -12,6 +12,7 @@ use super::{example_value, field_source, fixture_id, Yaml, READER_PROFILE};
 pub(super) const RECORDER_PROFILE: &str = "recorder";
 const BOUNDARY: &str = "same-jurisdiction";
 const JOURNEY: &str = "issued-permissions";
+const FIXTURE_CODE: &str = "issued-code";
 
 #[derive(Clone, Copy)]
 struct Profile {
@@ -222,7 +223,7 @@ pub(super) fn journeys(plan: &Plan) -> (String, String) {
     for entity in &ordered {
         for actor in [LOCAL_RECORDER, FOREIGN_RECORDER] {
             let id = capture(&entity.id, actor.jurisdiction);
-            let input = recording_input(plan, entity, &id, actor.jurisdiction, &created);
+            let input = recording_input(plan, entity, FIXTURE_CODE, actor.jurisdiction, &created);
             proof.record(entity, actor, &id, input, Ok(&id));
         }
         created.insert(entity.id.as_str());
@@ -375,7 +376,7 @@ impl Proof<'_> {
         if authorized {
             native["expect"] = json!({
                 "outcome": "success", "status": 200,
-                "fields": {(&entity.identifier.id): captured, (JURISDICTION): actor.jurisdiction}
+                "fields": {(&entity.identifier.id): FIXTURE_CODE, (JURISDICTION): actor.jurisdiction}
             });
             let identifier_pointer = format!(
                 "/data/domainData/{}",
@@ -383,7 +384,7 @@ impl Proof<'_> {
             );
             stack["expect"] = json!({
                 "status": 200, "json": {
-                    (identifier_pointer): captured, "/data/domainData/jurisdiction": actor.jurisdiction
+                    (identifier_pointer): FIXTURE_CODE, "/data/domainData/jurisdiction": actor.jurisdiction
                 }
             });
         } else {

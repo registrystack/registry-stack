@@ -180,10 +180,11 @@ pub(crate) struct PropertySelection {
     /// property requires an explicit target to become a local reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    /// Whether a Record or Action needs a value for this property.
+    /// Whether a Record or Action needs a value for this property. Omission makes the value optional.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = false)))]
     pub required: bool,
-    /// An alternative to embedding or referencing the property's value.
+    /// An alternative to embedding or referencing the property's value. Omission uses the normal model mapping.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub representation: Option<PropertyRepresentation>,
 }

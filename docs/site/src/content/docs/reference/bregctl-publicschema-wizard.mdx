@@ -259,6 +259,7 @@ Set `mode: issued-permission` to derive create-only Record types and an immediat
 Action for each one. The `recorder` and `reader` grants require different scopes and purposes.
 A named row boundary compares each Record's jurisdiction with the caller's verified
 `jurisdiction` claim, including every Record referenced by a recording Action.
+The caller supplies a code that is unique within each jurisdiction for that Record type.
 
 The generated development plan runs the native schema-test journey and the HTTP startup journey
 against disposable local storage. Both record and read an authorised entry, conceal a foreign read
