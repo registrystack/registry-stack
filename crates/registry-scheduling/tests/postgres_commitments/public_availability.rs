@@ -48,8 +48,12 @@ async fn the_availability_scope_reads_only_the_bounded_availability_route() {
     let token = operational_token(SERVICE_PRINCIPAL, AVAILABILITY_SCOPE);
 
     // The feature is closed in deployments that omit the new scope.
-    let (status, problem) = fx.get(&available, &token).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+    let (status, _) = fx.get(&available, &token).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "GET /v1/availability without a configured scope"
+    );
 
     let http = public_router(&fx);
     assert_eq!(
@@ -93,21 +97,33 @@ async fn the_availability_scope_reads_only_the_bounded_availability_route() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{problem}");
 
-    for path in [
-        "/v1/services".to_owned(),
-        "/v1/offerings".to_owned(),
-        "/v1/locations".to_owned(),
-        "/v1/resources".to_owned(),
-        appointments_by_reference_uri("registered-case", 1, None),
-        format!("/v1/appointments/{appointment}"),
-        format!(
-            "/v1/availability/explain?offering={OFFERING}&start={}",
-            stamp(slot)
+    for (route, path) in [
+        ("GET /v1/services", "/v1/services".to_owned()),
+        ("GET /v1/offerings", "/v1/offerings".to_owned()),
+        ("GET /v1/locations", "/v1/locations".to_owned()),
+        ("GET /v1/resources", "/v1/resources".to_owned()),
+        (
+            "GET /v1/appointments by external reference",
+            appointments_by_reference_uri("registered-case", 1, None),
+        ),
+        (
+            "GET /v1/appointments/{appointment}",
+            format!("/v1/appointments/{appointment}"),
+        ),
+        (
+            "GET /v1/availability/explain",
+            format!(
+                "/v1/availability/explain?offering={OFFERING}&start={}",
+                stamp(slot)
+            ),
         ),
     ] {
         let (status, problem) = get(&http, &path, &token).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {problem}");
-        assert_eq!(problem["code"], "profile.not-authorized", "{path}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{route}");
+        assert!(
+            problem["code"] == "profile.not-authorized",
+            "{route}: expected profile.not-authorized"
+        );
     }
     for (path, body, code) in [
         (
@@ -135,8 +151,8 @@ async fn the_availability_scope_reads_only_the_bounded_availability_route() {
             Some(body),
         )
         .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {problem}");
-        assert_eq!(problem["code"], code, "{path}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "POST {path}");
+        assert!(problem["code"] == code, "POST {path}: expected {code}");
     }
     assert_eq!(committed_row_counts(&fx).await, initial_counts);
 }
