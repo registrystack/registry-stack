@@ -24,7 +24,7 @@ fn archived_generated_constraint_must_match_its_record_field_and_ordered_scope()
         "/../../products/breg/acceptance/generated-identifiers/registry.yaml"
     ))
     .replace("scope: [jurisdiction]", "scope: [jurisdiction, applicant]");
-    let mut prepared = prepare_package(PackageBuildRequest {
+    let request = PackageBuildRequest {
         from_package_digest: None,
         compiler_source_revision: "generated-identifiers-0.1.0".to_owned(),
         schema_fingerprint:
@@ -39,8 +39,8 @@ fn archived_generated_constraint_must_match_its_record_field_and_ordered_scope()
             bytes: b"journeys: []".to_vec(),
         },
         migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
-    })
-    .unwrap();
+    };
+    let mut prepared = prepare_package(request.clone()).unwrap();
     let governed = prepared
         .manifest
         .files
@@ -56,29 +56,60 @@ fn archived_generated_constraint_must_match_its_record_field_and_ordered_scope()
     };
     prepared.publish_to_directory(&original).unwrap();
     let predecessor = load_predecessor_package(&original, &context).unwrap();
-    let baseline = serde_json::to_value(predecessor.migration_baseline()).unwrap();
+    let (rehearsed, registry) = load_predecessor_rehearsal_baseline(&original, &context).unwrap();
+    assert_eq!(rehearsed.package_digest(), predecessor.package_digest());
+    assert_eq!(registry.entities(), prepared.registry.entities());
+    let successor = prepare_package(PackageBuildRequest {
+        from_package_digest: Some(predecessor.package_digest().to_owned()),
+        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(predecessor.migration_baseline().clone()),
+        },
+        ..request
+    })
+    .unwrap();
+    let successor_root = directory.path().join("successor");
+    successor.publish_to_directory(&successor_root).unwrap();
+    let verified = load_package(&successor_root, &context).unwrap();
+    let plan = &verified.manifest().migration_plan;
     assert_eq!(
-        serde_json::from_value::<CompiledRegistryMigrationBaseline>(baseline.clone())
-            .unwrap()
-            .entities,
-        *prepared.registry.entities()
+        plan.prior_baseline.as_ref(),
+        Some(predecessor.migration_baseline())
     );
+    assert!(plan.changes.is_empty() && plan.statements.is_empty());
+    assert_eq!(verified.registry().entities(), prepared.registry.entities());
 
-    for (case, field, fields) in [
-        ("unknown-field", "unknown", json!(["unknown"])),
-        ("ordinary-field", "jurisdiction", json!(["jurisdiction"])),
+    let baseline = serde_json::to_value(predecessor.migration_baseline()).unwrap();
+    for (case, field, fields, scope) in [
+        ("unknown-field", "unknown", json!(["unknown"]), None),
+        (
+            "ordinary-field",
+            "jurisdiction",
+            json!(["jurisdiction"]),
+            None,
+        ),
         (
             "wrong-scope-order",
             "number",
             json!(["applicant", "jurisdiction", "number"]),
+            None,
+        ),
+        (
+            "unknown-scope-field",
+            "number",
+            json!(["unknown", "number"]),
+            Some(json!(["unknown"])),
         ),
         (
             "nonfinal-field",
             "number",
             json!(["jurisdiction", "number", "applicant"]),
+            None,
         ),
     ] {
         let mut model = model.clone();
+        if let Some(scope) = scope {
+            model["recordTypes"]["application"]["fields"][field]["generate"]["scope"] = scope;
+        }
         let constraints = model["recordTypes"]["application"]["constraints"]
             .as_object_mut()
             .unwrap();
