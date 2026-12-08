@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- BREAKING: BReg v0.56 refuses authored `display` blocks. Move `label`,
+  `description` and supported `titleField` members onto their declaring
+  objects. Move Record type and Action `purpose` and `group` under
+  `presentation`. Run the [converter](scripts/convert-display.py) with
+  Python 3 and PyYAML. Give it explicit paths to the authored project and
+  module files to list the files that would change. Run it again with
+  `--write` and review `git diff`. An equivalent conversion preserves
+  module locks. Use the original sealed v0.55.x package as
+  `--baseline-package` to test and package the successor. Update consumers
+  of Model, Access, Actions and Proposals explanations to use the `v2`
+  schemas. See
+  [Upgrade and retire](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#move-a-retained-breg-database-to-v0560).
+
 - PublicSchema selections can require properties, bind URI relationships to
   local Records, and carry Organization or Location URIs as bounded text.
   Derived fields inherit their Record classification unless model sensitivity
@@ -41,9 +54,10 @@
   measures are ordered by ID. Previously sealed packages keep their order and
   an order change can hide a retained release series after activation.
   Database-aware `bregctl plan` reports those series and the two definition
-  digests. Dataset and measure `display` appear in registry metadata for
-  authorized callers and do not affect statistical definition digests or
-  stored releases. Result documents and discovery still use `unit`.
+  digests. Authored dataset and measure `label` and `description` appear in
+  `display` objects in registry metadata for authorized callers. Editing
+  these members preserves statistical definition digests and stored
+  releases. Result documents and discovery still use `unit`.
 
 - BREAKING: BReg project, module, runtime and PublicSchema model selection
   files move to `v1`. Change their headers and URL-based schema associations.
@@ -52,8 +66,8 @@
   package on a restored deployment. If that pairing fails, plan an approved
   successor against the original sealed baseline. A format-only rebuild can
   return `apply.package.empty-plan`. Rerun
-  `bregctl --format json explain` and update consumers to use the nine v1
-  explanation IDs and schemas.
+  `bregctl --format json explain` and update consumers to use the schema
+  for each report's emitted `apiVersion`.
   See [Upgrade and retire](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx).
 
 - BREAKING: The BReg SDK event record view now emits

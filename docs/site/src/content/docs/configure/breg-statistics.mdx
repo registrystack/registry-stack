@@ -36,7 +36,7 @@ Add the definition under its dataset ID in the root `statisticalDatasets` map of
 - `granularity` (`day`, `month`, `quarter`, or `year`) and `firstPeriod`, both inside `period`
 - `dimensions`, boolean or vocabulary-code fields of the unit Record type
 - `measures`, an optional map keyed by measure ID. Omitting it gives one count measure with the ID `count`. An explicit map must contain at least one measure.
-- `display`, optional `label` and `description` for registry metadata
+- `label` and `description`, optional text for registry metadata
 - `disclosure`, tagged by a required `type`, either `minimum-count-and-rounding` with `minimumCount` and `roundingBase`, each at least 2, or `exact-public-values` with no other member
 
 One period, with every dimension code, every total, and every measure, must fit in 10,000 cells.
@@ -44,7 +44,13 @@ A dataset declares at most 12 dimensions (`breg.statistical-dataset.dimensions-e
 
 ### Choose the measures
 
-Each measure has a `type` and may have `display` with a `label` and `description`. Use logical field IDs in measure, dimension, and period declarations, and sibling measure IDs for ratio operands. BReg publishes the display text in registry metadata for callers who can discover the dataset.
+Each measure has a `type` and may declare `label` and `description` directly on the measure.
+Use logical field IDs in measure, dimension, and period declarations, and sibling measure IDs
+for ratio operands. Registry metadata serves dataset and measure labels and descriptions in
+their `display` objects to callers who can discover the dataset.
+
+{/* Evidence: crates/registry-breg/src/contract.rs, StatisticalDatasetSource, StatisticalMeasureSource;
+    crates/registry-breg/src/statistical_artifacts.rs, statistical_dataset_metadata_entry, dataset_metadata. */}
 
 A dataset may declare these measure types:
 
@@ -215,7 +221,7 @@ active again, because read eligibility uses the active definition digest.
 The digest covers the unit, population, period, measures, dimensions and codes, the definitions of
 referenced fields and derived SQL inputs, and publisher visibility on every source dependency.
 For measures it covers their IDs and order, and each one's type, field, operands, percentile, and
-scale, but not `display`.
+scale.
 It also covers the disclosure method and its parameters, except `dominancePercent`.
 The `read-releases`, `read-live`, and `read-exact` grants, `exactReads`, and `firstPeriod` do not
 change it.
@@ -223,7 +229,8 @@ change it.
 When upgrading an older project, rename `unit` to `recordType`. Move each list item's `id` to the key of the `measures` map and preserve the population filter text.
 Existing sealed packages keep their original measure order. A successor can change the definition digest if its legacy measures were in a different order.
 The database-aware `bregctl plan` reports affected retained, non-withdrawn release series under `statisticalReleaseImpacts`, with the dataset ID and both definition digests.
-Display edits preserve the definition digest and release bytes.
+Editing a dataset or measure's `label` or `description` preserves the definition digest and
+release bytes.
 
 {/* Evidence: crates/registry-breg/tests/postgres_statistics_http.rs,
     sorting_legacy_measures_is_previewed_before_it_hides_the_release_series;
