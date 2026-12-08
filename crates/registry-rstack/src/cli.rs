@@ -1396,7 +1396,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 let summary = identity::generate_thunderid(
                     &options,
                     &|product| driven_tool(&cli, product),
-                    |facts| hosted_identity(&cli, &options, facts),
+                    |facts, breg| hosted_identity(&cli, &options, facts, breg),
                 )?;
                 match format {
                     ReportFormat::Human => {
@@ -2545,6 +2545,7 @@ fn hosted_identity(
     cli: &Cli,
     options: &GenerateOptions,
     facts: &[PathBuf],
+    breg: Option<identity::BregInspection<'_>>,
 ) -> Result<registry_thunderid_tooling::identity_generate::Summary, Failure> {
     let as_failure = |error: CliFailure| {
         if error.code == 1 {
@@ -2567,6 +2568,18 @@ fn hosted_identity(
         .stderr(std::process::Stdio::inherit());
     for path in facts {
         command.arg("--facts").arg(path);
+    }
+    if let Some(breg) = breg {
+        command
+            .arg("--bregctl")
+            .arg(breg.tool)
+            .arg("--breg-project")
+            .arg(breg.project)
+            .arg("--breg-revision")
+            .arg(breg.revision);
+        if breg.production {
+            command.arg("--breg-production");
+        }
     }
     if let Some(issuer) = &options.expected_issuer {
         command.arg("--expected-issuer").arg(issuer);

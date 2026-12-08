@@ -4,13 +4,15 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use registry_platform_config::service_authoring::{breg_access_explanation_at, run_review_tool};
 use registry_platform_httputil::{select::select_credential_destination, OutboundClientBuilder};
 use registry_platform_yaml::LocalId;
 use registry_thunderid_tooling::function_caller::{invoke, Answer, Call, CallError};
 use registry_thunderid_tooling::identity_generate::{
-    generate_on_host_with_session_runtime, FunctionKeyChange, FunctionKeyOptions,
+    generate_on_host_with_breg_access, FunctionKeyChange, FunctionKeyOptions,
 };
 use registry_thunderid_tooling::ToolingError;
 use reqwest::{header, Method, Request, Url};
@@ -56,6 +58,14 @@ pub(super) struct FunctionIdentity {
     retire_function_key: Vec<String>,
     #[arg(long, required = true)]
     facts: Vec<PathBuf>,
+    #[arg(long, requires_all = ["breg_project", "breg_revision"])]
+    bregctl: Option<PathBuf>,
+    #[arg(long, requires = "bregctl")]
+    breg_project: Option<PathBuf>,
+    #[arg(long, requires = "bregctl")]
+    breg_revision: Option<String>,
+    #[arg(long, requires = "bregctl")]
+    breg_production: bool,
 }
 
 pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
@@ -392,7 +402,7 @@ pub(super) fn identity(
         (None, []) => None,
         _ => return diagnostic(stderr, &"choose one function key rotation step", 2),
     };
-    match generate_on_host_with_session_runtime(
+    match generate_on_host_with_breg_access(
         &args.deployment,
         &args.facts,
         &args.output,
@@ -402,6 +412,7 @@ pub(super) fn identity(
             change,
         },
         args.session_runtime_config.as_deref(),
+        |project| inspect_breg_access(&args, project),
     ) {
         Ok(summary) => {
             if serde_json::to_writer(&mut *stdout, &summary).is_ok() && stdout.flush().is_ok() {
@@ -421,6 +432,24 @@ pub(super) fn identity(
             diagnostic(stderr, &error, code)
         }
     }
+}
+
+fn inspect_breg_access(args: &FunctionIdentity, declared: &Path) -> Option<serde_json::Value> {
+    let bregctl = args.bregctl.as_deref().filter(|path| path.is_absolute())?;
+    let selected = args.breg_project.as_ref()?.canonicalize().ok()?;
+    let declared = declared.canonicalize().ok()?;
+    if declared != selected || !declared.is_dir() {
+        return None;
+    }
+    let revision = args.breg_revision.as_deref()?;
+    let terminate = AtomicBool::new(false);
+    breg_access_explanation_at(
+        &declared,
+        args.breg_production,
+        Some(revision),
+        &|_, args| run_review_tool(bregctl, args, &terminate),
+    )
+    .ok()
 }
 
 fn diagnostic(stderr: &mut dyn Write, message: &dyn std::fmt::Display, code: u8) -> ExitCode {

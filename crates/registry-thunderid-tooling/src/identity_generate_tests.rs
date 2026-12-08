@@ -394,6 +394,14 @@ fn machine_service_deployment(
     edit: impl FnOnce(&mut Value, &mut Value, &mut Case),
     inspect: impl FnOnce(&Path, &Value),
 ) -> Result<Summary, ToolingError> {
+    machine_service_deployment_with_breg_access(edit, inspect, |_| None)
+}
+
+fn machine_service_deployment_with_breg_access(
+    edit: impl FnOnce(&mut Value, &mut Value, &mut Case),
+    inspect: impl FnOnce(&Path, &Value),
+    explain_breg: impl FnOnce(&Path) -> Option<Value>,
+) -> Result<Summary, ToolingError> {
     let mut fixture = case();
     fixture.facts[0].1 = fixture.facts[0].1.replace(
         "  - case-portal\n",
@@ -448,13 +456,19 @@ fn machine_service_deployment(
         })
         .collect();
     let output = path.join("output");
-    let summary = generate_on_host(
+    let result = generate_on_host_with_breg_access(
         &path.join("identity-deployment.yaml"),
         &facts,
         &output,
         None,
         FunctionKeyOptions::default(),
-    )?;
+        None,
+        explain_breg,
+    );
+    if result.is_err() {
+        assert!(!output.exists(), "a refused generation must leave no bundle");
+    }
+    let summary = result?;
     let receipt: Value =
         serde_json::from_slice(&fs::read(output.join(RECEIPT_FILE)).unwrap()).unwrap();
     let expects_default = service["functions"].as_object().unwrap().values().any(|function| {
@@ -846,20 +860,25 @@ fn two_functions_share_one_service_role_key_with_only_the_product_scope() {
     .unwrap();
 }
 
+fn public_breg_role(service: &mut Value) {
+    service["products"] = json!({"breg": {"projects": {"permits": {"path": "registry"}}}});
+    service["roles"]["requester"] = json!({
+        "actorKind": "service", "accessProfiles": {"breg": ["case-read"]}
+    });
+    service["functions"] = json!({"search": {
+        "callers": {"public": {}},
+        "asService": {"role": "requester", "products": ["permits"]}
+    }});
+}
+
+fn public_breg_access() -> Value {
+    serde_json::from_str(include_str!("../fixtures/identity/breg-access.json")).unwrap()
+}
+
 #[test]
 fn a_public_function_gets_only_its_dedicated_outbound_identity() {
-    let configure = |service: &mut Value| {
-        service["products"] = json!({"breg": {"projects": {"permits": {"path": "registry"}}}});
-        service["roles"]["requester"] = json!({
-            "actorKind": "service", "accessProfiles": {"breg": ["case-read"]}
-        });
-        service["functions"] = json!({"search": {
-            "callers": {"public": {}},
-            "asService": {"role": "requester", "products": ["permits"]}
-        }});
-    };
-    machine_service_deployment(
-        |_, service, _| configure(service),
+    machine_service_deployment_with_breg_access(
+        |_, service, _| public_breg_role(service),
         |output, receipt| {
             let id = &receipt["clients"]["permits-functions-requester"];
             assert_eq!(id["kind"], "machine");
@@ -873,12 +892,16 @@ fn a_public_function_gets_only_its_dedicated_outbound_identity() {
                 BTreeMap::from([("urn:breg:example", json!(["records:get", "records:search"]))]),
             );
         },
+        |project| {
+            assert_eq!(project.file_name().unwrap(), "registry");
+            Some(public_breg_access())
+        },
     )
     .unwrap();
     for shared in ["signed function", "authored client"] {
         let err = machine_service_deployment(
             |deployment, service, _| {
-                configure(service);
+                public_breg_role(service);
                 if shared == "signed function" {
                     service["functions"]["staff"] = json!({
                         "callers": {"page": {}},
@@ -895,6 +918,111 @@ fn a_public_function_gets_only_its_dedicated_outbound_identity() {
             .diagnostics()
             .iter()
             .any(|finding| finding.code == "identity.deployment.invalid-function-role")));
+    }
+}
+
+#[test]
+fn public_function_identity_requires_a_supported_product() {
+    let refusal = machine_service_deployment(
+        |_, service, _| {
+            service["products"] = json!({"evidence": {"projects": {"eligibility": {"path": "evidence"}}}});
+            service["roles"]["requester"] = json!({
+                "actorKind": "service", "accessProfiles": {"evidence": ["other-product-read"]}
+            });
+            service["functions"] = json!({"directory": {
+                "callers": {"public": {}},
+                "asService": {"role": "requester", "products": ["evidence"]}
+            }});
+        },
+        |_, _| {},
+    )
+    .expect_err("public roles are limited to BReg and Scheduling");
+    assert!(refusal.report().unwrap().diagnostics().iter().any(|finding|
+        finding.code == "identity.deployment.public-function-authority"));
+}
+
+fn public_scheduling_deployment(profiles: &[&str], scopes: &str) -> Result<Summary, ToolingError> {
+    machine_service_deployment(
+        |_, service, fixture| {
+            service["products"] = json!({"scheduling": {"path": "calendar"}});
+            service["roles"]["requester"] = json!({
+                "actorKind": "service", "accessProfiles": {"scheduling": profiles}
+            });
+            service["functions"] = json!({"calendar": {
+                "callers": {"public": {}},
+                "asService": {"role": "requester", "products": ["scheduling"]}
+            }});
+            fixture.facts.push((
+                "scheduling".to_owned(),
+                format!(
+                    "{}  - id: reads\n    scopes: [calendar:read]\n    actorKind: service\n",
+                    person_facts("scheduling", scopes)
+                        .replace("urn:person:example", "urn:scheduling:example")
+                        .replace("citizen-pages", "permits-functions-requester")
+                        .replace("  - id: read\n", "  - id: availability\n")
+                ),
+            ));
+        },
+        |output, receipt| {
+            if profiles == ["availability"] && scopes == "calendar:availability" {
+                let id = &receipt["clients"]["permits-functions-requester"];
+                assert_eq!(
+                    grants_for(&deployment_resources(output), &id["sub"]),
+                    BTreeMap::from([("urn:scheduling:example", json!(["calendar:availability"]))]),
+                );
+            }
+        },
+    )
+}
+
+#[test]
+fn public_function_identity_requires_scheduling_availability_only() {
+    for (profiles, scopes) in [
+        (&["reads"][..], "calendar:availability"),
+        (&["availability", "reads"], "calendar:availability"),
+        (&["availability"], "calendar:availability, calendar:extra"),
+        (&["availability"], "calendar:read"),
+    ] {
+        let refusal = public_scheduling_deployment(profiles, scopes)
+            .expect_err("public roles require the singleton availability scope");
+        assert!(refusal.report().unwrap().diagnostics().iter().any(|finding|
+            finding.code == "identity.deployment.public-function-authority"));
+    }
+}
+
+#[test]
+fn public_function_identity_writes_the_exact_scheduling_availability_grant() {
+    public_scheduling_deployment(&["availability"], "calendar:availability").unwrap();
+}
+
+#[test]
+fn public_function_identity_refuses_breg_without_access_inspection() {
+    let refusal = machine_service_deployment(
+        |_, service, _| public_breg_role(service),
+        |_, _| {},
+    )
+    .expect_err("BReg facts alone do not describe the Record grants");
+    assert!(refusal.to_string().contains("BReg public access"), "{refusal}");
+}
+
+#[test]
+fn public_function_identity_requires_the_exact_checked_breg_grant() {
+    for (member, value, message) in [
+        ("allowCount", json!(true), "outside Record list, get and lookup"),
+        ("requiredScopes", json!(["records:get"]), "differ from the checked public profile scopes"),
+        ("revisionAccess", Value::Null, "did not report complete access authority"),
+    ] {
+        let refusal = machine_service_deployment_with_breg_access(
+            |_, service, _| public_breg_role(service),
+            |_, _| {},
+            |_| {
+                let mut explanation = public_breg_access();
+                explanation["recordTypes"][0]["profiles"][0][member] = value;
+                Some(explanation)
+            },
+        )
+        .expect_err("public BReg grants are limited to the exact checked Record scopes");
+        assert!(refusal.to_string().contains(message), "{refusal}");
     }
 }
 

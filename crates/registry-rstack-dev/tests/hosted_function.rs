@@ -3,13 +3,14 @@
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clap::Parser;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[derive(Parser)]
 struct Host {
@@ -18,6 +19,114 @@ struct Host {
 }
 
 const BEARER: &str = "synthetic-function-token-canary";
+
+#[test]
+fn public_breg_identity_requires_the_selected_project_and_revision() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let project = root.join("registry");
+    fs::create_dir(&project).unwrap();
+    let other_project = root.join("other-registry");
+    fs::create_dir(&other_project).unwrap();
+    let deployment = root.join("identity-deployment.yaml");
+    fs::write(
+        &deployment,
+        "apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1\n\
+         kind: PlatformIdentityDeployment\n\
+         organizationUnit: {handle: default, name: Registry}\n\
+         publicOrigin: https://service.example.test\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\n\
+         kind: RStackService\n\
+         service: {publicService: permits, manifest: manifest.yaml}\n\
+         products: {breg: {projects: {permits: {path: registry}}}}\n\
+         roles: {requester: {actorKind: service, accessProfiles: {breg: [case-read]}}}\n\
+         functions: {search: {callers: {public: {}}, asService: {role: requester, products: [permits]}}}\n",
+    )
+    .unwrap();
+    let facts = root.join("facts.yaml");
+    fs::write(
+        &facts,
+        include_str!("../../registry-thunderid-tooling/fixtures/identity/facts-breg.yaml")
+            .replace("case-portal", "permits-functions-requester"),
+    )
+    .unwrap();
+    let explanation: Value = serde_json::from_str(include_str!(
+        "../../registry-thunderid-tooling/fixtures/identity/breg-access.json"
+    ))
+    .unwrap();
+    let report = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+        "kind": "BRegCtlReport",
+        "version": "fixture-version",
+        "command": "explain",
+        "status": "complete",
+        "ok": true,
+        "revision": "fixture-revision",
+        "explanation": explanation,
+    });
+    let tool = root.join("bregctl");
+    fs::write(
+        &tool,
+        format!(
+            "#!/usr/bin/env bash\nset -euo pipefail\n\
+             [[ $# == 6 && \"$1 $2 $3 $4\" == '--format json explain access' ]]\n\
+             [[ \"$5\" == \"$(dirname \"$0\")/registry\" && \"$6\" == --production ]]\n\
+             printf '%s\\n' '{report}'\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    for (name, selected, revision) in [
+        ("checked", &project, "fixture-revision"),
+        ("different-project", &other_project, "fixture-revision"),
+        ("different-revision", &project, "another-revision"),
+    ] {
+        let output = root.join(name);
+        let host = Host::parse_from([
+            "host",
+            "hosted-function-identity",
+            "--deployment",
+            deployment.to_str().unwrap(),
+            "--facts",
+            facts.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--bregctl",
+            tool.to_str().unwrap(),
+            "--breg-project",
+            selected.to_str().unwrap(),
+            "--breg-revision",
+            revision,
+            "--breg-production",
+        ]);
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = registry_rstack_dev::run(host.hosted, &mut stdout, &mut stderr);
+        if name == "checked" {
+            assert_eq!(
+                exit,
+                ExitCode::SUCCESS,
+                "{}",
+                String::from_utf8_lossy(&stderr)
+            );
+            let receipt: Value =
+                serde_json::from_slice(&fs::read(output.join("identity-receipt.json")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                receipt["functionBindings"]["serviceRoles"]["requester"]["products"]["permits"]
+                    ["scopes"],
+                json!(["records:get", "records:search"]),
+            );
+        } else {
+            assert_eq!(exit, ExitCode::from(1), "{name}");
+            assert!(String::from_utf8_lossy(&stderr).contains("BReg public access"));
+            assert!(!output.exists(), "{name} left an identity bundle");
+        }
+    }
+}
 
 fn caller_file(root: &Path, origin: &str) -> (std::path::PathBuf, String) {
     let deployment = root.join("identity-deployment.yaml");

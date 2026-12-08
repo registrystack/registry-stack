@@ -1,0 +1,27 @@
+{
+  "apiVersion": "id.registrystack.org/formats/breg/access-explanation/v2",
+  "kind": "BRegAccessExplanation",
+  "recordTypes": [
+    {
+      "profiles": [
+        {
+          "id": "case-read",
+          "actorKind": "service",
+          "requesterClients": ["permits-functions-requester"],
+          "requiredScopes": ["records:get", "records:search"],
+          "operations": ["list", "get", "lookup"],
+          "allowCount": false,
+          "allowDataExport": false,
+          "revisionAccess": false
+        }
+      ]
+    }
+  ],
+  "routes": {"entries": []},
+  "actions": {"access": [], "routes": [], "actions": []},
+  "statisticalDatasets": [],
+  "externalViews": [],
+  "refreshExternalProjections": [],
+  "claimContract": {},
+  "claimContractError": null
+}

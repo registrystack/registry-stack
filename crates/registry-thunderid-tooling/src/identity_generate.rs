@@ -1106,7 +1106,7 @@ pub fn generate_with_session_runtime(
     session_runtime: Option<Source<'_>>,
 ) -> Result<Generated, ToolingError> {
     let projection = session_exchange::project(session_runtime)?;
-    generate_with_function_keys(inputs, None, &projection, session_runtime)
+    generate_with_function_keys(inputs, None, &projection, session_runtime, None)
 }
 
 fn generate_with_function_keys(
@@ -1114,6 +1114,7 @@ fn generate_with_function_keys(
     key_output: Option<(&Path, &FunctionKeys)>,
     projection: &session_exchange::Projection,
     session_runtime: Option<Source<'_>>,
+    breg_access: Option<&Value>,
 ) -> Result<Generated, ToolingError> {
     let pin = ThunderIdPin::load()?;
     let documents = inputs
@@ -1121,6 +1122,10 @@ fn generate_with_function_keys(
         .iter()
         .map(|source| facts_file::read(source.label, source.bytes))
         .collect::<Result<Vec<_>, _>>()?;
+    let scheduling_facts = documents
+        .iter()
+        .find(|document| document.product == "scheduling")
+        .cloned();
     // The deployment declares the audience that products may share, so it is
     // decoded before the facts merge. A refusal of the facts and one of the
     // deployment are reported together.
@@ -1468,6 +1473,22 @@ fn generate_with_function_keys(
             &reaching,
         );
         let resolved = findings.found.len() == found_before;
+        if let Some(role) = function_role.filter(|role| role.public && resolved) {
+            if let Err(message) = role.check_public_authority(
+                &client.id,
+                breg_access,
+                scheduling_facts.as_ref(),
+                &granted,
+            ) {
+                findings.error(
+                    &pointer,
+                    "identity.deployment.public-function-authority",
+                    &message,
+                    "Use the checked BReg project and Record profiles or Scheduling's availability profile for the public function.",
+                );
+                continue;
+            }
+        }
         let jwks_bytes = inputs.public_jwks.get(&client.public_jwks_file);
         let jwks = read_jwks(
             &mut findings,
@@ -2467,6 +2488,7 @@ pub fn generate_to_directory_with_session_runtime(
         expected_issuer,
         session_runtime,
         without_function_keys,
+        |_| None,
     )
 }
 
@@ -2492,6 +2514,29 @@ pub fn generate_on_host_with_session_runtime(
     keys: FunctionKeyOptions<'_>,
     session_runtime: Option<&Path>,
 ) -> Result<Summary, ToolingError> {
+    generate_on_host_with_breg_access(
+        deployment,
+        facts,
+        output,
+        expected_issuer,
+        keys,
+        session_runtime,
+        |_| None,
+    )
+}
+
+/// Generate hosted identity, asking the owner for a public BReg access
+/// explanation of the project named in the exact service file being read.
+#[cfg(any(feature = "function-call", test))]
+pub fn generate_on_host_with_breg_access(
+    deployment: &Path,
+    facts: &[PathBuf],
+    output: &Path,
+    expected_issuer: Option<&str>,
+    keys: FunctionKeyOptions<'_>,
+    session_runtime: Option<&Path>,
+    explain_breg: impl FnOnce(&Path) -> Option<Value>,
+) -> Result<Summary, ToolingError> {
     generate_to_directory_with_keys(
         deployment,
         facts,
@@ -2499,6 +2544,7 @@ pub fn generate_on_host_with_session_runtime(
         expected_issuer,
         session_runtime,
         |bindings, jwks, issuer| key_custody::prepare(bindings, jwks, issuer, keys),
+        explain_breg,
     )
 }
 
@@ -2513,6 +2559,7 @@ fn generate_to_directory_with_keys(
         &mut BTreeMap<String, Vec<u8>>,
         Option<&str>,
     ) -> Result<FunctionKeys, ToolingError>,
+    explain_breg: impl FnOnce(&Path) -> Option<Value>,
 ) -> Result<Summary, ToolingError> {
     if fs::symlink_metadata(output).is_ok() {
         return Err(ToolingError::OutputExists);
@@ -2563,6 +2610,11 @@ fn generate_to_directory_with_keys(
         .transpose()?;
     let issuer = first_facts.as_ref().map(|facts| facts.issuer.as_str());
     let keys = generate_keys(&bindings, &mut public_jwks, issuer)?;
+    let breg_access = bindings
+        .public_breg_path
+        .as_ref()
+        .filter(|path| !path.as_os_str().is_empty() && path.is_relative())
+        .and_then(|path| explain_breg(&base.join(path)));
     let absolute_output = if keys.references.is_empty() {
         None
     } else {
@@ -2593,6 +2645,7 @@ fn generate_to_directory_with_keys(
         absolute_output.as_deref().map(|root| (root, &keys)),
         &projection,
         session_runtime,
+        breg_access.as_ref(),
     )?;
     if expected_issuer.is_some_and(|expected| expected != generated.summary.issuer) {
         return Err(ToolingError::IdentityRefused {

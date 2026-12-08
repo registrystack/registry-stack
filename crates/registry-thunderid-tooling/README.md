@@ -244,6 +244,10 @@ resolves no secret.
   names, and product access profiles in `service.yaml`. The product facts
   determine admitted clients, scopes and purposes. The generator refuses a
   profile with missing facts, an unknown claim, and a JWK with private members.
+- A public function's generated client receives only checked BReg Record
+  list, get and lookup permissions or the product's dedicated Scheduling
+  availability scope. Hosted BReg generation requires the owning access
+  explanation for the project and revision that produced its identity facts.
 - `personAudience` (an absolute URI) names the one audience that the products
   a person calls from a page may share. Only `breg` and `documents` may join
   (`identity.person-audience.not-a-member-product`). They become one resource
