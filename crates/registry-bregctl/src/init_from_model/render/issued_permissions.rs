@@ -7,7 +7,8 @@ use registry_breg::logical_names::default_api_name;
 use serde_json::{json, Map, Value};
 
 use super::super::resolve::{FieldKind, Plan, PlannedEntity, JURISDICTION};
-use super::{example_value, field_source, fixture_id, Yaml, READER_PROFILE};
+use super::super::{fixture_id, recording_action_id};
+use super::{example_value, field_source, Yaml, READER_PROFILE};
 
 pub(super) const RECORDER_PROFILE: &str = "recorder";
 const BOUNDARY: &str = "same-jurisdiction";
@@ -107,7 +108,7 @@ pub(super) fn registry_sections(yaml: &mut Yaml, plan: &Plan) {
     );
     yaml.line(0, "actions:");
     for entity in &plan.entities {
-        yaml.block_key(1, &action_id(entity));
+        yaml.block_key(1, &recording_action_id(&entity.id));
         yaml.line(2, "execution:");
         yaml.line(3, "mode: immediate");
         yaml.line(2, "inputs:");
@@ -145,7 +146,7 @@ pub(super) fn registry_sections(yaml: &mut Yaml, plan: &Plan) {
     RECORDER.write(yaml, plan);
     yaml.line(3, "actions:");
     for entity in &plan.entities {
-        yaml.list_entry(4, "action", &action_id(entity));
+        yaml.list_entry(4, "action", &recording_action_id(&entity.id));
         yaml.string_list(5, "operations", &["invoke"]);
         yaml.line(5, "targets:");
         let mut targets = BTreeSet::from([entity.id.as_str()]);
@@ -177,10 +178,6 @@ pub(super) fn registry_sections(yaml: &mut Yaml, plan: &Plan) {
 fn row_boundary(yaml: &mut Yaml, indent: usize) {
     yaml.line(indent, "rowBoundaries:");
     yaml.entry(indent + 1, "rowBoundarySet", BOUNDARY);
-}
-
-fn action_id(entity: &PlannedEntity) -> String {
-    fixture_id("record-", &entity.id)
 }
 
 fn capture(record_type: &str, jurisdiction: &str) -> String {
@@ -325,7 +322,7 @@ impl Proof<'_> {
         input: Map<String, Value>,
         result: Result<&str, (u16, &str)>,
     ) {
-        let action = action_id(entity);
+        let action = recording_action_id(&entity.id);
         let mut native = self.native_actor(actor, id);
         let mut stack = json!({
             "id": id, "product": "breg", "as": actor.name, "method": "POST",
