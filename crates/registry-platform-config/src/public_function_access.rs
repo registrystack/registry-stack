@@ -29,6 +29,10 @@ pub enum PublicAuthorityError {
     BregProposal(LocalId),
     #[error("BReg profile {0} permits statistical dataset access")]
     BregStatistics(LocalId),
+    #[error("BReg profile {0} permits external View access")]
+    BregExternalView(LocalId),
+    #[error("BReg profile {0} permits external projection refresh")]
+    BregExternalRefresh(LocalId),
     #[error("the public service role must name exactly Scheduling's availability profile")]
     SchedulingProfile,
     #[error("Scheduling identity facts do not declare a distinct availability-only scope")]
@@ -46,8 +50,18 @@ struct BregAccessExplanation {
     routes: RecordRoutes,
     actions: Actions,
     statistical_datasets: Vec<StatisticalDataset>,
+    external_views: Vec<ExternalAccess>,
+    refresh_external_projections: Vec<ExternalAccess>,
     claim_contract: Value,
     claim_contract_error: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExternalAccess {
+    profile_id: LocalId,
+    #[serde(deserialize_with = "crate::identity_facts::set")]
+    resources: Vec<LocalId>,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +250,34 @@ pub fn check_breg_profiles(
     }
     if scopes.iter().any(|scope| !valid_scope(scope)) {
         return Err(Error::BregReport);
+    }
+    // Both external grants require a Record permission on a root type in the
+    // same compiled profile. Use that grant's caller requirements.
+    for (grants, refusal) in [
+        (
+            &report.external_views,
+            Error::BregExternalView as fn(LocalId) -> Error,
+        ),
+        (
+            &report.refresh_external_projections,
+            Error::BregExternalRefresh,
+        ),
+    ] {
+        for grant in grants {
+            let mut profiles = records
+                .clone()
+                .filter(|profile| profile.id == grant.profile_id)
+                .peekable();
+            if grant.resources.is_empty() || profiles.peek().is_none() {
+                return Err(Error::BregReport);
+            }
+            if selected(&grant.profile_id)
+                || profiles
+                    .any(|profile| profile.authorization.token_could_reach(client_id, &scopes))
+            {
+                return Err(refusal(grant.profile_id.clone()));
+            }
+        }
     }
     for profile in records.filter(|profile| !selected(&profile.id)) {
         if profile.authorization.token_could_reach(client_id, &scopes) {

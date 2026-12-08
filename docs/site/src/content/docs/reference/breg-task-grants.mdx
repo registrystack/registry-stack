@@ -42,9 +42,9 @@ Action and Proposal routes check their own `action:` and `proposal:` bounds agai
 BReg refuses wrong-resource and partial bounds.
 
 For a task-grant token, row-boundary claims other than `sub` resolve only from the grant's signed `identity` object; a flat token claim of the same name is ignored.
-To pin a grant to its subject, author a row boundary on that subject key, in the profile and in each Action or Proposal target.
-Otherwise the profile's ceiling applies to every row, as for standing agents, whatever subject the grant names.
-The compiler reports a profile or target that binds no rows as `breg.access-profile.task-grant-rows-unbound`.
+Bind rows to the subject with a claim boundary on its signed key or a membership boundary for the verified subject, in the profile and in each Action or Proposal target.
+A fixed `value` boundary restricts rows by the configured field value independently of the subject.
+The compiler reports a profile or target with neither a claim nor a membership boundary as `breg.access-profile.task-grant-rows-unbound`.
 
 {/* Evidence: crates/registry-breg/tests/standing_agent_ceiling.rs module_contributed_profiles_cannot_declare_a_task_grant;
     crates/registry-breg/tests/task_grant_row_findings.rs

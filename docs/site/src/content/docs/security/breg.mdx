@@ -543,19 +543,25 @@ Review the public Source, the Evidence derivation and the target activation toge
 A public function reads BReg under its dedicated service identity. Its BReg access profile
 defines the routes and fields the identity can read. A fixed `value` row boundary carries the
 reviewed field value into the same PostgreSQL row policy that enforces claim boundaries.
+BReg also checks that the runtime context carries this exact value before it runs a query.
 Every boundary on the grant must hold before BReg returns a row (`BREG-SEC-294`).
 
 `requiredFilters` can require a minimum character length in every equality term of a search
 alternative. BReg applies that requirement before Record I/O and checks it again for a cursor
 continuation (`BREG-SEC-295`). It keeps the compiled page bound and audits reads under the verified
-service identity. A profile for a public function should grant only list, get and named lookups
-within the reviewed field and row reach. A browse projection is suitable when the owner approves
+service identity. A profile for a public function can grant list, get and named lookups within
+the reviewed field and row reach. The composition check refuses External View and projection
+refresh grants the service identity can reach. A browse projection is suitable when the owner approves
 copying it in full. See [Require search criteria for lists](../../configure/breg-access/#require-search-criteria-for-lists).
 
 {/* Evidence: crates/registry-breg/tests/postgres_required_filters.rs,
-    a_public_read_profile_keeps_its_filter_projection_and_row_ceiling;
+    a_public_read_profile_keeps_its_filter_projection_and_row_ceiling,
+    a_continuation_cursor_keeps_the_filter_and_cannot_drop_or_swap_it,
+    postgres_keeps_the_fixed_boundary_from_the_installed_package;
     crates/registry-breg/tests/http_read_only.rs,
-    each_equality_term_in_a_bounded_alternative_needs_enough_characters;
+    bounded_equality_terms_are_checked_on_first_pages_and_continuations;
+    crates/registry-platform-config/tests/public_function_access.rs,
+    selected_and_alternate_profiles_cannot_reach_external_authority;
     crates/registry-breg/src/api/mod.rs, read_query and verified_row_boundaries_from_sources. */}
 
 ### Disclosure conditions

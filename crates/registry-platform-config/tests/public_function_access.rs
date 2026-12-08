@@ -45,6 +45,8 @@ fn uses_current_record_profiles_and_their_exact_scope_union() {
     for member in [
         "actions",
         "statisticalDatasets",
+        "externalViews",
+        "refreshExternalProjections",
         "routes",
         "claimContractError",
     ] {
@@ -59,6 +61,51 @@ fn uses_current_record_profiles_and_their_exact_scope_union() {
     let mut malformed = breg();
     malformed["actions"]["actions"][0]["execution"]["mode"] = json!("immediate");
     assert_eq!(check(&malformed), Err(Error::BregReport));
+}
+
+#[test]
+fn selected_and_alternate_profiles_cannot_reach_external_authority() {
+    let report = breg();
+    for (field, authority) in [
+        ("externalViews", "external View access"),
+        ("refreshExternalProjections", "external projection refresh"),
+    ] {
+        let mut selected = report.clone();
+        selected[field] = json!([{"profileId":"facility-reader","resources":["directory"]}]);
+        assert_eq!(
+            check(&selected).unwrap_err().to_string(),
+            format!("BReg profile facility-reader permits {authority}")
+        );
+
+        let mut alternate = report.clone();
+        alternate["recordTypes"][0]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "alternate-reader",
+                "actorKind": "service",
+                "requesterClients": [CLIENT],
+                "requiredScopes": ["registry:facility:read"],
+                "operations": ["get", "list"],
+                "allowCount": false,
+                "allowDataExport": false,
+                "revisionAccess": false
+            }));
+        alternate[field] = json!([{"profileId":"alternate-reader","resources":["directory"]}]);
+        assert_eq!(
+            check(&alternate).unwrap_err().to_string(),
+            format!("BReg profile alternate-reader permits {authority}")
+        );
+        alternate["recordTypes"][0]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["requesterClients"] = json!(["other-client"]);
+        assert!(check(&alternate).is_ok());
+
+        alternate[field][0]["profileId"] = json!("unknown-profile");
+        assert_eq!(check(&alternate), Err(Error::BregReport));
+    }
 }
 
 #[test]

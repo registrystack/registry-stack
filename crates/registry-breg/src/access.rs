@@ -232,7 +232,7 @@ pub(crate) fn check_profile_authority(
 }
 
 const TASK_GRANT_ROWS_UNBOUND: &str = "breg.access-profile.task-grant-rows-unbound";
-const TASK_GRANT_ROWS_UNBOUND_MESSAGE: &str = "this task-grant profile binds no rows to the grant: row-boundary claims other than `sub` come only from the grant's signed identity, so without a row boundary the profile's ceiling applies to every row, whichever subject the grant names. Author a row boundary on a subject key to pin the grant to its subject";
+const TASK_GRANT_ROWS_UNBOUND_MESSAGE: &str = "this task-grant profile binds no rows to the grant's subject. Fixed values restrict rows independently of the signed identity. Author a claim boundary on a subject key or a membership boundary to bind the grant to its subject";
 
 pub(crate) fn access_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
@@ -263,12 +263,14 @@ pub(crate) fn access_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<
                 findings.push(Diagnostic::finding("breg.access.profile-unrestricted-rows", format!("{path}.rowBoundaries"),
                     "this profile has no direct or membership row restriction for its granted operations. Review this registry-wide access"));
             }
-            // A task grant's row claims come only from its signed identity, so a
-            // profile that authors no row boundary applies its ceiling to every
-            // row whatever the grant names. Scopes and purposes do not change that.
+            // A task grant binds rows through its signed claims or current
+            // membership. Fixed values restrict rows independently of the grant.
             if entity.classification != Classification::Public
                 && profile.task_grant.is_some()
-                && profile.row_boundaries.is_empty()
+                && profile
+                    .row_boundaries
+                    .iter()
+                    .all(|boundary| boundary.claim().is_none())
                 && profile.membership_boundaries.is_empty()
             {
                 findings.push(Diagnostic::finding(
@@ -474,7 +476,8 @@ pub(crate) fn compiled_access_findings(
                 grant.entity_target_locks().map(move |target| {
                     (
                         &target.entity_id,
-                        target.row_boundaries.is_empty() && target.membership_boundaries.is_empty(),
+                        target.row_boundaries.iter().all(|boundary| boundary.claim().is_none())
+                            && target.membership_boundaries.is_empty(),
                         format!(
                             "actions[id={}].permissions[profile={}].targets[recordType={}].rowBoundaries",
                             action.id, grant.profile_id, target.entity_id
@@ -489,7 +492,8 @@ pub(crate) fn compiled_access_findings(
                 grant.targets.iter().map(move |target| {
                     (
                         &target.entity_id,
-                        target.row_boundaries.is_empty() && target.membership_boundaries.is_empty(),
+                        target.row_boundaries.iter().all(|boundary| boundary.claim().is_none())
+                            && target.membership_boundaries.is_empty(),
                         format!(
                             "actions[id={}].execution.proposal.permissions[profile={}].targets[recordType={}].rowBoundaries",
                             action.id, grant.profile_id, target.entity_id
@@ -780,6 +784,17 @@ pub struct AccessExplanation {
     /// Who may do what with each statistical dataset; empty when the project
     /// declares none.
     pub statistical_datasets: Vec<StatisticalDatasetAccessExplanation>,
+    /// External Views reachable by each compiled profile.
+    pub external_views: Vec<ExternalAccessExplanation>,
+    /// Indexed external projections each compiled profile may refresh.
+    pub refresh_external_projections: Vec<ExternalAccessExplanation>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalAccessExplanation {
+    pub profile_id: String,
+    pub resources: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1418,6 +1433,24 @@ pub fn explain_access(registry: &CompiledRegistry) -> AccessExplanation {
                         .into_iter()
                         .collect(),
                 }
+            })
+            .collect(),
+        external_views: registry
+            .external_views()
+            .grants
+            .iter()
+            .map(|(profile, views)| ExternalAccessExplanation {
+                profile_id: profile.clone(),
+                resources: views.keys().cloned().collect(),
+            })
+            .collect(),
+        refresh_external_projections: registry
+            .external_views()
+            .refresh
+            .iter()
+            .map(|(profile, projections)| ExternalAccessExplanation {
+                profile_id: profile.clone(),
+                resources: projections.iter().map(ToString::to_string).collect(),
             })
             .collect(),
     }
