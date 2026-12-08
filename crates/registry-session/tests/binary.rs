@@ -1017,6 +1017,8 @@ impl Container {
                 image,
                 "--config-path",
                 "/envoy.json",
+                // Independent smoke tests share the host network namespace.
+                "--disable-hot-restart",
                 "--log-level",
                 "warn",
             ])
