@@ -271,8 +271,8 @@ fn directly_constructed_display_text_is_validated_across_source_shapes() {
     assert_eq!(
         paths,
         [
-            "actions[id=rename-person].label",
             "actions[id=rename-person].inputs[id=name].description",
+            "actions[id=rename-person].label",
             "datasets[id=people].description",
             "project.project.label",
             "recordTypes[id=person].derived[id=summary].fields[id=score].description",
@@ -3288,12 +3288,12 @@ fn directly_constructed_module_extension_display_text_keeps_authored_paths() {
     assert_eq!(
         paths,
         [
-            "modules[id=core].actions[id=create-module-entry].label",
             "modules[id=core].actions[id=create-module-entry].inputs[id=module-code].description",
+            "modules[id=core].actions[id=create-module-entry].label",
             "modules[id=core].extendRecordTypes[recordType=entry].derived[id=summary].fields[id=score].description",
             "modules[id=core].extendRecordTypes[recordType=entry].fields[id=note].label",
-            "modules[id=core].recordTypes[id=module-entry].label",
             "modules[id=core].recordTypes[id=module-entry].fields[id=module-code].description",
+            "modules[id=core].recordTypes[id=module-entry].label",
         ]
     );
 }
@@ -9962,8 +9962,8 @@ fn an_identifier_is_read_in_the_local_grammar_and_refused_outside_it() {
         ManifestProjectionEntitySource, ManifestProjectionFieldSource,
         ManifestProjectionPublicServiceSource, ManifestProjectionPublisherSource,
         ManifestProjectionVocabularySource, ModuleLockSource, ProjectAccessProfileSource,
-        ReadPathSource, RecipientGroupSource, RecipientOrganizationSource, RegistryIdentitySource,
-        SelectorProfileSource, VocabularySource,
+        ReadPathSource, RecipientGroupSource, RecipientOrganizationSource, SelectorProfileSource,
+        VocabularySource,
     };
 
     const EXPECTED: &str = "a local identifier matching";
@@ -10027,7 +10027,6 @@ fn an_identifier_is_read_in_the_local_grammar_and_refused_outside_it() {
         ReadPathSource,
         RecipientGroupSource,
         RecipientOrganizationSource,
-        RegistryIdentitySource,
         RegistryModule,
         SelectorProfileSource,
         VocabularySource,
@@ -10048,6 +10047,54 @@ fn an_identifier_is_read_in_the_local_grammar_and_refused_outside_it() {
     check::<EventConditionSource>(|id| json!({"type": "fields", "beforeEquals": {id: true}}));
     check::<EventConditionSource>(|id| json!({"type": "fields", "afterEquals": {id: true}}));
     check::<LookupPermissionSource>(|id| json!({"claimMapping": {id: "claim"}}));
+
+    // The project identity is a platform shared block: only the positioned
+    // project reader places its members beside the host's, so the grammar is
+    // proved through that reader rather than a bare serde decode.
+    let project_with_id = |id: &str| {
+        serde_json::to_vec(&json!({
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+            "kind": "BRegProject",
+            "project": {
+                "id": id,
+                "version": "1",
+                "defaultLanguage": "en",
+                "canonicalBaseIri": "https://identity-grammar.example.test"
+            },
+            "datasets": {"records": {}},
+            "recordTypes": {"entry": {
+                "primaryDataset": "records",
+                "route": "entries",
+                "mutationMode": "mutable",
+                "fields": [{"id": "code", "type": "string", "maximumLength": 32, "classification": "internal"}]
+            }}
+        }))
+        .expect("project document serializes")
+    };
+    let project = parse_project_json(&project_with_id("a-b_1"))
+        .expect("the project reader reads a local identifier");
+    assert_eq!(project.project.id.as_str(), "a-b_1");
+    for refused in ["Upper-case", "1-leading-digit", "dotted.name", ""] {
+        let failure = parse_project_json(&project_with_id(refused))
+            .expect_err("the project reader refuses an identifier outside the grammar");
+        let diagnostic = failure
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.path == "project.project.id")
+            .unwrap_or_else(|| panic!("the refusal is located at the project id: {failure:?}"));
+        assert!(
+            diagnostic.message.contains(EXPECTED),
+            "the project reader names the grammar: {failure:?}"
+        );
+        assert!(
+            refused.is_empty()
+                || failure
+                    .diagnostics()
+                    .iter()
+                    .all(|diagnostic| !diagnostic.message.contains(refused)),
+            "the project reader never repeats what it read: {failure:?}"
+        );
+    }
 }
 
 #[test]
