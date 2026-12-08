@@ -98,16 +98,20 @@ fn job_store_reuses_the_shared_transport_rule() {
     let error =
         registry_adapter_job::store::build_pool(parsed.config.store.as_ref().unwrap(), &resolver)
             .unwrap_err();
+    // Failure messages are fixed text: the store error comes from the
+    // credential-resolving flow, so it is never formatted into test output.
+    let message = error.to_string();
     assert!(
-        error
-            .to_string()
-            .contains("platform.database.transport-host-mismatch"),
-        "{error}"
+        message.contains("platform.database.transport-host-mismatch"),
+        "the store refusal does not carry platform.database.transport-host-mismatch"
     );
-    assert!(error.to_string().contains("store.transport"), "{error}");
     assert!(
-        !error.to_string().contains("write database.transport"),
-        "{error}"
+        message.contains("store.transport"),
+        "the store refusal does not name the authored store.transport field"
+    );
+    assert!(
+        !message.contains("write database.transport"),
+        "the store refusal names database.transport instead of store.transport"
     );
 
     let retired = yaml("loopback-plaintext", "  testOnlyPlaintext: true\n");
