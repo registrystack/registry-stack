@@ -384,8 +384,9 @@ pub struct ModuleConfig {
     /// The audience of the token the service attaches to calls to the module.
     pub audience: ModuleAudience,
     /// The kinds that may call the module. Omitted, every kind may.
-    /// A generated development preview uses an empty list for a module
-    /// reached only through a function's service authority.
+    /// An empty list excludes browser sessions. A public function can use
+    /// such a module through its service authority. Generated development
+    /// previews also use it for other service-only modules.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
@@ -2233,25 +2234,24 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
             .sign_ins
             .as_ref()
             .is_some_and(|kinds| kinds.is_empty())
-            && !(config.preview_root()
-                && config.functions().iter().any(|entry| {
-                    entry.as_service.as_ref().is_some_and(|authority| {
+            && !(config.functions().iter().any(|entry| {
+                (config.preview_root() || entry.is_public())
+                    && entry.as_service.as_ref().is_some_and(|authority| {
                         authority
                             .products
                             .iter()
                             .any(|pair| pair.module == module.id)
                     })
-                })
-                && !config
-                    .functions()
-                    .iter()
-                    .any(|entry| entry.as_caller.iter().any(|pair| pair.module == module.id)))
+            }) && !config
+                .functions()
+                .iter()
+                .any(|entry| entry.as_caller.iter().any(|pair| pair.module == module.id)))
         {
             findings.push(Finding::new(
                 "platform.session-runtime.empty-module-sign-ins",
                 &format!("/modules/{index}/signIns"),
-                "an explicit module signIns list must name a kind",
-                "List the declared sign-in kinds the module admits.",
+                "an empty module signIns list requires service-only function access",
+                "List the sign-in kinds the module admits, or use it through a public function's service authority and keep it out of asCaller declarations.",
             ));
         }
         for (position, kind) in module

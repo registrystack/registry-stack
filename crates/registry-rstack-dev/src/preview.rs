@@ -1110,8 +1110,8 @@ impl Preview {
         if service.session.is_some() && authored_session.is_none() {
             return plan::refuse(
                 "/preview",
-                "Checked Session routes need a public page or an external sign-in in local browser previews.",
-                "Declare public pages or an external sign-in, or use a preview service without Session.",
+                "Checked Session routes need a public page, public function or external sign-in in local browser previews.",
+                "Declare a public page, public function or external sign-in, or use a preview service without Session.",
             )
             .map_err(Into::into);
         }
@@ -1449,10 +1449,19 @@ fn capture_authored_session(file: &Path) -> Result<Option<AuthoredSession>> {
     let public_page = document["pages"]
         .as_array()
         .is_some_and(|pages| pages.iter().any(|page| page["public"] == true));
-    Ok((external || public_page).then(|| AuthoredSession {
-        file: file.to_owned(),
-        digest: registry_platform_config::sha256_uri(&bytes),
-    }))
+    let public_function = document["functions"]["entries"]
+        .as_object()
+        .is_some_and(|entries| {
+            entries
+                .values()
+                .any(|function| function["callers"]["public"].is_object())
+        });
+    Ok(
+        (external || public_page || public_function).then(|| AuthoredSession {
+            file: file.to_owned(),
+            digest: registry_platform_config::sha256_uri(&bytes),
+        }),
+    )
 }
 
 fn check_session_ui_pages(document: &Value, use_dev_ui: bool) -> plan::SemanticResult<()> {
@@ -2279,7 +2288,9 @@ functions:
             .unwrap();
         }));
         assert!(
-            error.contains("Checked Session routes need a public page or an external sign-in"),
+            error.contains(
+                "Checked Session routes need a public page, public function or external sign-in"
+            ),
             "{error}"
         );
         assert!(
@@ -2307,6 +2318,28 @@ functions:
         })
         .unwrap();
         let captured = built.authored_session.expect("the authored pages");
+        assert_eq!(
+            captured.digest,
+            registry_platform_config::sha256_uri(session.as_bytes())
+        );
+    }
+
+    #[test]
+    fn a_public_function_does_not_require_a_public_page_or_external_issuer() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("session.yaml");
+        let session = concat!(
+            "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\n",
+            "kind: PlatformSessionRuntimeConfig\n",
+            "pages: [{prefix: /staff/, signIn: staff}]\n",
+            "signIns: {staff: {clientId: staff, clientSecretRef: secret:file/staff, scopes: []}}\n",
+            "functions:\n  entries:\n    directory:\n      callers: {public: {}}\n",
+        );
+        fs::write(&file, session).unwrap();
+        let captured = capture_authored_session(&file)
+            .unwrap()
+            .expect("a public function requires captured Session admission");
+        assert_eq!(captured.file, file);
         assert_eq!(
             captured.digest,
             registry_platform_config::sha256_uri(session.as_bytes())
@@ -2367,7 +2400,9 @@ functions:
             .unwrap();
         }));
         assert!(
-            error.contains("Checked Session routes need a public page or an external sign-in"),
+            error.contains(
+                "Checked Session routes need a public page, public function or external sign-in"
+            ),
             "{error}"
         );
     }

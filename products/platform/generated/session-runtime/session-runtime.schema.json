@@ -724,7 +724,7 @@
           "description": "The maintained product this route reaches. Required for person-audience\nmembers."
         },
         "signIns": {
-          "description": "The kinds that may call the module. Omitted, every kind may.\nA generated development preview uses an empty list for a module\nreached only through a function's service authority.",
+          "description": "The kinds that may call the module. Omitted, every kind may.\nAn empty list excludes browser sessions. A public function can use\nsuch a module through its service authority. Generated development\npreviews also use it for other service-only modules.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -795,6 +795,30 @@
       "additionalProperties": false,
       "allOf": [
         {
+          "else": {
+            "required": [
+              "signIn"
+            ]
+          },
+          "if": {
+            "properties": {
+              "public": {
+                "const": true
+              }
+            },
+            "required": [
+              "public"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "signIn"
+              ]
+            }
+          }
+        },
+        {
           "if": {
             "properties": {
               "match": {
@@ -816,19 +840,22 @@
       ],
       "description": "A page route: pages under the prefix are public or need a session of one kind.",
       "else": {
-        "required": [
-          "signIn"
-        ]
+        "properties": {
+          "upstream": {
+            "properties": {
+              "prefixRewrite": {
+                "pattern": "[^/]$"
+              }
+            }
+          }
+        }
       },
       "if": {
         "properties": {
-          "public": {
-            "const": true
+          "prefix": {
+            "pattern": "/$"
           }
-        },
-        "required": [
-          "public"
-        ]
+        }
       },
       "properties": {
         "match": {
@@ -869,10 +896,14 @@
         "prefix"
       ],
       "then": {
-        "not": {
-          "required": [
-            "signIn"
-          ]
+        "properties": {
+          "upstream": {
+            "properties": {
+              "prefixRewrite": {
+                "pattern": "/$"
+              }
+            }
+          }
         }
       },
       "type": "object"

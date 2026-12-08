@@ -20,7 +20,9 @@ pub(super) fn breg_access(client: &str) -> Value {
             "revisionAccess": false, "writableFields": []
         }]}],
         "actions": {"access": [], "routes": [], "actions": []},
-        "statisticalDatasets": []
+        "statisticalDatasets": [],
+        "externalViews": [],
+        "refreshExternalProjections": []
     })
 }
 

@@ -41,14 +41,18 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     runtime["properties"]["kind"]["const"] = json!(RUNTIME_KIND);
     set_audit_destination_constraints(&mut runtime);
     set_rewrite_slash_constraints(&mut runtime);
-    runtime["$defs"]["PageConfig"]["allOf"] = json!([{
-        "if": {"required": ["match"], "properties": {"match": {"const": "exact"}}},
-        "then": {"properties": {"prefix": {"pattern": "^/$"}}}
-    }]);
     let page = &mut runtime["$defs"]["PageConfig"];
-    page["if"] = json!({"required": ["public"], "properties": {"public": {"const": true}}});
-    page["then"] = json!({"not": {"required": ["signIn"]}});
-    page["else"] = json!({"required": ["signIn"]});
+    page["allOf"] = json!([
+        {
+            "if": {"required": ["public"], "properties": {"public": {"const": true}}},
+            "then": {"not": {"required": ["signIn"]}},
+            "else": {"required": ["signIn"]}
+        },
+        {
+            "if": {"required": ["match"], "properties": {"match": {"const": "exact"}}},
+            "then": {"properties": {"prefix": {"pattern": "^/$"}}}
+        }
+    ]);
     let sign_in = &mut runtime["properties"]["signIns"]["additionalProperties"];
     sign_in["oneOf"] = json!([
         {"required": ["clientSecretRef"]},
@@ -706,6 +710,20 @@ mod tests {
                 validator.is_valid(&as_json(&text)),
                 accepted,
                 "schema: {to}"
+            );
+        }
+        let public = fixture.replacen("    signIn: citizen\n", "    public: true\n", 1);
+        for (rewrite, accepted) in [("/app", false), ("/app/", true)] {
+            let text = public.replacen(
+                "      cluster: pages\n",
+                &format!("      cluster: pages\n      prefixRewrite: {rewrite}\n"),
+                1,
+            );
+            assert_eq!(reader_accepts(&text), accepted, "public reader: {rewrite}");
+            assert_eq!(
+                validator.is_valid(&as_json(&text)),
+                accepted,
+                "public schema: {rewrite}"
             );
         }
     }
