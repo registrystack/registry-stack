@@ -444,6 +444,15 @@ so a binary that cannot run leaves the installed toolset selected.
 
 ## Retain BReg state when upgrading to v0.55.0
 
+:::caution[Retained packages with generated Record identifiers]
+The v0.55.0 tools refuse packages that contain generated Record identifiers when they
+read them as migration predecessors. This includes the v0.53.0 and v0.54.0 seals in this procedure
+and packages sealed with v0.55.0. `bregctl test` and `bregctl package` with
+`--baseline-package` report `package.baseline.predecessor-unreadable`. Keep the original seal
+and use the v0.55.1 tools to build and activate a successor.
+[Recover retained BReg state with v0.55.1](#recover-retained-breg-state-with-v0551)
+:::
+
 Use the sealed package currently active in BReg v0.54.0 as the predecessor. If you have retained
 BReg v0.53.0 state, move BReg directly to v0.55.0 using its active v0.53.0 seal. Use one
 maintenance window for that transition. Stop the runtimes and producers before changing any
@@ -476,6 +485,46 @@ database. Keep the existing sealed packages, digest pins and backup.
     crates/registry-bregctl/src/lib.rs PlanSuccessReport and StatusReport;
     crates/registry-casework/migrations/0203_review_request_title.sql;
     release/scripts/rehearse-upgrade.py rehearse_breg(). */}
+
+## Recover retained BReg state with v0.55.1
+
+If the v0.55.0 tools refused your active package as a predecessor because it contains generated
+Record identifiers, use the v0.55.1 tools and keep the original seal. Unmarked v0.53.0 and
+v0.54.0 seals use the v0.55 bridge. A marked v0.55.0 seal is the immediate predecessor of
+v0.55.1. BReg uses the predecessor to plan the upgrade. Starting the v0.55.1 runtime requires
+a package that passes strict verification with v0.55.1.
+
+Run the procedure on an isolated restored copy before repeating it on the deployment.
+
+1. Back up the database and rehearse on an isolated restored copy. Keep the copy and its event
+   destinations away from production by following [Run a disaster-recovery drill](../back-up-and-restore/#run-a-disaster-recovery-drill).
+   Point the rehearsal runtime file at the copy and check `bregctl status`. Confirm that the
+   retained seal matches the active digest.
+2. Use v0.55.1 `bregctl diff` with the retained package. Run `bregctl test` and `bregctl package`
+   with the original seal as `--baseline-package`. Use the resulting test receipt to seal the
+   successor. You can use the same registry model.
+3. Give a copy of the runtime file the successor's path and digest. Run v0.55.1
+   `bregctl verify --runtime-config FILE` against that file before activation.
+4. Stop the runtimes and producers that use the database before making changes. Run
+   `bregctl plan` with the runtime file still pinned to the predecessor. Select the successor
+   with `--package` and `--expected-digest`, confirm both digests and the pending activation,
+   then use the same arguments with `bregctl apply`. Follow
+   [Plan and apply registry changes](../../breg-changes/) for activation and recovery.
+5. Complete any intervening upgrade steps for the other products while they are stopped.
+   Before starting BReg on a logical restore, check `bregctl instance-claim status` and adopt
+   the copy under the conditions in [After a logical restore](../back-up-and-restore/#after-a-logical-restore)
+   or the isolated drill procedure above. Keep the existing claim when upgrading the active
+   database in place.
+6. Restart BReg v0.55.1 with the successor runtime file. Check `/ready` and confirm that
+   `bregctl status` reports the successor digest. Read a Record from before the upgrade under
+   the same access profile and check that its generated identifier is unchanged. Check the
+   application with matching clients before reopening traffic.
+
+{/* Evidence: crates/registry-breg/src/package.rs validate_predecessor_compiler_release() and load_package();
+    crates/registry-breg/src/package/tests/predecessor_sources.rs, marked_predecessors_follow_the_forward_release_policy();
+    crates/registry-bregctl/src/lib.rs, PlanSuccessReport and StatusReport;
+    products/breg/scripts/test-released-predecessors.py, exercise();
+    docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx. */}
 
 ## Read HTTP responses in v0.52.0
 
@@ -759,6 +808,8 @@ Keep the v0.53.0 BReg deployment and backup until v0.55.0 is available. In a res
 v0.54.0 `bregctl verify --runtime-config FILE` rejected the v0.53.0 seal with `build-mismatch`.
 Diff, successor schema testing and activation planning reached the same refusal. Follow the
 [retained BReg upgrade issue](https://github.com/registrystack/registry-stack/issues/3118).
+If your package contains generated Record identifiers, keep its original seal and follow
+[Recover retained BReg state with v0.55.1](#recover-retained-breg-state-with-v0551).
 
 Casework requires the same release as its BReg review context provider. If Casework uses the
 retained BReg deployment for review context, keep Casework and `@registrystack/client` on v0.53.0
