@@ -25,7 +25,7 @@ use registry_platform_config::package::{
     plan_package, write_sum_file_with_mode, PackageLimits as SharedPackageLimits,
     VerifiedPackage as SharedVerifiedPackage, REVISION_FILE, SUM_FILE,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -37,9 +37,9 @@ use crate::compiler::{compile_project_with_assets, CompileProfile};
 use crate::contract::{
     current_party_from_legacy_ownership, parse_module_yaml, parse_predecessor_module_yaml,
     parse_predecessor_project_yaml, parse_project_yaml, parse_sealed_module_yaml,
-    parse_sealed_project_yaml, FieldTypeSource, MembershipBoundarySource, ModuleAssetSource,
-    PredecessorMemberships, RegistryModule, RegistryProject, ALPHA_MODULE_API_VERSION,
-    ALPHA_PROJECT_API_VERSION,
+    parse_sealed_project_yaml, ConstraintSource, FieldTypeSource, MembershipBoundarySource,
+    ModuleAssetSource, PredecessorMemberships, RegistryModule, RegistryProject,
+    ALPHA_MODULE_API_VERSION, ALPHA_PROJECT_API_VERSION,
 };
 use crate::derived_sql::MAX_DERIVED_SQL_BYTES;
 use crate::generated_ddl::{
@@ -68,7 +68,8 @@ use crate::model::CompiledStatisticalDataset;
 use crate::model::{
     CompiledAccessInventory, CompiledActionInventory, CompiledEntity, CompiledFieldEncryption,
     CompiledQueryInventory, CompiledQueryOperation, CompiledQueryTemporalValueKind,
-    CompiledRecipients, CompiledRouteInventory, REFERENCE_INDEX_PREFIX,
+    CompiledRecipients, CompiledRouteInventory, GENERATED_IDENTIFIER_CONSTRAINT_PREFIX,
+    REFERENCE_INDEX_PREFIX,
 };
 use crate::physical_names::PhysicalNameInventory;
 use crate::CompileFailure;
@@ -271,6 +272,7 @@ pub struct CompiledRegistryMigrationBaseline {
     pub registry_id: String,
     pub registry_version: String,
     pub registry_revision: String,
+    #[serde(deserialize_with = "deserialize_archived_entities")]
     pub entities: BTreeMap<String, CompiledEntity>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub statistical_datasets: BTreeMap<String, CompiledStatisticalDataset>,
@@ -294,6 +296,40 @@ pub struct CompiledRegistryMigrationBaseline {
     /// when the baseline states none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_ddl_sha256: Option<String>,
+}
+
+/// A compiler-owned uniqueness constraint names a generated field and uses
+/// the field's declared scope in order before the generated value itself.
+fn deserialize_archived_entities<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, CompiledEntity>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let entities = BTreeMap::<String, CompiledEntity>::deserialize(deserializer)?;
+    for entity in entities.values() {
+        for (key, constraint) in &entity.constraints {
+            let Some(field) = key.strip_prefix(GENERATED_IDENTIFIER_CONSTRAINT_PREFIX) else {
+                continue;
+            };
+            let generation = entity
+                .fields
+                .get(field)
+                .filter(|definition| definition.id == field)
+                .and_then(|definition| definition.generate.as_ref());
+            let matches_scope = matches!(
+                (generation, constraint),
+                (Some(generation), ConstraintSource::Unique { fields, .. })
+                    if fields.iter().map(String::as_str).eq(
+                        generation.scope.iter().map(String::as_str).chain(std::iter::once(field))
+                    )
+            );
+            if !matches_scope {
+                return Err(D::Error::custom("invalid generated identifier constraint"));
+            }
+        }
+    }
+    Ok(entities)
 }
 
 impl CompiledRegistryMigrationBaseline {
@@ -4931,12 +4967,9 @@ fn package_predecessor_governed_model(
 
     let registry_id = required_str(&value, "registryId")?.to_owned();
     let version = required_str(&value, "version")?.to_owned();
-    let entities = value
-        .get("recordTypes")
-        .cloned()
-        .ok_or(PackageError::Derivation)?;
-    let entities: BTreeMap<String, CompiledEntity> =
-        serde_json::from_value(entities).map_err(|error| generated_member_refusal(&error))?;
+    let entities = value.get("recordTypes").ok_or(PackageError::Derivation)?;
+    let entities = deserialize_archived_entities(entities)
+        .map_err(|error| generated_member_refusal(&error))?;
     let statistical_datasets: BTreeMap<String, CompiledStatisticalDataset> = value
         .get("statisticalDatasets")
         .cloned()
