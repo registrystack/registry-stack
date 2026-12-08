@@ -281,32 +281,47 @@ Once the copy serves, work through these:
 
 A logical restore returns review requests, task holdings, private drafts, decisions, results, clocks, Directory state, grants, and replay metadata to the backup point. Casework does not reconstruct lost reviews from the source. A producer may already have consumed a later result or applied its own business mutation, so keep the restored service isolated until you reconcile that window.
 
-1. Stop the original Casework service and preserve the surviving database when available. Restore the dump into a separately provisioned database with the matching schema ownership and runtime grants. Keep the exact package, `identity.databaseId`, runtime configuration, and audit key the backup used. Use your PostgreSQL client's protected connection configuration, with no password in the command line. A custom-format backup and logical restore use:
+1. Stop the original Casework service and preserve its database when available. If you need a dump for a planned restore, use your PostgreSQL client's protected connection configuration.
 
    ```sh
    pg_dump --format=custom --file=casework.dump '<source-database>'
+   ```
+
+2. Copy the backed-up runtime configuration to `restore-runtime.yaml`. Keep its exact package, `identity.databaseId`, and audit key. Set the URLs referenced by `database.migrationUrlRef` and `database.runtimeUrlRef` to a separate fresh database. Use the migration and runtime role names from the backup. Follow the [Casework PostgreSQL provisioning procedure](../../casework/#provision-postgresql).
+
+   ```sh
+   caseworkctl --format json provision --runtime-config restore-runtime.yaml \
+     --admin-url-file restore-admin-url
+   ```
+
+   Check that the provision report names the new database and the expected `migrationRole` and `runtimeRole`. Require `roleMode: split` when the backup used split roles.
+
+3. Restore the dump into the new database using an administrator that can restore archived object ownership and grants.
+
+   ```sh
    pg_restore --exit-on-error --single-transaction \
      --dbname='<fresh-database>' casework.dump
    ```
 
-   Protect the dump as review data. Restore only into the new isolated database; never target the surviving operator database to test the procedure. A failed restore is a failed recovery, not permission to continue serving a partial copy.
+   Protect the dump as review data and keep the surviving database isolated. If restore fails, leave the restored service stopped and resolve the failure before continuing.
 
-2. Run `caseworkctl status --runtime-config FILE` and `caseworkctl plan --runtime-config FILE` while the restored service remains stopped. Status must identify the backup-point activation. An unchanged restored package has `changesPending: false`, matching database identity, and only the already-active apply refusal in its plan. A different package, unsupported schema, or missing grants needs a supported activation recovery before service resumes.
-3. Reconcile every request and decision in the lost window with the producer's retained request identifiers, results, and mutation records. Consult the surviving database and audit archive when available. A restored pending task does not prove that the producer never received its later result. A current-source read can establish current disclosure and reviewability; it cannot recreate a lost Casework decision.
-4. Recover missing producer submissions through that producer's supported recovery mechanism. Casework's own replay state is also at the backup point. Do not substitute a new idempotency key or edit database rows to manufacture a prior decision. If the supported interfaces cannot represent a known post-backup effect, keep the restore stopped and record the recovery limit.
-5. Once reconciliation permits service, run `caseworkctl doctor --runtime-config FILE`, start the matching runtime, and require `/ready` to succeed. Authenticate reviewers again, verify the restored task revision and holding, and use normal revision-fenced operations. Let maintenance repeat erasures whose deadlines the backup restored.
+4. Run `caseworkctl status --runtime-config restore-runtime.yaml` and `caseworkctl plan --runtime-config restore-runtime.yaml` while the restored service remains stopped. Status must identify the backup-point activation. An unchanged restored package has `changesPending: false`, matching database identity, and only the already-active apply refusal in its plan. A different package, unsupported schema, or missing grants needs a supported activation recovery before service resumes.
+5. Reconcile every request and decision in the lost window with the producer's retained request identifiers, results, and mutation records. Consult the surviving database and audit archive when available. A restored pending task does not prove that the producer never received its later result. A current-source read can establish current disclosure and reviewability; it cannot recreate a lost Casework decision.
+6. Recover missing producer submissions through that producer's supported recovery mechanism. Casework's own replay state is also at the backup point. Do not substitute a new idempotency key or edit database rows to manufacture a prior decision. If the supported interfaces cannot represent a known post-backup effect, keep the restore stopped and record the recovery limit.
+7. Once reconciliation permits service, run `caseworkctl doctor --runtime-config restore-runtime.yaml`, start the matching runtime, and require `/ready` to succeed. Authenticate reviewers again, verify the restored task revision and holding, and use normal revision-fenced operations. Let maintenance repeat erasures whose deadlines the backup restored.
 
 The external audit archive still records the original post-backup operations. Append the restored service's entries after that history, keep both decision records when an authorised decision is repeated, and record backup and recovery times in your change record. Never overwrite the journal with its older backup.
 
 {/* Evidence: crates/registry-casework/src/review.rs;
     crates/registry-casework/src/review/maintenance.rs;
     crates/registry-casework/src/activation.rs;
+    crates/registry-caseworkctl/tests/provision.rs, provision_then_apply_then_serve_with_split_roles;
     crates/registry-caseworkctl/src/project.rs, status(), plan(), and doctor();
-    products/casework/scripts/test-backup-restore.sh. */}
+    products/casework/scripts/test-backup-restore.sh, provision_database and checkpoint "verifying the restored activation and readiness". */}
 
 ### Check a logical restore in isolation
 
-The maintained Casework logical backup/restore drill in the matching release source tree uses a synthetic submitted review and an owned disposable Docker database. It checks a backup-point holding and activation ledger, loss of a later decision after logical restore, fresh readiness and reviewer authority, and continuation of the external audit journal.
+The maintained Casework logical backup/restore drill in the matching release source tree uses a synthetic submitted review and disposable PostgreSQL databases. It provisions the restore target with split roles. It checks the backup-point holding and activation ledger, fresh readiness, reviewer authority, and continuation of the external audit journal. The source database keeps the later decision.
 
 If you run the drill from a matching source checkout, provide a running Docker daemon, Bash, Curl, jq, Python, and `sha256sum`, plus the documented native build prerequisites. The script builds the matching binaries, owns its local session and database, and removes them when it finishes. It is not a command for a retained operator database. Review the script before executing it, and isolate all drill identities and endpoints from production.
 

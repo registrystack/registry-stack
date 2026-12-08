@@ -810,6 +810,14 @@ Only the verified source token reaches BReg; Casework never forwards its own bea
 BReg must trust that issuer and audience, authorise the selected profile and subject, and grant `get-review-context` with the intended field disclosure.
 It applies that profile's disclosure and checks the exact Proposal binding.
 
+For `record` and `changes` projections, also grant ordinary Record Get to the selected BReg profile.
+Limit the grant to the projected fields and intended rows.
+To show only `currentAddressLine` from a facility, grant that context field and Record Get for `address-line` within the reviewer's jurisdiction.
+See [BReg Proposal context grants](../breg-proposals/#show-the-frozen-changes).
+
+{/* Evidence: products/breg/examples/facility/registry.yaml, currentAddressLine and same-jurisdiction;
+    crates/registry-casework/tests/breg_review_journey.rs, native_current_source_approval_patterns_preserve_independence_and_breg_authority. */}
+
 Casework joins live source answers onto the request's asks by ask ID.
 Your task context shows each matching answer beside its question.
 Casework reads those answers again for every context request and never stores their text or file descriptors.
@@ -898,7 +906,9 @@ The summary carries refusal classes but no task count, profile value, subject, r
 
 BReg deliberately maps its 401, 403 and 404 responses to concealment.
 Its wrong-profile and missing-grant cases therefore appear in the `INFO` summary and remain indistinguishable from ordinary concealment.
-Diagnose those cases by checking the selected BReg profile and its `get-review-context` grant.
+Check the selected BReg profile and its `get-review-context` fields.
+If the display projects a Record or its changes, check the ordinary Record Get grant and current row access for each projected field.
+See [BReg Proposal context grants](../breg-proposals/#show-the-frozen-changes).
 A `WARN` summary identifies a refusal that Casework can prove is a provider or configuration fault, not merely expected filtering.
 
 {/* TODO[evidence]: name the test that asserts the INFO and WARN classification of the inbox summary */}

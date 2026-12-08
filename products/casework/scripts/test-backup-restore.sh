@@ -73,8 +73,6 @@ export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 target_directory=${CARGO_TARGET_DIR:-"$repository_root/target"}
 caseworkctl=${CASEWORKCTL_BIN:-"$target_directory/debug/caseworkctl"}
 casework=${CASEWORK_BIN:-"$target_directory/debug/casework"}
-# Plaintext PostgreSQL on loopback is available only to builds with the
-# `postgres-test` feature, which this disposable database needs.
 build_arguments=(--manifest-path "$repository_root/Cargo.toml" --locked -j2
   -p registry-caseworkctl -p registry-casework
   --features "registry-caseworkctl/postgres-test,registry-casework/postgres-test")
@@ -176,6 +174,15 @@ as_requester() { call_as requester casework:request service "$@"; }
 casework_status() {
   run_json "$1" "$caseworkctl" --format json status --runtime-config "$runtime_config"
 }
+provision_database() {
+  local database=$1 report="$work/provision-$1.json"
+  run_json "$report" "$caseworkctl" --format json provision --runtime-config "$runtime_config" \
+    --admin-url-file "$secrets/admin-url"
+  jq -e --arg database "$database" \
+    '.status == "complete" and .database == $database and .roleMode == "split"
+     and .migrationRole == "casework_migration" and .runtimeRole == "casework_runtime"' \
+    "$report" >/dev/null || fail 'provision did not confirm the intended database and split roles'
+}
 psql_admin() { docker exec "$container" psql -U postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
 database_ready() { docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; }
 
@@ -191,10 +198,16 @@ for ((attempt=0; attempt<60; attempt++)); do
 done
 database_ready || fail 'the owned PostgreSQL did not start'
 database_port=$(docker port "$container" 5432/tcp | head -n 1 | sed 's/.*://')
-psql_admin -c 'CREATE DATABASE casework_restore'
-# The URL stays in the environment of the Casework processes. No file or
-# command line carries it.
-export CASEWORK_RESTORE_DATABASE_URL="postgresql://postgres:$postgres_password@127.0.0.1:$database_port/casework_restore"
+postgres_host="127.0.0.1:$database_port"
+source_database=casework_backup_source
+restore_database=casework_backup_restored
+migration_password=$(openssl rand -hex 24)
+runtime_password=$(openssl rand -hex 24)
+export CASEWORK_BACKUP_MIGRATION_URL="postgresql://casework_migration:$migration_password@$postgres_host/$source_database"
+export CASEWORK_BACKUP_RUNTIME_URL="postgresql://casework_runtime:$runtime_password@$postgres_host/$source_database"
+export CASEWORK_RESTORE_MIGRATION_URL="postgresql://casework_migration:$migration_password@$postgres_host/$restore_database"
+export CASEWORK_RESTORE_RUNTIME_URL="postgresql://casework_runtime:$runtime_password@$postgres_host/$restore_database"
+printf 'postgresql://postgres:%s@%s/postgres\n' "$postgres_password" "$postgres_host" >"$secrets/admin-url"
 
 "$caseworkctl" init "$casework_project" --template standalone-decision >/dev/null
 # The starter trusts a teaching issuer and a placeholder subject. Bind it to
@@ -241,9 +254,9 @@ secretProviders:
     root: $secrets
   environment: {}
 database:
-  runtimeUrlRef: secret:env/CASEWORK_RESTORE_DATABASE_URL
-  migrationUrlRef: secret:env/CASEWORK_RESTORE_DATABASE_URL
-  testOnlyPlaintext: true
+  runtimeUrlRef: secret:env/CASEWORK_BACKUP_RUNTIME_URL
+  migrationUrlRef: secret:env/CASEWORK_BACKUP_MIGRATION_URL
+  transport: loopback-plaintext
 identity:
   databaseId: casework-backup-restore
 listener:
@@ -261,6 +274,7 @@ authentication:
         allowedClients: [requester, staff, administrator]
         jwksSource: {type: static, documentRef: secret:file/jwks}
 YAML
+provision_database "$source_database"
 run_json "$work/apply.json" "$caseworkctl" --format json apply --runtime-config "$runtime_config"
 start_server
 casework_status "$work/status-first.json"
@@ -295,9 +309,9 @@ jq -S '{taskId,requestId,revision,state}' "$work/claimed.json" >"$work/backup-ta
 checkpoint 'recording activation and taking a logical backup'
 casework_status "$work/status-backup.json"
 assert_json "$work/status-backup.json" \
-  '.activation.active.activationId != null and (.activation.history | length) == 1' \
+  '.activation.active.activationId != null and .activation.roleMode == "split" and (.activation.history | length) == 1' \
   'the backup-point activation ledger does not name one active package'
-docker exec "$container" pg_dump -U postgres -Fc casework_restore >"$work/casework.dump"
+docker exec "$container" pg_dump -U postgres -Fc "$source_database" >"$work/casework.dump"
 [[ -s "$work/casework.dump" ]] || fail 'pg_dump wrote no archive'
 audit_backup_length=$(wc -c <"$audit_file" | tr -d ' ')
 audit_backup_digest=$(head -c "$audit_backup_length" "$audit_file" | sha256sum | cut -d' ' -f1)
@@ -320,12 +334,17 @@ checkpoint 'stopping Casework and restoring into a newly provisioned database'
 stop_server
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' "$casework_origin/ready" 2>/dev/null || true)" != 200 ]] ||
   fail 'the stopped Casework still answers readiness'
-psql_admin -c 'DROP DATABASE casework_restore WITH (FORCE)' -c 'CREATE DATABASE casework_restore'
+restore_config="$temporary_root/restore-runtime.yaml"
+sed 's/secret:env\/CASEWORK_BACKUP_/secret:env\/CASEWORK_RESTORE_/' "$runtime_config" >"$restore_config"
+runtime_config=$restore_config
+provision_database "$restore_database"
 casework_status "$work/status-empty.json"
 assert_json "$work/status-empty.json" '.activation.active == null' \
   'the fresh database unexpectedly reported an active package'
 docker exec -i "$container" pg_restore -U postgres --exit-on-error --single-transaction \
-  -d casework_restore <"$work/casework.dump"
+  -d "$restore_database" <"$work/casework.dump"
+[[ "$(psql_admin -d "$source_database" -c "SELECT count(*) FROM casework_review_tasks WHERE state = 'decided'")" == 1 ]] ||
+  fail 'the source database lost its later decision'
 
 checkpoint 'verifying the restored activation and readiness'
 casework_status "$work/status-restored.json"
