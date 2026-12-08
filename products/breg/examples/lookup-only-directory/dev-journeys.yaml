@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: lookup-only-directory
+    steps:
+      - id: seed-person
+        product: breg
+        as: seed
+        method: POST
+        path: /v1/records/population?accessProfile=directory-seed
+        headers:
+          Idempotency-Key: seed-synthetic-person
+        body:
+          data:
+            uin: SYNTHETIC-001
+            status: active
+        expect:
+          status: 201
+      - id: lookup-person
+        product: breg
+        as: lookup
+        method: POST
+        path: /v1/records/population:lookup?accessProfile=directory-lookup&$select=uin,status
+        body:
+          selector: by-uin
+          values:
+            uin: SYNTHETIC-001
+        expect:
+          status: 200
+          json:
+            /data/domainData/uin: SYNTHETIC-001
+            /data/domainData/status: active
+      - id: refuse-list
+        product: breg
+        as: lookup
+        method: GET
+        path: /v1/records/population?accessProfile=directory-lookup
+        expect:
+          status: 404
+          code: resource.not-found
+      - id: refuse-create
+        product: breg
+        as: lookup
+        method: POST
+        path: /v1/records/population?accessProfile=directory-lookup
+        headers:
+          Idempotency-Key: refuse-ungranted-create
+        body:
+          data:
+            uin: SYNTHETIC-002
+            status: active
+        expect:
+          status: 403
+          code: profile.not-authorized

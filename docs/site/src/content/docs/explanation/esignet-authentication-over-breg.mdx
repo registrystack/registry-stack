@@ -242,8 +242,10 @@ claim_map:
 
 `route`, `selector`, and `access_profile` name what the project declares; `client_id`,
 `resource`, and `scopes` match the issuer and the runtime file.
-`assertion_audience` is the issuer's identifier, exactly as its metadata publishes it, not its token
-endpoint (RFC 10070 section 4).
+`assertion_audience` is the issuer's identifier, exactly as its metadata publishes it.
+The provider sends the signed assertion to `token_endpoint`.
+[RFC 10070, section 4](https://www.rfc-editor.org/rfc/rfc10070.html#section-4)
+specifies the issuer identifier as the assertion audience.
 `selector_field`, `provisioned_fields`, and `account_check_fields` take API names, which default to
 the camelCase form of each field ID, so `given-name` becomes `givenName`.
 `account_check_fields` must include `selector_field`.
@@ -262,6 +264,47 @@ citizen holds the identifier.
 Leave it disabled in production, where the eSignet host must have a real challenge verifier and
 refuses to start without one.
 :::
+
+### Use the provider with a lookup-only run
+
+Get the JSON start report for your
+[lookup-only directory preview](../../configure/run-a-project-with-rstack-dev/#preview-a-lookup-only-directory).
+You can also get it with `rstack --format json dev status RUN_ID`.
+Use values from the same run for all three settings.
+
+- Set `token_client.token_endpoint` to `token_endpoint`. The provider sends its token request there.
+- Set `token_client.assertion_audience` to `issuer`. The provider signs this value as the client
+  assertion's `aud` claim.
+- Set `token_client.resource` to the BReg audience in `clients["directory-provider"].resources`.
+  The run issuer puts that resource in the access token's `aud` claim.
+
+Copy the issuer and token endpoint separately. They can use different loopback ports.
+Set `token_client.client_id` to `directory-provider` and `token_client.private_key_file` to that
+client's reported `key_file`. Read only the JWK's `kid` for `token_client.key_id`.
+Reload the provider with the current run's settings after each start.
+Use scope `registry:directory:lookup` and set `breg.base_url` from `products.breg`.
+Use route `population`, selector `by-uin`, selector field `uin`, and profile `directory-lookup`.
+Set `provisioned_fields` and `account_check_fields` to `[uin, status]` for this fixture.
+Set `subject_id_type` to `uin` and use this claim map:
+
+```yaml
+claim_map:
+  sub: $psut
+  directory_status: status
+```
+
+Enable `http.allow_insecure_http` for the synthetic run's loopback HTTP URLs.
+
+Use `SYNTHETIC-001` with your test challenge verifier. The provider's account lookup resolves
+the fixture's active record.
+An `invalid_client` response from the run's token endpoint can mean the assertion has the wrong
+audience. Check that the provider uses the report's `issuer` verbatim.
+For the remaining provider settings, follow the configuration guide for the version you run,
+such as the [provider configuration for v0.6.1](https://github.com/registrystack/esignet-relay-authenticator/blob/v0.6.1/docs/esignet-configuration.md).
+
+{/* Evidence: crates/registry-rstack-dev/src/bindings.rs, report_client_credentials,
+    verify_client_assertion, issue_token;
+    products/platform/scripts/test-rstack-dev.py, verify_client_credentials. */}
 
 ## What each refusal means
 

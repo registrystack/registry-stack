@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: directory-lookup
+    steps:
+      - id: seed-person
+        actor: seed
+        recordType: person
+        accessProfile: directory-seed
+        claims:
+          principal: synthetic-directory-seeder
+          requesterClient: directory-seeder
+          actorKind: human
+          scopes: [registry:directory:seed]
+        request:
+          type: create
+          data:
+            uin: SYNTHETIC-001
+            status: active
+        expect:
+          outcome: success
+          status: 201
+      - id: lookup-person
+        actor: lookup
+        recordType: person
+        accessProfile: directory-lookup
+        claims:
+          principal: synthetic-directory-provider
+          requesterClient: directory-provider
+          actorKind: service
+          scopes: [registry:directory:lookup]
+          directClaims:
+            directory_status: active
+        request:
+          type: lookup
+          selector: by-uin
+          values:
+            uin: SYNTHETIC-001
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            uin: SYNTHETIC-001
+            status: active
