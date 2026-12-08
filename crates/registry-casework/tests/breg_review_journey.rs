@@ -740,11 +740,25 @@ async fn native_current_source_approval_pattern(
 ) {
     let idp = MockIdp::start().await;
     let scratch = tempfile::tempdir().unwrap();
-    let initial = compile(&canonical_source());
+    let mut source = canonical_source();
+    if matches!(pattern, ApprovalPattern::SingleReviewer) {
+        source["actions"]["correct-address"]["execution"]["proposal"]["reviewContext"]["fields"] = json!({"currentAddressLine":{"type":"record","input":"facility","field":"address-line"}});
+        let reviewer = &mut source["accessProfiles"]["proposal-reviewer"];
+        reviewer["permissions"]["proposals"][0]["readableContextFields"] =
+            json!(["currentAddressLine"]);
+        reviewer["permissions"]["records"][0]["readableFields"] = json!(["address-line"]);
+        let mut context_only = reviewer.clone();
+        context_only["permissions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("records")
+            .expect("the reviewer has a Record Get grant");
+        source["accessProfiles"]["proposal-reviewer-context-only"] = context_only;
+    }
+    let initial = compile(&source);
     let exported = export(&initial);
     let project = approval_pattern_project(scratch.path(), &idp, &exported, pattern);
     let binding = project.compile_policy(pattern.id()).unwrap().binding();
-    let mut source = canonical_source();
     let correction = &mut source["actions"]["correct-address"];
     let display = correction["display"].as_object_mut().unwrap();
     if let Some(label) = label {
@@ -992,6 +1006,44 @@ async fn native_current_source_approval_pattern(
             let reviewer = human("reviewer-one", "casework:staff");
             let tasks = pattern_tasks(&casework_url, &reviewer, "staff", "reviews").await;
             assert_eq!(tasks.len(), 1);
+            let context_only_profile = "proposal-reviewer-context-only";
+            let metadata = BaseRegistryClient::new(
+                BaseRegistryClientConfig::new_without_peer_policy(breg_url.clone()),
+            )
+            .unwrap()
+            .with_bearer_token(BearerToken::new(reviewer.1.clone()).unwrap())
+            .registry_contract(Some(context_only_profile))
+            .await
+            .unwrap()
+            .value;
+            metadata
+                .select_proposal_review_context(context_only_profile, "correct-address")
+                .expect("the context-only profile advertises the Proposal context grant");
+            let task_id = tasks[0]["taskId"].as_str().unwrap();
+            let context_url = casework_url
+                .join(&format!("v1/review-tasks/{task_id}/context"))
+                .unwrap();
+            let http = reqwest::Client::new();
+            let read_context = |profile| {
+                http.get(context_url.clone())
+                    .bearer_auth(&reviewer.0)
+                    .query(&[("accessProfile", "staff")])
+                    .header(
+                        "registry-source-authorization",
+                        format!("Bearer {}", reviewer.1),
+                    )
+                    .header("registry-source-profile", profile)
+            };
+            let concealed = read_context(context_only_profile).send().await.unwrap();
+            assert_eq!(concealed.status(), StatusCode::NOT_FOUND);
+            assert!(!concealed.text().await.unwrap().contains("1 Main Road"));
+            let visible = read_context("proposal-reviewer").send().await.unwrap();
+            assert_eq!(visible.status(), StatusCode::OK);
+            let context: Value = visible.json().await.unwrap();
+            assert_eq!(
+                context["context"]["projection"]["display"],
+                json!({"currentAddressLine":"1 Main Road"}),
+            );
             pattern_decide(
                 &casework_url,
                 &reviewer,
@@ -1914,6 +1966,59 @@ async fn native_proposal_journey(producer_id: &'static str) {
         StatusCode::OK,
         "{supervisor_claim}"
     );
+    let supervisor_task_url = casework_url
+        .join(&format!("v1/review-tasks/{supervisor_task_id}"))
+        .unwrap();
+    let http = reqwest::Client::new();
+    let read_task = |source_token: &str| {
+        http.get(supervisor_task_url.clone())
+            .bearer_auth(&supervisor.0)
+            .query(&[("accessProfile", "supervisor")])
+            .header(
+                "registry-source-authorization",
+                format!("Bearer {source_token}"),
+            )
+            .header("registry-source-profile", "proposal-reviewer")
+    };
+    let detail = read_task(&supervisor.1).send().await.unwrap();
+    let detail_status = detail.status();
+    let detail: Value = detail.json().await.unwrap();
+    assert_eq!(detail_status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["taskId"], supervisor_task_id);
+    assert_eq!(detail["revision"], supervisor_claim["revision"]);
+    assert_eq!(detail["state"], supervisor_claim["state"]);
+    assert_eq!(
+        detail["state"]["held"]["holder"]["subject"],
+        "supervisor-one"
+    );
+    assert_eq!(detail["heldByCaller"], true);
+    assert_eq!(detail["heldByCaller"], supervisor_claim["heldByCaller"]);
+
+    let unscoped_supervisor_source = minted(
+        &idp,
+        json!(BREG_AUDIENCE),
+        "supervisor-one",
+        "casework-human",
+        "registry:other",
+        "human",
+        Some("facility-review"),
+    );
+    let concealed = read_task(&unscoped_supervisor_source).send().await.unwrap();
+    assert_eq!(concealed.status(), StatusCode::NOT_FOUND);
+    let retained = admin
+        .query_one(
+            "SELECT revision, state, holder_subject FROM casework_review_tasks WHERE task_id=$1",
+            &[&Uuid::parse_str(&supervisor_task_id).unwrap()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        retained.get::<_, i64>(0),
+        detail["revision"].as_i64().unwrap()
+    );
+    assert_eq!(retained.get::<_, String>(1), "claimed");
+    assert_eq!(retained.get::<_, String>(2), "supervisor-one");
+
     let supervisor_decision = reqwest::Client::new()
         .post(
             casework_url
