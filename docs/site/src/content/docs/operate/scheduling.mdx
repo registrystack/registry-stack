@@ -211,8 +211,8 @@ issued the server certificate.
 With `database.transport: loopback-plaintext`, the runtime connects without TLS. Every host in
 both URLs must then be a Unix socket, a numeric loopback address such as `127.0.0.1` or `::1`, or
 `localhost` resolving only to loopback addresses. Any other host is refused with
-`platform.database.transport-host-mismatch`. `localhost` is looked up once at startup and the
-pool dials only the checked addresses. Omit `sslmode` or set it to `disable`. The runtime
+`platform.database.transport-host-mismatch`. The runtime resolves `localhost` when loading the runtime
+file. The pool dials only the checked addresses. Omit `sslmode` or set it to `disable`. The runtime
 refuses `require` and `verify-full` with `platform.database.sslmode-transport-mismatch`. Set the
 transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep the configured
 plaintext transport. Use `loopback-plaintext` only when PostgreSQL shares the runtime's host or
@@ -254,8 +254,7 @@ When the runtime file sets `database.transport: loopback-plaintext`, `provision`
 plaintext. The administrator URL must then name one TCP host, either a numeric loopback address
 such as `127.0.0.1` or `::1` or `localhost` resolving only to loopback addresses. Its `sslmode`
 must be omitted or `disable`.
-A Unix socket is not accepted for the administrator URL. `provision` refuses
-`private-network-plaintext`: use `--print-sql` instead.
+For `private-network-plaintext`, use `--print-sql`.
 The command never prints the administrator URL or a password.
 
 The command:
@@ -301,8 +300,8 @@ is covered, but it does not restore `USAGE` on `public`.
 
 Under the default `verified-tls` transport, the runtime requires TLS on its database connection
 and refuses one it cannot verify. `database.caBundleRef` names the CA bundle when a private CA
-fronts PostgreSQL. Under
-`loopback-plaintext` it connects without TLS to the checked loopback hosts only.
+fronts PostgreSQL. With `loopback-plaintext`, the runtime connects to the checked loopback hosts
+without TLS.
 
 {/* Evidence: crates/registry-schedulingctl/src/provision.rs;
     crates/registry-platform-provision/src/admin.rs, admin_config_with_resolver(), AdminConfigError;

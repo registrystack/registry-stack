@@ -43,11 +43,10 @@ occupied by the link; choose another unused, non-symbolic-link name under the re
 
 ## What you need
 
-- **PostgreSQL 17 or newer**, reached over verified TLS by default. It needs two login roles: a
-  migration role that owns the schema and applies packages, and a runtime role the serving
-  process uses. A project with a
-  `crs84-polygon` field always needs PostGIS 3.5 or newer. A `crs84-point` field needs PostGIS only
-  when an access profile grants bbox queries. `bregctl provision` creates the roles, the database, the
+- **PostgreSQL 17 or newer**, reached over verified TLS by default. Use two login roles.
+  The migration role owns the schema and applies packages. The runtime role serves requests. A project
+  with a `crs84-polygon` field always needs PostGIS 3.5 or newer. A `crs84-point` field needs PostGIS
+  only when an access profile grants bbox queries. `bregctl provision` creates the roles, the database, the
   schemas, and the extensions from an administrator's credentials. `breg` and `apply` create none
   of them. SQLite is not a target.
   Ubuntu 24.04 ships PostgreSQL 16 and Debian 12 ships PostgreSQL 15, both too old: install 17
@@ -201,16 +200,17 @@ schema cannot tell you:
   names another. `instanceId` stamps every webhook event this runtime captures, so keep it stable
   while deliveries are pending.
 - **`database`** names the two connection URLs and the two roles. By default
-  (`transport: verified-tls`), the runtime requires TLS on both connections. It verifies the
-  server's certificate and host name. `caBundleRef` names PEM root certificates to trust in place of the
-  platform roots, for a server whose certificate a private authority issued; omit it when a public
-  authority issued it. The one plaintext exception accepted in production is
-  `transport: loopback-plaintext`, which you must write explicitly. It connects without TLS. Every
+  (`transport: verified-tls`), the runtime verifies the server's certificate and host name on both TLS
+  connections. For a certificate issued by a private authority, `caBundleRef` names the PEM roots
+  to trust in place of the platform roots. Omit it for a certificate issued by a public authority.
+  The one plaintext exception accepted in production is `transport: loopback-plaintext`, which
+  you must write explicitly. It connects without TLS. Every
   host in both URLs must then be a Unix socket, a numeric loopback address such as `127.0.0.1` or
   `::1`, or `localhost` resolving only to loopback addresses. Any other host is
-  refused with `platform.database.transport-host-mismatch`. `localhost` is looked up once at
-  startup and the pool dials only the checked addresses. Use it only when PostgreSQL shares the
-  runtime's host or network namespace. `caBundleRef` has no effect under it.
+  refused with `platform.database.transport-host-mismatch`. The runtime resolves `localhost` when
+  loading the runtime file. The pool dials only the checked addresses. Use this transport only when
+  PostgreSQL shares the runtime's host or network namespace.
+  `caBundleRef` applies to `verified-tls` connections.
   `private-network-plaintext` requires development posture. See the
   [configuration reference](../../reference/breg-configuration/#how-to-read-the-tables).
 - **`package.root`** is the package directory `package` published. Once you have the package,
@@ -309,8 +309,7 @@ By default it requires TLS and verifies the server certificate chain and host na
 or `verify-full`. When the runtime file sets `database.transport: loopback-plaintext`, `provision`
 connects in plaintext. The administrator URL must then name one TCP host, either a numeric loopback
 address such as `127.0.0.1` or `::1` or `localhost` resolving only to loopback addresses. Its
-`sslmode` must be omitted or `disable`. A Unix socket is not accepted for the administrator URL.
-`provision` refuses `private-network-plaintext`: use `--print-sql` instead.
+`sslmode` must be omitted or `disable`. For `private-network-plaintext`, use `--print-sql`.
 The command never prints the administrator URL or a password.
 
 {/* Evidence: crates/registry-platform-provision/src/admin.rs, admin_config_with_resolver(),
