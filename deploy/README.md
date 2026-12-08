@@ -4,7 +4,7 @@ This folder is a public reference. It is not a supported product and has not bee
 
 Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
-The example values pin the product images by digest from the Registry Stack v0.52.0 release manifest. That release predates this guide. Its tools refuse the stable-format (`v1`) project and runtime files this commit's examples declare, and it has no `one_host_config.py` or Session chart templates. To follow this guide, use `bregctl`, `registry-session`, `rstack` and the product images built from the commit that carries it, or from the first release that includes it. Push each image you build to a registry the cluster can pull from, and set both its `repository` and its `digest` in the values. The examples name the published Registry Stack repositories, which do not hold your builds. Use `deploy/` from that same commit or release tag, and record it with the installation.
+The reference release is the chart's `appVersion`. Read it with `helm show chart deploy/helm/registry-stack | yq -r '.appVersion'` from the repository root. Authenticate that release's manifest using the [release verification procedure](../release/VERIFY.md), then use the product image digests it lists. The local BReg values include the reference release's BReg digest. For a source build, use the tools and images from the same commit, push each image to a registry your cluster can pull from, and set its repository and digest in the values. Record the chart revision and the image digests with the installation.
 
 The deployment commands use Python 3.11 or newer. Both supported Ubuntu releases provide a suitable Python version. Helm 4 is the only supported Helm version. The install section installs it.
 
@@ -291,7 +291,58 @@ For App Kit, apply the state schema as its database owner and use the chart's do
 
 PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework, Coordinator, Messaging and App Kit. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
 
-### Serve a service project through Session
+### Seed a deployed synthetic registry
+
+After install and readiness checks, submit the synthetic records using the
+published Actions of your deployed BReg package. Obtain a token through the
+configured issuer flow for the project's seed actor. For a human Action,
+sign in as that actor through the application's normal flow. For automation,
+use a dedicated issuer client only if the deployed BReg profile grants that
+client the required Action. The synthetic tokens used to test a package against
+a disposable database belong to that test environment.
+
+Resolve fixture identities to the subjects assigned by the deployed issuer
+before preparing the Action inputs. Submit each input through the application's
+signed-in route or the authorised BReg Action endpoint. Keep a stable
+`Idempotency-Key` per seed submission and retry uncertain results with the
+same actor, key and payload. Record the returned Record identifiers for later
+steps and confirm the seeded data through the intended read profile. Repeat
+the process only on deployments reserved for synthetic data.
+[See the Action and retry example.](https://docs.registrystack.org/configure/breg/#register-and-transfer-a-facility)
+
+## Serve a signed-in page without service functions
+
+Use your service's exported preview bundle with an empty `functions` array
+in its manifest. Build the reference host image from this checkout and pin
+the resulting digest. The same image uses the bundle's static output and
+opens the page listener on loopback port 8200.
+
+Start with your service's Session runtime file. In its `listener` block,
+explicitly declare `networkExposure`. Define the page route with its
+`signIn` and upstream cluster. Set `RELEASE` to the checkout, `SESSION_BIN`
+to the matching Session CLI, `SERVICE_SESSION` to the runtime file and
+`INPUTS` to the private input directory. Generate the runtime and checked
+gateway with:
+
+```bash
+umask 077
+python3 "$RELEASE/deploy/one_host_config.py" \
+  --session-bin "$SESSION_BIN" --source "$SERVICE_SESSION" --chart-pages \
+  --listen 127.0.0.1:8443 --upstream pages=127.0.0.1:8200 \
+  --output "$INPUTS/one-host"
+```
+
+Substitute your declared page cluster for `pages`. Pass additional
+`--upstream` arguments for any checked product routes.
+Add a chart `session.upstreams` entry for each cluster, using `target: pages`
+for the page and the same loopback port as in the command. Use the existing
+`application.bundle` claim, digest and exact manifest input described in
+[the service deployment procedure below](#serve-a-service-project-through-session).
+The rendered application accepts page traffic from Session and has no egress
+rules. Browser requests to any product follow that product's checked
+Session route and access rules.
+
+## Serve a service project through Session
 
 Use [Generate and review a Helm service bundle](#generate-and-review-a-helm-service-bundle) to prepare the files for this installation.
 

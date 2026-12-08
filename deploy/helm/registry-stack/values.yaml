@@ -36,6 +36,7 @@ breg:
   package:
     existingClaim: ""
     expectedDigest: ""
+    # For a pre-staged directory within the claim, set subPath to its relative path.
     mountPath: /var/lib/breg/package
   audit:
     existingClaim: ""
@@ -586,9 +587,9 @@ functions:
 
 # The reference host's Node page and function host, built from
 # deploy/examples/business-registration/Dockerfile by the adopter and pinned by
-# digest. It serves the checked preview bundle on its Pod's loopback, reaches
-# products through the Session Service's functions door on port 8130, and is
-# reachable only from the Session Pod.
+# digest. It serves the checked preview bundle on its Pod's loopback and is
+# reachable only from the Session Pod. Declared functions reach products
+# through the Session Service's functions door on port 8130.
 application:
   # Optional Service name or IPv4 address for the in-release Session door.
   # Empty uses the generated Session Service DNS name.

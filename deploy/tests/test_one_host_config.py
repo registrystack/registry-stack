@@ -110,6 +110,29 @@ class GeneratorTest(unittest.TestCase):
         document = json.loads((out / "envoy.json").read_text())
         self.assertNotIn(str(self.scratch), json.dumps(document))
 
+    def test_page_only_source_generates_without_door_warnings(self):
+        source = self.scratch / "page-only.yaml"
+        recipe = COMPOSE_SESSION.parent / "reviewed-notice" / "session.yaml"
+        source.write_text(recipe.read_text().replace("listener:\n", "listener:\n  networkExposure: private-address\n", 1))
+        result = self.generate("--source", str(source), "--chart-pages")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.scratch / "out" / "session.yaml").read_text()
+        self.assertIn("  networkExposure: container-private", written)
+        self.assertNotIn("functionHost:", written)
+        self.assertIn("--deny-warnings", self.calls()[0])
+
+    def test_page_only_conversion_refuses_function_source(self):
+        result = self.generate("--chart-pages")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("page-only Session source", result.stderr)
+
+    def test_page_only_conversion_refuses_indirect_gateway_members(self):
+        source = self.scratch / "indirect.yaml"
+        source.write_text(COMPOSE_SESSION.read_text().replace("  functionHost:", '  "functionHost":', 1))
+        result = self.generate("--source", str(source), "--chart-pages")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("plain gateway and top-level keys", result.stderr)
+
     def test_functions_door_addresses_are_translated_for_the_chart(self):
         result = self.generate("--chart-functions-door")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -798,6 +821,25 @@ class RealSessionTest(unittest.TestCase):
                 result = subprocess.run(command + ["--output", str(out)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 result = subprocess.run(command + ["--check", str(out)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_page_only_source_generates_a_verified_gateway(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            source = root / "session.yaml"
+            text = COMPOSE_SESSION.read_text()
+            before, after = text.split("  functionHost:\n", 1)
+            text = before + "modules:\n" + after.split("modules:\n", 1)[1]
+            before, after = text.split("functions:\n", 1)
+            text = before + "pages:\n" + after.split("pages:\n", 1)[1]
+            source.write_text(text.replace("passCheckListener: 127.0.0.1:8124\n", "")
+                              .replace("    passCheckPort: 8124\n", ""))
+            command = [
+                sys.executable, "-I", str(SCRIPT), "--session-bin", os.environ["REGISTRY_SESSION_BIN"],
+                "--source", str(source), "--chart-pages", "--listen", "127.0.0.1:8443", *UPSTREAMS,
+            ]
+            for mode in ("--output", "--check"):
+                result = subprocess.run([*command, mode, str(root / "out")], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_compose_source_generates_a_verified_gateway(self):

@@ -137,6 +137,15 @@ test('the host CLI rejects either legacy bundle variable even with the current n
   assert.match(currentNames.stderr, /digest differs from the deployment pin/u)
 })
 
+test('a checked page-only bundle starts without a function listener or products door', async t => {
+  const root = await fixture(t, { manifest: manifestFor([]) })
+  const { host } = await start(t, root, { productsUrl: undefined })
+  assert.equal(host.functionsOrigin, undefined)
+  const response = await fetch(host.pagesOrigin)
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), 'index.html')
+})
+
 test('the configured function listener can serve the public path on a Unix socket', async t => {
   const root = await fixture(t)
   const listenerPath = root + '.sock'

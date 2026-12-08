@@ -110,6 +110,8 @@ def successor_job_values(deployed, target):
     breg["operation"] = {
         "candidate": {key: target[key] for key in ("existingClaim", "expectedDigest")},
     }
+    if "subPath" in target:
+        breg["operation"]["candidate"]["subPath"] = target["subPath"]
     return {"breg": breg}
 
 

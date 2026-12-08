@@ -10,6 +10,9 @@
 {{- fail "functions.manifest connections must be an object." }}
 {{- end }}
 {{- $declared := $manifest.connections | default dict }}
+{{- if and (not $manifest.functions) (or $declared $mappings) }}
+{{- fail "Function connections need declared functions in the application manifest." }}
+{{- end }}
 {{- range $name, $ref := $declared }}
 {{- if or (not (regexMatch "^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$" $name)) (not (kindIs "map" $ref))
           (not (has (get $ref "kind") (list "postgres" "tcp"))) (ne (len $ref) 1) }}

@@ -118,7 +118,7 @@ class ActivationTest(unittest.TestCase):
             "migrationSecrets": {"secretName": "old-migration"},
             "package": {"existingClaim": "old-package", "expectedDigest": OTHER_DIGEST},
         }
-        target = {"existingClaim": "new-package", "expectedDigest": DIGEST}
+        target = {"existingClaim": "new-package", "expectedDigest": DIGEST, "subPath": "sealed/next"}
         overrides = successor_job_values(deployed, target)
         self.assertEqual(overrides["breg"]["runtimeConfig"], deployed["runtimeConfig"])
         self.assertEqual(overrides["breg"]["package"], deployed["package"])

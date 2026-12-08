@@ -113,6 +113,9 @@ spec:
               readOnly: true
             - name: package
               mountPath: {{ .Values.breg.package.mountPath }}
+              {{- with .Values.breg.package.subPath }}
+              subPath: {{ . | quote }}
+              {{- end }}
               readOnly: true
             - name: audit
               mountPath: {{ .Values.breg.audit.mountPath }}

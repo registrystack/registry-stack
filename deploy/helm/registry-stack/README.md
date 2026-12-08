@@ -7,21 +7,11 @@ on your own infrastructure.
 
 ## Supported releases
 
-The chart's `appVersion` and example digests name the v0.52.0 Registry Stack
-images. That release predates the Session, gateway and application templates,
-and its tools refuse the stable-format (`v1`) project and runtime files this
-chart's examples and `one_host_config.py` use. To follow these examples, with
-or without Session, use `bregctl`, `registry-session`, `rstack` and the product
-images built from the commit that carries this chart, or from the first release
-that includes it. Every component is rendered and contract-tested. The
-`chart-cluster` CI job runs on every change to the chart and passes: it installs BReg, Session, the gateway and the application from this
-chart on a K3s cluster and serves the business-registration preview through
-them, from each commit's own binaries, not from a release. The other
-workloads are rendered and contract-tested only.
-Adopters pin every image by digest: from the release manifest of the version
-they run, or, for images they build, with the `repository` they push them to
-and its `digest`. The chart `appVersion` stays 0.52.0 until the chart targets a later
-release, so it does not follow newer releases automatically.
+The chart's `appVersion` gives the reference Registry Stack release. Use its
+[authenticated release manifest](../../../release/VERIFY.md) for product
+image digests. The chart-cluster CI job tests this checkout's chart and
+binaries together on K3s. When using source builds, use the tools and images
+from the same commit and pin the images by digest.
 
 This chart deploys eight independently controlled workloads:
 
@@ -45,6 +35,14 @@ explicit render paths.
 Use the [deployment guide](../../README.md) for Ubuntu K3s and existing
 Kubernetes. Prepare the named inputs. Then test the selected release, its
 dependencies and your recovery procedure on the target infrastructure.
+
+For an independently provisioned BReg package claim, you can stage the sealed
+package in a relative directory and set `breg.package.subPath` to that
+directory. Use a real directory with the package ownership and permissions
+BReg requires. The serving Pod and lifecycle Jobs mount it read-only at
+`/var/lib/breg/package`. The operator carries a successor's own subdirectory
+to the candidate mount during upgrade. The single-server `prepare_local.py`
+recipe stages the package at the claim root.
 
 ## Ownership boundary
 
@@ -393,9 +391,15 @@ Only the application Pod can reach the functions door.
 `application.bundle.expectedDigest` is the bundle digest the export reported.
 The host refuses any other bundle.
 
+An empty manifest function list serves the page port alone, with an ingress
+rule from Session and an empty egress policy. Point the page cluster at
+`target: pages`. Use a function upstream only for a manifest that declares
+functions.
+
 ### Function network access
 
-Serving the application starts a separate Squid Pod using the reference
+Serving an application whose manifest declares functions starts a separate
+Squid Pod using the reference
 Compose proxy image and HTTP rules by default. To use a mirror, set
 `application.egressProxy.image.repository` and `digest` to the mirrored Squid
 image. Its `pullPolicy` defaults to `IfNotPresent`.
@@ -468,12 +472,12 @@ everyone out. Their data is kept, and they sign in again.
 
 ### Generate the runtime file and gateway from the Compose source
 
-The Compose reference host's `session.yaml` is the one source. Generate the
-chart's copy and its gateway with the `registry-session` executable from the
-commit or release that carries the chart's Session and gateway templates,
-together with the chart's copies of the Compose BReg runtime file and identity
-deployment. Use the `bregctl` and `rstack` of that same commit or release with
-them: v0.52.0's BReg tools refuse this `v1` BReg runtime file.
+Generate the chart's runtime file and gateway from your service's Session
+runtime file using the matching `registry-session` executable. The example
+below uses the Compose reference service and also prepares its BReg runtime
+and identity deployment files. For an application whose checked manifest has
+an empty functions array, follow the
+[page-only procedure](../../README.md#serve-a-signed-in-page-without-service-functions).
 
 ```bash
 umask 077

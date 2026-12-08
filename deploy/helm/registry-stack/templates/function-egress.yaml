@@ -1,4 +1,4 @@
-{{- if and .Values.application.enabled .Values.application.serve }}
+{{- if include "registry-stack.functionsDoorEnabled" . }}
 {{- $network := .Values.application.networkPolicy }}
 {{- if not $network.clusterCidrs }}
 {{- fail "Supply the cluster's IPv4 Pod and Service ranges in application.networkPolicy.clusterCidrs." }}

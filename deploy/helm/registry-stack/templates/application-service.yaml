@@ -20,8 +20,10 @@ spec:
       port: 9200
       targetPort: pages
       protocol: TCP
+    {{- if include "registry-stack.functionsDoorEnabled" . }}
     - name: functions
       port: 9300
       targetPort: functions
       protocol: TCP
+    {{- end }}
 {{- end }}
