@@ -320,7 +320,7 @@ bregctl check facility
 ```
 
 ```text test-excerpt
-warning[breg.access.profile-related-disclosure] <project-dir>/registry.yaml:446:15 /accessProfiles/facility-reader/permissions/records/1/readPaths/0
+warning[breg.access.profile-related-disclosure] <project-dir>/registry.yaml:436:15 /accessProfiles/facility-reader/permissions/records/1/readPaths/0
   profile `facility-reader` can read `operator` records linked to `facility` through `facility-assignment` on read path `operators`; it sees fields jurisdiction, operator-code, status under its own `facility` row boundaries, and access profiles declared for `operator` do not apply
   next: Remove fields that these readers should not see from this read path's readableFields, or remove the read path; use a direct permission on the related record type when its own row boundaries should apply.
 0 errors, 1 warning in 2 files
