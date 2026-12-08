@@ -5,9 +5,8 @@ project:
   canonicalBaseIri: https://lookup-only-directory.example.test
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Synthetic population directory
-    description: One directory for testing a lookup-only integration.
+  label: Synthetic population directory
+  description: One directory for testing a lookup-only integration.
 package:
   sourceRevision: lookup-only-directory-0.1.0
 datasets:
