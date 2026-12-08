@@ -207,7 +207,8 @@ A delivered 2xx or 3xx counts as `served`, including a response from a function 
 A delivered 4xx with the product refusal marker counts as `refused-by-product`.
 Other pass completions count as `failed`.
 The generated gateway and reference host omit public requests from access logs.
-They discard visitor trace headers on public function calls. Function responses carry `Cache-Control: no-store` and a restricted set of response headers.
+The assembled configuration check also refuses listener-level access logs on listeners that serve public routes.
+The gateway and reference host discard visitor trace headers. Public function responses carry `Cache-Control: no-store` and omit cookies and internal response headers.
 Products keep their read audits under the public service identity.
 
 {/* Evidence: crates/registry-platform-config/src/service_compiler/tests.rs public_mode_refuses_other_callers_and_requires_a_dedicated_service_role;
@@ -218,6 +219,7 @@ Products keep their read audits under the public service identity.
     crates/registry-session/src/check/pass_door.rs swap_live, swap_service;
     crates/registry-session/src/public_calls.rs PublicCalls, PublicCount, record_end;
     crates/registry-session/src/gateway.rs public_routes_hide_response_headers_and_are_left_out_of_the_access_logs;
+    crates/registry-session/src/gateway/verify.rs public_routes_refuse_listener_access_logs_including_on_the_default_chain;
     deploy/examples/business-registration/host.mjs publicAnswer, runFunction. */}
 
 ## Operator obligations
