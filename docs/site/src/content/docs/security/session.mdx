@@ -85,7 +85,10 @@ The TLS proxy handles the browser's cookies for the public origin. The proxy ope
 Restrict proxy access to your intended collaborators and use synthetic data.
 Forward to the preview gateway only. Keep the Session listeners and issuer back-channel endpoints private.
 Session uses secure host-only cookies on this HTTPS origin.
-Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header. The gateway refuses the navigation when that header is absent.
+Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header.
+If the browser omits the header after you click **Sign out**, your Session has already ended.
+The browser shows a 403 error at the issuer step.
+The issuer's cookie stays in place until it expires or you complete sign-out in a browser that sends the header.
 
 {/* Evidence: crates/registry-session/src/config.rs endpoint_findings;
     crates/registry-session/src/cookies.rs BrowserCookie;

@@ -286,7 +286,10 @@ The gateway serves browser-facing issuer pages under `/_rstack/issuer/`.
 The issuer identifier and token, revocation and key endpoints use the run's loopback issuer.
 The public origin is configured at startup. The gateway checks the Host and Origin headers against the configured address. Forwarded headers do not set that address.
 The option supports the shared Session preview with the run's built-in development issuer. Standalone applications and eSignet stand-in sign-in are unsupported.
-Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header. The gateway refuses the navigation when that header is absent.
+Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header.
+If the browser omits the header after you click **Sign out**, your Session has already ended.
+The browser shows a 403 error at the issuer step.
+The issuer's cookie stays in place until it expires or you complete sign-out in a browser that sends the header.
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs check_public_preview_mode, parse_public_origin;
     crates/registry-rstack-dev/src/session_run.rs SessionRuntime;
