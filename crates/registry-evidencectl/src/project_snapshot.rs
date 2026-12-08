@@ -25,11 +25,45 @@ pub(crate) struct ProjectSnapshot {
     _temporary: tempfile::TempDir,
     root: PathBuf,
     directories: Vec<PathBuf>,
+    original_root: rustix::fd::OwnedFd,
 }
 
 impl ProjectSnapshot {
     pub(crate) fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Identify an omitted regular file for a diagnostic. Only the captured
+    /// files may supply authored bytes. The original root descriptor prevents
+    /// this metadata check from moving to a replacement project.
+    pub(crate) fn has_original_asset(&self, relative: &Path) -> bool {
+        use rustix::fs::{AtFlags, FileType};
+        use std::path::Component;
+
+        let mut components = relative.components();
+        let Some(Component::Normal(filename)) = components.next_back() else {
+            return false;
+        };
+        if components.clone().count() >= MAX_SNAPSHOT_DEPTH {
+            return false;
+        }
+        let mut parent = None;
+        let mut walked = PathBuf::new();
+        for component in components {
+            let Component::Normal(name) = component else {
+                return false;
+            };
+            walked.push(name);
+            let from = parent.as_ref().unwrap_or(&self.original_root);
+            let Ok(Some(directory)) = open_snapshot_directory(from, name, &walked) else {
+                return false;
+            };
+            parent = Some(directory);
+        }
+        let from = parent.as_ref().unwrap_or(&self.original_root);
+        rustix::fs::statat(from, filename, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|record| {
+            FileType::from_raw_mode(record.st_mode).is_file() && record.st_nlink == 1
+        })
     }
 }
 
@@ -202,6 +236,7 @@ fn capture_project_in(project: &Path, temporary_root: &Path) -> Result<ProjectSn
         _temporary: temporary,
         root,
         directories,
+        original_root: project_descriptor,
     };
     for directory in &snapshot.directories {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o500)).with_context(|| {
@@ -724,6 +759,43 @@ mod tests {
         error
             .chain()
             .any(|cause| cause.downcast_ref::<io::Error>().is_some())
+    }
+
+    #[test]
+    fn omitted_asset_metadata_stays_inside_the_original_project() {
+        let temporary = tempfile::tempdir().unwrap();
+        let project = temporary.path().join("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("evidence.yaml"), b"{}").unwrap();
+        fs::write(project.join("omitted.rhai"), b"// authored file").unwrap();
+        fs::write(project.join("hard-link.rhai"), b"// shared file").unwrap();
+        fs::hard_link(
+            project.join("hard-link.rhai"),
+            temporary.path().join("shared.rhai"),
+        )
+        .unwrap();
+        symlink("omitted.rhai", project.join("link.rhai")).unwrap();
+        symlink(temporary.path(), project.join("linked-parent")).unwrap();
+
+        let snapshot = capture_project_in(&project, temporary.path()).unwrap();
+        assert!(!snapshot.root().join("omitted.rhai").exists());
+        fs::rename(&project, temporary.path().join("original")).unwrap();
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("replacement.rhai"), b"// other project").unwrap();
+
+        assert!(snapshot.has_original_asset(Path::new("omitted.rhai")));
+        for refused in [
+            "replacement.rhai",
+            "hard-link.rhai",
+            "link.rhai",
+            "linked-parent/shared.rhai",
+            "../shared.rhai",
+        ] {
+            assert!(
+                !snapshot.has_original_asset(Path::new(refused)),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

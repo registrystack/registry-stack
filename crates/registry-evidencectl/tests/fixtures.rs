@@ -129,9 +129,9 @@ fn write_project(root: &Path, fixture_paths: &[&str]) -> PathBuf {
 ///   `$ARGV_LOG`, which records the steps of the run itself;
 /// - appends its argv (one argument per line, `===` between invocations) to
 ///   the file named by `$ARGV_LOG`;
-/// - exits 1 with a fixed diagnostic on stderr when its step name equals
-///   `$FAIL_STEP` (`check`, or `evaluate:<fixture path>`), and exits 0
-///   otherwise; a failing step also prints the structured failing-case line
+/// - exits 1 with a fixed diagnostic on stderr or `$STUB_REFUSAL` on stdout
+///   when its step name equals `$FAIL_STEP` (`check`, or
+///   `evaluate:<fixture path>`), and exits 0 otherwise. A failing step also prints the structured failing-case line
 ///   the real binary promises when `$FAIL_CASE` is set, with
 ///   `$FAIL_EXPECTED`/`$FAIL_OBSERVED` as the two classes and no parenthetical
 ///   when they are unset;
@@ -195,8 +195,9 @@ if [ "$step" = "${{FAIL_STEP:-}}" ]; then
   fi
   if [ -n "${{STUB_REFUSAL:-}}" ]; then
     printf '%s\n' "$STUB_REFUSAL"
+  else
+    printf 'stub failure for %s\n' "$step" >&2
   fi
-  printf 'stub failure for %s\n' "$step" >&2
   if [ -n "${{FAIL_CASE:-}}" ]; then
     if [ -n "${{FAIL_EXPECTED:-}}" ]; then
       printf 'case %s: stub failure for %s (expected class %s, observed class %s)\n' \
@@ -1981,18 +1982,40 @@ fn native_fixture_refusal_diagnostics_survive_the_driver_report() {
         "related":[{"file":project.join("bundle/fixtures/a.yaml"),"path":"/cases/0/id","line":5,"column":9,"message":"the first case ID is here"}]
     });
     let refusal = serde_json::json!({"ok":false,"diagnostics":[diagnostic.clone()]});
-    let output = evidencectl()
-        .args(["fixtures", "run"])
-        .arg(&project)
-        .arg("--evidence-bin")
-        .arg(&stub)
-        .arg("--json")
-        .env("ARGV_LOG", dir.path().join("argv.log"))
-        .env("FAIL_STEP", "check")
-        .env("STUB_REFUSAL", refusal.to_string())
-        .output()
-        .unwrap();
+    let argv_log = dir.path().join("argv.log");
+    let command = || {
+        let mut command = evidencectl();
+        command
+            .args(["fixtures", "run"])
+            .arg(&project)
+            .arg("--evidence-bin")
+            .arg(&stub)
+            .env("ARGV_LOG", &argv_log)
+            .env("FAIL_STEP", "check")
+            .env("STUB_REFUSAL", refusal.to_string());
+        command
+    };
+    let output = command().arg("--json").output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["diagnostics"], serde_json::json!([diagnostic]));
+
+    let output = command().output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let human = stdout_of(&output);
+    for detail in [
+        "FAIL: check",
+        "config.duplicate-id",
+        "fixtures/a.yaml:6:9",
+        "a case ID is repeated",
+        "Give each case a unique ID.",
+        "the first case ID is here",
+        "0 passed, 1 failed (0 cases evaluated)",
+    ] {
+        assert!(human.contains(detail), "missing {detail}: {human}");
+    }
+    assert!(!human.contains("(no output captured)"), "{human}");
+    let invocations = read_argv_log(&argv_log);
+    assert_eq!(invocations.len(), 2);
+    assert!(invocations.iter().all(|args| args[0] == "check"));
 }

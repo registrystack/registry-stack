@@ -125,7 +125,7 @@ Initialise a new editable project, then check its 13 synthetic SQLite cases with
 ```sh
 evidencectl init ./evidence --starter /path/to/offline-starter --profile local
 evidencectl check ./evidence
-evidencectl test ./evidence --target ./evidence/local-target.yaml
+evidencectl test ./evidence --target ./evidence/local-target.yaml --posture development
 ```
 
 Its `evidence.yaml` owns Sources, lookups, Derivations, and AssertionDefinitions.
@@ -154,9 +154,9 @@ Review its separate caller grants and add the named `registry` connection to `co
 Then check, test, and package that exact target:
 
 ```sh
-evidencectl check ./evidence --target ./configured-target
-evidencectl test ./evidence --target ./configured-target
-evidencectl package ./evidence --target ./configured-target --output ./candidate
+evidencectl check ./evidence --target ./configured-target --posture development
+evidencectl test ./evidence --target ./configured-target --posture development
+evidencectl package ./evidence --target ./configured-target --posture development --output ./candidate
 ```
 
 Packaging writes an immutable `bundle/` and a separate target handoff; it deploys neither product.
@@ -339,6 +339,11 @@ The optional source export contract in the Evidence authoring projects reference
 Imported files remain ordinary authored files.
 Use `evidencectl source detach registry-status ./evidence` to retain them under your own maintenance.
 
+When copying an imported project, keep the baseline in `.evidence/source-imports`.
+The account running `evidencectl` must own that directory, and its mode must be `0700`.
+If the copy widened the mode, restore it with `chmod 0700 ./evidence/.evidence/source-imports`.
+The project directory and `.evidence` must also be owned by that account and restrict write access to the owner.
+
 The consumed `behaviorRevision` covers selected fields, selectors, authority, and reached derived behaviour.
 A reached derived SQL file is fingerprinted as one implementation, together with its referenced source schemas and row visibility.
 An unused derived computation or unrelated field on a simple stored-field lookup does not change that consumed identity.
@@ -350,6 +355,8 @@ The export is an offline contract, not a request-time attestation of the current
 Independently evolving providers require a paused, coordinated cutover when their consumed meaning changes.
 
 {/* Evidence: crates/registry-evidencectl/src/source_cli.rs;
+    crates/registry-evidencectl/src/source_import/files.rs ensure_state_directory and validate_state_directories;
+    crates/registry-evidencectl/src/source_import/tests.rs source_update_names_the_private_import_state_directory_and_preserves_its_baseline;
     crates/registry-breg/src/evidence_source.rs behavior_revision;
     crates/registry-breg/src/evidence_source/tests.rs
     consumed_behavior_ignores_unselected_fields_but_reaches_sql_and_authority. */}

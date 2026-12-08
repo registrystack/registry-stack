@@ -30,6 +30,7 @@ pub(super) const MAX_STATE_BYTES: u64 = (MAX_PROJECT_BYTES * 4) as u64;
 pub(super) const MAX_JOURNAL_BYTES: u64 = MAX_STATE_BYTES * 2;
 pub(super) const STATE_PATH: &str = ".evidence/source-imports/state.json";
 pub(super) const JOURNAL_PATH: &str = ".evidence/source-imports/transaction.json";
+const STATE_DIRECTORY: &str = ".evidence/source-imports";
 const AUTHORED_DIRECTORIES: &[&str] = &[
     "functions",
     "fixtures",
@@ -120,18 +121,25 @@ pub(super) fn plain_directory(path: &Path) -> Result<PathBuf> {
     fs::canonicalize(path).context("resolving local directory")
 }
 
-pub(super) fn private_directory(path: &Path) -> Result<()> {
+fn create_private_directory(path: &Path) -> Result<()> {
     match fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error).context("creating source-import state directory"),
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error).context("creating a private Source import directory"),
     }
+}
+
+fn is_owner_only_directory(metadata: &fs::Metadata) -> bool {
+    metadata.is_dir()
+        && !metadata.file_type().is_symlink()
+        && metadata.uid() == rustix::process::geteuid().as_raw()
+        && metadata.permissions().mode() & 0o7777 == 0o700
+}
+
+fn private_directory(path: &Path) -> Result<()> {
+    create_private_directory(path)?;
     let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.permissions().mode() & 0o7777 != 0o700
-    {
+    if !is_owner_only_directory(&metadata) {
         bail!("source-import state and lock directories must be plain owner-only directories");
     }
     Ok(())
@@ -145,7 +153,7 @@ pub(super) fn ensure_state_directory(root: &Path) -> Result<()> {
         fs::DirBuilder::new().mode(0o700).create(&evidence)?;
     }
     plain_directory(&evidence)?;
-    private_directory(&evidence.join("source-imports"))?;
+    create_private_directory(&root.join(STATE_DIRECTORY))?;
     validate_state_directories(root)?;
     sync_directory(&evidence)?;
     sync_directory(root)
@@ -156,10 +164,9 @@ fn validate_state_directories(root: &Path) -> Result<()> {
     // Protect the directory entries as well as the private leaf. A writable
     // .evidence or project parent could otherwise replace a checked journal
     // subtree between its inspection and replay.
-    for path in [
-        root.to_path_buf(),
-        root.join(".evidence"),
-        root.join(".evidence/source-imports"),
+    for (relative, path) in [
+        (".", root.to_path_buf()),
+        (".evidence", root.join(".evidence")),
     ] {
         let metadata =
             fs::symlink_metadata(&path).context("inspecting source-import state ownership")?;
@@ -168,12 +175,21 @@ fn validate_state_directories(root: &Path) -> Result<()> {
             || metadata.uid() != uid
             || metadata.permissions().mode() & 0o022 != 0
         {
-            bail!("source-import recovery requires owned plain state directories without group or other write permission");
+            bail!("source-import recovery requires {relative} to be an owned plain directory without group or other write permission");
         }
     }
-    let metadata = fs::symlink_metadata(root.join(".evidence/source-imports"))?;
-    if metadata.permissions().mode() & 0o7777 != 0o700 {
-        bail!("source-import state directory must be owner-only (0700)");
+    let metadata = fs::symlink_metadata(root.join(STATE_DIRECTORY))?;
+    if !is_owner_only_directory(&metadata) {
+        return Err(registry_platform_yaml::Report::new(vec![crate::authored::file_diagnostic(
+            registry_platform_yaml::Severity::Error,
+            "evidence.source-import.state-directory",
+            None,
+            STATE_DIRECTORY,
+            "",
+            "Source import state requires a plain directory owned by the account running evidencectl with mode 0700.",
+            "Check directory ownership and restore owner-only permissions with `chmod 0700 .evidence/source-imports` from your project directory.",
+        )])
+        .into());
     }
     Ok(())
 }

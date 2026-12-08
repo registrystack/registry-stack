@@ -1,10 +1,11 @@
 # Independent offline Evidence project
 
 Initialize this complete normalized project with `evidencectl init <directory>
---starter <this-directory> --profile local`, then run `check` and `test --target
-<directory>/local-target.yaml`. It needs no BReg project, source import, credentials
-or running service. Initialization generates disposable owner-only local key
-material; the tracked project contains references only.
+--starter <this-directory> --profile local`, then run `evidencectl check <directory>`.
+For its synthetic fixtures, run `evidencectl test <directory> --target
+<directory>/local-target.yaml --posture development`. It needs no BReg project,
+source import, credentials or running service. Initialization generates disposable
+owner-only local key material. The tracked project contains references only.
 
 `evidence.yaml` owns the SQLite Source binding, exact lookup, derive
 Function and `extract-record-active` definition. The pinned adapter pack owns the

@@ -40,6 +40,7 @@ export const exampleFiles = [
   'standalone/adapter-packs/synthetic-register/schemas/person.json',
   'standalone/adapter-packs/synthetic-register/scripts/lookup.rhai',
   'standalone/dev-authority.yaml',
+  'standalone/dev-discovery-journeys.yaml',
   'standalone/dev.yaml',
   'standalone/evidence.yaml',
   'standalone/fixtures/adult-status.yaml',

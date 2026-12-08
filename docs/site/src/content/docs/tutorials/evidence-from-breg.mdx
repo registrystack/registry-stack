@@ -61,7 +61,7 @@ of assertion definitions. Start the project from the first:
 
 ```sh
 rstack evidence init ./evidence --starter ./teaching-inputs/offline-starter --profile local
-rstack evidence test ./evidence --target ./evidence/local-target.yaml
+rstack evidence test ./evidence --target ./evidence/local-target.yaml --posture development
 ```
 
 ```text test-excerpt
@@ -188,8 +188,8 @@ Fixtures supply recorded responses, so nothing contacts these endpoints; bind th
 issuer, audience, scope, and secrets before live use. Prove the project and package it:
 
 ```sh
-rstack evidence test ./evidence --target ./configured-target
-rstack evidence package ./evidence --target ./configured-target --output ./candidate
+rstack evidence test ./evidence --target ./configured-target --posture development
+rstack evidence package ./evidence --target ./configured-target --posture development --output ./candidate
 ```
 
 ```text test-excerpt

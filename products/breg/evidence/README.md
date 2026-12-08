@@ -27,7 +27,7 @@ complete offline project, which needs neither BReg nor a running service:
 ```sh
 evidencectl init ./evidence --starter <this-directory>/offline-starter --profile local
 evidencectl check ./evidence
-evidencectl test ./evidence --target ./evidence/local-target.yaml
+evidencectl test ./evidence --target ./evidence/local-target.yaml --posture development
 bregctl generate evidence-source ./registry \
   --access-profile evidence-source --record-type record \
   --selector by-code --selector by-registration-number \
@@ -54,9 +54,9 @@ The offline proof uses synthetic loopback bindings and resolves no credentials.
 Run the completed project:
 
 ```sh
-evidencectl check ./evidence --target ./configured-target
-evidencectl test ./evidence --target ./configured-target
-evidencectl package ./evidence --target ./configured-target --output ./candidate
+evidencectl check ./evidence --target ./configured-target --posture development
+evidencectl test ./evidence --target ./configured-target --posture development
+evidencectl package ./evidence --target ./configured-target --posture development --output ./candidate
 ```
 
 The candidate contains the immutable `bundle/` and a separate target handoff.

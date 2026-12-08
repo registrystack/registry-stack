@@ -1,5 +1,5 @@
 //! Filesystem adapter for the one normalized Evidence authoring compiler.
-use crate::{authored, check::Checked};
+use crate::{authored, check::Checked, project_snapshot::ProjectSnapshot};
 use anyhow::{bail, Context as _, Result};
 use registry_evidence_authoring::{
     compile::{self, CheckedPackRoute, CompiledProject},
@@ -12,10 +12,14 @@ use registry_platform_yaml::Decoded;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io,
     path::{Path, PathBuf},
 };
 
-fn read_decoded(root: &Path) -> Result<(Decoded<EvidenceProject>, BTreeMap<String, String>)> {
+fn read_decoded(
+    root: &Path,
+    snapshot: Option<&ProjectSnapshot>,
+) -> Result<(Decoded<EvidenceProject>, BTreeMap<String, String>)> {
     let file = if root.is_file() {
         root.to_path_buf()
     } else {
@@ -28,14 +32,34 @@ fn read_decoded(root: &Path) -> Result<(Decoded<EvidenceProject>, BTreeMap<Strin
     let decoded = project::read_project(project::PROJECT_FILE, &bytes)?;
     let mut scripts = BTreeMap::new();
     for (id, function) in &decoded.value.functions {
-        let path = safe_asset(directory, &function.source).map_err(|_| {
+        let path = safe_asset(directory, &function.source).map_err(|error| {
+            let (code, message) = if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                if snapshot.is_some_and(|snapshot| {
+                    snapshot.has_original_asset(Path::new(&function.source))
+                }) {
+                    (
+                        "asset-layout",
+                        "Derivation source is outside the captured asset layout. Move the script under functions/ and update this path.",
+                    )
+                } else {
+                    (
+                        "asset-path",
+                        "Derivation source file is missing from the project assets. Check the path and supply the named script under functions/.",
+                    )
+                }
+            } else {
+                ("asset-path", "Derivation source must name a plain asset inside this project")
+            };
             let finding = registry_evidence_authoring::Finding {
-                code: "asset-path",
+                code,
                 field: registry_evidence_authoring::FieldPath::root()
                     .key("derivations")
                     .map_key(id.to_string())
                     .key("source"),
-                message: "Derivation source must name a plain asset inside this project".to_owned(),
+                message: message.to_owned(),
             };
             decoded.document.report_with([finding_diagnostic(
                 &decoded.document,
@@ -121,7 +145,14 @@ fn read_decoded(root: &Path) -> Result<(Decoded<EvidenceProject>, BTreeMap<Strin
 }
 
 pub(crate) fn read(root: &Path) -> Result<(EvidenceProject, BTreeMap<String, String>)> {
-    let (decoded, scripts) = read_decoded(root)?;
+    let (decoded, scripts) = read_decoded(root, None)?;
+    Ok((decoded.value, scripts))
+}
+
+pub(crate) fn read_snapshot(
+    snapshot: &ProjectSnapshot,
+) -> Result<(EvidenceProject, BTreeMap<String, String>)> {
+    let (decoded, scripts) = read_decoded(snapshot.root(), Some(snapshot))?;
     Ok((decoded.value, scripts))
 }
 
@@ -391,19 +422,16 @@ pub(crate) fn safe_asset(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(path)
 }
 pub(crate) fn compile(root: &Path) -> Result<(EvidenceProject, CompiledProject)> {
-    let (decoded, compiled) = compile_decoded(root)?;
+    let (decoded, compiled) = compile_decoded_with_pack_root(root, root, None)?;
     Ok((decoded.value, compiled))
-}
-
-fn compile_decoded(root: &Path) -> Result<(Decoded<EvidenceProject>, CompiledProject)> {
-    compile_decoded_with_pack_root(root, root)
 }
 
 fn compile_decoded_with_pack_root(
     root: &Path,
     pack_root: &Path,
+    snapshot: Option<&ProjectSnapshot>,
 ) -> Result<(Decoded<EvidenceProject>, CompiledProject)> {
-    let (decoded, scripts) = read_decoded(root)?;
+    let (decoded, scripts) = read_decoded(root, snapshot)?;
     let pack_routes = read_pack_routes(pack_root, &decoded.value)?;
     let compiled = compile::compile_with_pack_routes(&decoded.value, &scripts, &pack_routes)
         .map_err(|findings| {
@@ -419,8 +447,9 @@ fn compile_decoded_with_pack_root(
 pub(crate) fn inspect(root: &Path, target: Option<&Path>, command: &str) -> Result<Checked> {
     let target = target.map(crate::target::target_path);
     let snapshot = crate::project_snapshot::capture_project(root)?;
-    let (decoded, mut compiled) = compile_decoded_with_pack_root(snapshot.root(), root)
-        .map_err(|error| authored::project_refusal(error, snapshot.root(), root))?;
+    let (decoded, mut compiled) =
+        compile_decoded_with_pack_root(snapshot.root(), root, Some(&snapshot))
+            .map_err(|error| authored::project_refusal(error, snapshot.root(), root))?;
     let diagnostics = authored::rebase(decoded.document.warnings(), root);
     let project = decoded.value;
     for function in &mut compiled.functions {
