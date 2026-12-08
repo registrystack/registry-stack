@@ -80,8 +80,8 @@ fn consent_fixture_compiles_with_synthesized_vocabularies_and_feed_bound() {
         .find(|boundary| boundary.field == "decision")
         .expect("synthesized decision boundary");
     assert_eq!(
-        decision_bound.claim,
-        "registry:consent-decisions:consent-decision"
+        decision_bound.claim(),
+        Some("registry:consent-decisions:consent-decision")
     );
     let recipients = registry.recipients();
     assert_eq!(
