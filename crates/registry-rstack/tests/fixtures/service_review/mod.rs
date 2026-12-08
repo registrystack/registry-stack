@@ -116,7 +116,7 @@ impl ReviewFixture {
             "kind": "BRegCtlReport", "ok": true, "status": "complete",
             "command": "explain", "version": TOOL_VERSION, "revision": Self::digest('a'),
             "explanation": {
-                "apiVersion": "id.registrystack.org/formats/breg/actions-explanation/v1",
+                "apiVersion": "id.registrystack.org/formats/breg/actions-explanation/v2",
                 "kind": "BRegActionsExplanation",
                 "reviewAuthorities": [Self::authority(authority)],
                 "actions": [action_report],

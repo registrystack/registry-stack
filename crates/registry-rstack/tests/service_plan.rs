@@ -530,6 +530,53 @@ fn plan_resolves_two_independently_authored_review_services_without_dev_settings
 }
 
 #[test]
+fn plans_a_breg_casework_pair_with_the_native_owner_tools() {
+    let tools = Path::new(env!("CARGO_BIN_EXE_rstack")).parent().unwrap();
+    for tool in ["bregctl", "caseworkctl"] {
+        assert!(
+            tools.join(tool).is_file(),
+            "build {tool} beside rstack first"
+        );
+    }
+    let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/breg/acceptance/reviewed-evidence-journey")
+        .canonicalize()
+        .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    for path in [
+        "registry/registry.yaml",
+        "casework/casework.yaml",
+        "casework/schemas/status.schema.json",
+    ] {
+        let destination = root.join(path);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::copy(project.join(path), destination).unwrap();
+    }
+    let service = fs::read_to_string(project.join("service.yaml")).unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        format!("{service}\nproducts:\n  breg: {{projects: {{breg: {{path: registry}}}}}}\n  casework: {{path: casework}}\n"),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .current_dir(root)
+        .arg("--install-root")
+        .arg(root.join("install"))
+        .args(["service", "plan", "service.yaml", "--format", "json"])
+        .env("RSTACK_BREGCTL_BIN", tools.join("bregctl"))
+        .env("RSTACK_CASEWORKCTL_BIN", tools.join("caseworkctl"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["reviewWiring"]["action"], "correct-status");
+    assert_eq!(report["reviewWiring"]["authority"], "casework");
+    assert_eq!(report["reviewWiring"]["contextProvider"], "registry");
+}
+
+#[test]
 fn plans_one_local_review_pair_alongside_an_unrelated_external_selection() {
     let fixture = ReviewFixture::new(
         "archive",

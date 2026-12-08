@@ -30,7 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const BREG_CTL_REPORT: &str = "id.registrystack.org/formats/breg/ctl-report/v1alpha1";
-const BREG_ACTIONS: &str = "id.registrystack.org/formats/breg/actions-explanation/v1";
+const BREG_ACTIONS: &str = "id.registrystack.org/formats/breg/actions-explanation/v2";
 const CASEWORK_CTL_REPORT: &str = "id.registrystack.org/formats/casework/report/v1";
 const REVIEW_PROTOCOL: &str = "id.registrystack.org/protocols/review/v1";
 const REVIEW_INDEX: &str = "generated/review-context-schemas/index.json";

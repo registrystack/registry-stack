@@ -5478,7 +5478,7 @@ fn project_rehearsal_baseline(
         .map_err(|_| PackageError::Derivation);
     }
 
-    validate_predecessor_module_locks(&sources, &assets, archived_display)?;
+    validate_predecessor_module_locks(&sources, &assets)?;
     let mut model = packaged_manifest_value(manifest, loaded, PackageFileRole::GovernedModel)?;
     for collection in ["datasets", "reviewAuthorities"] {
         if let Some(items) = model.get_mut(collection).and_then(Value::as_array_mut) {
@@ -5795,12 +5795,8 @@ fn predecessor_module_digest(
     module: &RegistryModule,
     memberships: &PredecessorMemberships,
     assets: &[ModuleAssetSource],
-    archived_display: bool,
 ) -> Result<String> {
     let mut value = serde_json::to_value(module).map_err(|_| PackageError::Derivation)?;
-    if archived_display {
-        crate::contract::presentation::restore_archived_module_display(&mut value);
-    }
     for (site, boundaries) in &memberships.historical {
         if boundaries.is_empty() {
             continue;
@@ -5834,7 +5830,6 @@ fn predecessor_module_digest(
 fn validate_predecessor_module_locks(
     sources: &ParsedPackageSources,
     assets: &[ModuleAssetSource],
-    archived_display: bool,
 ) -> Result<()> {
     for (module, memberships) in sources.modules.iter().zip(&sources.module_memberships) {
         let lock = sources
@@ -5843,8 +5838,7 @@ fn validate_predecessor_module_locks(
             .iter()
             .find(|lock| lock.id == module.id)
             .ok_or(PackageError::Derivation)?;
-        let original_digest =
-            predecessor_module_digest(module, memberships, assets, archived_display)?;
+        let original_digest = predecessor_module_digest(module, memberships, assets)?;
         if lock.version != module.version || lock.digest.as_ref() != Some(&original_digest) {
             return Err(PackageError::Derivation);
         }
