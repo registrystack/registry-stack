@@ -127,6 +127,7 @@ export async function stagePublicFunctionsPreview(project, generateSchedule) {
       } catch (error) {
         if (error instanceof RegistryError && error.status === 400
           && (error.code === 'query.filter-required' || error.code === 'query.invalid')) {
+          if (query.has('fallback')) return Response.json({ fallback: true })
           return Response.json({ code: error.code }, { status: 400 })
         }
         throw error
@@ -164,7 +165,7 @@ async function verifyPublicAudit(report) {
   const declarationDigest = session.functions.declarationDigest.replace(/^sha256:/u, '')
   // The preview driver exercises a foreign origin through the application URL before the journey.
   const expected = new Map([
-    ['search:served', 3], ['search:refused-by-product', 3], ['search:refused-at-admission', 1],
+    ['search:served', 4], ['search:refused-by-product', 3], ['search:refused-at-admission', 1],
     ['slots:served', 1], ['slots:refused-by-product', 4],
   ])
   const deadline = Date.now() + 80_000
@@ -199,7 +200,16 @@ export async function publicFunctionsPreview(browser, origin, _journey, report) 
   try {
     const page = await context.newPage()
     const publicPage = new URL('/public/index.html', origin).href
-    await page.goto(publicPage)
+    const publicGet = await page.goto(publicPage)
+    assert.ok(publicGet)
+    assert.equal(publicGet.status(), 200)
+    assert.match(publicGet.headers()['content-type'], /^text\/html/u)
+    assert.equal(publicGet.headers()['cache-control'], 'no-store')
+    const publicHead = await context.request.head(publicPage)
+    assert.equal(publicHead.status(), publicGet.status())
+    assert.equal(publicHead.headers()['content-type'], publicGet.headers()['content-type'])
+    assert.equal(publicHead.headers()['cache-control'], 'no-store')
+    assert.equal((await publicHead.body()).byteLength, 0)
     await page.getByRole('heading', { name: 'Public services' }).waitFor()
     assert.equal(page.url(), publicPage)
     assert.deepEqual(await context.cookies(), [])
@@ -228,6 +238,9 @@ export async function publicFunctionsPreview(browser, origin, _journey, report) 
       assert.equal(refused.body.code, code)
       assert.equal(refused.headers['cache-control'], 'no-store')
     }
+    const fallback = await functionCall('search', { name: 'Ce', fallback: '1' })
+    assert.equal(fallback.status, 200)
+    assert.deepEqual(fallback.body, { fallback: true })
 
     const start = new Date(Date.now() + 2 * 86400_000)
     const end = new Date(start.valueOf() + 7 * 86400_000)
