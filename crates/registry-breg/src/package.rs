@@ -4733,7 +4733,10 @@ fn validate_predecessor_compiler_release(
         } else {
             minor == reader_minor && patch.checked_add(1) == Some(reader_patch)
         };
-    if producer == reader || immediate_predecessor {
+    // The v0.55 bridge also accepts the line's first marked seal as a
+    // predecessor for later v0.55 patches.
+    let v055_initial_predecessor = producer == [0, 55, 0] && matches!(reader, [0, 55, 2..]);
+    if producer == reader || immediate_predecessor || v055_initial_predecessor {
         Ok(())
     } else {
         Err(PackageError::PredecessorReleaseUnsupported {
