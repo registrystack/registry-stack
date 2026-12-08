@@ -1091,6 +1091,10 @@ and its ancestors. Deny other write access in every posture and group write acce
     use v0.55 to build, seal, activate, and serve a successor from that predecessor. The successor
     must record its v0.55 compiler release and become the active package used for the next upgrade.
     Follow [Retain BReg state when upgrading to v0.55.0](../../operate/advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550).
+    For the v0.56 authoring conversion, keep the exact active v0.55.x seal as the predecessor.
+    The format-only path requires the same governed model, generated DDL and schema fingerprint.
+    Activation checks the retained database catalog under the migration lock before advancing the active package.
+    Follow [Move a retained BReg database to v0.56.0](../../operate/advanced/upgrade-and-retire/#move-a-retained-breg-database-to-v0560).
     {/* Evidence: crates/registry-breg/src/startup.rs, UnrecognizedDatabase;
          crates/registry-breg/tests/postgres_startup.rs,
          startup_refuses_an_unrecognised_registry_state_and_writes_nothing;
@@ -1098,6 +1102,7 @@ and its ancestors. Deny other write access in every posture and group write acce
          crates/registry-breg/src/package/tests/predecessor_sources.rs,
          unmarked_predecessors_are_supported_only_during_the_v055_release_line and
          marked_predecessors_follow_the_forward_release_policy;
+         crates/registry-breg/src/migration.rs, successor_plan_content;
          release/scripts/rehearse-upgrade.py, rehearse_breg. */}
 16. Resume a blocked application deliberately.
     `bregctl review-recovery retry-application` requeues only an application job that is blocked
