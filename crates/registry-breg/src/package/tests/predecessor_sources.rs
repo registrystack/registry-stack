@@ -18,6 +18,102 @@ const STATISTICS_PROJECT: &str = include_str!(concat!(
 ));
 
 #[test]
+fn archived_generated_constraint_must_match_its_record_field_and_ordered_scope() {
+    let source = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/breg/acceptance/generated-identifiers/registry.yaml"
+    ))
+    .replace("scope: [jurisdiction]", "scope: [jurisdiction, applicant]");
+    let mut prepared = prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "generated-identifiers-0.1.0".to_owned(),
+        schema_fingerprint:
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+        project: PackageSourceFile {
+            path: "source/project.yaml".to_owned(),
+            bytes: source.into_bytes(),
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: FIXTURE_JOURNEYS_PATH.to_owned(),
+            bytes: b"journeys: []".to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .unwrap();
+    let governed = prepared
+        .manifest
+        .files
+        .iter()
+        .position(|entry| entry.role == PackageFileRole::GovernedModel)
+        .unwrap();
+    let path = prepared.manifest.files[governed].path.clone();
+    let model: Value = parse_canonical(&prepared.files[&path]).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let original = directory.path().join("original");
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+    prepared.publish_to_directory(&original).unwrap();
+    let predecessor = load_predecessor_package(&original, &context).unwrap();
+    let baseline = serde_json::to_value(predecessor.migration_baseline()).unwrap();
+    assert_eq!(
+        serde_json::from_value::<CompiledRegistryMigrationBaseline>(baseline.clone())
+            .unwrap()
+            .entities,
+        *prepared.registry.entities()
+    );
+
+    for (case, field, fields) in [
+        ("unknown-field", "unknown", json!(["unknown"])),
+        ("ordinary-field", "jurisdiction", json!(["jurisdiction"])),
+        (
+            "wrong-scope-order",
+            "number",
+            json!(["applicant", "jurisdiction", "number"]),
+        ),
+        (
+            "nonfinal-field",
+            "number",
+            json!(["jurisdiction", "number", "applicant"]),
+        ),
+    ] {
+        let mut model = model.clone();
+        let constraints = model["recordTypes"]["application"]["constraints"]
+            .as_object_mut()
+            .unwrap();
+        let mut constraint = constraints.remove("generated:number").unwrap();
+        let key = format!("generated:{field}");
+        constraint["id"] = json!(key);
+        constraint["fields"] = fields;
+        constraints.insert(key, constraint);
+
+        let mut baseline = baseline.clone();
+        baseline["entities"] = model["recordTypes"].clone();
+        let error =
+            serde_json::from_value::<CompiledRegistryMigrationBaseline>(baseline).expect_err(case);
+        assert!(
+            error
+                .to_string()
+                .contains("invalid generated identifier constraint"),
+            "{case}: {error}"
+        );
+
+        let bytes = canonicalize_json(&model).unwrap();
+        prepared.manifest.files[governed] =
+            file_entry(&path, PackageFileRole::GovernedModel, &bytes).unwrap();
+        prepared.files.insert(path.clone(), bytes);
+        let candidate = directory.path().join(case);
+        prepared.publish_to_directory(&candidate).unwrap();
+        assert_eq!(
+            load_predecessor_package(&candidate, &context).err(),
+            Some(PackageError::PredecessorUnreadable),
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn historical_proposal_ownership_comparison_refuses_other_spellings() {
     for grant in [
         json!({"ownership": "caller", "party": "owner"}),
