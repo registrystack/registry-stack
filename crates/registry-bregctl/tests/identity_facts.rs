@@ -1052,6 +1052,62 @@ fn an_entry_that_does_not_admit_a_profiles_client_leaves_the_profile_out_of_its_
 }
 
 #[test]
+fn a_named_requester_requires_an_issuer_that_reaches_its_profile() {
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = two_issuer_runtime(scratch.path());
+    let project = project_requiring(runtime.parent().unwrap(), "human");
+    edit_runtime(
+        &runtime,
+        "        allowedClients: [generic-registry-client]\n",
+        "        allowedClients: [generic-registry-client]\n        accessProfiles: [record-reader, operator]\n",
+    );
+    edit_runtime(
+        &runtime,
+        "        allowedClients: [partner-client]\n",
+        "        allowedClients: [partner-client]\n        accessProfiles: [evidence-source]\n",
+    );
+
+    let refused = scratch.path().join("refused.yaml");
+    let (ok, stdout, stderr) =
+        generate_with(&project, &runtime, &refused, &["--issuer", "partners"]);
+    assert!(!ok && !refused.exists(), "{stdout}\n{stderr}");
+    let report = format!("{stdout}{stderr}");
+    assert!(report.contains("identity-facts.unstatable"), "{report}");
+    assert!(report.contains("evidence-source"), "{report}");
+    assert!(report.contains("allowedClients"), "{report}");
+
+    edit_runtime(
+        &project.join("registry.yaml"),
+        "    requesterClients: [generic-registry-client]\n",
+        "    requesterClients: [partner-client]\n",
+    );
+    for (issuer, expected_profiles) in [
+        ("primary", vec!["operator", "record-reader"]),
+        ("partners", vec!["evidence-source"]),
+    ] {
+        let output = scratch.path().join(format!("{issuer}.yaml"));
+        let (ok, stdout, stderr) =
+            generate_with(&project, &runtime, &output, &["--issuer", issuer]);
+        assert!(ok, "{stdout}\n{stderr}");
+        let facts = read_facts(&output);
+        assert_eq!(
+            facts
+                .access_profiles
+                .iter()
+                .map(|profile| profile.id.as_str())
+                .collect::<Vec<_>>(),
+            expected_profiles
+        );
+        if issuer == "partners" {
+            assert_eq!(
+                facts.access_profiles[0].requester_clients.as_deref(),
+                Some(["partner-client".to_owned()].as_slice())
+            );
+        }
+    }
+}
+
+#[test]
 fn an_issuer_on_another_artifact_is_refused() {
     let scratch = tempfile::tempdir().unwrap();
     let runtime = runtime(scratch.path());

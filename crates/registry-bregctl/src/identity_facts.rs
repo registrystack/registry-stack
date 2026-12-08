@@ -394,7 +394,7 @@ pub(crate) fn facts(
             stated.selected_by = BTreeMap::from([(scope_claim.to_owned(), stated.scopes.clone())]);
         }
         if several_issuers && !stated.requester_clients.as_ref().is_none_or(Vec::is_empty) {
-            refuse_clients_no_entry_lists(config, &stated)?;
+            require_requesters_on_reaching_issuers(config, &stated)?;
             let requesters: Vec<String> = stated
                 .requester_clients
                 .iter()
@@ -538,31 +538,32 @@ fn refuse_reserved_scope_claim(
     )))
 }
 
-/// Refuse a profile that names a requester client no issuer entry of the
-/// runtime lists, as the runtime does at startup.
-fn refuse_clients_no_entry_lists(
+/// Like startup, require every named requester on an entry that reaches its
+/// profile. The caller has already excluded internal hook profiles.
+fn require_requesters_on_reaching_issuers(
     config: &RuntimeConfig,
     stated: &FactsProfile,
 ) -> Result<(), FactsError> {
     let oidc = config.authentication().oidc();
-    let listed_somewhere = |client: &String| {
+    let listed_by_reaching_issuer = |client: &String| {
         oidc.issuers().any(|entry| {
-            entry
-                .token_verifier_config()
-                .allowed_clients
-                .contains(client)
+            entry.reaches_profile(&stated.id)
+                && entry
+                    .token_verifier_config()
+                    .allowed_clients
+                    .contains(client)
         })
     };
     if stated
         .requester_clients
         .iter()
         .flatten()
-        .all(listed_somewhere)
+        .all(listed_by_reaching_issuer)
     {
         return Ok(());
     }
     Err(unstatable(format!(
-        "the access profile `{}` names a requester client that no authentication.oidc.issuers entry's allowedClients admits",
+        "the access profile `{}` names a requester client that no reaching issuer entry admits. List its requesterClients in allowedClients on an authentication.oidc.issuers entry that reaches the profile",
         stated.id
     )))
 }
