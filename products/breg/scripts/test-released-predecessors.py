@@ -321,7 +321,7 @@ def serving(binary, config, port):
 def package(ctl_bin, project, config, root, binding, baseline=None):
     receipt = root / "receipt.json"
     args = [] if baseline is None else ["--baseline-package", baseline]
-    ctl(
+    rehearsal = ctl(
         ctl_bin,
         "test",
         project,
@@ -334,7 +334,11 @@ def package(ctl_bin, project, config, root, binding, baseline=None):
         *args,
     )
     ctl(ctl_bin, "package", project, "--test-receipt", receipt, "--output", root / "build", *args)
-    return root / "build/package"
+    drift = any(
+        diagnostic["code"] == "migration.rehearsal.baseline-fingerprint-drift"
+        for diagnostic in rehearsal.get("diagnostics", [])
+    )
+    return root / "build/package", drift
 
 
 def digest(path):
@@ -352,7 +356,7 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
         provision(container, f"r{release}_{name}")
     pending = root / "pending"
     pending.mkdir()
-    baseline = package(
+    baseline, _ = package(
         legacy[0], project, runtime(root, f"r{release}_test", postgres_port, pending), root, binding
     )
     with socket.socket() as listener:
@@ -386,7 +390,9 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     build = root / "candidate"
     build.mkdir()
     rehearsal = runtime(root, f"r{release}_rehearsal", postgres_port, baseline)
-    successor = package(candidate[0], project, rehearsal, build, binding, baseline)
+    successor, baseline_fingerprint_drift = package(
+        candidate[0], project, rehearsal, build, binding, baseline
+    )
     plan = json.loads((successor / "database/migration-plan.json").read_bytes())
     assert plan["fromPackageDigest"] == digest(baseline)
     assert plan.get("changes", []) == [] and plan["statements"] == []
@@ -439,9 +445,6 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
         ] == digest(baseline)
     ctl(candidate[0], "apply", *activation)
     active = runtime(root, f"r{release}_restored", postgres_port, successor, port)
-    assert ctl(candidate[0], "status", "--runtime-config", active)["activePackageDigest"] == digest(
-        successor
-    )
     # The original fixture server is retired. Claim the logical restore before serving it.
     ctl(
         candidate[0],
@@ -451,12 +454,16 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
         "--acknowledge-original-retired",
     )
     with serving(candidate[1], active, port):
+        assert ctl(candidate[0], "status", "--runtime-config", active)[
+            "activePackageDigest"
+        ] == digest(successor)
         retained = native_record(port, token, written["recordId"])
     for field in ("recordId", "revisionId", "domainData"):
         assert retained[field] == written[field], field
     print(f"v0.{release}.0 to candidate passed with an unchanged model and retained Record")
     print(f"  predecessor {digest(baseline)}")
     print(f"  successor   {digest(successor)}")
+    print(f"  baseline fingerprint drift finding: {baseline_fingerprint_drift}")
 
 
 def main():
