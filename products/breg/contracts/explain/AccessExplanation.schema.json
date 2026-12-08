@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v2.schema.json",
   "title": "AccessExplanation",
-  "description": "Wire shape of `explanation` for `bregctl explain access` without `--scenario`. Evaluation-rule strings are pinned. Record grants retain compiled authority with inspection-only explicit row boundaries and allowCount. Routes, actions and rowReach follow the compiled model, except pinned routes.entries[].recordType. timers pins autonomous policy writers and the exact product-owned future-effect ceiling without inventing a public profile. claimContract remains opaque except principalClaims and its success/error relationship with claimContractError. Consent and statisticalDatasets are pinned in full.",
+  "description": "Wire shape of `explanation` for `bregctl explain access` without `--scenario`. Evaluation-rule strings are pinned. Record grants retain compiled authority with inspection-only explicit row boundaries and allowCount. Routes, actions and rowReach follow the compiled model, except pinned routes.entries[].recordType. timers pins autonomous policy writers and the exact product-owned future-effect ceiling without inventing a public profile. claimContract remains opaque except principalClaims and its success/error relationship with claimContractError. Consent and statisticalDatasets are pinned in full. External View and projection refresh grants name the resources each profile reaches.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -24,6 +24,8 @@
     "claimContractError",
     "consent",
     "statisticalDatasets",
+    "externalViews",
+    "refreshExternalProjections",
     "accessProfiles"
   ],
   "properties": {
@@ -688,6 +690,14 @@
         }
       }
     },
+    "externalViews": {
+      "description": "External View identifiers granted to each access profile.",
+      "$ref": "#/$defs/ExternalAccess"
+    },
+    "refreshExternalProjections": {
+      "description": "External projection identifiers each access profile may refresh.",
+      "$ref": "#/$defs/ExternalAccess"
+    },
     "statisticalDatasets": {
       "description": "Who may do what with each statistical dataset, ordered by dataset; empty when the project declares none. Each list names access profiles in order. `readExact` is every profile that reads exact values of ended periods. `readReleases` is every profile that reads the dataset's releases, and is empty when no profile publishes it.",
       "type": "array",
@@ -814,6 +824,23 @@
     }
   ],
   "$defs": {
+    "ExternalAccess": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["profileId", "resources"],
+        "properties": {
+          "profileId": {"$ref": "#/$defs/LocalId"},
+          "resources": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {"$ref": "#/$defs/LocalId"}
+          }
+        }
+      }
+    },
     "MembershipBoundaries": {
       "type": "array",
       "minItems": 1,

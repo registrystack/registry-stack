@@ -2011,5 +2011,7 @@
   ],
   "scopeMatching": "all required scopes must be present",
   "statisticalDatasets": [],
+  "externalViews": [],
+  "refreshExternalProjections": [],
   "timers": []
 }

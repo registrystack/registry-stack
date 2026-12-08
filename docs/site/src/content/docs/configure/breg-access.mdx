@@ -215,9 +215,10 @@ through [Actions and Proposals](../breg-actions/) instead. For where each kind o
 decided across the stack, see [Where authority lives](../../explanation/where-authority-lives/).
 
 For a task-grant token, row-boundary claims other than `sub` resolve only from the grant's signed
-`identity` object, never from other token claims. To pin a grant to its subject, author a row
-boundary on that subject key. Without one, the profile's ceiling applies to every row, as for
-standing agents, and `bregctl check` reports `breg.access-profile.task-grant-rows-unbound`.
+`identity` object, never from other token claims. A claim boundary on the signed subject key or
+a membership boundary for the verified subject binds the rows to that subject. A fixed `value`
+boundary restricts rows by the configured field value independently of the subject. Without a
+claim or membership boundary, `bregctl check` reports `breg.access-profile.task-grant-rows-unbound`.
 
 {/* Evidence: crates/registry-breg/src/auth.rs;
     crates/registry-breg/tests/http_auth.rs, task_grant_is_exactly_bound_and_cannot_fall_back_to_standing_authority;

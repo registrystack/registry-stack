@@ -3,6 +3,36 @@
 use registry_breg::contract::parse_project_yaml;
 use registry_breg::external_views::{ExternalCardinality, ExternalProjectionMode};
 use registry_breg::{compile_project, CompileProfile};
+use serde_json::json;
+
+#[test]
+fn access_explanation_names_external_view_and_refresh_grants() {
+    let project = parse_project_yaml(include_bytes!(
+        "../../../products/breg/examples/external-views/registry.yaml"
+    ))
+    .expect("the hand-authored example parses");
+    let compiled = compile_project(&project, &[], CompileProfile::Authoring)
+        .expect("the hand-authored example compiles");
+    let explanation =
+        serde_json::to_value(registry_breg::access::explain_access(&compiled)).unwrap();
+    assert!(explanation["externalViews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|grant| {
+            grant["resources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("business-holdings-indexed"))
+        }));
+    assert!(explanation["refreshExternalProjections"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({
+            "profileId": "projection-refresh",
+            "resources": ["holdings-indexed", "person-indexed"]
+        })));
+}
 
 #[test]
 fn maintained_licensing_example_compiles_both_modes_and_keeps_owned_fields_separate() {

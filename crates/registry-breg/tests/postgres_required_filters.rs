@@ -21,9 +21,9 @@ use registry_breg::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use registry_breg::cursor::CursorCodec;
 use registry_breg::data::{DataError, DataExportPlan};
 use registry_breg::postgres::{
-    initialize_compiled_registry_state_for_test, install_compiled_schema,
+    initialize_compiled_registry_state_for_test, install_compiled_schema, ClaimContext,
     PostgresRecordMutationService, PostgresRecordReadService, PostgresRevisionReadService,
-    RegistryLockKey, RegistryStateTestIdentity,
+    RegistryLockKey, RegistryStateTestIdentity, RowBoundaryContext,
 };
 use registry_breg::{
     compile_project, parse_project_json, parse_project_yaml, CompileProfile, CompiledRegistry,
@@ -74,6 +74,80 @@ fn compiled(source: &Value) -> CompiledRegistry {
         CompileProfile::Authoring,
     )
     .unwrap()
+}
+
+fn public_read_registry() -> CompiledRegistry {
+    let project = parse_project_yaml(include_bytes!("fixtures/public-read-ceiling/registry.yaml"))
+        .expect("the public read fixture parses");
+    compile_project(&project, &[], CompileProfile::Authoring)
+        .expect("the public read fixture compiles")
+}
+
+#[test]
+fn compiled_context_requires_the_configured_fixed_boundary_value() {
+    let registry = public_read_registry();
+    let context = |value: &str| {
+        ClaimContext::for_compiled(
+            &registry,
+            "item",
+            Some("reader-subject".to_owned()),
+            "reader",
+            None,
+            vec![RowBoundaryContext::Equals {
+                field: "published".to_owned(),
+                value: value.to_owned(),
+            }],
+        )
+    };
+    assert!(context("true").is_ok());
+    assert!(context("false").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_keeps_the_fixed_boundary_from_the_installed_package() {
+    let registry = public_read_registry();
+    let table = format!(
+        "registry_data.\"{}\"",
+        registry.entities()["item"].physical_table
+    );
+    let (database, _, _) = setup_with(registry, &ROWS).await;
+    let revision: String = database
+        .admin
+        .query_one(
+            &format!("SELECT DISTINCT active_package_revision FROM {table}"),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let pool = database.runtime_config.build_pool().unwrap();
+    let mut client = pool.get_for_test().await.unwrap();
+    let transaction = client.transaction().await.unwrap();
+    let mut observed = Vec::new();
+    for boundary in ["true", "false"] {
+        let context =
+            json!([{"field":"published","operator":"equals","values":[boundary]}]).to_string();
+        transaction
+            .query_one(
+                "SELECT set_config('registry.access_profile', 'reader', true),
+                    set_config('registry.principal', 'reader-subject', true),
+                    set_config('registry.row_boundaries', $1, true),
+                    set_config('registry.active_package_revision', $2, true)",
+                &[&context, &revision],
+            )
+            .await
+            .unwrap();
+        let rows: i64 = transaction
+            .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+            .await
+            .unwrap()
+            .get(0);
+        observed.push(rows);
+    }
+    transaction.rollback().await.unwrap();
+    drop(client);
+    database.cleanup().await;
+    assert_eq!(observed, [2, 0]);
 }
 
 async fn setup() -> (TestDatabase, Router, MockIdp) {
@@ -235,10 +309,7 @@ fn labels(body: &Value) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_public_read_profile_keeps_its_filter_projection_and_row_ceiling() {
-    let project = parse_project_yaml(include_bytes!("fixtures/public-read-ceiling/registry.yaml"))
-        .expect("the public read fixture parses");
-    let registry = compile_project(&project, &[], CompileProfile::Authoring)
-        .expect("the public read fixture compiles");
+    let registry = public_read_registry();
     assert!(matches!(
         DataExportPlan::from_compiled(&registry, "item", "reader", ["label"]),
         Err(DataError::InvalidBinding)

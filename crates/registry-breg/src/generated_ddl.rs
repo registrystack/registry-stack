@@ -11,8 +11,8 @@ mod proposal;
 
 use crate::contract::{
     maximum_polygon_json_bytes, BoundaryOperator, ComparisonOperator, ConstraintSource,
-    FieldTypeSource, Operation, UniqueWhenPredicate, ValidTimeRole, MAX_CRS84_POLYGON_POSITIONS,
-    MAX_CRS84_PRECISION, MIN_CRS84_POLYGON_POSITIONS,
+    FieldTypeSource, Operation, RowBoundaryOperand, UniqueWhenPredicate, ValidTimeRole,
+    MAX_CRS84_POLYGON_POSITIONS, MAX_CRS84_PRECISION, MIN_CRS84_POLYGON_POSITIONS,
 };
 use crate::model::{
     CompiledAction, CompiledActionInventory, CompiledActionTargetUse,
@@ -2607,6 +2607,15 @@ fn target_boundary_expression(
         "({context_expression} -> {})",
         quote_literal(boundary_member)
     );
+    row_boundary_predicates(&context, entity, boundaries, None).join(" AND ")
+}
+
+fn row_boundary_predicates(
+    context: &str,
+    entity: &CompiledEntity,
+    boundaries: &[crate::contract::RowBoundarySource],
+    alias: Option<&str>,
+) -> Vec<String> {
     let mut predicates = vec![
         format!("jsonb_typeof({context}) = 'array'"),
         format!("jsonb_array_length({context}) = {}", boundaries.len()),
@@ -2630,8 +2639,17 @@ fn target_boundary_expression(
             })
         ));
         predicates.push(format!("jsonb_typeof({values}) = 'array'"));
-        let column = field_name(entity, &boundary.field);
+        let column = field_name_with_alias(entity, &boundary.field, alias);
         let value_type = policy_value_type(&logical_field_type(entity, &boundary.field));
+        if let RowBoundaryOperand::Fixed { value } = &boundary.operand {
+            let literal = format!(
+                "E{}",
+                quote_literal(&value.as_wire_value().replace('\\', "\\\\"))
+            );
+            predicates.push(format!("{values} = jsonb_build_array({literal}::text)"));
+            predicates.push(format!("{column} = {literal}::{value_type}"));
+            continue;
+        }
         match boundary.operator {
             BoundaryOperator::Equals => {
                 predicates.push(format!("jsonb_array_length({values}) = 1"));
@@ -2645,7 +2663,7 @@ fn target_boundary_expression(
             }
         }
     }
-    predicates.join(" AND ")
+    predicates
 }
 
 fn immediate_action_context_expression() -> &'static str {
@@ -2794,45 +2812,12 @@ fn policy_authority_expression_for_alias(
     }
 
     let context = "NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb";
-    predicates.push(format!("jsonb_typeof({context}) = 'array'"));
-    predicates.push(format!(
-        "jsonb_array_length({context}) = {}",
-        profile.row_boundaries.len()
+    predicates.extend(row_boundary_predicates(
+        context,
+        entity,
+        &profile.row_boundaries,
+        alias,
     ));
-    for (index, boundary) in profile.row_boundaries.iter().enumerate() {
-        let entry = format!("({context} -> {index})");
-        let values = format!("({entry} -> 'values')");
-        predicates.push(format!("jsonb_typeof({entry}) = 'object'"));
-        predicates.push(format!(
-            "({entry} - 'field' - 'operator' - 'values') = '{{}}'::jsonb"
-        ));
-        predicates.push(format!(
-            "{entry} ->> 'field' = {}",
-            quote_literal(&boundary.field)
-        ));
-        predicates.push(format!(
-            "{entry} ->> 'operator' = {}",
-            quote_literal(match boundary.operator {
-                BoundaryOperator::Equals => "equals",
-                BoundaryOperator::In => "in",
-            })
-        ));
-        predicates.push(format!("jsonb_typeof({values}) = 'array'"));
-        let column = field_name_with_alias(entity, &boundary.field, alias);
-        let value_type = policy_value_type(&logical_field_type(entity, &boundary.field));
-        match boundary.operator {
-            BoundaryOperator::Equals => {
-                predicates.push(format!("jsonb_array_length({values}) = 1"));
-                predicates.push(format!("{column} = ({values} ->> 0)::{value_type}"));
-            }
-            BoundaryOperator::In => {
-                predicates.push(format!("jsonb_array_length({values}) BETWEEN 1 AND 64"));
-                predicates.push(format!(
-                    "{column} = ANY (ARRAY(SELECT boundary_value::{value_type} FROM jsonb_array_elements_text({values}) AS boundary_values(boundary_value)))"
-                ));
-            }
-        }
-    }
     let membership = crate::membership::predicate(
         entity,
         &profile.id,

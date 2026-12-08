@@ -200,6 +200,25 @@ fn fixture_path(relative: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn access_explanation_schema_covers_compiled_external_authority() {
+    let project = fixture_path("products/breg/examples/external-views");
+    let explanation = explain("access", &project);
+    assert_matches_contract("external views", "AccessExplanation", &explanation);
+    for member in ["externalViews", "refreshExternalProjections"] {
+        assert!(
+            !explanation[member].as_array().unwrap().is_empty(),
+            "{member}"
+        );
+        let mut incomplete = explanation.clone();
+        incomplete.as_object_mut().unwrap().remove(member);
+        assert!(
+            !load_schema("AccessExplanation").is_valid(&incomplete),
+            "{member}"
+        );
+    }
+}
+
 fn explain_lifecycle_report() -> Value {
     let output = bregctl(&["--format", "json", "explain", "lifecycle"]);
     assert!(

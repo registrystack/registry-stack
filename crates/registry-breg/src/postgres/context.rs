@@ -12,7 +12,7 @@ use tokio_postgres::types::Type;
 use tokio_postgres::IsolationLevel;
 use uuid::Uuid;
 
-use crate::contract::{BoundaryOperator, Operation};
+use crate::contract::{BoundaryOperator, Operation, RowBoundaryOperand};
 use crate::data::{validate_field_value as validate_data_field_value, FieldValue};
 use crate::model::{
     CompiledActionTargetUseSource, CompiledPlanEffect, CompiledPlanMutation,
@@ -533,31 +533,12 @@ impl ClaimContext {
         {
             return Err(invalid_context());
         }
-        if row_boundaries.len() != profile.row_boundaries.len() {
-            return Err(invalid_context());
-        }
-        for (actual, expected) in row_boundaries.iter().zip(&profile.row_boundaries) {
-            let expected_operator = match expected.operator {
-                BoundaryOperator::Equals => RowBoundaryOperator::Equals,
-                BoundaryOperator::In => RowBoundaryOperator::In,
-            };
-            if actual.field() != expected.field || actual.operator() != expected_operator {
-                return Err(invalid_context());
-            }
-            validate_boundary(actual)?;
-            let field_type = if expected.field == entity.canonical_id.id {
-                &entity.canonical_id.field_type
-            } else {
-                &entity
-                    .fields
-                    .get(&expected.field)
-                    .ok_or_else(invalid_context)?
-                    .field_type
-            };
-            for value in actual.values() {
-                validate_field_value(value, field_type)?;
-            }
-        }
+        validate_target_boundaries(
+            registry,
+            entity_id,
+            &row_boundaries,
+            &profile.row_boundaries,
+        )?;
         let canonical_row_boundaries = canonical_boundaries(&row_boundaries)?;
         Ok(Self {
             entity_id: entity_id.to_owned(),
@@ -1749,6 +1730,17 @@ fn validate_target_boundaries(
             BoundaryOperator::In => RowBoundaryOperator::In,
         };
         if actual.field() != expected.field || actual.operator() != expected_operator {
+            return Err(invalid_context());
+        }
+        let matches_operand = match &expected.operand {
+            RowBoundaryOperand::Fixed { value } => matches!(
+                actual,
+                RowBoundaryContext::Equals { value: supplied, .. }
+                    if supplied == value.as_wire_value().as_ref()
+            ),
+            RowBoundaryOperand::Claim { .. } => true,
+        };
+        if !matches_operand {
             return Err(invalid_context());
         }
         validate_boundary(actual)?;

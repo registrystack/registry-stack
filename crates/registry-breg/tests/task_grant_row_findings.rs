@@ -82,22 +82,58 @@ fn unbound_paths(registry: &CompiledRegistry) -> Vec<String> {
 
 #[test]
 fn scoped_task_grant_profile_without_row_boundaries_is_flagged_everywhere() {
-    let registry = compile(&project(json!("unrestricted"), "internal"));
-    assert_eq!(
-        unbound_paths(&registry),
-        [
-            "actions[id=correct-case].execution.proposal.permissions[profile=delegated].targets[recordType=case].rowBoundaries",
-            "actions[id=correct-case].permissions[profile=delegated].targets[recordType=case].rowBoundaries",
-            "actions[id=relabel-note].permissions[profile=delegated].targets[recordType=note].rowBoundaries",
-            "recordTypes[id=case].accessProfiles[id=delegated].rowBoundaries",
-        ]
-    );
+    for rows in [
+        json!("unrestricted"),
+        json!([{"field":"tenant","operator":"equals","value":"review-office"}]),
+    ] {
+        let registry = compile(&project(rows.clone(), "internal"));
+        assert_eq!(
+            unbound_paths(&registry),
+            [
+                "actions[id=correct-case].execution.proposal.permissions[profile=delegated].targets[recordType=case].rowBoundaries",
+                "actions[id=correct-case].permissions[profile=delegated].targets[recordType=case].rowBoundaries",
+                "actions[id=relabel-note].permissions[profile=delegated].targets[recordType=note].rowBoundaries",
+                "recordTypes[id=case].accessProfiles[id=delegated].rowBoundaries",
+            ],
+            "{rows}"
+        );
+    }
 }
 
 #[test]
 fn task_grant_profile_with_row_boundaries_draws_no_finding() {
     let registry = compile(&project(json!([boundary()]), "internal"));
     assert_eq!(unbound_paths(&registry), Vec::<String>::new());
+}
+
+#[test]
+fn compiled_record_and_action_target_policies_pin_fixed_values() {
+    let compile_for = |tenant| {
+        compile(&project(
+            json!([{"field":"tenant","operator":"equals","value":tenant}]),
+            "internal",
+        ))
+    };
+    let before = compile_for("review-office");
+    let after = compile_for("another-office");
+    for record in ["case", "note"] {
+        let before = before
+            .ddl()
+            .tables
+            .iter()
+            .find(|table| table.entity_id == record)
+            .unwrap();
+        let after = after
+            .ddl()
+            .tables
+            .iter()
+            .find(|table| table.entity_id == record)
+            .unwrap();
+        assert!(
+            before.policies != after.policies,
+            "{record}'s policies must change"
+        );
+    }
 }
 
 #[test]

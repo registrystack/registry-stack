@@ -2587,6 +2587,55 @@ async fn each_equality_term_in_a_bounded_alternative_needs_enough_characters() {
 }
 
 #[tokio::test]
+async fn bounded_equality_terms_are_checked_on_first_pages_and_continuations() {
+    let source = PROJECT.replace(
+        "          filterableFields: [label, jurisdiction]",
+        "          filterableFields: [label, jurisdiction]\n          requiredFilters: [{fields: [jurisdiction], minimumLength: 6}]",
+    );
+    assert_ne!(source, PROJECT);
+    let harness = Harness::from_project(&source, true);
+    let short = "&$filter=jurisdiction%20eq%20'area'";
+    let refuses = required_filters_list(&harness, short).await;
+    assert_eq!(refuses.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(refuses).await["code"], "query.filter-required");
+
+    let admitted = required_filters_list(&harness, "&$filter=jurisdiction%20eq%20'area-a'").await;
+    assert_eq!(admitted.status(), StatusCode::OK);
+    let admitted_request = harness.records.last_request();
+    let admitted_query = request_query(&admitted_request);
+    let admitted_binding = serde_json::to_value(&admitted_query.cursor_binding).unwrap();
+    let admitted_cursor = required_filters_cursor(admitted_query);
+    let continues = required_filters_list(&harness, &format!("&cursor={admitted_cursor}")).await;
+    assert_eq!(continues.status(), StatusCode::OK);
+    assert!(request_query(&harness.records.last_request())
+        .continuation
+        .is_some());
+
+    // Build an authenticated test fixture under the current registry revision.
+    // The test query comes from a fixture that admits it on the first page.
+    let unbounded = Harness::new(true);
+    let admitted = required_filters_list(&unbounded, short).await;
+    assert_eq!(admitted.status(), StatusCode::OK);
+    let short_request = unbounded.records.last_request();
+    let mut short_query = request_query(&short_request).clone();
+    let mut binding = serde_json::to_value(&short_query.cursor_binding).unwrap();
+    binding["registryRevision"] = admitted_binding["registryRevision"].clone();
+    let mut same_query = binding.clone();
+    same_query["queryReference"] = admitted_binding["queryReference"].clone();
+    assert_eq!(
+        same_query, admitted_binding,
+        "the bindings differ only by filter"
+    );
+    short_query.cursor_binding = serde_json::from_value(binding).unwrap();
+    let cursor = required_filters_cursor(&short_query);
+    let calls = harness.records.calls();
+    let refuses = required_filters_list(&harness, &format!("&cursor={cursor}")).await;
+    assert_eq!(refuses.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(refuses).await["code"], "query.cursor-invalid");
+    assert_eq!(harness.records.calls(), calls);
+}
+
+#[tokio::test]
 async fn the_refusal_and_its_example_fit_the_documented_problem_schema() {
     let harness = required_filters_harness();
     let openapi = body_json(
