@@ -16,7 +16,7 @@
       "source": {
         "column": 15,
         "file": "products/breg/examples/facility/registry.yaml",
-        "line": 446
+        "line": 436
       },
       "suggestedAction": "Remove fields that these readers should not see from this read path's readableFields, or remove the read path; use a direct permission on the related record type when its own row boundaries should apply."
     }
@@ -24,35 +24,27 @@
   "explanation": {
     "accessProfiles": [
       {
-        "display": {},
         "id": "casework-review-status"
       },
       {
-        "display": {},
         "id": "directory-editor"
       },
       {
-        "display": {},
         "id": "facility-correction-applier"
       },
       {
-        "display": {},
         "id": "facility-correction-author"
       },
       {
-        "display": {},
         "id": "facility-reader"
       },
       {
-        "display": {},
         "id": "facility-registrar"
       },
       {
-        "display": {},
         "id": "operator-editor"
       },
       {
-        "display": {},
         "id": "proposal-reviewer"
       }
     ],
@@ -81,10 +73,7 @@
         "dependencies": {
           "evidence": []
         },
-        "display": {
-          "description": "Submit a frozen address correction for independent review and later application.",
-          "label": "Correct facility address"
-        },
+        "description": "Submit a frozen address correction for independent review and later application.",
         "execution": {
           "mode": "proposal",
           "proposal": {
@@ -392,6 +381,7 @@
             }
           }
         ],
+        "label": "Correct facility address",
         "migrationReviewRevision": "sha256:f89bdab0a25240e9d9daba5b96f343bfcba1395894f0c740fd763bc4840e4d27",
         "permissions": [
           {
@@ -538,10 +528,7 @@
         "dependencies": {
           "evidence": []
         },
-        "display": {
-          "description": "Submit a durable deactivation that requires no external review.",
-          "label": "Deactivate facility"
-        },
+        "description": "Submit a durable deactivation that requires no external review.",
         "execution": {
           "mode": "proposal",
           "proposal": {
@@ -655,6 +642,7 @@
             }
           }
         ],
+        "label": "Deactivate facility",
         "migrationReviewRevision": "sha256:46a369b59a2d446c60561e60aa5ae9c6f70b4dd6e4cc5f4578373111fe089e61",
         "permissions": [
           {
@@ -763,10 +751,7 @@
         "dependencies": {
           "evidence": []
         },
-        "display": {
-          "description": "Create a facility and its initial operator assignment atomically.",
-          "label": "Register facility"
-        },
+        "description": "Create a facility and its initial operator assignment atomically.",
         "execution": {
           "mode": "immediate"
         },
@@ -898,6 +883,7 @@
             }
           }
         ],
+        "label": "Register facility",
         "migrationReviewRevision": "sha256:646b395e5631cece510ec4618e7835c21cc1e822c2842f1d69822ada99505d8c",
         "permissions": [
           {
@@ -1087,21 +1073,17 @@
         "revision": "sha256:5b5de70fa9b8f831387fc08e520f16fccd71863f18f3efe8b7999728927910f6"
       }
     ],
-    "apiVersion": "id.registrystack.org/formats/breg/actions-explanation/v1",
+    "apiVersion": "id.registrystack.org/formats/breg/actions-explanation/v2",
     "datasets": [
       {
-        "display": {
-          "description": "Authoritative facility, operator, assignment, and directory records.",
-          "label": "Facility Registry"
-        },
-        "id": "facility-registry"
+        "description": "Authoritative facility, operator, assignment, and directory records.",
+        "id": "facility-registry",
+        "label": "Facility Registry"
       }
     ],
-    "display": {
-      "description": "Facilities, operators, assignments, and an administrative directory.",
-      "label": "Facility Registry"
-    },
+    "description": "Facilities, operators, assignments, and an administrative directory.",
     "kind": "BRegActionsExplanation",
+    "label": "Facility Registry",
     "recordTypes": [
       {
         "accessLog": null,
@@ -1122,15 +1104,11 @@
         "classification": "internal",
         "constraints": {},
         "derivedRelations": [],
-        "display": {
-          "description": "A contact entry maintained through generated record routes.",
-          "label": "Directory entry"
-        },
+        "description": "A contact entry maintained through generated record routes.",
         "fields": [
           {
             "apiName": "name",
             "classification": "public",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 160,
@@ -1149,7 +1127,6 @@
           {
             "apiName": "email",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 254,
@@ -1168,7 +1145,6 @@
           {
             "apiName": "jurisdiction",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 40,
@@ -1189,6 +1165,7 @@
         "hooks": {},
         "id": "directory-entry",
         "indexes": {},
+        "label": "Directory entry",
         "lookups": {},
         "moduleOrigins": {},
         "mutationMode": "mutable",
@@ -1221,16 +1198,11 @@
         "classification": "internal",
         "constraints": {},
         "derivedRelations": [],
-        "display": {
-          "description": "A registered facility whose corrections require a durable Proposal.",
-          "label": "Facility",
-          "titleField": "name"
-        },
+        "description": "A registered facility whose corrections require a durable Proposal.",
         "fields": [
           {
             "apiName": "facilityCode",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 64,
@@ -1249,7 +1221,6 @@
           {
             "apiName": "name",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 200,
@@ -1268,7 +1239,6 @@
           {
             "apiName": "addressLine",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 240,
@@ -1287,7 +1257,6 @@
           {
             "apiName": "city",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 120,
@@ -1306,7 +1275,6 @@
           {
             "apiName": "postalCode",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 24,
@@ -1325,7 +1293,6 @@
           {
             "apiName": "status",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "type": "vocabulary-code",
@@ -1350,7 +1317,6 @@
           {
             "apiName": "jurisdiction",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 40,
@@ -1371,6 +1337,7 @@
         "hooks": {},
         "id": "facility",
         "indexes": {},
+        "label": "Facility",
         "lookups": {},
         "moduleOrigins": {},
         "mutationMode": "mutable",
@@ -1404,6 +1371,7 @@
         "route": "facilities",
         "sourceModule": null,
         "temporal": null,
+        "titleField": "name",
         "tombstone": false
       },
       {
@@ -1425,15 +1393,11 @@
         "classification": "internal",
         "constraints": {},
         "derivedRelations": [],
-        "display": {
-          "description": "The operator assigned when a facility is registered.",
-          "label": "Facility assignment"
-        },
+        "description": "The operator assigned when a facility is registered.",
         "fields": [
           {
             "apiName": "facility",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "onDelete": "restrict",
@@ -1451,7 +1415,6 @@
           {
             "apiName": "operator",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "onDelete": "restrict",
@@ -1469,7 +1432,6 @@
           {
             "apiName": "jurisdiction",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 40,
@@ -1497,6 +1459,7 @@
             "operator"
           ]
         },
+        "label": "Facility assignment",
         "lookups": {},
         "moduleOrigins": {},
         "mutationMode": "create-only",
@@ -1550,16 +1513,11 @@
         "classification": "internal",
         "constraints": {},
         "derivedRelations": [],
-        "display": {
-          "description": "An organization permitted to operate a facility.",
-          "label": "Operator",
-          "titleField": "operator-code"
-        },
+        "description": "An organization permitted to operate a facility.",
         "fields": [
           {
             "apiName": "operatorCode",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 64,
@@ -1578,7 +1536,6 @@
           {
             "apiName": "status",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "type": "vocabulary-code",
@@ -1603,7 +1560,6 @@
           {
             "apiName": "jurisdiction",
             "classification": "internal",
-            "display": {},
             "encrypted": false,
             "fieldType": {
               "maximumLength": 40,
@@ -1624,6 +1580,7 @@
         "hooks": {},
         "id": "operator",
         "indexes": {},
+        "label": "Operator",
         "lookups": {},
         "moduleOrigins": {},
         "mutationMode": "mutable",
@@ -1646,17 +1603,16 @@
         "route": "operators",
         "sourceModule": null,
         "temporal": null,
+        "titleField": "operator-code",
         "tombstone": false
       }
     ],
     "registryId": "facility-registry",
     "reviewAuthorities": [
       {
-        "display": {
-          "description": "Logical authenticated review authority resolved by deployment configuration.",
-          "label": "Casework review authority"
-        },
+        "description": "Logical authenticated review authority resolved by deployment configuration.",
         "id": "casework",
+        "label": "Casework review authority",
         "protocol": "id.registrystack.org/protocols/review/v1"
       }
     ],

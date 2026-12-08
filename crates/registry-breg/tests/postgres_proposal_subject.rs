@@ -228,7 +228,7 @@ fn attested_source() -> Value {
     let mut project = source();
     let policy = &mut project["actions"]["apply-for-licence"]["execution"]["proposal"];
     policy["submitGuards"] = json!({
-        "identity":[{"id":"applicant-identity","display":{"label":"Applicant identity"}}]
+        "identity":[{"id":"applicant-identity","label":"Applicant identity"}]
     });
     let profiles = &mut project["accessProfiles"];
     profiles["desk"]["permissions"]["proposals"][1]["attests"] =

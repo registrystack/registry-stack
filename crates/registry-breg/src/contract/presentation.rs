@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Move historical presentation members only at declared BReg object sites.
+
+use std::collections::BTreeMap;
+
+use registry_platform_yaml::{Document, Report, Severity};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
+
+use super::entries_mut;
+
+#[derive(Clone, Copy)]
+pub(crate) enum LegacyDisplay {
+    Text,
+    Title,
+    OptionalTitle,
+    Grouping,
+    Guard,
+}
+
+impl LegacyDisplay {
+    fn members(self) -> &'static [&'static str] {
+        match self {
+            Self::Text => &["label", "description"],
+            Self::Title | Self::OptionalTitle => &["label", "description", "titleField"],
+            Self::Grouping => &["label", "description", "titleField", "purpose", "group"],
+            Self::Guard => &["label"],
+        }
+    }
+
+    fn replacement(self, path: &str) -> &'static str {
+        if path == "/project" {
+            return "Move these members to project.label, project.description and project.titleField.";
+        }
+        match self {
+            Self::Text => "Write label and description directly on this element.",
+            Self::Title | Self::OptionalTitle => {
+                "Write label, description and titleField directly on this element."
+            }
+            Self::Grouping => {
+                "Write label, description and titleField directly on this element. Move purpose and group under presentation."
+            }
+            Self::Guard => "Write label directly on this Submit guard.",
+        }
+    }
+}
+
+pub(super) fn read_display_sites(
+    root: &mut Value,
+    document: &Document,
+    predecessor: bool,
+) -> Result<bool, Report> {
+    let mut translated = false;
+    let mut errors = Vec::new();
+    visit_authored(root, |element, path, layout| {
+        if element.get("display").is_none() {
+            return;
+        }
+        let at = format!("{path}/display");
+        if !predecessor {
+            errors.push(document.diagnostic_at_value(
+                Severity::Error,
+                "config.removed-key",
+                &at,
+                "The display block has moved.",
+                layout.replacement(path),
+            ));
+        } else {
+            match promote_archived_display(element, layout) {
+                Ok(changed) => translated |= changed,
+                Err(()) => errors.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "breg.presentation.mixed-spelling",
+                    &at,
+                    "The archived display block is invalid or mixed with flat presentation members.",
+                    "Use the original sealed predecessor package.",
+                )),
+            }
+        }
+    });
+    if errors.is_empty() {
+        Ok(translated)
+    } else {
+        Err(document.report_with(errors))
+    }
+}
+
+pub(crate) fn promote_archived_display(
+    value: &mut Value,
+    layout: LegacyDisplay,
+) -> Result<bool, ()> {
+    let Some(element) = value.as_object_mut() else {
+        return Ok(false);
+    };
+    let Some(display) = element.remove("display") else {
+        return Ok(false);
+    };
+    let Value::Object(display) = display else {
+        return Err(());
+    };
+    if display
+        .keys()
+        .any(|key| !layout.members().contains(&key.as_str()))
+        || layout
+            .members()
+            .iter()
+            .any(|key| element.contains_key(*key))
+        || matches!(layout, LegacyDisplay::Grouping) && element.contains_key("presentation")
+    {
+        return Err(());
+    }
+    let mut grouping = Map::new();
+    for (key, value) in display {
+        if matches!(key.as_str(), "purpose" | "group") {
+            grouping.insert(key, value);
+        } else {
+            element.insert(key, value);
+        }
+    }
+    if !grouping.is_empty() {
+        element.insert("presentation".to_owned(), Value::Object(grouping));
+    }
+    Ok(true)
+}
+
+/// A v0.55.x module lock covers normalized source with its original display
+/// shape, including empty display objects where serialization wrote them.
+#[cfg(all(feature = "tooling", feature = "runtime"))]
+pub(crate) fn restore_archived_module_display(root: &mut Value) {
+    visit_authored(root, |node, _, layout| {
+        retain_compiled_display(node, layout)
+    });
+}
+
+pub(crate) fn retain_compiled_display(node: &mut Value, layout: LegacyDisplay) {
+    let Some(element) = node.as_object_mut() else {
+        return;
+    };
+    let mut display = Map::new();
+    if matches!(layout, LegacyDisplay::Grouping) {
+        if let Some(Value::Object(grouping)) = element.remove("presentation") {
+            display.extend(grouping);
+        }
+    }
+    for key in layout.members() {
+        if let Some(value) = element.remove(*key) {
+            display.insert((*key).to_owned(), value);
+        }
+    }
+    if !display.is_empty() || matches!(layout, LegacyDisplay::Title | LegacyDisplay::Grouping) {
+        element.insert("display".to_owned(), Value::Object(display));
+    }
+}
+
+// These fields use authored types internally while retaining their compiled
+// wire shape in effective models and the manifest's migration baseline.
+macro_rules! compiled_display_map {
+    ($module:ident, $element:ty, $layout:expr) => {
+        pub(crate) mod $module {
+            use super::*;
+
+            pub(crate) fn serialize<S: Serializer>(
+                elements: &BTreeMap<String, $element>,
+                serializer: S,
+            ) -> Result<S::Ok, S::Error> {
+                let mut entries =
+                    serde_json::to_value(elements).map_err(serde::ser::Error::custom)?;
+                for entry in entries
+                    .as_object_mut()
+                    .expect("compiled entries are a map")
+                    .values_mut()
+                {
+                    retain_compiled_display(entry, $layout);
+                }
+                entries.serialize(serializer)
+            }
+
+            pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<BTreeMap<String, $element>, D::Error> {
+                let mut entries = Map::<String, Value>::deserialize(deserializer)?;
+                for entry in entries.values_mut() {
+                    promote_archived_display(entry, $layout).map_err(|()| {
+                        serde::de::Error::custom(
+                            "compiled display is invalid or mixed with flat presentation members",
+                        )
+                    })?;
+                }
+                serde_json::from_value(Value::Object(entries)).map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+compiled_display_map!(
+    compiled_hooks,
+    crate::contract::HookSource,
+    LegacyDisplay::Text
+);
+compiled_display_map!(
+    compiled_external_records,
+    crate::external_views::ExternalRecordTypeSource,
+    LegacyDisplay::Title
+);
+
+fn visit_authored(root: &mut Value, mut visit: impl FnMut(&mut Value, &str, LegacyDisplay)) {
+    use LegacyDisplay::{Grouping, Guard, OptionalTitle, Text, Title};
+
+    if let Some(project) = root.get_mut("project") {
+        visit(project, "/project", Title);
+    }
+    for (collection, layout) in [
+        ("datasets", Title),
+        ("reviewAuthorities", Title),
+        ("externalRecordTypes", Title),
+        ("accessProfiles", Text),
+    ] {
+        for (path, node) in entries_mut(root, collection, "") {
+            visit(node, &path, layout);
+        }
+    }
+    for collection in ["recordTypes", "extendRecordTypes"] {
+        for (path, record) in entries_mut(root, collection, "") {
+            if collection == "recordTypes" {
+                visit(record, &path, Grouping);
+            }
+            for (member, layout) in [("fields", Title), ("hooks", Text), ("accessProfiles", Text)] {
+                for (site, item) in entries_mut(record, member, &path) {
+                    visit(item, &site, layout);
+                }
+            }
+            for (site, relation) in entries_mut(record, "derived", &path) {
+                for (field, item) in entries_mut(relation, "fields", &site) {
+                    visit(item, &field, OptionalTitle);
+                }
+            }
+        }
+    }
+    for (path, action) in entries_mut(root, "actions", "") {
+        visit(action, &path, Grouping);
+        for (site, input) in entries_mut(action, "inputs", &path) {
+            visit(input, &site, Title);
+        }
+        if let Some(proposal) = action.pointer_mut("/execution/proposal") {
+            let path = format!("{path}/execution/proposal");
+            for (site, form) in entries_mut(proposal, "additionalForms", &path) {
+                for (site, input) in entries_mut(form, "inputs", &site) {
+                    visit(input, &site, Title);
+                }
+            }
+            for (site, hook) in entries_mut(proposal, "hooks", &path) {
+                visit(hook, &site, Text);
+            }
+            if let Some(guards) = proposal.get_mut("submitGuards") {
+                for (site, guard) in
+                    entries_mut(guards, "identity", &format!("{path}/submitGuards"))
+                {
+                    visit(guard, &site, Guard);
+                }
+            }
+        }
+    }
+    for (site, dataset) in entries_mut(root, "statisticalDatasets", "") {
+        visit(dataset, &site, Text);
+        for (site, measure) in entries_mut(dataset, "measures", &site) {
+            visit(measure, &site, Text);
+        }
+    }
+}

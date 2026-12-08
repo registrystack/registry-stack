@@ -622,7 +622,7 @@
       "glob": "products/breg/contracts/explain/AccessExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1",
+      "compatibilityLine": "v2",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
@@ -636,7 +636,7 @@
       "glob": "products/breg/contracts/explain/ActionsExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1",
+      "compatibilityLine": "v2",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
@@ -657,14 +657,14 @@
       "glob": "products/breg/contracts/explain/ModelExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1",
+      "compatibilityLine": "v2",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {
       "glob": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
       "owner": "breg",
       "status": "active",
-      "compatibilityLine": "v1",
+      "compatibilityLine": "v2",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test."
     },
     {

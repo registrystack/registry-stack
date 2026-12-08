@@ -27,11 +27,11 @@ const ACCESS_SCENARIOS: &[(&str, &str)] = &[
 fn envelope(contract: &str) -> (&'static str, &'static str) {
     match contract {
         "ModelExplanation" => (
-            "id.registrystack.org/formats/breg/model-explanation/v1",
+            "id.registrystack.org/formats/breg/model-explanation/v2",
             "BRegModelExplanation",
         ),
         "AccessExplanation" => (
-            "id.registrystack.org/formats/breg/access-explanation/v1",
+            "id.registrystack.org/formats/breg/access-explanation/v2",
             "BRegAccessExplanation",
         ),
         "AccessPreview" => (
@@ -47,11 +47,11 @@ fn envelope(contract: &str) -> (&'static str, &'static str) {
             "BRegQueriesExplanation",
         ),
         "ActionsExplanation" => (
-            "id.registrystack.org/formats/breg/actions-explanation/v1",
+            "id.registrystack.org/formats/breg/actions-explanation/v2",
             "BRegActionsExplanation",
         ),
         "ProposalsExplanation" => (
-            "id.registrystack.org/formats/breg/proposals-explanation/v1",
+            "id.registrystack.org/formats/breg/proposals-explanation/v2",
             "BRegProposalsExplanation",
         ),
         "EventsExplanation" => (
@@ -168,19 +168,21 @@ fn assert_matches_contract(label: &str, kind: &str, explanation: &Value) {
         panic!("{report}");
     }
 
-    let previous_suffix = match kind {
-        "ModelExplanation" => "alpha8",
-        "AccessExplanation" => "alpha9",
-        "AccessPreview" => "alpha4",
-        "RoutesExplanation" | "EventsExplanation" => "alpha6",
-        "QueriesExplanation" => "alpha5",
-        "ActionsExplanation" => "alpha7",
-        "ProposalsExplanation" => "alpha3",
-        "LifecycleExplanation" => "alpha10",
+    let previous_format = match kind {
+        "ModelExplanation"
+        | "AccessExplanation"
+        | "ActionsExplanation"
+        | "ProposalsExplanation" => {
+            format!("{}/v1", api_version.strip_suffix("/v2").unwrap())
+        }
+        "AccessPreview" => format!("{api_version}alpha4"),
+        "RoutesExplanation" | "EventsExplanation" => format!("{api_version}alpha6"),
+        "QueriesExplanation" => format!("{api_version}alpha5"),
+        "LifecycleExplanation" => format!("{api_version}alpha10"),
         _ => panic!("unknown contract {kind}"),
     };
     let mut previous = explanation.clone();
-    previous["apiVersion"] = json!(format!("{api_version}{previous_suffix}"));
+    previous["apiVersion"] = json!(previous_format);
     let errors = schema
         .validate(&previous)
         .expect_err("the prior discriminator is refused");
@@ -263,7 +265,7 @@ fn explain_model_lists_authored_source_presence_as_exact_document_pointers() {
         .expect("authoredPaths is an array");
     let has = |pointer: &str| authored.iter().any(|path| path == pointer);
     assert!(has(""), "the empty pointer names the source document root");
-    assert!(has("/recordTypes/contact/display"));
+    assert!(has("/recordTypes/contact/label"));
     assert!(has("/recordTypes/contact/fields/0/required"));
     assert!(
         !has("/recordTypes/contact/tombstone"),
@@ -325,7 +327,7 @@ fn model_source_bindings_survive_compiled_order_and_module_extensions() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|path| path == "/extendRecordTypes/record/fields/0/display"));
+        .any(|path| path == "/extendRecordTypes/record/fields/0/label"));
 }
 
 #[test]
@@ -537,11 +539,14 @@ fn model_explanation_carries_event_record_descriptor_and_display_grouping() {
         "entry"
     );
     assert_eq!(
-        registration["grouping"],
+        registration["presentation"],
         json!({"group": "Register", "purpose": "domain"})
     );
     assert_eq!(record("entry")["eventRecord"], Value::Null);
-    assert_eq!(record("review-note")["grouping"]["purpose"], "processing");
+    assert_eq!(
+        record("review-note")["presentation"]["purpose"],
+        "processing"
+    );
     let seed = model["actions"]
         .as_array()
         .unwrap()
@@ -549,22 +554,24 @@ fn model_explanation_carries_event_record_descriptor_and_display_grouping() {
         .find(|action| action["id"] == "seed-demonstration-entries")
         .unwrap();
     assert_eq!(
-        seed["grouping"],
+        seed["presentation"],
         json!({"group": "Demonstration data", "purpose": "synthetic-seed"})
     );
 
-    // The actions explanation carries neither grouping nor event record descriptors.
+    // The Actions report includes Action presentation. The Model report carries Record descriptors.
     let actions = explain("actions", project.path());
-    assert!(actions["actions"]
+    let action_seed = actions["actions"]
         .as_array()
         .unwrap()
         .iter()
-        .all(|action| action.get("grouping").is_none()));
+        .find(|action| action["id"] == "seed-demonstration-entries")
+        .unwrap();
+    assert_eq!(action_seed["presentation"], seed["presentation"]);
     assert!(actions["recordTypes"]
         .as_array()
         .unwrap()
         .iter()
-        .all(|record| record.get("grouping").is_none() && record.get("eventRecord").is_none()));
+        .all(|record| record.get("presentation").is_none() && record.get("eventRecord").is_none()));
 
     let schema = load_schema("ModelExplanation");
     let index = records
@@ -582,7 +589,7 @@ fn model_explanation_carries_event_record_descriptor_and_display_grouping() {
     extra_member["recordTypes"][index]["eventRecord"]["recordedAt"] = json!("now");
     invalid.push(("an unknown descriptor member", extra_member));
     let mut bad_purpose = model.clone();
-    bad_purpose["recordTypes"][index]["grouping"]["purpose"] = json!("archival");
+    bad_purpose["recordTypes"][index]["presentation"]["purpose"] = json!("archival");
     invalid.push(("an unknown display purpose", bad_purpose));
     let mut bad_time = model.clone();
     bad_time["recordTypes"][index]["eventRecord"]["recordedTime"]["source"] = json!("wall-clock");
@@ -616,10 +623,10 @@ fn access_contract_refuses_the_previous_version_and_a_missing_timer_inventory() 
     assert_matches_contract("minimal", "AccessExplanation", &explanation);
 
     let mut previous = explanation.clone();
-    previous["apiVersion"] = json!("id.registrystack.org/formats/breg/access-explanation/v1alpha7");
+    previous["apiVersion"] = json!("id.registrystack.org/formats/breg/access-explanation/v1");
     assert!(
         !schema.is_valid(&previous),
-        "AccessExplanation accepts the previous strict report version"
+        "AccessExplanation refuses the previous strict report version"
     );
 
     let mut missing = explanation;
@@ -1126,7 +1133,7 @@ fn native_proposal_inspection_pins_review_and_system_apply_scope_without_sources
         .iter()
         .find(|a| a["id"] == "correct-address")
         .unwrap();
-    assert_eq!(correction["display"]["label"], "Correct facility address");
+    assert_eq!(correction["label"], "Correct facility address");
     assert_eq!(
         correction["plan"]["actionPlan"]["abi"],
         "registry.action-plan/v1"
@@ -1338,25 +1345,19 @@ fn authored_display_examples_pin_every_presentation_surface() {
         );
 
         if subject != "proposals" {
+            assert_eq!(current["accessProfiles"][0]["label"], "Directory editor");
             assert_eq!(
-                current["accessProfiles"][0]["display"]["label"],
-                "Directory editor"
-            );
-            assert_eq!(
-                current["statisticalDatasets"][0]["display"]["label"],
+                current["statisticalDatasets"][0]["label"],
                 "Monthly entry counts"
             );
         }
         if matches!(subject, "model" | "actions") {
-            assert_eq!(
-                current["datasets"][0]["display"]["label"],
-                "Directory records"
-            );
+            assert_eq!(current["datasets"][0]["label"], "Directory records");
             let record = &current["recordTypes"][0];
             let code = &record["fields"][item_index(&record["fields"], "code")];
-            assert_eq!(code["display"]["label"], "Entry code");
+            assert_eq!(code["label"], "Entry code");
             assert_eq!(
-                record["hooks"]["entry-created"]["display"]["label"],
+                record["hooks"]["entry-created"]["label"],
                 "Entry notification"
             );
         }
@@ -1368,11 +1369,11 @@ fn authored_display_examples_pin_every_presentation_surface() {
         let action = &actions[0];
         let code = &action["inputs"][item_index(&action["inputs"], "code")];
         let active = &action["inputs"][item_index(&action["inputs"], "active")];
-        assert_eq!(code["display"]["label"], "Entry reference");
+        assert_eq!(code["label"], "Entry reference");
         assert_eq!(active["label"], active["apiName"]);
         assert!(active.get("display").is_none());
         assert_eq!(
-            action["execution"]["proposal"]["hooks"][0]["display"]["label"],
+            action["execution"]["proposal"]["hooks"][0]["label"],
             "Submission notification"
         );
     }

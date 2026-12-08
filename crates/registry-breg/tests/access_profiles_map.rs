@@ -229,11 +229,11 @@ fn a_profile_label_repeated_across_profiles_is_reported_at_each_profile_key() {
     let written = project(
         "accessProfiles:
   reader:
-    display: {label: Clerk}
+    label: Clerk
     principalClaim: registry_principal
     requiredScopes: unrestricted
   writer:
-    display: {label: Clerk}
+    label: Clerk
     principalClaim: registry_principal
     requiredScopes: unrestricted
 ",
@@ -249,8 +249,8 @@ fn a_profile_label_repeated_across_profiles_is_reported_at_each_profile_key() {
     assert!(
         !paths.is_empty()
             && paths.iter().all(|path| [
-                "/accessProfiles/reader/display/label",
-                "/accessProfiles/writer/display/label"
+                "/accessProfiles/reader/label",
+                "/accessProfiles/writer/label"
             ]
             .contains(path)),
         "{warnings:?}"

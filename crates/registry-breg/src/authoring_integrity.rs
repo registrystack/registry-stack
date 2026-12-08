@@ -86,7 +86,7 @@ fn keyed_display_labels<T>(
                 (
                     id(value).to_owned(),
                     label.to_owned(),
-                    format!("{}/display/label", keyed_pointer(base, id(value))),
+                    format!("{}/label", keyed_pointer(base, id(value))),
                 )
             })
         })
@@ -107,7 +107,7 @@ fn display_labels<T>(
                 (
                     id(value).to_owned(),
                     label.to_owned(),
-                    format!("{base}/{index}/display/label"),
+                    format!("{base}/{index}/label"),
                 )
             })
         })
@@ -160,14 +160,14 @@ fn entity_field_display_labels(base: &str, entity: &EntitySource) -> Vec<Located
         &format!("{base}/fields"),
         &entity.fields,
         |field| &field.id,
-        |field| field.display.label.as_deref(),
+        |field| field.label.as_deref(),
     );
     for (derived_index, derived) in entity.derived.iter().enumerate() {
         values.extend(display_labels(
             &format!("{base}/derived/{derived_index}/fields"),
             &derived.fields,
             |field| &field.id,
-            |field| field.display.label.as_deref(),
+            |field| field.label.as_deref(),
         ));
     }
     values
@@ -181,14 +181,14 @@ fn extension_field_display_labels(
         &format!("{base}/fields"),
         &extension.fields,
         |field| &field.id,
-        |field| field.display.label.as_deref(),
+        |field| field.label.as_deref(),
     );
     for (derived_index, derived) in extension.derived.iter().enumerate() {
         values.extend(display_labels(
             &format!("{base}/derived/{derived_index}/fields"),
             &derived.fields,
             |field| &field.id,
-            |field| field.display.label.as_deref(),
+            |field| field.label.as_deref(),
         ));
     }
     values
@@ -884,7 +884,7 @@ pub(crate) fn project_diagnostics(
                 "/accessProfiles",
                 &project.access_profiles,
                 |item| &item.id,
-                |item| item.display.label.as_deref(),
+                |item| item.label.as_deref(),
             ),
         ),
         (
@@ -894,7 +894,7 @@ pub(crate) fn project_diagnostics(
                 "/statisticalDatasets",
                 &project.statistical_datasets,
                 |item| &item.id,
-                |item| item.display.label.as_deref(),
+                |item| item.label.as_deref(),
             ),
         ),
         (
@@ -904,7 +904,7 @@ pub(crate) fn project_diagnostics(
                 "/datasets",
                 &project.datasets,
                 |item| &item.id,
-                |item| item.display.label.as_deref(),
+                |item| item.label.as_deref(),
             ),
         ),
         (
@@ -914,7 +914,7 @@ pub(crate) fn project_diagnostics(
                 "/reviewAuthorities",
                 &project.review_authorities,
                 |item| &item.id,
-                |item| item.display.label.as_deref(),
+                |item| item.label.as_deref(),
             ),
         ),
         (
@@ -924,7 +924,7 @@ pub(crate) fn project_diagnostics(
                 "/recordTypes",
                 &project.entities,
                 |item| &item.id,
-                |item| item.display.label.as_deref(),
+                |item| item.label.as_deref(),
             ),
         ),
         (
@@ -934,7 +934,7 @@ pub(crate) fn project_diagnostics(
                 "/actions",
                 &project.actions,
                 |item| &item.id,
-                |item| item.display.label.as_deref(),
+                |item| item.label.as_deref(),
             ),
         ),
     ];
@@ -1156,7 +1156,7 @@ fn add_nested_display_warnings(
             &format!("{action_pointer}/inputs"),
             &action.inputs,
             |input| &input.id,
-            |input| input.display.label.as_deref(),
+            |input| input.label.as_deref(),
         );
         add_duplicate_labels(
             document,
@@ -1170,7 +1170,7 @@ fn add_nested_display_warnings(
                 &format!("{action_pointer}/execution/proposal/hooks"),
                 &proposal.hooks,
                 |hook| &hook.id,
-                |hook| hook.display.label.as_deref(),
+                |hook| hook.label.as_deref(),
             );
             add_duplicate_labels(
                 document,
@@ -1184,7 +1184,7 @@ fn add_nested_display_warnings(
                     &format!("{action_pointer}/execution/proposal/submitGuards/identity"),
                     &submit_guards.identity,
                     |guard| &guard.id,
-                    |guard| Some(guard.display.label.as_str()),
+                    |guard| Some(guard.label.as_str()),
                 );
                 add_duplicate_labels(
                     document,
@@ -1258,7 +1258,7 @@ fn add_profile_and_hook_display_warnings(
             &format!("{base}/hooks"),
             local_hooks,
             |hook| &hook.id,
-            |hook| hook.display.label.as_deref(),
+            |hook| hook.label.as_deref(),
         ));
     }
     for (entity, values) in profiles {
@@ -1280,7 +1280,7 @@ fn add_profile_and_hook_display_warnings(
             {
                 continue;
             }
-            if let Some(label) = &profile.display.label {
+            if let Some(label) = &profile.label {
                 for local in &values {
                     add_duplicate_labels(
                         document,
@@ -1291,10 +1291,7 @@ fn add_profile_and_hook_display_warnings(
                             (
                                 profile.id.clone(),
                                 label.clone(),
-                                format!(
-                                    "{}/display/label",
-                                    keyed_pointer("/accessProfiles", &profile.id)
-                                ),
+                                format!("{}/label", keyed_pointer("/accessProfiles", &profile.id)),
                             ),
                             local.clone(),
                         ],
@@ -1390,7 +1387,7 @@ pub(crate) fn module_diagnostics(
                 "/recordTypes",
                 &module.entities,
                 |item| &item.id,
-                |item| item.display.label.as_deref(),
+                |item| item.label.as_deref(),
             ),
         ),
         (
@@ -1400,7 +1397,7 @@ pub(crate) fn module_diagnostics(
                 "/actions",
                 &module.actions,
                 |item| &item.id,
-                |item| item.display.label.as_deref(),
+                |item| item.label.as_deref(),
             ),
         ),
     ] {

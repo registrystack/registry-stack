@@ -210,9 +210,8 @@ recordTypes:
           - id: eligibility-score
             type: int64
             classification: restricted
-            display:
-              label: Reviewed eligibility score
-              description: Calculated eligibility points.
+            label: Reviewed eligibility score
+            description: Calculated eligibility points.
 datasets:
   test-dataset: {}
 

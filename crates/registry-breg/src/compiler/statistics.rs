@@ -585,13 +585,13 @@ pub(super) fn compile(
                 source.id.to_string(),
                 CompiledStatisticalDataset {
                     id: source.id.to_string(),
-                    display: source.display.clone(),
+                    display: source.display(),
                     historical_statistics: source.historical_statistics,
                     measure_display: source
                         .measures
                         .iter()
                         .filter(|measure| !measure.display().is_empty())
-                        .map(|measure| (measure.id().to_string(), measure.display().clone()))
+                        .map(|measure| (measure.id().to_string(), measure.display()))
                         .collect(),
                     unit_entity_id: source.record_type.clone(),
                     population: source.population.clone(),
@@ -812,7 +812,7 @@ fn authentication_profile(
     });
     AccessProfileSource {
         id: profile.id.clone(),
-        display: profile.display.clone(),
+        display: profile.display(),
         default: profile.default,
         actor_kind: profile.actor_kind,
         requester_clients: profile.requester_clients.clone(),

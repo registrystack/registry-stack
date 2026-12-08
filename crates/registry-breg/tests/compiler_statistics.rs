@@ -308,7 +308,6 @@ fn access_explanation_states_who_holds_each_dataset_operation() {
         audience(&source()),
         json!([{
             "dataset":"records-by-category",
-            "display":{},
             "readLive":["analyst"],
             "readExact":[],
             "publish":["publisher"],
@@ -324,7 +323,6 @@ fn access_explanation_states_who_holds_each_dataset_operation() {
         audience(&live_only),
         json!([{
             "dataset":"records-by-category",
-            "display":{},
             "readLive":["analyst"],
             "readExact":[],
             "publish":[],
@@ -1974,8 +1972,10 @@ fn package_diff_classifies_statistical_dataset_add_change_and_removal() {
 fn tooling_classifies_statistical_grant_direction_and_definition_review() {
     let baseline = compile(&source()).expect("baseline compiles");
     let mut presented_source = source();
-    presented_source["statisticalDatasets"]["records-by-category"]["display"] =
-        json!({"label":"Records grouped by category","description":"Presentation only"});
+    presented_source["statisticalDatasets"]["records-by-category"]["label"] =
+        json!("Records grouped by category");
+    presented_source["statisticalDatasets"]["records-by-category"]["description"] =
+        json!("Presentation only");
     let presented = compile(&presented_source).expect("presented dataset compiles");
     assert_eq!(
         presented.statistical_datasets()["records-by-category"]
@@ -1994,12 +1994,11 @@ fn tooling_classifies_statistical_grant_direction_and_definition_review() {
     );
 
     let mut widened_source = source();
-    widened_source["statisticalDatasets"]["records-by-category"]["display"] =
-        json!({"label":"Updated presentation"});
+    widened_source["statisticalDatasets"]["records-by-category"]["label"] =
+        json!("Updated presentation");
     widened_source["statisticalDatasets"]["records-by-category"]["measures"] =
-        json!({"count":{"type":"count","display":{"label":"Record count"}}});
-    widened_source["accessProfiles"][OTHER_READER]["display"] =
-        json!({"label":"Additional reader"});
+        json!({"count":{"type":"count","label":"Record count"}});
+    widened_source["accessProfiles"][OTHER_READER]["label"] = json!("Additional reader");
     grant(&mut widened_source, OTHER_READER, &["read-releases"]);
     let widened = compile(&widened_source).expect("widened dataset compiles");
     assert_eq!(
@@ -4350,7 +4349,7 @@ fn keyed_measures_sort_by_id_and_display_only_changes_metadata() {
     let mut value = source();
     let dataset = &mut value["statisticalDatasets"]["records-by-category"];
     dataset["measures"] = json!({
-        "z-count": {"type":"count", "display":{"label":"Records"}}
+        "z-count": {"type":"count", "label":"Records"}
     });
     let compiled = compile(&value).unwrap();
     let definition = &compiled.statistical_datasets()["records-by-category"];
@@ -4360,14 +4359,25 @@ fn keyed_measures_sort_by_id_and_display_only_changes_metadata() {
         metadata["statisticalDatasets"][0]["measures"][0]["display"]["label"],
         "Records"
     );
+    let model = registry_breg::artifacts::inspect_registry(&compiled);
+    let measure = &model["statisticalDatasets"][0]["measures"][0];
+    assert_eq!(measure["label"], "Records");
+    assert!(measure.get("display").is_none());
     value["statisticalDatasets"]["records-by-category"]["measures"]["z-count"]
         .as_object_mut()
         .unwrap()
-        .remove("display");
+        .remove("label");
+    let relabeled = compile(&value).unwrap();
     assert_eq!(
-        compile(&value).unwrap().statistical_datasets()["records-by-category"].definition_digest,
-        definition.definition_digest,
+        relabeled.statistical_datasets()["records-by-category"].definition_digest,
+        definition.definition_digest
     );
+    #[cfg(feature = "runtime")]
+    assert!(registry_breg::package::compiled_registry_change_set(
+        &compiled, &relabeled, "previous"
+    )
+    .changes
+    .is_empty());
 }
 
 #[test]

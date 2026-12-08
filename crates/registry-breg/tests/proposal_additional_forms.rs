@@ -209,14 +209,27 @@ fn author_inspection_exposes_a_closed_form_contract_with_its_own_digest() {
         ["inputs"]
         .as_array_mut()
         .unwrap();
-    inputs[0]["display"] = json!({"label":"Explain what changed"});
+    inputs[0]["label"] = json!("Explain what changed");
     inputs.swap(0, 1);
     let presented = compile(&presented).unwrap();
+    assert_eq!(
+        presented.actions().actions[0].definition_revision,
+        action.definition_revision
+    );
     let presented = registry_breg::artifacts::inspect_action(&presented.actions().actions[0]);
     assert_eq!(
         presented["additionalFormContracts"]["clarification"]["digest"],
         digest
     );
+    let field = presented
+        .pointer("/execution/proposal/additionalForms/clarification/inputs")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .find(|field| field["id"] == "explanation")
+        .unwrap();
+    assert_eq!(field["label"], "Explain what changed");
+    assert!(field.get("display").is_none());
 
     source.pointer_mut(PROPOSAL).unwrap()["additionalForms"]["clarification"]["inputs"][0]
         ["classification"] = json!("internal");

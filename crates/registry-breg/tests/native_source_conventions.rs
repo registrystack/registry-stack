@@ -108,10 +108,10 @@ fn authored_display() -> Value {
 #[test]
 fn presentation_members_use_the_shared_display_text_reader() {
     for base in [
-        "/accessProfiles/directory-editor/display",
-        "/statisticalDatasets/entry-counts/display",
-        "/recordTypes/entry/hooks/0/display",
-        "/actions/register-entry/execution/proposal/hooks/0/display",
+        "/accessProfiles/directory-editor",
+        "/statisticalDatasets/entry-counts",
+        "/recordTypes/entry/hooks/0",
+        "/actions/register-entry/execution/proposal/hooks/0",
     ] {
         for member in ["label", "description"] {
             let mut source = authored_display();
@@ -148,7 +148,7 @@ fn presentation_duplicates_are_scoped_to_their_own_kind() {
             Value::Object(map) => map.get_mut(first).unwrap(),
             other => &mut other[0],
         };
-        entry["display"]["label"] = json!("Reviewed label");
+        entry["label"] = json!("Reviewed label");
     }
     let decoded = read_project_yaml("registry.yaml", &bytes(&source)).unwrap();
     assert_eq!(decoded.document.warnings().warning_count(), 0);
@@ -167,7 +167,7 @@ fn presentation_duplicates_are_scoped_to_their_own_kind() {
         } else {
             entries[0].clone()
         };
-        second["display"]["label"] = json!("REVIEWED\u{200b} LABEL");
+        second["label"] = json!("REVIEWED\u{200b} LABEL");
         if by_id {
             entries["second-definition"] = second;
         } else {
@@ -184,13 +184,10 @@ fn presentation_duplicates_are_scoped_to_their_own_kind() {
         } else {
             ("0", "1")
         };
-        assert_eq!(
-            warnings[0].path,
-            format!("{base}/{second_key}/display/label")
-        );
+        assert_eq!(warnings[0].path, format!("{base}/{second_key}/label"));
         assert_eq!(
             warnings[0].related[0].path,
-            format!("{base}/{first_key}/display/label")
+            format!("{base}/{first_key}/label")
         );
         assert!(warnings[0].message.contains("second-definition"));
     }
@@ -200,12 +197,12 @@ fn presentation_duplicates_are_scoped_to_their_own_kind() {
 fn profile_and_hook_labels_follow_module_extension_namespaces() {
     let mut project = authored_display();
     project["modules"] = json!({"extension": {"version":"0.1.0"}});
-    project["accessProfiles"]["directory-editor"]["display"]["label"] = json!("Reader");
-    project["recordTypes"]["entry"]["hooks"][0]["display"]["label"] = json!("Notification");
+    project["accessProfiles"]["directory-editor"]["label"] = json!("Reader");
+    project["recordTypes"]["entry"]["hooks"][0]["label"] = json!("Notification");
     let profile = |id: &str| {
         json!({
             id: {
-                "display":{"label":"RE\u{200b}ADER"},
+                "label":"RE\u{200b}ADER",
                 "principalClaim":"registry_principal","requiredScopes":["directory:read"],
                 "operations":["get"],"readableFields":["code"],"rowBoundaries":"unrestricted"
             }
@@ -213,7 +210,7 @@ fn profile_and_hook_labels_follow_module_extension_namespaces() {
     };
     let hook = |id: &str| {
         json!({
-            "id":id,"display":{"label":"NOTI\u{200b}FICATION"},
+            "id":id,"label":"NOTI\u{200b}FICATION",
             "phase":"after","trigger":"created","projection":["code"],
             "handler":{"type":"url","destinationId":"entry-events"}
         })
@@ -259,12 +256,12 @@ fn profile_and_hook_labels_follow_module_extension_namespaces() {
             .path
             .starts_with("modules[id=extension].extendRecordTypes[recordType=entry]")));
     }
-    module["extendRecordTypes"]["entry"]["accessProfiles"]["module-reader"]["display"]["label"] =
+    module["extendRecordTypes"]["entry"]["accessProfiles"]["module-reader"]["label"] =
         json!("unsafe\u{202e}");
     let report = read_module_yaml("module.yaml", &bytes(&module)).unwrap_err();
     assert!(report.diagnostics().iter().any(|item| {
         item.code == "config.invalid-value"
-            && item.path == "/extendRecordTypes/entry/accessProfiles/module-reader/display/label"
+            && item.path == "/extendRecordTypes/entry/accessProfiles/module-reader/label"
     }));
 }
 
@@ -370,7 +367,7 @@ fn locally_defined_ids_and_type_keys_are_refused_at_their_source() {
 #[test]
 fn display_text_is_refused_at_each_breg_authoring_boundary() {
     for path in [
-        "/recordTypes/facility/display/label",
+        "/recordTypes/facility/label",
         "/actions/correct-address/plan/refusals/0/label",
     ] {
         let mut source = facility();
@@ -673,8 +670,8 @@ fn timer_ids_share_positioned_record_type_namespaces_within_each_authored_file()
 #[test]
 fn duplicate_authored_labels_warn_with_normalized_comparison_and_locations() {
     let mut source = facility();
-    source["recordTypes"]["directory-entry"]["display"]["label"] = json!("Café");
-    source["recordTypes"]["operator"]["display"]["label"] = json!("CA\u{200b}FÉ");
+    source["recordTypes"]["directory-entry"]["label"] = json!("Café");
+    source["recordTypes"]["operator"]["label"] = json!("CA\u{200b}FÉ");
 
     let decoded = read_project_yaml("registry.yaml", &bytes(&source)).unwrap();
     let report = decoded.document.warnings();
@@ -683,14 +680,14 @@ fn duplicate_authored_labels_warn_with_normalized_comparison_and_locations() {
         .iter()
         .find(|diagnostic| diagnostic.code == "breg.record-type.duplicate-label")
         .expect("equivalent record type labels produce a warning");
-    assert_eq!(diagnostic.path, "/recordTypes/operator/display/label");
+    assert_eq!(diagnostic.path, "/recordTypes/operator/label");
     assert!(diagnostic.message.contains("directory-entry"));
     assert!(diagnostic.message.contains("operator"));
     assert!(diagnostic.source.as_ref().unwrap().line.is_some());
     assert_eq!(diagnostic.related.len(), 1);
     assert_eq!(
         diagnostic.related[0].path,
-        "/recordTypes/directory-entry/display/label"
+        "/recordTypes/directory-entry/label"
     );
     assert!(diagnostic.related[0].line.is_some());
 }
@@ -699,7 +696,7 @@ fn duplicate_authored_labels_warn_with_normalized_comparison_and_locations() {
 fn action_refusal_labels_are_scoped_to_their_action() {
     let mut source = facility();
     let mut independent = source["actions"]["correct-address"].clone();
-    independent["display"]["label"] = json!("Independent correction");
+    independent["label"] = json!("Independent correction");
     source["actions"]["independent-correction"] = independent;
 
     let decoded = read_project_yaml("registry.yaml", &bytes(&source)).unwrap();
@@ -746,9 +743,9 @@ fn module_action_duplicate_labels_point_at_the_keyed_actions() {
             }
         }
     }
-    first["display"]["label"] = json!("Correct the address");
+    first["label"] = json!("Correct the address");
     let mut second = first.clone();
-    second["display"]["label"] = json!("correct the address");
+    second["label"] = json!("correct the address");
     let module = json!({
         "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
@@ -764,18 +761,15 @@ fn module_action_duplicate_labels_point_at_the_keyed_actions() {
         .iter()
         .find(|warning| warning.code == "breg.action.duplicate-label")
         .expect("equivalent action labels produce a warning");
-    assert_eq!(warning.path, "/actions/second-correction/display/label");
-    assert_eq!(
-        warning.related[0].path,
-        "/actions/first-correction/display/label"
-    );
+    assert_eq!(warning.path, "/actions/second-correction/label");
+    assert_eq!(warning.related[0].path, "/actions/first-correction/label");
 }
 
 #[test]
 fn reader_refusals_keep_duplicate_label_warnings_for_projects_and_modules() {
     let mut project = facility();
-    project["recordTypes"]["directory-entry"]["display"]["label"] = json!("Café");
-    project["recordTypes"]["operator"]["display"]["label"] = json!("CAFE\u{301}");
+    project["recordTypes"]["directory-entry"]["label"] = json!("Café");
+    project["recordTypes"]["operator"]["label"] = json!("CAFE\u{301}");
     let profile = project["accessProfiles"]["facility-reader"].clone();
     project["accessProfiles"]["facility_reader"] = profile;
     let report = read_project_yaml("registry.yaml", &bytes(&project)).unwrap_err();
@@ -802,14 +796,14 @@ fn reader_refusals_keep_duplicate_label_warnings_for_projects_and_modules() {
                 "route":"entries",
                 "primaryDataset":"directory",
                 "mutationMode":"mutable",
-                "display":{"label":"Directory entry"},
+                "label":"Directory entry",
                 "fields":[]
             },
             "entry_one": {
                 "route":"entry-copies",
                 "primaryDataset":"directory",
                 "mutationMode":"mutable",
-                "display":{"label":"directory entry"},
+                "label":"directory entry",
                 "fields":[]
             }
         }
@@ -845,7 +839,7 @@ fn reader_refusals_sort_and_bound_warnings_with_integrity_errors_once() {
                         "route":format!("entries-{index}"),
                         "primaryDataset":"directory",
                         "mutationMode":"mutable",
-                        "display":{"label":"Repeated entry"},
+                        "label":"Repeated entry",
                         "fields":[]
                     }),
                 )
@@ -1119,8 +1113,7 @@ fn compiler_warns_for_duplicate_labels_across_modules_and_extensions() {
         let keep = ["operator-editor", "facility-reader", "directory-editor"];
         profiles.retain(|id, _| keep.contains(&id.as_str()));
     }
-    project_source["recordTypes"]["directory-entry"]["fields"][0]["display"] =
-        json!({"label":"Café"});
+    project_source["recordTypes"]["directory-entry"]["fields"][0]["label"] = json!("Café");
     let project = read_project_yaml("registry.yaml", &bytes(&project_source))
         .unwrap()
         .value;
@@ -1133,7 +1126,7 @@ fn compiler_warns_for_duplicate_labels_across_modules_and_extensions() {
             "route":"module-entries",
             "primaryDataset":"facility-registry",
             "mutationMode":"mutable",
-            "display":{"label":"directory\u{200b} entry"},
+            "label":"directory\u{200b} entry",
             "fields":[{
                 "id":"module-code",
                 "type":"string",
@@ -1147,7 +1140,7 @@ fn compiler_warns_for_duplicate_labels_across_modules_and_extensions() {
                 "type":"string",
                 "maximumLength":160,
                 "classification":"public",
-                "display":{"label":"CAFE\u{301}"}
+                "label":"CAFE\u{301}"
             }]
         }}
     });
@@ -1163,7 +1156,7 @@ fn compiler_warns_for_duplicate_labels_across_modules_and_extensions() {
         .expect("record labels are compared across project and module files");
     assert_eq!(
         record.path,
-        "modules[id=local-module].recordTypes[id=module-entry].display.label"
+        "modules[id=local-module].recordTypes[id=module-entry].label"
     );
     assert!(record.message.contains("directory-entry"));
     assert!(record.message.contains("module-entry"));
@@ -1171,7 +1164,7 @@ fn compiler_warns_for_duplicate_labels_across_modules_and_extensions() {
     assert_eq!(record.related.len(), 1);
     assert_eq!(
         record.related[0].path,
-        "recordTypes[id=directory-entry].display.label"
+        "recordTypes[id=directory-entry].label"
     );
     assert_eq!(
         record.related[0].message,
@@ -1185,7 +1178,7 @@ fn compiler_warns_for_duplicate_labels_across_modules_and_extensions() {
         .expect("field labels are compared across extensions in another module");
     assert_eq!(
         field.path,
-        "modules[id=local-module].extendRecordTypes[recordType=directory-entry].fields[id=alternate-name].display.label"
+        "modules[id=local-module].extendRecordTypes[recordType=directory-entry].fields[id=alternate-name].label"
     );
     assert!(field.message.contains("name"));
     assert!(field.message.contains("alternate-name"));
@@ -1193,7 +1186,7 @@ fn compiler_warns_for_duplicate_labels_across_modules_and_extensions() {
     assert_eq!(field.related.len(), 1);
     assert_eq!(
         field.related[0].path,
-        "recordTypes[id=directory-entry].fields[id=name].display.label"
+        "recordTypes[id=directory-entry].fields[id=name].label"
     );
 }
 
@@ -1216,7 +1209,7 @@ fn compiler_scopes_refusal_labels_by_action_across_project_and_module() {
     let function = project_source["actionPlans"]["correct-address-plan"].clone();
     let mut action = project_source["actions"]["correct-address"].clone();
     action["plan"]["actionPlan"] = json!("module-address-plan");
-    action["display"]["label"] = json!("Module address correction");
+    action["label"] = json!("Module address correction");
     let module_source = json!({
         "apiVersion":"id.registrystack.org/formats/breg/module/v1",
         "kind":"BRegModule",
@@ -1512,14 +1505,14 @@ version: 0.1.0
   entry:
 {member}    accessProfiles:
       case-reader:
-        display: {{label: Case reader}}
+        label: Case reader
         principalClaim: registry_principal
         requiredScopes: unrestricted
         operations: [get]
         readableFields: [code]
         rowBoundaries: unrestricted
       {second_id}:
-        display: {{label: Case reader}}
+        label: Case reader
         principalClaim: registry_principal
         requiredScopes: unrestricted
         operations: [get]
@@ -1565,6 +1558,6 @@ fn module_access_profile_findings_are_located_at_the_profile_key() {
             .iter()
             .find(|item| item.code == "breg.access-profile.duplicate-label")
             .unwrap_or_else(|| panic!("{owner}: no duplicate label"));
-        assert_at_line(label, &text, "display:");
+        assert_at_line(label, &text, "label:");
     }
 }

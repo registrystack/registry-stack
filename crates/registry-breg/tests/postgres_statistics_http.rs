@@ -4652,8 +4652,8 @@ journeys:
     }
     if scenario == StatisticalSuccessor::LegacySorted {
         // Make the successor an observable metadata change while keeping its definition.
-        changed_source["statisticalDatasets"]["records-by-category"]["display"] =
-            json!({"label":"Records by category"});
+        changed_source["statisticalDatasets"]["records-by-category"]["label"] =
+            json!("Records by category");
     }
     let empty_series = successor_for(&changed_source, &active, prior.clone());
     assert!(plan_for(&database, &empty_series, &active)
@@ -4693,9 +4693,9 @@ journeys:
         (active, app, prior.clone())
     } else {
         source["statisticalDatasets"]["records-by-category"]["measures"] =
-            json!({"count": {"type":"count", "display":{"label":"Records"}}});
-        source["statisticalDatasets"]["records-by-category"]["display"] =
-            json!({"label":"Records by category"});
+            json!({"count": {"type":"count", "label":"Records"}});
+        source["statisticalDatasets"]["records-by-category"]["label"] =
+            json!("Records by category");
         let presentation = compile_statistics_registry(source.clone());
         let display_successor = successor_for(&source, &active, prior.clone());
         assert!(plan_for(&database, &display_successor, &active)
@@ -4734,8 +4734,8 @@ journeys:
         )
         .await;
         assert_eq!(denied.status(), StatusCode::NOT_FOUND);
-        changed_source["statisticalDatasets"]["records-by-category"]["display"] =
-            source["statisticalDatasets"]["records-by-category"]["display"].clone();
+        changed_source["statisticalDatasets"]["records-by-category"]["label"] =
+            source["statisticalDatasets"]["records-by-category"]["label"].clone();
         changed_source["statisticalDatasets"]["records-by-category"]["measures"] =
             source["statisticalDatasets"]["records-by-category"]["measures"].clone();
         (active, app, presentation)

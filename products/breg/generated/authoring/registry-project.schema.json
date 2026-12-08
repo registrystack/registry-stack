@@ -576,12 +576,14 @@
             "classification": {
               "$ref": "#/$defs/Classification"
             },
-            "display": {
-              "$ref": "#/$defs/DisplaySource",
-              "default": {}
+            "description": {
+              "$ref": "#/$defs/DisplayText"
             },
             "id": {
               "$ref": "#/$defs/LocalId"
+            },
+            "label": {
+              "$ref": "#/$defs/DisplayText"
             },
             "pattern": {
               "description": "Native PostgreSQL ARE expression the submitted string must match, in the\ndialect and with the bounds of a Record field `pattern`.",
@@ -590,6 +592,9 @@
             "required": {
               "default": false,
               "type": "boolean"
+            },
+            "titleField": {
+              "type": "string"
             }
           },
           "required": [
@@ -608,11 +613,14 @@
             "classification": {
               "$ref": "#/$defs/Classification"
             },
-            "display": {
-              "$ref": "#/$defs/DisplaySource"
+            "description": {
+              "$ref": "#/$defs/DisplayText"
             },
             "id": {
               "$ref": "#/$defs/LocalId"
+            },
+            "label": {
+              "$ref": "#/$defs/DisplayText"
             },
             "pattern": {
               "type": "string"
@@ -620,6 +628,9 @@
             "required": {
               "default": false,
               "type": "boolean"
+            },
+            "titleField": {
+              "type": "string"
             },
             "typeRef": {
               "$ref": "#/$defs/LocalId"
@@ -1038,15 +1049,21 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
+        },
         "required": {
           "default": false,
           "type": "boolean"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -1622,11 +1639,14 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
         },
         "precision": {
           "format": "uint32",
@@ -1637,6 +1657,9 @@
         "required": {
           "default": false,
           "type": "boolean"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -1668,11 +1691,14 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
         },
         "maximumPositions": {
           "format": "uint32",
@@ -1689,6 +1715,9 @@
         "required": {
           "default": false,
           "type": "boolean"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -1774,8 +1803,8 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "encrypted": {
           "default": false,
@@ -1784,12 +1813,18 @@
         "id": {
           "$ref": "#/$defs/LocalId"
         },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
+        },
         "lookup": {
           "$ref": "#/$defs/FieldLookupSource"
         },
         "required": {
           "default": false,
           "type": "boolean"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -1817,8 +1852,8 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "encrypted": {
           "default": false,
@@ -1826,6 +1861,9 @@
         },
         "id": {
           "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
         },
         "lookup": {
           "$ref": "#/$defs/FieldLookupSource"
@@ -1851,6 +1889,9 @@
           "maximum": 38,
           "minimum": 0,
           "type": "integer"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -2135,11 +2176,17 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
+        },
+        "titleField": {
+          "type": "string"
         }
       },
       "required": [
@@ -2291,21 +2338,6 @@
         "synthetic-seed"
       ],
       "type": "string"
-    },
-    "DisplaySource": {
-      "additionalProperties": false,
-      "properties": {
-        "description": {
-          "$ref": "#/$defs/DisplayText"
-        },
-        "label": {
-          "$ref": "#/$defs/DisplayText"
-        },
-        "titleField": {
-          "type": "string"
-        }
-      },
-      "type": "object"
     },
     "DisplayText": {
       "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
@@ -2995,8 +3027,8 @@
             "classification": {
               "$ref": "#/$defs/Classification"
             },
-            "display": {
-              "$ref": "#/$defs/DisplaySource"
+            "description": {
+              "$ref": "#/$defs/DisplayText"
             },
             "encrypted": {
               "default": false,
@@ -3004,6 +3036,9 @@
             },
             "id": {
               "$ref": "#/$defs/LocalId"
+            },
+            "label": {
+              "$ref": "#/$defs/DisplayText"
             },
             "lookup": {
               "$ref": "#/$defs/FieldLookupSource"
@@ -3024,6 +3059,9 @@
             "required": {
               "default": false,
               "type": "boolean"
+            },
+            "titleField": {
+              "type": "string"
             },
             "typeRef": {
               "$ref": "#/$defs/LocalId"
@@ -3051,6 +3089,19 @@
       "required": [
         "geometryField"
       ],
+      "type": "object"
+    },
+    "GroupingSource": {
+      "additionalProperties": false,
+      "description": "Presentation-only grouping for a Record or Action.",
+      "properties": {
+        "group": {
+          "$ref": "#/$defs/DisplayText"
+        },
+        "purpose": {
+          "$ref": "#/$defs/DisplayPurpose"
+        }
+      },
       "type": "object"
     },
     "GuardRevisionSource": {
@@ -3148,9 +3199,8 @@
       "additionalProperties": false,
       "description": "One declared hook on an entity.\n\nThe shape is [`registry_platform_hooks::HookDeclaration`] with `trigger`\nand `when` closed to the vocabulary this compiler validates, and with\n`handler` optional. A hook that declares no handler is still recorded in\nthe outbox and delivered nowhere; production compilation refuses that.\n\nEntity hooks run after the triggering transaction commits, so `phase` is\nwritten and the compiler refuses any value it cannot run.",
       "properties": {
-        "display": {
-          "$ref": "#/$defs/PresentationSource",
-          "description": "Authored presentation only; labels never establish identity or authority."
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "handler": {
           "$ref": "#/$defs/HookHandlerSource",
@@ -3159,6 +3209,10 @@
         "id": {
           "$ref": "#/$defs/LocalId",
           "description": "Stable hook contract identifier, sent as the envelope `type`. Use a new identifier for a breaking payload change."
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Authored presentation only; labels never establish identity or authority."
         },
         "phase": {
           "$ref": "#/$defs/HookPhase",
@@ -3205,16 +3259,16 @@
       "additionalProperties": false,
       "description": "One authored identity condition on a Proposal Action.",
       "properties": {
-        "display": {
-          "$ref": "#/$defs/SubmitGuardDisplaySource"
-        },
         "id": {
           "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
         }
       },
       "required": [
         "id",
-        "display"
+        "label"
       ],
       "type": "object"
     },
@@ -3247,15 +3301,21 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
+        },
         "required": {
           "default": false,
           "type": "boolean"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -3847,30 +3907,6 @@
       ],
       "type": "object"
     },
-    "ModelDisplaySource": {
-      "additionalProperties": false,
-      "description": "How a Record or Action is presented in the declared-model view. It adds\npresentation-only grouping, which no runtime surface reads, to the plain\ndisplay text members.",
-      "properties": {
-        "description": {
-          "$ref": "#/$defs/DisplayText"
-        },
-        "group": {
-          "$ref": "#/$defs/DisplayText",
-          "description": "Display group; objects sharing the exact string are listed together."
-        },
-        "label": {
-          "$ref": "#/$defs/DisplayText"
-        },
-        "purpose": {
-          "$ref": "#/$defs/DisplayPurpose",
-          "description": "What the object is for. Presentation only."
-        },
-        "titleField": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "MutationMode": {
       "enum": [
         "mutable",
@@ -4052,19 +4088,6 @@
       "required": [
         "id"
       ],
-      "type": "object"
-    },
-    "PresentationSource": {
-      "additionalProperties": false,
-      "description": "Authored words for an object without a Record's title-field selection.",
-      "properties": {
-        "description": {
-          "$ref": "#/$defs/DisplayText"
-        },
-        "label": {
-          "$ref": "#/$defs/DisplayText"
-        }
-      },
       "type": "object"
     },
     "ProposalApplicationSource": {
@@ -4260,15 +4283,18 @@
     "ProposalHookSource": {
       "additionalProperties": false,
       "properties": {
-        "display": {
-          "$ref": "#/$defs/PresentationSource",
-          "description": "Authored presentation only; labels never establish identity or authority."
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "handler": {
           "$ref": "#/$defs/HookHandlerSource"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Authored presentation only; labels never establish identity or authority."
         },
         "transitions": {
           "description": "Omit to observe every committed lifecycle transition.",
@@ -4855,11 +4881,14 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
         },
         "onDelete": {
           "$ref": "#/$defs/ReferenceDelete",
@@ -4882,6 +4911,9 @@
         "target": {
           "type": "string"
         },
+        "titleField": {
+          "type": "string"
+        },
         "type": {
           "enum": [
             "reference"
@@ -4902,6 +4934,7 @@
     },
     "RegistryIdentitySource": {
       "additionalProperties": false,
+      "description": "The members that name a project (CFG-ENV-6): a project's `project` block\nholds these, and may add project-wide members of the product's own.\n`id` and `version` are required. `label` and `description` are optional\ndisplay text for people. Neither changes a product's behavior or stable\nidentity. A product whose digest covers the whole authored document, such\nas Scheduling, still sees them, so a relabel changes that digest. An absent\nmember is omitted when the block is serialized, so a project that sets\nneither compiles to the same bytes.\nSchema name `ProjectIdentity`.",
       "properties": {
         "canonicalBaseIri": {
           "type": "string"
@@ -4909,18 +4942,27 @@
         "defaultLanguage": {
           "type": "string"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource",
-          "default": {}
+        "description": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "An optional explanation of the project for readers."
         },
         "id": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The project identifier."
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "An optional human label for the project."
         },
         "timezone": {
           "description": "The IANA time zone the registry answers \"today\" in, such as\n`Asia/Colombo`. Required when the project reads a date-interval\n`:current`, compares a `currentDate` requirement, calls\n`registry_context.evaluation_date()` on a live read, or declares a\nstatistics dataset.",
           "type": "string"
         },
+        "titleField": {
+          "type": "string"
+        },
         "version": {
+          "description": "The project version.",
           "type": "string"
         }
       },
@@ -5536,8 +5578,8 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "encrypted": {
           "default": false,
@@ -5548,6 +5590,9 @@
         },
         "id": {
           "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
         },
         "lookup": {
           "$ref": "#/$defs/FieldLookupSource"
@@ -5571,6 +5616,9 @@
         "required": {
           "default": false,
           "type": "boolean"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -5599,8 +5647,8 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "encrypted": {
           "default": false,
@@ -5608,6 +5656,9 @@
         },
         "id": {
           "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
         },
         "lookup": {
           "$ref": "#/$defs/FieldLookupSource"
@@ -5625,6 +5676,9 @@
         "schema": {
           "x-registry-foreign": "json-schema-2020-12"
         },
+        "titleField": {
+          "type": "string"
+        },
         "type": {
           "enum": [
             "structured"
@@ -5641,19 +5695,6 @@
         "classification",
         "maximumBytes",
         "schema"
-      ],
-      "type": "object"
-    },
-    "SubmitGuardDisplaySource": {
-      "additionalProperties": false,
-      "description": "Required human-readable words for one Submit guard.",
-      "properties": {
-        "label": {
-          "$ref": "#/$defs/DisplayText"
-        }
-      },
-      "required": [
-        "label"
       ],
       "type": "object"
     },
@@ -5716,8 +5757,8 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "encrypted": {
           "default": false,
@@ -5725,6 +5766,9 @@
         },
         "id": {
           "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
         },
         "lookup": {
           "$ref": "#/$defs/FieldLookupSource"
@@ -5741,6 +5785,9 @@
         "required": {
           "default": false,
           "type": "boolean"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -5876,15 +5923,21 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
+        },
         "required": {
           "default": false,
           "type": "boolean"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -5989,15 +6042,21 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
+        },
         "required": {
           "default": false,
           "type": "boolean"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -6032,15 +6091,21 @@
         "classification": {
           "$ref": "#/$defs/Classification"
         },
-        "display": {
-          "$ref": "#/$defs/DisplaySource"
+        "description": {
+          "$ref": "#/$defs/DisplayText"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
+        "label": {
+          "$ref": "#/$defs/DisplayText"
+        },
         "required": {
           "default": false,
           "type": "boolean"
+        },
+        "titleField": {
+          "type": "string"
         },
         "type": {
           "enum": [
@@ -6088,8 +6153,11 @@
             "default": false,
             "type": "boolean"
           },
-          "display": {
-            "$ref": "#/$defs/PresentationSource",
+          "description": {
+            "$ref": "#/$defs/DisplayText"
+          },
+          "label": {
+            "$ref": "#/$defs/DisplayText",
             "description": "Authored presentation only; labels never establish identity or authority."
           },
           "permissions": {
@@ -6214,9 +6282,8 @@
           "consentIssuer": {
             "$ref": "#/$defs/ConsentIssuerSource"
           },
-          "display": {
-            "$ref": "#/$defs/ModelDisplaySource",
-            "default": {}
+          "description": {
+            "$ref": "#/$defs/DisplayText"
           },
           "evidence": {
             "items": {
@@ -6234,8 +6301,17 @@
             },
             "type": "array"
           },
+          "label": {
+            "$ref": "#/$defs/DisplayText"
+          },
           "plan": {
             "$ref": "#/$defs/ActionPlanSource"
+          },
+          "presentation": {
+            "$ref": "#/$defs/GroupingSource"
+          },
+          "titleField": {
+            "type": "string"
           }
         },
         "required": [
@@ -6258,9 +6334,14 @@
       "additionalProperties": {
         "additionalProperties": false,
         "properties": {
-          "display": {
-            "$ref": "#/$defs/DisplaySource",
-            "default": {}
+          "description": {
+            "$ref": "#/$defs/DisplayText"
+          },
+          "label": {
+            "$ref": "#/$defs/DisplayText"
+          },
+          "titleField": {
+            "type": "string"
           }
         },
         "required": [],
@@ -6363,9 +6444,8 @@
           "authority": {
             "$ref": "#/$defs/ExternalId"
           },
-          "display": {
-            "$ref": "#/$defs/DisplaySource",
-            "default": {}
+          "description": {
+            "$ref": "#/$defs/DisplayText"
           },
           "fields": {
             "items": {
@@ -6375,6 +6455,12 @@
           },
           "identifierScheme": {
             "$ref": "#/$defs/ExternalId"
+          },
+          "label": {
+            "$ref": "#/$defs/DisplayText"
+          },
+          "titleField": {
+            "type": "string"
           }
         },
         "required": [
@@ -6481,8 +6567,8 @@
                   "default": false,
                   "type": "boolean"
                 },
-                "display": {
-                  "$ref": "#/$defs/PresentationSource"
+                "description": {
+                  "$ref": "#/$defs/DisplayText"
                 },
                 "filterableFields": {
                   "default": [],
@@ -6491,6 +6577,9 @@
                   },
                   "type": "array",
                   "uniqueItems": true
+                },
+                "label": {
+                  "$ref": "#/$defs/DisplayText"
                 },
                 "lookups": {
                   "items": {
@@ -6659,6 +6748,9 @@
             },
             "type": "array"
           },
+          "description": {
+            "$ref": "#/$defs/DisplayText"
+          },
           "disclosureConditions": {
             "additionalProperties": {
               "additionalProperties": false,
@@ -6705,10 +6797,6 @@
             },
             "type": "object"
           },
-          "display": {
-            "$ref": "#/$defs/ModelDisplaySource",
-            "default": {}
-          },
           "eventRecord": {
             "$ref": "#/$defs/EventRecordSource",
             "description": "Declares this record type's rows as event records: which fields\nsay what the row is about, when it happened, when it takes effect, what\nit was recorded from and what it corrects. It adds no storage, endpoint\nor authority."
@@ -6737,6 +6825,9 @@
             },
             "type": "array"
           },
+          "label": {
+            "$ref": "#/$defs/DisplayText"
+          },
           "lookups": {
             "items": {
               "$ref": "#/$defs/SelectorProfileSource"
@@ -6751,6 +6842,9 @@
           },
           "mutationPolicy": {
             "$ref": "#/$defs/MutationPolicySource"
+          },
+          "presentation": {
+            "$ref": "#/$defs/GroupingSource"
           },
           "primaryDataset": {
             "type": "string"
@@ -6772,6 +6866,9 @@
               "$ref": "#/$defs/TimerSource"
             },
             "type": "array"
+          },
+          "titleField": {
+            "type": "string"
           },
           "tombstone": {
             "default": false,
@@ -6803,11 +6900,16 @@
       "additionalProperties": {
         "additionalProperties": false,
         "properties": {
-          "display": {
-            "$ref": "#/$defs/DisplaySource",
-            "default": {}
+          "description": {
+            "$ref": "#/$defs/DisplayText"
+          },
+          "label": {
+            "$ref": "#/$defs/DisplayText"
           },
           "protocol": {
+            "type": "string"
+          },
+          "titleField": {
             "type": "string"
           }
         },
@@ -6841,6 +6943,9 @@
       "additionalProperties": {
         "additionalProperties": false,
         "properties": {
+          "description": {
+            "$ref": "#/$defs/DisplayText"
+          },
           "dimensions": {
             "description": "Unit Record fields used to group every measure. Each field must be boolean or\nvocabulary-code, and each may appear once. `period`, `measure`, `value`,\nand `status` are reserved output columns and cannot be dimension field\nnames. At most 12 dimensions.",
             "items": {
@@ -6852,13 +6957,13 @@
           "disclosure": {
             "$ref": "#/$defs/StatisticalDisclosureSource"
           },
-          "display": {
-            "$ref": "#/$defs/PresentationSource",
-            "description": "Authored presentation only; labels never establish identity or authority."
-          },
           "exactReads": {
             "$ref": "#/$defs/StatisticalExactReadsSource",
             "description": "How `read-exact` reads compute. Required when a profile holds `read-exact` on the dataset, and refused otherwise."
+          },
+          "label": {
+            "$ref": "#/$defs/DisplayText",
+            "description": "Authored presentation only; labels never establish identity or authority."
           },
           "measures": {
             "additionalProperties": {
@@ -6868,8 +6973,11 @@
                   "additionalProperties": false,
                   "description": "The number of unit Records in the population.",
                   "properties": {
-                    "display": {
-                      "$ref": "#/$defs/PresentationSource"
+                    "description": {
+                      "$ref": "#/$defs/DisplayText"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/DisplayText"
                     },
                     "type": {
                       "const": "count",
@@ -6885,12 +6993,15 @@
                   "additionalProperties": false,
                   "description": "The sum of an `int64` or `decimal` unit Record field over the\npopulation, at the field's scale. Records with no value for the field\nare left out. Not carried by a minimum-count-and-rounding release.",
                   "properties": {
-                    "display": {
-                      "$ref": "#/$defs/PresentationSource"
+                    "description": {
+                      "$ref": "#/$defs/DisplayText"
                     },
                     "field": {
                       "description": "The unit Record field to add up.",
                       "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/DisplayText"
                     },
                     "type": {
                       "const": "sum",
@@ -6907,12 +7018,15 @@
                   "additionalProperties": false,
                   "description": "The mean of an `int64` or `decimal` unit Record field over the records\nthat have a value for it, rounded half away from zero to `scale`\nfractional digits. Not carried by a minimum-count-and-rounding release.",
                   "properties": {
-                    "display": {
-                      "$ref": "#/$defs/PresentationSource"
+                    "description": {
+                      "$ref": "#/$defs/DisplayText"
                     },
                     "field": {
                       "description": "The unit Record field to average.",
                       "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/DisplayText"
                     },
                     "scale": {
                       "description": "Fractional digits of the reported mean, 0 to 38.",
@@ -6937,12 +7051,15 @@
                   "additionalProperties": false,
                   "description": "The number of distinct values of a `reference` field among the\npopulation's records. Records with no value for the field are left out.",
                   "properties": {
-                    "display": {
-                      "$ref": "#/$defs/PresentationSource"
+                    "description": {
+                      "$ref": "#/$defs/DisplayText"
                     },
                     "field": {
                       "description": "The unit Record `reference` field whose distinct values are counted.",
                       "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/DisplayText"
                     },
                     "type": {
                       "const": "distinct-count",
@@ -6963,8 +7080,11 @@
                       "$ref": "#/$defs/LocalId",
                       "description": "The `count`, `distinct-count` or `sum` measure to divide by, other\nthan the numerator."
                     },
-                    "display": {
-                      "$ref": "#/$defs/PresentationSource"
+                    "description": {
+                      "$ref": "#/$defs/DisplayText"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/DisplayText"
                     },
                     "numerator": {
                       "$ref": "#/$defs/LocalId",
@@ -6994,12 +7114,15 @@
                   "additionalProperties": false,
                   "description": "The percentile of an `int64` or `decimal` unit Record field over the\nrecords that have a value for it: the inverse of the empirical\ndistribution function, averaging the two values either side of a\nboundary (Hyndman and Fan definition 2), so the median of an even number\nof values is the mean of the middle two. Rounded half away from zero to\n`scale` fractional digits. Not carried by a minimum-count-and-rounding release.",
                   "properties": {
-                    "display": {
-                      "$ref": "#/$defs/PresentationSource"
+                    "description": {
+                      "$ref": "#/$defs/DisplayText"
                     },
                     "field": {
                       "description": "The unit Record field to take the percentile of.",
                       "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/DisplayText"
                     },
                     "percentile": {
                       "description": "Which percentile, 1 to 99; the median is 50.",

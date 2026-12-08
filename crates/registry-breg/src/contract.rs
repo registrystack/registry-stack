@@ -19,6 +19,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use crate::diagnostics::{CompileFailure, Diagnostic};
 pub use crate::unique_set::UniqueSet;
 
+pub(crate) mod presentation;
 pub(crate) mod readable_fields;
 mod sentinel;
 
@@ -298,39 +299,13 @@ pub struct DisplaySource {
     pub title_field: Option<String>,
 }
 
-/// How a Record or Action is presented in the declared-model view. It adds
-/// presentation-only grouping, which no runtime surface reads, to the plain
-/// display text members.
+/// Presentation-only grouping for a Record or Action.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ModelDisplaySource {
-    #[serde(
-        default,
-        deserialize_with = "registry_platform_yaml::optional_display_text",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "Option<registry_platform_yaml::DisplayText>")
-    )]
-    pub label: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "registry_platform_yaml::optional_display_text",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "Option<registry_platform_yaml::DisplayText>")
-    )]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title_field: Option<String>,
-    /// What the object is for. Presentation only.
+pub struct GroupingSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<DisplayPurpose>,
-    /// Display group; objects sharing the exact string are listed together.
     #[serde(
         default,
         deserialize_with = "registry_platform_yaml::optional_display_text",
@@ -343,19 +318,13 @@ pub struct ModelDisplaySource {
     pub group: Option<String>,
 }
 
-impl ModelDisplaySource {
-    /// The words and title-field selection every runtime surface reads.
-    pub fn display(&self) -> DisplaySource {
-        DisplaySource {
-            label: self.label.clone(),
-            description: self.description.clone(),
-            title_field: self.title_field.clone(),
-        }
+impl GroupingSource {
+    fn is_empty(&self) -> bool {
+        self.purpose.is_none() && self.group.is_none()
     }
 
-    /// The presentation-only grouping, absent when neither member is authored.
-    pub fn grouping(&self) -> Option<crate::model::CompiledGrouping> {
-        (self.purpose.is_some() || self.group.is_some()).then(|| crate::model::CompiledGrouping {
+    pub(crate) fn compiled(&self) -> Option<crate::model::CompiledGrouping> {
+        (!self.is_empty()).then(|| crate::model::CompiledGrouping {
             purpose: self.purpose,
             group: self.group.clone(),
         })
@@ -373,7 +342,7 @@ pub enum DisplayPurpose {
     SyntheticSeed,
 }
 
-/// Authored words for an object without a Record's title-field selection.
+/// Compiled display text for an object without a title-field selection.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -406,6 +375,50 @@ impl PresentationSource {
     }
 }
 
+macro_rules! compiled_display {
+    ($($owner:ty),+ $(,)?) => {
+        $(impl $owner {
+            pub(crate) fn display(&self) -> DisplaySource {
+                DisplaySource {
+                    label: self.label.clone(),
+                    description: self.description.clone(),
+                    title_field: self.title_field.clone(),
+                }
+            }
+        })+
+    };
+}
+
+compiled_display!(
+    RegistryIdentitySource,
+    EntitySource,
+    ActionSource,
+    FieldSource,
+    DerivedFieldSource,
+    ActionInputSource,
+    crate::external_views::ExternalRecordTypeSource,
+);
+
+macro_rules! compiled_presentation {
+    ($($owner:ty),+ $(,)?) => {
+        $(impl $owner {
+            pub(crate) fn display(&self) -> PresentationSource {
+                PresentationSource {
+                    label: self.label.clone(),
+                    description: self.description.clone(),
+                }
+            }
+        })+
+    };
+}
+
+compiled_presentation!(
+    HookSource,
+    ProposalHookSource,
+    StatisticalDatasetSource,
+    ProjectAccessProfileSource
+);
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -420,8 +433,28 @@ pub struct DatasetSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
-    #[serde(default)]
-    pub display: DisplaySource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_field: Option<String>,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -431,8 +464,28 @@ pub struct ReviewAuthoritySource {
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     pub protocol: String,
-    #[serde(default)]
-    pub display: DisplaySource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_field: Option<String>,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -726,8 +779,26 @@ pub struct ProposalHookSource {
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     /// Authored presentation only; labels never establish identity or authority.
-    #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
-    pub display: PresentationSource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
     /// Omit to observe every committed lifecycle transition.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub transitions: UniqueSet<ProposalEventTransition>,
@@ -1010,14 +1081,6 @@ pub struct IdentitySubmitGuardSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
-    pub display: SubmitGuardDisplaySource,
-}
-
-/// Required human-readable words for one Submit guard.
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct SubmitGuardDisplaySource {
     #[serde(deserialize_with = "registry_platform_yaml::display_text")]
     #[cfg_attr(
         feature = "schema",
@@ -1367,8 +1430,26 @@ fn resolve_local_value_types(value: &mut Value) -> Result<(), (String, &'static 
 pub struct StatisticalDatasetSource {
     pub id: LocalId,
     /// Authored presentation only; labels never establish identity or authority.
-    #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
-    pub display: PresentationSource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
     pub record_type: String,
     // Set only when replaying sealed sources whose measure lists defined order.
     #[serde(skip)]
@@ -1427,8 +1508,26 @@ pub enum StatisticalMeasureSource {
     Count {
         /// Names the measure on every cell that reports it.
         id: LocalId,
-        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
-        display: PresentationSource,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        label: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        description: Option<String>,
     },
     /// The sum of an `int64` or `decimal` unit Record field over the
     /// population, at the field's scale. Records with no value for the field
@@ -1436,8 +1535,26 @@ pub enum StatisticalMeasureSource {
     Sum {
         /// Names the measure on every cell that reports it.
         id: LocalId,
-        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
-        display: PresentationSource,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        label: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        description: Option<String>,
         /// The unit Record field to add up.
         field: String,
     },
@@ -1447,8 +1564,26 @@ pub enum StatisticalMeasureSource {
     Mean {
         /// Names the measure on every cell that reports it.
         id: LocalId,
-        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
-        display: PresentationSource,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        label: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        description: Option<String>,
         /// The unit Record field to average.
         field: String,
         /// Fractional digits of the reported mean, 0 to 38.
@@ -1464,8 +1599,26 @@ pub enum StatisticalMeasureSource {
     DistinctCount {
         /// Names the measure on every cell that reports it.
         id: LocalId,
-        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
-        display: PresentationSource,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        label: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        description: Option<String>,
         /// The unit Record `reference` field whose distinct values are counted.
         field: String,
     },
@@ -1475,8 +1628,26 @@ pub enum StatisticalMeasureSource {
     Ratio {
         /// Names the measure on every cell that reports it.
         id: LocalId,
-        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
-        display: PresentationSource,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        label: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        description: Option<String>,
         /// The `count`, `distinct-count` or `sum` measure to divide.
         numerator: LocalId,
         /// The `count`, `distinct-count` or `sum` measure to divide by, other
@@ -1499,8 +1670,26 @@ pub enum StatisticalMeasureSource {
     Percentile {
         /// Names the measure on every cell that reports it.
         id: LocalId,
-        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
-        display: PresentationSource,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        label: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "registry_platform_yaml::optional_display_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<registry_platform_yaml::DisplayText>")
+        )]
+        description: Option<String>,
         /// The unit Record field to take the percentile of.
         field: String,
         /// Which percentile, 1 to 99; the median is 50.
@@ -1537,14 +1726,30 @@ fn statistical_measures_schema(generator: &mut schemars::SchemaGenerator) -> sch
 }
 
 impl StatisticalMeasureSource {
-    pub fn display(&self) -> &PresentationSource {
-        match self {
-            Self::Count { display, .. }
-            | Self::Sum { display, .. }
-            | Self::Mean { display, .. }
-            | Self::DistinctCount { display, .. }
-            | Self::Ratio { display, .. }
-            | Self::Percentile { display, .. } => display,
+    pub fn display(&self) -> PresentationSource {
+        let (label, description) = match self {
+            Self::Count {
+                label, description, ..
+            }
+            | Self::Sum {
+                label, description, ..
+            }
+            | Self::Mean {
+                label, description, ..
+            }
+            | Self::DistinctCount {
+                label, description, ..
+            }
+            | Self::Ratio {
+                label, description, ..
+            }
+            | Self::Percentile {
+                label, description, ..
+            } => (label, description),
+        };
+        PresentationSource {
+            label: label.clone(),
+            description: description.clone(),
         }
     }
 
@@ -1563,7 +1768,8 @@ impl StatisticalMeasureSource {
 fn default_statistical_measures() -> Vec<StatisticalMeasureSource> {
     vec![StatisticalMeasureSource::Count {
         id: LocalId::new("count").expect("`count` is a local id"),
-        display: PresentationSource::default(),
+        label: None,
+        description: None,
     }]
 }
 
@@ -1789,13 +1995,12 @@ pub struct RecipientGroupSource {
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RegistryIdentitySource {
-    #[serde(deserialize_with = "local_id")]
-    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
-    pub id: String,
-    pub version: String,
+    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/identity"))]
+    #[cfg_attr(feature = "schema", schemars(flatten))]
+    pub identity: registry_platform_yaml::ProjectIdentity,
     pub default_language: String,
     // Keep omissions in the compiler's field-specific diagnostic domain while
     // telling schemars not to inherit serde's compatibility default. Published
@@ -1804,7 +2009,7 @@ pub struct RegistryIdentitySource {
     #[cfg_attr(feature = "schema", schemars(!default))]
     pub canonical_base_iri: String,
     #[serde(default)]
-    pub display: DisplaySource,
+    pub title_field: Option<String>,
     /// The IANA time zone the registry answers "today" in, such as
     /// `Asia/Colombo`. Required when the project reads a date-interval
     /// `:current`, compares a `currentDate` requirement, calls
@@ -1812,6 +2017,37 @@ pub struct RegistryIdentitySource {
     /// statistics dataset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
+}
+
+impl std::ops::Deref for RegistryIdentitySource {
+    type Target = registry_platform_yaml::ProjectIdentity;
+
+    fn deref(&self) -> &Self::Target {
+        &self.identity
+    }
+}
+
+impl Serialize for RegistryIdentitySource {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let mut project = serializer.serialize_map(None)?;
+        project.serialize_entry("id", &self.identity.id)?;
+        project.serialize_entry("version", &self.identity.version)?;
+        project.serialize_entry("defaultLanguage", &self.default_language)?;
+        project.serialize_entry("canonicalBaseIri", &self.canonical_base_iri)?;
+        for (key, value) in [
+            ("label", &self.identity.label),
+            ("description", &self.identity.description),
+            ("titleField", &self.title_field),
+            ("timezone", &self.timezone),
+        ] {
+            if let Some(value) = value {
+                project.serialize_entry(key, value)?;
+            }
+        }
+        project.end()
+    }
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2352,8 +2588,30 @@ impl registry_platform_yaml::Identified for DisclosureConditionSource {
 pub struct EntitySource {
     #[serde(default)]
     pub api_name: Option<String>,
-    #[serde(default)]
-    pub display: ModelDisplaySource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_field: Option<String>,
+    #[serde(default, skip_serializing_if = "GroupingSource::is_empty")]
+    pub presentation: GroupingSource,
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
@@ -3195,8 +3453,30 @@ pub struct ActionSource {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_name: Option<String>,
-    #[serde(default)]
-    pub display: ModelDisplaySource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_field: Option<String>,
+    #[serde(default, skip_serializing_if = "GroupingSource::is_empty")]
+    pub presentation: GroupingSource,
     pub execution: ActionExecutionSource,
     #[serde(default)]
     pub inputs: Vec<ActionInputSource>,
@@ -3414,8 +3694,20 @@ pub struct ActionInputSource {
     #[serde(default)]
     pub required: bool,
     pub classification: Classification,
-    #[serde(default)]
-    pub display: DisplaySource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_field: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for ActionInputSource {
@@ -3444,7 +3736,9 @@ impl<'de> Deserialize<'de> for ActionInputSource {
             pattern: raw.pattern,
             required: raw.required,
             classification: raw.classification,
-            display: raw.display,
+            label: raw.label,
+            description: raw.description,
+            title_field: raw.title_field,
         })
     }
 }
@@ -3727,7 +4021,12 @@ pub struct FieldSource {
     pub lookup: Option<FieldLookupSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generate: Option<FieldGenerationSource>,
-    pub display: DisplaySource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_field: Option<String>,
     pub relationship: Option<RelationshipSource>,
 }
 
@@ -4238,7 +4537,9 @@ impl<'de> Deserialize<'de> for FieldSource {
             encrypted,
             lookup: raw.lookup,
             generate: raw.generate,
-            display: raw.display,
+            label: raw.label,
+            description: raw.description,
+            title_field: raw.title_field,
             relationship: raw.relationship,
         })
     }
@@ -4255,8 +4556,20 @@ pub struct DerivedFieldSource {
     #[serde(flatten)]
     pub field_type: FieldTypeSource,
     pub classification: Classification,
-    #[serde(default, skip_serializing_if = "crate::model::display_is_empty")]
-    pub display: DisplaySource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_field: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for DerivedFieldSource {
@@ -4285,7 +4598,9 @@ impl<'de> Deserialize<'de> for DerivedFieldSource {
             api_name: raw.api_name,
             field_type,
             classification: raw.classification,
-            display: raw.display,
+            label: raw.label,
+            description: raw.description,
+            title_field: raw.title_field,
         })
     }
 }
@@ -4518,8 +4833,20 @@ struct RawFieldSource {
     lookup: Option<FieldLookupSource>,
     #[serde(default)]
     generate: Option<FieldGenerationSource>,
-    #[serde(default)]
-    display: DisplaySource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title_field: Option<String>,
     #[serde(default)]
     relationship: Option<RelationshipSource>,
 }
@@ -4938,7 +5265,9 @@ impl<'de> Deserialize<'de> for FieldTypeSource {
             encrypted: None,
             lookup: None,
             generate: None,
-            display: DisplaySource::default(),
+            label: None,
+            description: None,
+            title_field: None,
             relationship: None,
         })
     }
@@ -5975,8 +6304,26 @@ pub struct HookSource {
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
     /// Authored presentation only; labels never establish identity or authority.
-    #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
-    pub display: PresentationSource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
     /// When the hook runs relative to the triggering transaction.
     pub phase: HookPhase,
     /// The committed record change, or the logged read, that can produce this hook.
@@ -6210,8 +6557,26 @@ pub struct ProjectAccessProfileSource {
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
     /// Authored presentation only; labels never establish identity or authority.
-    #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
-    pub display: PresentationSource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
     #[serde(default)]
     pub default: bool,
     /// The caller kind this profile serves. A token whose kind is another one,
@@ -6646,7 +7011,7 @@ const PROJECT_REMOVED_KEYS: &[RemovedKey<'static>] = &[
     RETIRED_DERIVED_EXECUTION,
     RemovedKey {
         pointer: "/datasets/*/id",
-        replacement: "Write datasets as a mapping from each id to the rest of its entry, datasets: {DATASET_ID: {display: ...}}, with no id member.",
+        replacement: "Write datasets as a mapping from each id to the rest of its entry, datasets: {DATASET_ID: {label: ...}}, with no id member.",
     },
     RemovedKey {
         pointer: "/vocabularies/*/id",
@@ -7305,6 +7670,7 @@ pub(crate) struct PredecessorMemberships {
     // module locks. Different grants could name different fields on one source.
     pub historical: BTreeMap<String, Vec<ExpandedMembershipBoundarySource>>,
     pub current_site: Option<String>,
+    pub legacy_display: bool,
 }
 
 fn current_membership_site(value: &mut Value) -> Option<String> {
@@ -7594,6 +7960,17 @@ fn read_with_value_types<T: DeserializeOwned>(
         }
         Err(report) => return Err(report),
     };
+    let translated_display = match presentation::read_display_sites(
+        &mut value,
+        &document,
+        predecessor_memberships.is_some(),
+    ) {
+        Ok(translated) => translated,
+        Err(report) => {
+            let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
+            return Err(document.report_with(removed.chain(report.into_diagnostics())));
+        }
+    };
     let normalized_statistics = if sealed {
         format.kind == PROJECT_FORMAT.kind && normalize_sealed_statistics(&mut value, &document)?
     } else {
@@ -7663,6 +8040,7 @@ fn read_with_value_types<T: DeserializeOwned>(
         }
         false
     };
+    translated |= translated_display;
     let option_errors = field_option_diagnostics(&document, &value);
     if !option_errors.is_empty() {
         let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
@@ -7690,6 +8068,7 @@ fn read_with_value_types<T: DeserializeOwned>(
         (removed_error, false)
     };
     let removed_error = if let Some(memberships) = predecessor_memberships {
+        memberships.legacy_display = translated_display;
         normalize_predecessor_memberships(&mut value, &document, memberships)?;
         translated |= !memberships.historical.is_empty();
         let diagnostics: Vec<_> = removed_error

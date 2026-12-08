@@ -169,7 +169,7 @@ pub(crate) fn compile_hooks(
             };
             proposal.hooks.push(CompiledProposalHook {
                 id: hook.id.clone(),
-                display: hook.display.clone(),
+                display: hook.display(),
                 transitions: hook.transitions.iter().copied().collect(),
                 destination_id,
                 handler,

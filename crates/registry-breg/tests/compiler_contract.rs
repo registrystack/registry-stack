@@ -16,9 +16,9 @@ use registry_breg::compiler::{
 use registry_breg::contract::{
     parse_module_json, parse_module_yaml, parse_project_json, parse_project_yaml,
     ActionExecutionSource, ActionSource, BatchSource, Classification, ComparisonOperator,
-    ConstraintSource, DerivedFieldSource, DerivedSource, DisplaySource, FieldTypeSource,
-    ManifestProjectionEntitySource, ModelDisplaySource, ModuleAssetSource, ModuleLockSource,
-    Operation, PackageIdentitySource, ReferenceDelete, RegistryModule, ReviewAuthoritySource,
+    ConstraintSource, DerivedFieldSource, DerivedSource, FieldTypeSource,
+    ManifestProjectionEntitySource, ModuleAssetSource, ModuleLockSource, Operation,
+    PackageIdentitySource, ReferenceDelete, RegistryModule, ReviewAuthoritySource,
     UniqueWhenPredicate, MODULE_API_VERSION, MODULE_KIND,
 };
 use registry_breg::diagnostics::{CompileFailure, DiagnosticSeverity};
@@ -212,27 +212,18 @@ fn manifest_endpoint_description_is_an_http_url() {
 #[test]
 fn directly_constructed_display_text_is_validated_across_source_shapes() {
     let unsafe_text = "reordered\u{202e}".to_owned();
-    let invalid_label = || DisplaySource {
-        label: Some(unsafe_text.clone()),
-        ..DisplaySource::default()
-    };
-    let invalid_description = || DisplaySource {
-        description: Some(unsafe_text.clone()),
-        ..DisplaySource::default()
-    };
     let mut project = multi_dataset_project();
-    project.project.display = invalid_label();
-    project.datasets[0].display = invalid_description();
+    project.project.identity.label = Some(unsafe_text.clone());
+    project.datasets[0].description = Some(unsafe_text.clone());
     project.review_authorities.push(ReviewAuthoritySource {
         id: "review-main".to_owned(),
         protocol: "id.registrystack.org/protocols/review/v1".to_owned(),
-        display: invalid_label(),
+        label: Some(unsafe_text.clone()),
+        description: None,
+        title_field: None,
     });
-    project.entities[0].display = ModelDisplaySource {
-        description: invalid_description().description,
-        ..ModelDisplaySource::default()
-    };
-    project.entities[0].fields[0].display = invalid_label();
+    project.entities[0].description = Some(unsafe_text.clone());
+    project.entities[0].fields[0].label = Some(unsafe_text.clone());
     project.entities[0].derived.push(DerivedSource {
         id: "summary".to_owned(),
         sql: "sql/summary.sql".to_owned(),
@@ -242,7 +233,9 @@ fn directly_constructed_display_text_is_validated_across_source_shapes() {
             api_name: None,
             field_type: FieldTypeSource::Int64,
             classification: Classification::Internal,
-            display: invalid_description(),
+            label: None,
+            description: Some(unsafe_text.clone()),
+            title_field: None,
         }],
     });
     let mut action: ActionSource = serde_json::from_value(json!({
@@ -262,11 +255,8 @@ fn directly_constructed_display_text_is_validated_across_source_shapes() {
         }]}
     }))
     .expect("a fixed action parses before direct display mutation");
-    action.display = ModelDisplaySource {
-        label: invalid_label().label,
-        ..ModelDisplaySource::default()
-    };
-    action.inputs[0].display = invalid_description();
+    action.label = Some(unsafe_text.clone());
+    action.inputs[0].description = Some(unsafe_text.clone());
     project.actions.push(action);
 
     let failure = compile_project(&project, &[], CompileProfile::Authoring)
@@ -281,14 +271,14 @@ fn directly_constructed_display_text_is_validated_across_source_shapes() {
     assert_eq!(
         paths,
         [
-            "actions[id=rename-person].display.label",
-            "actions[id=rename-person].inputs[id=name].display.description",
-            "datasets[id=people].display.description",
-            "project.project.display.label",
-            "recordTypes[id=person].derived[id=summary].fields[id=score].display.description",
-            "recordTypes[id=person].display.description",
-            "recordTypes[id=person].fields[id=name].display.label",
-            "reviewAuthorities[id=review-main].display.label",
+            "actions[id=rename-person].label",
+            "actions[id=rename-person].inputs[id=name].description",
+            "datasets[id=people].description",
+            "project.project.label",
+            "recordTypes[id=person].derived[id=summary].fields[id=score].description",
+            "recordTypes[id=person].description",
+            "recordTypes[id=person].fields[id=name].label",
+            "reviewAuthorities[id=review-main].label",
         ]
     );
     assert!(failure
@@ -304,10 +294,10 @@ fn directly_constructed_multilingual_display_and_manifest_text_is_preserved() {
     const ENDPOINT_DESCRIPTION: &str =
         "https://registry.example.test/service-description\u{202e}.json";
     let mut project = multi_dataset_project();
-    project.project.display.label = Some(DISPLAY.to_owned());
-    project.datasets[0].display.description = Some(DISPLAY.to_owned());
-    project.entities[0].display.description = Some(DISPLAY.to_owned());
-    project.entities[0].fields[0].display.label = Some(DISPLAY.to_owned());
+    project.project.identity.label = Some(DISPLAY.to_owned());
+    project.datasets[0].description = Some(DISPLAY.to_owned());
+    project.entities[0].description = Some(DISPLAY.to_owned());
+    project.entities[0].fields[0].label = Some(DISPLAY.to_owned());
     let projection = project
         .manifest_projection
         .as_mut()
@@ -353,17 +343,17 @@ fn directly_constructed_presentation_text_is_validated_at_each_authored_owner() 
     let unsafe_text = "reordered\u{202e}".to_owned();
     let mut project = authored_display_project();
     add_presentation_module(&mut project);
-    project.access_profiles[0].display.label = Some(unsafe_text.clone());
-    project.statistical_datasets[0].display.description = Some(unsafe_text.clone());
-    project.entities[0].hooks[0].display.label = Some(unsafe_text.clone());
+    project.access_profiles[0].label = Some(unsafe_text.clone());
+    project.statistical_datasets[0].description = Some(unsafe_text.clone());
+    project.entities[0].hooks[0].label = Some(unsafe_text.clone());
     let ActionExecutionSource::Proposal { proposal } = &mut project.actions[0].execution else {
         panic!("the authored-display Action is a Proposal")
     };
-    proposal.hooks[0].display.description = Some(unsafe_text.clone());
+    proposal.hooks[0].description = Some(unsafe_text.clone());
 
     let mut module = presentation_extension_module();
     module.extend_entities[0].access_profiles[0].display.label = Some(unsafe_text.clone());
-    module.extend_entities[0].hooks[0].display.description = Some(unsafe_text.clone());
+    module.extend_entities[0].hooks[0].description = Some(unsafe_text.clone());
 
     let failure = compile_project(&project, &[module], CompileProfile::Authoring)
         .expect_err("unsafe directly constructed presentation text is refused");
@@ -377,12 +367,12 @@ fn directly_constructed_presentation_text_is_validated_at_each_authored_owner() 
     assert_eq!(
         paths,
         [
-            "accessProfiles[id=directory-editor].display.label",
-            "actions[id=register-entry].execution.proposal.hooks[id=proposal-submitted].display.description",
-            "modules[id=presentation].extendRecordTypes[recordType=entry].accessProfiles[id=module-reader].display.label",
-            "modules[id=presentation].extendRecordTypes[recordType=entry].hooks[id=module-entry-created].display.description",
-            "recordTypes[id=entry].hooks[id=entry-created].display.label",
-            "statisticalDatasets[id=entry-counts].display.description",
+            "accessProfiles[id=directory-editor].label",
+            "actions[id=register-entry].execution.proposal.hooks[id=proposal-submitted].description",
+            "modules[id=presentation].extendRecordTypes[recordType=entry].accessProfiles[id=module-reader].label",
+            "modules[id=presentation].extendRecordTypes[recordType=entry].hooks[id=module-entry-created].description",
+            "recordTypes[id=entry].hooks[id=entry-created].label",
+            "statisticalDatasets[id=entry-counts].description",
         ]
     );
     assert!(failure
@@ -397,17 +387,23 @@ fn directly_constructed_multilingual_presentation_text_is_preserved() {
     const DISPLAY: &str = "\u{200f}سجل السكان";
     let mut project = authored_display_project();
     add_presentation_module(&mut project);
-    project.access_profiles[0].display.label = Some(DISPLAY.to_owned());
-    project.statistical_datasets[0].display.description = Some(DISPLAY.to_owned());
-    project.entities[0].hooks[0].display.label = Some(DISPLAY.to_owned());
+    let mut module = presentation_extension_module();
+    let initial = compile_project(
+        &project,
+        std::slice::from_ref(&module),
+        CompileProfile::Authoring,
+    )
+    .expect("the original presentation compiles");
+    project.access_profiles[0].label = Some(DISPLAY.to_owned());
+    project.statistical_datasets[0].description = Some(DISPLAY.to_owned());
+    project.entities[0].hooks[0].label = Some(DISPLAY.to_owned());
     let ActionExecutionSource::Proposal { proposal } = &mut project.actions[0].execution else {
         panic!("the authored-display Action is a Proposal")
     };
-    proposal.hooks[0].display.description = Some(DISPLAY.to_owned());
+    proposal.hooks[0].description = Some(DISPLAY.to_owned());
 
-    let mut module = presentation_extension_module();
     module.extend_entities[0].access_profiles[0].display.label = Some(DISPLAY.to_owned());
-    module.extend_entities[0].hooks[0].display.description = Some(DISPLAY.to_owned());
+    module.extend_entities[0].hooks[0].description = Some(DISPLAY.to_owned());
 
     let compiled = compile_project(&project, &[module], CompileProfile::Authoring)
         .expect("multilingual directly constructed presentation text compiles");
@@ -426,10 +422,7 @@ fn directly_constructed_multilingual_presentation_text_is_preserved() {
         Some(DISPLAY)
     );
     let entry = &compiled.entities()["entry"];
-    assert_eq!(
-        entry.hooks["entry-created"].display.label.as_deref(),
-        Some(DISPLAY)
-    );
+    assert_eq!(entry.hooks["entry-created"].label.as_deref(), Some(DISPLAY));
     assert_eq!(
         entry.access_profiles["module-reader"]
             .display
@@ -438,10 +431,7 @@ fn directly_constructed_multilingual_presentation_text_is_preserved() {
         Some(DISPLAY)
     );
     assert_eq!(
-        entry.hooks["module-entry-created"]
-            .display
-            .description
-            .as_deref(),
+        entry.hooks["module-entry-created"].description.as_deref(),
         Some(DISPLAY)
     );
     let action = compiled
@@ -457,6 +447,20 @@ fn directly_constructed_multilingual_presentation_text_is_preserved() {
     assert_eq!(
         proposal.hooks[0].display.description.as_deref(),
         Some(DISPLAY)
+    );
+    assert_eq!(
+        entry.definition_revision,
+        initial.entities()["entry"].definition_revision
+    );
+    assert_eq!(
+        action.definition_revision,
+        initial.actions().actions[0].definition_revision
+    );
+    #[cfg(feature = "runtime")]
+    assert!(
+        registry_breg::package::compiled_registry_change_set(&initial, &compiled, "previous")
+            .changes
+            .is_empty()
     );
 }
 
@@ -1760,7 +1764,7 @@ const DERIVED_HOUSEHOLD_PROJECT: &[u8] = br#"{"datasets":{"test-dataset": {}},
         "derived":[{
           "id":"demographics","sql":"sql/household-demographics.sql","key":"id",
           "fields":[
-            {"id":"child-count","type":"int64","classification":"restricted","display":{"label":"Child count","description":"Number of linked children."}},
+            {"id":"child-count","type":"int64","classification":"restricted","label":"Child count","description":"Number of linked children."},
             {"id":"single-headed","type":"boolean","classification":"restricted"},
             {"id":"registry-derived-key-cardinality","type":"int64","classification":"restricted"}
           ]
@@ -1939,10 +1943,8 @@ fn derived_fields_selectors_and_read_paths_compile_to_route_specific_inventories
         .iter()
         .find(|field| field["id"] == "child-count")
         .unwrap();
-    assert_eq!(
-        derived["display"],
-        serde_json::json!({"label":"Child count","description":"Number of linked children."})
-    );
+    assert_eq!(derived["label"], "Child count");
+    assert_eq!(derived["description"], "Number of linked children.");
     assert_eq!(
         household
             .stored_fields
@@ -2282,7 +2284,10 @@ fn derived_field_display_only_changes_module_digest_when_authored() {
             }}
         });
         if let Some(display) = display {
-            source["recordTypes"]["record"]["derived"][0]["fields"][0]["display"] = display;
+            source["recordTypes"]["record"]["derived"][0]["fields"][0]
+                .as_object_mut()
+                .unwrap()
+                .extend(display.as_object().unwrap().clone());
         }
         parse_module_json(&serde_json::to_vec(&source).expect("module source serializes"))
             .expect("module parses")
@@ -2299,16 +2304,13 @@ fn derived_field_display_only_changes_module_digest_when_authored() {
 
     assert!(
         omitted_value["recordTypes"]["record"]["derived"][0]["fields"][0]
-            .get("display")
+            .get("label")
             .is_none()
     );
     assert_eq!(module_digest(&omitted), module_digest(&empty));
     assert_eq!(
-        authored_value["recordTypes"]["record"]["derived"][0]["fields"][0]["display"],
-        json!({
-            "label": "Eligibility score",
-            "description": "Calculated eligibility points."
-        })
+        authored_value["recordTypes"]["record"]["derived"][0]["fields"][0]["label"],
+        "Eligibility score"
     );
     assert_ne!(module_digest(&omitted), module_digest(&authored));
 }
@@ -3266,14 +3268,13 @@ fn directly_constructed_module_extension_display_text_keeps_authored_paths() {
         }"#,
     )
     .expect("module parses");
-    module.entities[0].display.label = Some("reordered\u{202e}".to_owned());
-    module.entities[0].fields[0].display.description = Some("reordered\u{202e}".to_owned());
-    module.extend_entities[0].fields[0].display.label = Some("reordered\u{202e}".to_owned());
-    module.extend_entities[0].derived[0].fields[0]
-        .display
-        .description = Some("reordered\u{202e}".to_owned());
-    module.actions[0].display.label = Some("reordered\u{202e}".to_owned());
-    module.actions[0].inputs[0].display.description = Some("reordered\u{202e}".to_owned());
+    module.entities[0].label = Some("reordered\u{202e}".to_owned());
+    module.entities[0].fields[0].description = Some("reordered\u{202e}".to_owned());
+    module.extend_entities[0].fields[0].label = Some("reordered\u{202e}".to_owned());
+    module.extend_entities[0].derived[0].fields[0].description =
+        Some("reordered\u{202e}".to_owned());
+    module.actions[0].label = Some("reordered\u{202e}".to_owned());
+    module.actions[0].inputs[0].description = Some("reordered\u{202e}".to_owned());
 
     let failure = compile_project(&project, &[module], CompileProfile::Authoring)
         .expect_err("unsafe directly constructed extension display text is refused");
@@ -3287,12 +3288,12 @@ fn directly_constructed_module_extension_display_text_keeps_authored_paths() {
     assert_eq!(
         paths,
         [
-            "modules[id=core].actions[id=create-module-entry].display.label",
-            "modules[id=core].actions[id=create-module-entry].inputs[id=module-code].display.description",
-            "modules[id=core].extendRecordTypes[recordType=entry].derived[id=summary].fields[id=score].display.description",
-            "modules[id=core].extendRecordTypes[recordType=entry].fields[id=note].display.label",
-            "modules[id=core].recordTypes[id=module-entry].display.label",
-            "modules[id=core].recordTypes[id=module-entry].fields[id=module-code].display.description",
+            "modules[id=core].actions[id=create-module-entry].label",
+            "modules[id=core].actions[id=create-module-entry].inputs[id=module-code].description",
+            "modules[id=core].extendRecordTypes[recordType=entry].derived[id=summary].fields[id=score].description",
+            "modules[id=core].extendRecordTypes[recordType=entry].fields[id=note].label",
+            "modules[id=core].recordTypes[id=module-entry].label",
+            "modules[id=core].recordTypes[id=module-entry].fields[id=module-code].description",
         ]
     );
 }
@@ -8983,7 +8984,7 @@ fn a_project_opens_with_the_breg_project_header_and_a_project_block() {
         "project",
     ))
     .expect("the stable project header is read");
-    assert_eq!(project.project.id, "header-check");
+    assert_eq!(project.project.id.as_str(), "header-check");
     assert_eq!(project.project.version, "1");
     compile_project(&project, &[], CompileProfile::Authoring)
         .expect("a project under the stable header compiles");

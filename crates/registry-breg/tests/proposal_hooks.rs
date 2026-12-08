@@ -103,11 +103,12 @@ fn observer_changes_bind_the_package_without_changing_frozen_action_semantics() 
 #[test]
 fn observer_presentation_is_not_an_action_authority_change() {
     let mut before_hook = model::url_hook();
-    before_hook["display"] = json!({"label":"Proposal submitted"});
+    before_hook["label"] = json!("Proposal submitted");
     let before = compile(&model::source(json!([before_hook.clone()])), &[]);
 
     let mut presented_hook = before_hook.clone();
-    presented_hook["display"] = json!({"label":"Proposal sent","description":"Presentation only"});
+    presented_hook["label"] = json!("Proposal sent");
+    presented_hook["description"] = json!("Presentation only");
     let presented = compile(&model::source(json!([presented_hook.clone()])), &[]);
     let CompiledActionExecution::Proposal { proposal } = &presented.actions().actions[0].execution
     else {

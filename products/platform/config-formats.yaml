@@ -422,7 +422,7 @@ formats:
     example: products/platform/conformance/projects/breg-project/registry.yaml
     conformance:
       requiredText: /project/id
-      optionalText: /project/display/description
+      optionalText: /project/description
       integer: /recordTypes/contact/fields/0/maximumLength
       boolean: /accessProfiles/directory-editor/default
       idList: none
@@ -1339,17 +1339,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/access-explanation/v1
+      apiVersion: id.registrystack.org/formats/breg/access-explanation/v2
       kind: BRegAccessExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: ACCESS_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/access-explanation/v1
+      apiVersion: id.registrystack.org/formats/breg/access-explanation/v2
       kind: BRegAccessExplanation
     schema:
       path: products/breg/contracts/explain/AccessExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v1.schema.json
+      id: https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v2.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1399,17 +1399,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/actions-explanation/v1
+      apiVersion: id.registrystack.org/formats/breg/actions-explanation/v2
       kind: BRegActionsExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: ACTIONS_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/actions-explanation/v1
+      apiVersion: id.registrystack.org/formats/breg/actions-explanation/v2
       kind: BRegActionsExplanation
     schema:
       path: products/breg/contracts/explain/ActionsExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v1.schema.json
+      id: https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v2.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1429,17 +1429,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/proposals-explanation/v1
+      apiVersion: id.registrystack.org/formats/breg/proposals-explanation/v2
       kind: BRegProposalsExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: PROPOSALS_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/proposals-explanation/v1
+      apiVersion: id.registrystack.org/formats/breg/proposals-explanation/v2
       kind: BRegProposalsExplanation
     schema:
       path: products/breg/contracts/explain/ProposalsExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v1.schema.json
+      id: https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v2.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none
@@ -1519,17 +1519,17 @@ formats:
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/breg/model-explanation/v1
+      apiVersion: id.registrystack.org/formats/breg/model-explanation/v2
       kind: BRegModelExplanation
       checkedBy:
         file: crates/registry-bregctl/src/lib.rs
         symbol: MODEL_EXPLANATION
     target:
-      apiVersion: id.registrystack.org/formats/breg/model-explanation/v1
+      apiVersion: id.registrystack.org/formats/breg/model-explanation/v2
       kind: BRegModelExplanation
     schema:
       path: products/breg/contracts/explain/ModelExplanation.schema.json
-      id: https://id.registrystack.org/schemas/breg/model-explanation/model-explanation.v1.schema.json
+      id: https://id.registrystack.org/schemas/breg/model-explanation/model-explanation.v2.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
     reader: none

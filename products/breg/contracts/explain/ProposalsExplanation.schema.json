@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v2.schema.json",
   "title": "ProposalsExplanation",
   "type": "object",
   "additionalProperties": false,
@@ -10,30 +10,35 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
-    "Display": {
+    "ActionGrouping": {
+      "description": "Presentation-only grouping authored in an Action's display.",
       "type": "object",
       "additionalProperties": false,
+      "required": [
+        "purpose",
+        "group"
+      ],
       "properties": {
-        "label": {
-          "type": "string"
+        "purpose": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "enum": [
+                "domain",
+                "processing",
+                "technical",
+                "synthetic-seed"
+              ]
+            }
+          ]
         },
-        "description": {
-          "type": "string"
-        },
-        "titleField": {
-          "type": "string"
-        }
-      }
-    },
-    "Presentation": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "label": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     }
@@ -46,7 +51,7 @@
   ],
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/breg/proposals-explanation/v1"
+      "const": "id.registrystack.org/formats/breg/proposals-explanation/v2"
     },
     "kind": {
       "const": "BRegProposalsExplanation"
@@ -61,7 +66,6 @@
           "apiName",
           "revision",
           "migrationReviewRevision",
-          "display",
           "execution",
           "inputs",
           "plan",
@@ -86,24 +90,6 @@
             "pattern": "^sha256:[0-9a-f]{64}$",
             "description": "Digest of the Action behavior contract used to decide whether an activation change requires migration review."
           },
-          "display": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "label": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "description": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            }
-          },
           "execution": {
             "type": "object",
             "required": [
@@ -121,15 +107,18 @@
                     "items": {
                       "type": "object",
                       "properties": {
-                        "display": {
-                          "$ref": "#/$defs/Presentation"
+                        "label": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
                         }
                       },
-                      "x-registry-passthrough": "Compiled Proposal hook, including optional authored display."
+                      "x-registry-passthrough": "Compiled Proposal hook, including optional authored text."
                     }
                   }
                 },
-                "x-registry-passthrough": "Compiled Proposal policy; display is presentation only."
+                "x-registry-passthrough": "Compiled Proposal policy; authored text is presentation only."
               }
             },
             "x-registry-passthrough": "The fixed mode and complete typed Proposal policy are owned by the compiled engine contract."
@@ -166,8 +155,11 @@
                 "nullable": {
                   "type": "boolean"
                 },
-                "display": {
-                  "$ref": "#/$defs/Display"
+                "description": {
+                  "type": "string"
+                },
+                "titleField": {
+                  "type": "string"
                 }
               },
               "x-registry-passthrough": "Normalized compiled logical field metadata; its field type and schema are owned by the engine."
@@ -354,6 +346,18 @@
               "type": "object",
               "x-registry-passthrough": "Compiled Action grants retained in author inspection and owned by the engine."
             }
+          },
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "titleField": {
+            "type": "string"
+          },
+          "presentation": {
+            "$ref": "#/$defs/ActionGrouping"
           }
         }
       }

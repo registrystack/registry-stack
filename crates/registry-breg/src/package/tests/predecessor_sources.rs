@@ -528,6 +528,46 @@ fn predecessor_refuses_the_v052_authoring_envelope_with_release_guidance() {
 }
 
 #[test]
+fn predecessor_sources_read_the_original_display_shape_and_lock() {
+    let project = serde_json::to_vec(&json!({
+        "apiVersion": crate::compiler::AUTHORING_API_VERSION, "kind": "BRegProject",
+        "project": {"id":"register", "version":"1", "defaultLanguage":"en",
+            "canonicalBaseIri":"https://register.example.test",
+            "display":{"label":"Reviewed register", "titleField":"reference"}}
+    }))
+    .unwrap();
+    assert!(PackageSourceMode::Strict.project(&project).is_err());
+    let (project, translated) = PackageSourceMode::Predecessor.project(&project).unwrap();
+    assert!(translated.legacy_display);
+    assert_eq!(project.project.label.as_deref(), Some("Reviewed register"));
+    assert_eq!(project.project.title_field.as_deref(), Some("reference"));
+
+    let module = serde_json::to_vec(&json!({
+        "apiVersion": crate::contract::MODULE_API_VERSION, "kind": "BRegModule",
+        "id":"entries", "version":"1",
+        "recordTypes":{"entry":{ "primaryDataset":"entries", "route":"entries",
+          "mutationMode":"mutable", "classification":"internal",
+          "display":{"label":"Entry", "purpose":"domain"},
+          "fields":[{"id":"code", "type":"string", "classification":"internal",
+            "maximumLength":64}]}}
+    }))
+    .unwrap();
+    let (module, translated) = PackageSourceMode::Predecessor.module(&module).unwrap();
+    assert!(translated.legacy_display);
+    let digest = predecessor_module_digest(&module, &translated, &[], true).unwrap();
+    let mut sealed_form = serde_json::to_value(&module).unwrap();
+    let entry = sealed_form["recordTypes"]["entry"].as_object_mut().unwrap();
+    entry.remove("label");
+    entry.remove("presentation");
+    entry.insert(
+        "display".to_owned(),
+        json!({"label":"Entry","purpose":"domain"}),
+    );
+    entry.get_mut("fields").unwrap()[0]["display"] = json!({});
+    assert_eq!(digest, module_source_digest(&module.id, sealed_form, &[]));
+}
+
+#[test]
 fn archived_v052_notification_projects_an_undeclared_hook_profile() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v0.52.0-notification-predecessor/package");
@@ -1025,7 +1065,7 @@ fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields
         bytes: b"fn plan(ctx) { #{effects: []} }".to_vec(),
     }];
     let original_digest =
-        predecessor_module_digest(&original, &original_memberships, &assets).unwrap();
+        predecessor_module_digest(&original, &original_memberships, &assets, false).unwrap();
     assert_ne!(
         original_digest,
         crate::compiler::module_digest_with_assets(&original, &assets)
@@ -1061,7 +1101,7 @@ fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields
         module_memberships: vec![PredecessorMemberships::default(), changed_memberships],
     };
     assert_eq!(
-        validate_predecessor_module_locks(&changed_sources, &assets),
+        validate_predecessor_module_locks(&changed_sources, &assets, false),
         Err(PackageError::Derivation)
     );
 
@@ -1071,9 +1111,9 @@ fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields
         project_memberships: PredecessorMemberships::default(),
         module_memberships: vec![PredecessorMemberships::default(), original_memberships],
     };
-    validate_predecessor_module_locks(&original_sources, &assets).unwrap();
+    validate_predecessor_module_locks(&original_sources, &assets, false).unwrap();
     assert_eq!(
-        validate_predecessor_module_locks(&original_sources, &[]),
+        validate_predecessor_module_locks(&original_sources, &[], false),
         Err(PackageError::Derivation)
     );
     assert_eq!(

@@ -1,11 +1,9 @@
 {
   "accessProfiles": [
     {
-      "display": {
-        "description": "Maintains and reads directory entries.",
-        "label": "Directory editor"
-      },
-      "id": "directory-editor"
+      "description": "Maintains and reads directory entries.",
+      "id": "directory-editor",
+      "label": "Directory editor"
     }
   ],
   "actions": [
@@ -20,9 +18,6 @@
       "dependencies": {
         "evidence": []
       },
-      "display": {
-        "label": "Register entry"
-      },
       "execution": {
         "mode": "proposal",
         "proposal": {
@@ -33,12 +28,10 @@
           "attachments": {},
           "hooks": [
             {
+              "description": "Announces a submitted entry proposal.",
               "destinationId": "proposal-events",
-              "display": {
-                "description": "Announces a submitted entry proposal.",
-                "label": "Submission notification"
-              },
               "id": "proposal-submitted",
+              "label": "Submission notification",
               "transitions": [
                 "submitted"
               ]
@@ -107,17 +100,12 @@
           }
         }
       },
-      "grouping": null,
       "id": "register-entry",
       "inputs": [
         {
           "apiName": "code",
           "classification": "internal",
           "description": "The code to give the new entry.",
-          "display": {
-            "description": "The code to give the new entry.",
-            "label": "Entry reference"
-          },
           "fieldType": {
             "maximumLength": 80,
             "minimumLength": 0,
@@ -163,6 +151,7 @@
           }
         }
       ],
+      "label": "Register entry",
       "migrationReviewRevision": "sha256:d03e9d47e003a8f16e6cc8642517a13f5b63846abdd1aa52b5f1ed9481521995",
       "permissions": [
         {
@@ -238,7 +227,7 @@
       "revision": "sha256:50148480ed74a0609df9d7a66a542007522705cfb17b1dd41181721f36f31d75"
     }
   ],
-  "apiVersion": "id.registrystack.org/formats/breg/model-explanation/v1",
+  "apiVersion": "id.registrystack.org/formats/breg/model-explanation/v2",
   "authoring": {
     "documents": [
       {
@@ -252,20 +241,17 @@
           "/project/version",
           "/project/defaultLanguage",
           "/project/timezone",
-          "/project/display",
-          "/project/display/label",
+          "/project/label",
           "/datasets",
           "/datasets/directory",
-          "/datasets/directory/display",
-          "/datasets/directory/display/label",
-          "/datasets/directory/display/description",
+          "/datasets/directory/label",
+          "/datasets/directory/description",
           "/recordTypes",
           "/recordTypes/entry",
           "/recordTypes/entry/primaryDataset",
           "/recordTypes/entry/route",
           "/recordTypes/entry/mutationMode",
-          "/recordTypes/entry/display",
-          "/recordTypes/entry/display/label",
+          "/recordTypes/entry/label",
           "/recordTypes/entry/fields",
           "/recordTypes/entry/fields/0",
           "/recordTypes/entry/fields/0/id",
@@ -273,9 +259,8 @@
           "/recordTypes/entry/fields/0/required",
           "/recordTypes/entry/fields/0/maximumLength",
           "/recordTypes/entry/fields/0/classification",
-          "/recordTypes/entry/fields/0/display",
-          "/recordTypes/entry/fields/0/display/label",
-          "/recordTypes/entry/fields/0/display/description",
+          "/recordTypes/entry/fields/0/label",
+          "/recordTypes/entry/fields/0/description",
           "/recordTypes/entry/fields/1",
           "/recordTypes/entry/fields/1/id",
           "/recordTypes/entry/fields/1/type",
@@ -289,9 +274,8 @@
           "/recordTypes/entry/hooks",
           "/recordTypes/entry/hooks/0",
           "/recordTypes/entry/hooks/0/id",
-          "/recordTypes/entry/hooks/0/display",
-          "/recordTypes/entry/hooks/0/display/label",
-          "/recordTypes/entry/hooks/0/display/description",
+          "/recordTypes/entry/hooks/0/label",
+          "/recordTypes/entry/hooks/0/description",
           "/recordTypes/entry/hooks/0/phase",
           "/recordTypes/entry/hooks/0/trigger",
           "/recordTypes/entry/hooks/0/projection",
@@ -301,9 +285,8 @@
           "/recordTypes/entry/hooks/0/handler/destinationId",
           "/statisticalDatasets",
           "/statisticalDatasets/entry-counts",
-          "/statisticalDatasets/entry-counts/display",
-          "/statisticalDatasets/entry-counts/display/label",
-          "/statisticalDatasets/entry-counts/display/description",
+          "/statisticalDatasets/entry-counts/label",
+          "/statisticalDatasets/entry-counts/description",
           "/statisticalDatasets/entry-counts/recordType",
           "/statisticalDatasets/entry-counts/population",
           "/statisticalDatasets/entry-counts/period",
@@ -319,8 +302,7 @@
           "/statisticalDatasets/entry-counts/disclosure/roundingBase",
           "/actions",
           "/actions/register-entry",
-          "/actions/register-entry/display",
-          "/actions/register-entry/display/label",
+          "/actions/register-entry/label",
           "/actions/register-entry/execution",
           "/actions/register-entry/execution/mode",
           "/actions/register-entry/execution/proposal",
@@ -331,9 +313,8 @@
           "/actions/register-entry/execution/proposal/hooks",
           "/actions/register-entry/execution/proposal/hooks/0",
           "/actions/register-entry/execution/proposal/hooks/0/id",
-          "/actions/register-entry/execution/proposal/hooks/0/display",
-          "/actions/register-entry/execution/proposal/hooks/0/display/label",
-          "/actions/register-entry/execution/proposal/hooks/0/display/description",
+          "/actions/register-entry/execution/proposal/hooks/0/label",
+          "/actions/register-entry/execution/proposal/hooks/0/description",
           "/actions/register-entry/execution/proposal/hooks/0/transitions",
           "/actions/register-entry/execution/proposal/hooks/0/transitions/0",
           "/actions/register-entry/execution/proposal/hooks/0/handler",
@@ -346,9 +327,8 @@
           "/actions/register-entry/inputs/0/required",
           "/actions/register-entry/inputs/0/maximumLength",
           "/actions/register-entry/inputs/0/classification",
-          "/actions/register-entry/inputs/0/display",
-          "/actions/register-entry/inputs/0/display/label",
-          "/actions/register-entry/inputs/0/display/description",
+          "/actions/register-entry/inputs/0/label",
+          "/actions/register-entry/inputs/0/description",
           "/actions/register-entry/inputs/1",
           "/actions/register-entry/inputs/1/id",
           "/actions/register-entry/inputs/1/type",
@@ -376,9 +356,8 @@
           "/actions/register-entry/plan/effects/0/set/recorded-on/fromInput",
           "/accessProfiles",
           "/accessProfiles/directory-editor",
-          "/accessProfiles/directory-editor/display",
-          "/accessProfiles/directory-editor/display/label",
-          "/accessProfiles/directory-editor/display/description",
+          "/accessProfiles/directory-editor/label",
+          "/accessProfiles/directory-editor/description",
           "/accessProfiles/directory-editor/default",
           "/accessProfiles/directory-editor/principalClaim",
           "/accessProfiles/directory-editor/requiredScopes",
@@ -503,17 +482,13 @@
   },
   "datasets": [
     {
-      "display": {
-        "description": "Entries maintained in the directory.",
-        "label": "Directory records"
-      },
-      "id": "directory"
+      "description": "Entries maintained in the directory.",
+      "id": "directory",
+      "label": "Directory records"
     }
   ],
-  "display": {
-    "label": "Labelled directory"
-  },
   "kind": "BRegModelExplanation",
+  "label": "Labelled directory",
   "moduleClosure": [],
   "moduleOrder": [],
   "recordTypes": [
@@ -536,18 +511,12 @@
       "classification": "internal",
       "constraints": {},
       "derivedRelations": [],
-      "display": {
-        "label": "Directory entry"
-      },
       "eventRecord": null,
       "fields": [
         {
           "apiName": "code",
           "classification": "internal",
-          "display": {
-            "description": "The institution's reference for this entry.",
-            "label": "Entry code"
-          },
+          "description": "The institution's reference for this entry.",
           "encrypted": false,
           "fieldType": {
             "maximumLength": 80,
@@ -555,6 +524,7 @@
             "type": "string"
           },
           "id": "code",
+          "label": "Entry code",
           "required": true,
           "schema": {
             "maxLength": 80,
@@ -566,7 +536,6 @@
         {
           "apiName": "active",
           "classification": "internal",
-          "display": {},
           "encrypted": false,
           "fieldType": {
             "type": "boolean"
@@ -581,7 +550,6 @@
         {
           "apiName": "recordedOn",
           "classification": "internal",
-          "display": {},
           "encrypted": false,
           "fieldType": {
             "type": "date"
@@ -596,18 +564,15 @@
         }
       ],
       "geojson": null,
-      "grouping": null,
       "hooks": {
         "entry-created": {
-          "display": {
-            "description": "Announces a committed directory entry.",
-            "label": "Entry notification"
-          },
+          "description": "Announces a committed directory entry.",
           "handler": {
             "destinationId": "entry-events",
             "type": "url"
           },
           "id": "entry-created",
+          "label": "Entry notification",
           "phase": "after",
           "projection": [
             "code"
@@ -617,6 +582,7 @@
       },
       "id": "entry",
       "indexes": {},
+      "label": "Directory entry",
       "lookups": {},
       "moduleOrigins": {},
       "mutationMode": "create-only",
@@ -641,12 +607,10 @@
         "directory-editor": {
           "allowDataExport": false,
           "default": true,
-          "display": {
-            "description": "Maintains and reads directory entries.",
-            "label": "Directory editor"
-          },
+          "description": "Maintains and reads directory entries.",
           "filterableFields": [],
           "id": "directory-editor",
+          "label": "Directory editor",
           "operations": [],
           "principalClaim": "registry_principal",
           "readableFields": [],
@@ -664,6 +628,7 @@
       "dependencyEntities": [
         "entry"
       ],
+      "description": "Counts active entries by recording month.",
       "dimensions": [
         {
           "codes": [
@@ -682,12 +647,9 @@
         "minimumCount": 5,
         "roundingBase": 5
       },
-      "display": {
-        "description": "Counts active entries by recording month.",
-        "label": "Monthly entry counts"
-      },
       "evaluationDateDependent": false,
       "id": "entry-counts",
+      "label": "Monthly entry counts",
       "measures": [
         {
           "id": "count",
