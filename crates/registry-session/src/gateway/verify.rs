@@ -1297,7 +1297,7 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
     if expected.internal_listener.is_some() || expected.review_listener.is_some() {
         refused_extensions(expected, document, "", &mut findings);
     }
-    let managers = listener_managers(document, &mut findings);
+    let managers = listener_managers(expected, document, &mut findings);
     stray_managers(document, &managers, &mut findings);
     let internal = private_door_rules(
         INTERNAL_LISTENER,
@@ -1789,6 +1789,7 @@ fn filter_chains(listener: &Value) -> impl Iterator<Item = &Value> {
 /// filter other than a connection manager is refused: this check cannot see
 /// where it sends requests.
 fn listener_managers<'a>(
+    expected: &Expected,
     document: &'a Value,
     findings: &mut Vec<String>,
 ) -> Vec<(String, &'a Value)> {
@@ -1798,6 +1799,7 @@ fn listener_managers<'a>(
     let mut managers = Vec::new();
     for listener in listeners {
         let place = format!("listener {}", name_of(listener));
+        let first_manager = managers.len();
         for chain in filter_chains(listener) {
             for filter in array(chain, "filters") {
                 match filter.get("typed_config") {
@@ -1811,6 +1813,19 @@ fn listener_managers<'a>(
                     )),
                 }
             }
+        }
+        // Listener access logs apply to the connection across its filter chains.
+        if expected.public_routes
+            && listener
+                .get("access_log")
+                .is_some_and(|logs| logs.as_array().is_none_or(|entries| !entries.is_empty()))
+            && managers[first_manager..]
+                .iter()
+                .any(|(_, manager)| can_serve(manager, &expected.authority))
+        {
+            findings.push(format!(
+                "{place}: remove its top-level access_log, which can record public routes"
+            ));
         }
     }
     managers
@@ -4127,6 +4142,52 @@ end
         assert!(findings
             .iter()
             .any(|finding| finding.contains("exclude public requests")));
+    }
+
+    #[test]
+    fn public_routes_refuse_listener_access_logs_including_on_the_default_chain() {
+        let runtime = public_fixture_text();
+        for default_chain in [false, true] {
+            let mut document = assembled_from(&runtime);
+            let main = &mut listeners(&mut document)[0];
+            if default_chain {
+                let chain = main["filter_chains"][0].take();
+                main["filter_chains"] = json!([]);
+                main["default_filter_chain"] = chain;
+            }
+            main["access_log"] = json!([]);
+            verified_against(&runtime, &document).expect("the public listener has no access logs");
+
+            listeners(&mut document)[0]["access_log"] =
+                file_log(json!({"text_format": "%RESPONSE_CODE%"}));
+            let Err(GatewayError::Assembled(findings)) = verified_against(&runtime, &document)
+            else {
+                panic!("a listener serving public routes accepted a listener access log");
+            };
+            assert!(findings.iter().any(|finding| finding.contains(
+                "listener main: remove its top-level access_log, which can record public routes"
+            )));
+        }
+    }
+
+    #[test]
+    fn listener_access_logs_pass_on_signed_only_and_independent_listeners() {
+        let log = file_log(json!({"text_format": "%RESPONSE_CODE%"}));
+        let signed_runtime = functions_fixture_text();
+        let mut signed = assembled_from(&signed_runtime);
+        listeners(&mut signed)[0]["access_log"] = log.clone();
+        verified_against(&signed_runtime, &signed).expect("a signed-only listener can log");
+
+        let public_runtime = public_fixture_text();
+        let mut public = assembled_from(&public_runtime);
+        let mut unrelated = listener(
+            "documents",
+            json!(["documents.internal"]),
+            json!([{"name": "direct", "match": {"prefix": "/"}, "route": {"cluster": "documents"}}]),
+        );
+        unrelated["access_log"] = log;
+        listeners(&mut public).push(unrelated);
+        verified_against(&public_runtime, &public).expect("an independent listener can log");
     }
 
     /// The route that sends a path no function holds to the check is held
