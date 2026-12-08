@@ -116,8 +116,8 @@ pub(super) struct EsignetExchangeClient {
     pub(super) provider_key: PublicJwk,
     pub(super) client_id: String,
     pub(super) public_key: PublicJwk,
-    pub(super) scopes: BTreeSet<String>,
-    pub(super) product_keys: BTreeSet<String>,
+    /// The requested scopes each admitted preview product may receive.
+    pub(super) product_scopes: BTreeMap<String, BTreeSet<String>>,
     /// Pairwise provider subject to the synthetic alias it was derived from.
     pub(super) subjects: BTreeMap<String, String>,
 }
@@ -781,17 +781,21 @@ fn validate_esignet_exchanges(
             "invalid or reused eSignet product-token key for {}",
             exchange.kind
         );
-        let scopes = exchange.scopes.iter().cloned().collect::<Vec<_>>();
-        if !scopes.is_empty() {
+        for scopes in exchange
+            .product_scopes
+            .values()
+            .filter(|scopes| !scopes.is_empty())
+        {
+            let scopes = scopes.iter().cloned().collect::<Vec<_>>();
             validate_requested_scopes(&scopes).map_err(|error| {
                 anyhow::anyhow!("invalid eSignet product-token scopes: {error}")
             })?;
         }
         ensure!(
-            !exchange.product_keys.is_empty()
+            !exchange.product_scopes.is_empty()
                 && exchange
-                    .product_keys
-                    .iter()
+                    .product_scopes
+                    .keys()
                     .all(|key| input.plan.entry(key).is_some()),
             "eSignet exchange kind {} names an unplanned product",
             exchange.kind
@@ -1847,7 +1851,7 @@ async fn exchange_esignet_identity(
         "requested_token_type",
         "resource",
     ]);
-    if !client.scopes.is_empty() {
+    if form.contains_key("scope") {
         exact_keys.insert("scope");
     }
     if form.keys().map(String::as_str).collect::<BTreeSet<_>>() != exact_keys
@@ -1907,9 +1911,9 @@ async fn exchange_esignet_identity(
             "invalid_target",
         );
     };
-    let Some(product_key) = resource
+    let Some((product_key, configured_scopes)) = resource
         .preview_key()
-        .filter(|key| client.product_keys.contains(*key))
+        .and_then(|key| client.product_scopes.get(key).map(|scopes| (key, scopes)))
     else {
         return esignet_exchange_refusal(
             "request validation",
@@ -1917,7 +1921,7 @@ async fn exchange_esignet_identity(
             "invalid_target",
         );
     };
-    let Some(scopes) = esignet_exchange_scopes(form.get("scope"), &client.scopes) else {
+    let Some(scopes) = esignet_exchange_scopes(form.get("scope"), configured_scopes) else {
         return esignet_exchange_refusal(
             "request validation",
             StatusCode::BAD_REQUEST,
@@ -4116,13 +4120,19 @@ mod tests {
             "run_id": "0123456789abcdef0123456789abcdef", "project": "/project",
             "ttl_seconds": 1800,
             "plan": {"issuer": origin,
-                "products": [{"id": "businesses", "product": "breg", "project": ".",
-                    "audience": "registry-service"}],
+                "products": [
+                    {"id": "businesses", "product": "breg", "project": ".", "audience": "registry-service"},
+                    {"id": "reviews", "product": "casework", "project": ".", "audience": "casework-service"}
+                ],
                 "people": {
                     "resident": {"subject": "resident-subject", "client": "resident-cli",
                         "displayName": "Resident",
-                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
-                            "claims": {"registry_actor_kind": "human"}}}},
+                        "grants": {
+                            "breg": {"profile": "viewer", "scopes": ["registry.read", "casework:work"],
+                                "claims": {"registry_actor_kind": "human"}},
+                            "casework": {"profile": "staff", "scopes": ["casework:work"],
+                                "claims": {"registry_actor_kind": "human"}}
+                        }},
                     "registrar": {"subject": "registrar-subject", "client": "registrar-cli",
                         "displayName": "Registrar",
                         "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
@@ -4131,15 +4141,19 @@ mod tests {
             "schema_people": [],
             "breg_projects": {"businesses": {"principal": "sub", "purpose": false,
                 "requires_postgis": false, "encrypts_fields": false, "named_clients": []}},
-            "casework_principals": {}, "binaries": {}
+            "casework_principals": {"staff": "sub"}, "binaries": {}
         }))
         .unwrap();
         let mut input = input;
         input.breg_authority = None;
         let project = registry_platform_yaml::LocalId::new("businesses").unwrap();
+        let reviews = registry_platform_yaml::LocalId::new("reviews").unwrap();
         for person in input.plan.people.values_mut() {
             let grant = person.grants.remove(&Product::Breg).unwrap();
             person.project_grants.insert(project.clone(), grant);
+            if let Some(grant) = person.grants.remove(&Product::Casework) {
+                person.project_grants.insert(reviews.clone(), grant);
+            }
         }
         let first_provider =
             Arc::new(super::super::issuer::EsignetIssuer::create(&[5; 32]).unwrap());
@@ -4161,8 +4175,16 @@ mod tests {
                 provider_key: first_provider.public_key(),
                 client_id: "resident-product".to_owned(),
                 public_key: first_client_key.public(),
-                scopes: BTreeSet::from(["registry.read".to_owned()]),
-                product_keys: BTreeSet::from(["businesses".to_owned()]),
+                product_scopes: BTreeMap::from([
+                    (
+                        "businesses".to_owned(),
+                        BTreeSet::from(["registry.read".to_owned()]),
+                    ),
+                    (
+                        "reviews".to_owned(),
+                        BTreeSet::from(["casework:work".to_owned()]),
+                    ),
+                ]),
                 subjects: first_provider
                     .subject_bindings(
                         &input,
@@ -4178,8 +4200,7 @@ mod tests {
                 provider_key: second_provider.public_key(),
                 client_id: "registrar-product".to_owned(),
                 public_key: second_client_key.public(),
-                scopes: BTreeSet::new(),
-                product_keys: BTreeSet::from(["businesses".to_owned()]),
+                product_scopes: BTreeMap::from([("businesses".to_owned(), BTreeSet::new())]),
                 subjects: second_provider
                     .subject_bindings(
                         &input,
@@ -4195,7 +4216,7 @@ mod tests {
             Arc::new(Issuer::create(&run_root).unwrap()),
             Vec::new(),
             BTreeSet::from(["resident".to_owned(), "registrar".to_owned()]),
-            BTreeSet::from(["businesses".to_owned()]),
+            BTreeSet::from(["businesses".to_owned(), "reviews".to_owned()]),
             exchanges,
             Vec::new(),
         )
@@ -4251,7 +4272,11 @@ mod tests {
                     .unwrap()
                 }
             };
-            let exchange = |client: &str, assertion: &str, identity: &str, scope: Option<&str>| {
+            let exchange_for = |client: &str,
+                                assertion: &str,
+                                identity: &str,
+                                scope: Option<&str>,
+                                resource: &str| {
                 let mut form = form_urlencoded::Serializer::new(String::new());
                 form.append_pair(
                     "grant_type",
@@ -4269,7 +4294,7 @@ mod tests {
                     "requested_token_type",
                     "urn:ietf:params:oauth:token-type:access_token",
                 )
-                .append_pair("resource", "registry-service");
+                .append_pair("resource", resource);
                 if let Some(scope) = scope {
                     form.append_pair("scope", scope);
                 }
@@ -4308,11 +4333,12 @@ mod tests {
                 "cross-provider",
             )
             .await;
-            let crossed = post(exchange(
+            let crossed = post(exchange_for(
                 "registrar-product",
                 &crossed_assertion,
                 &first_identity,
                 None,
+                "registry-service",
             ))
             .send()
             .await
@@ -4329,11 +4355,12 @@ mod tests {
                 "wrong-downstream-key",
             )
             .await;
-            let wrong_key = post(exchange(
+            let wrong_key = post(exchange_for(
                 "resident-product",
                 &wrong_key_assertion,
                 &first_identity,
                 Some("registry.read"),
+                "registry-service",
             ))
             .send()
             .await
@@ -4361,11 +4388,12 @@ mod tests {
                 "wrong-provider-audience",
             )
             .await;
-            let wrong_audience = post(exchange(
+            let wrong_audience = post(exchange_for(
                 "resident-product",
                 &wrong_audience_assertion,
                 &wrong_audience_identity,
                 Some("registry.read"),
+                "registry-service",
             ))
             .send()
             .await
@@ -4382,17 +4410,86 @@ mod tests {
                 "wrong-product-scope",
             )
             .await;
-            let wrong_scope_form = exchange(
+            let wrong_scope_form = exchange_for(
                 "resident-product",
                 &wrong_scope_assertion,
                 &first_identity,
                 Some("registry.write"),
+                "registry-service",
             );
             let wrong_scope = post(wrong_scope_form).send().await.unwrap();
             assert_eq!(wrong_scope.status(), StatusCode::BAD_REQUEST);
             assert_eq!(
                 wrong_scope.json::<Value>().await.unwrap()["error"],
                 "invalid_scope"
+            );
+
+            for (resource, scope, status, error) in [
+                (
+                    "casework-service",
+                    Some("casework:work"),
+                    StatusCode::OK,
+                    None,
+                ),
+                (
+                    "registry-service",
+                    Some("casework:work"),
+                    StatusCode::BAD_REQUEST,
+                    Some("invalid_scope"),
+                ),
+                (
+                    "another-service",
+                    Some("registry.read"),
+                    StatusCode::BAD_REQUEST,
+                    Some("invalid_target"),
+                ),
+            ] {
+                let jti = match resource {
+                    "casework-service" => "review-audience-scope",
+                    "registry-service" => "another-audience-scope",
+                    _ => "another-audience",
+                };
+                let signed = assertion(first_client_key.clone(), "resident-product", jti).await;
+                let answer = post(exchange_for(
+                    "resident-product",
+                    &signed,
+                    &first_identity,
+                    scope,
+                    resource,
+                ))
+                .send()
+                .await
+                .unwrap();
+                assert_eq!(answer.status(), status);
+                let answer = answer.json::<Value>().await.unwrap();
+                if let Some(error) = error {
+                    assert_eq!(answer["error"], error);
+                } else {
+                    assert_eq!(answer["scope"], "casework:work");
+                }
+            }
+
+            // Casework exists in this run, but this kind is admitted only to BReg.
+            let signed = assertion(
+                second_client_key.clone(),
+                "registrar-product",
+                "other-kind-audience",
+            )
+            .await;
+            let answer = post(exchange_for(
+                "registrar-product",
+                &signed,
+                &second_identity,
+                None,
+                "casework-service",
+            ))
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                answer.json::<Value>().await.unwrap()["error"],
+                "invalid_target"
             );
 
             for (
@@ -4430,10 +4527,16 @@ mod tests {
                 ),
             ] {
                 let signed = assertion(key, client, jti).await;
-                let answer = post(exchange(client, &signed, identity, requested_scope))
-                    .send()
-                    .await
-                    .unwrap();
+                let answer = post(exchange_for(
+                    client,
+                    &signed,
+                    identity,
+                    requested_scope,
+                    "registry-service",
+                ))
+                .send()
+                .await
+                .unwrap();
                 assert_eq!(answer.status(), StatusCode::OK);
                 let answer: Value = answer.json().await.unwrap();
                 assert_eq!(

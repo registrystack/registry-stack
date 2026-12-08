@@ -111,7 +111,13 @@ fn authorization_location<G>(
     let sign_in = app.config.sign_in(kind)?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(secrets.verifier.as_bytes()));
     let mut scopes = vec!["openid".to_owned()];
-    scopes.extend(sign_in.scopes.iter().map(|scope| scope.as_str().to_owned()));
+    scopes.extend(
+        sign_in
+            .scopes
+            .as_slice()
+            .iter()
+            .map(|scope| scope.as_str().to_owned()),
+    );
     let endpoint = sign_in
         .identity_provider
         .as_ref()

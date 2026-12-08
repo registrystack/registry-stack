@@ -80,8 +80,12 @@ pub(super) fn load_modules(
     authored: &AuthoredSession,
     inventory: &[ProductBinding<'_>],
 ) -> Result<ModuleBindings> {
-    let document = esignet_run::read_authored(&authored.file, Some(&authored.digest))?;
-    bind_modules(&document, inventory)
+    let document = esignet_run::read_authored_document(&authored.file, Some(&authored.digest))?;
+    let bindings = bind_modules(&document.to_json_value(), inventory)?;
+    for (kind, products) in &bindings.audiences {
+        esignet_run::scopes_by_product(&document, kind, products)?;
+    }
+    Ok(bindings)
 }
 
 fn bind_modules(document: &Value, inventory: &[ProductBinding<'_>]) -> Result<ModuleBindings> {

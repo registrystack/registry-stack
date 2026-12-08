@@ -315,10 +315,18 @@ pub(super) fn coordinator_client(project: &str) -> String {
 }
 
 impl BuildPlan {
-    pub(super) fn check_authored_session(&self, use_dev_ui: bool) -> Result<()> {
-        let Some(document) = self.checked_authored_session()? else {
+    pub(super) fn check_authored_session(&self, plan: &plan::Plan, use_dev_ui: bool) -> Result<()> {
+        let Some(authored) = &self.authored_session else {
             return Ok(());
         };
+        let document = super::esignet_run::read_authored(&authored.file, Some(&authored.digest))?;
+        if document["signIns"].as_object().is_some_and(|kinds| {
+            kinds
+                .values()
+                .any(|kind| kind["productTokens"]["scopes"].is_object())
+        }) {
+            self.authored_session_modules(authored, plan)?;
+        }
         super::esignet_run::check_preview_function_entries(
             document.get("functions"),
             self.page_functions().map(|function| function.id.as_str()),
@@ -395,6 +403,27 @@ impl BuildPlan {
                 .then_some((&route.id, entry))
             }))
             .collect()
+    }
+
+    pub(super) fn authored_session_modules(
+        &self,
+        authored: &AuthoredSession,
+        plan: &plan::Plan,
+    ) -> Result<super::esignet_preview::ModuleBindings> {
+        let inventory = self
+            .session_module_products(plan)?
+            .into_iter()
+            .map(
+                |(id, entry, admits_people)| super::esignet_preview::ProductBinding {
+                    id: id.as_str(),
+                    key: entry.key(),
+                    kind: entry.product.name(),
+                    audience: &entry.audience,
+                    admits_people,
+                },
+            )
+            .collect::<Vec<_>>();
+        super::esignet_preview::load_modules(authored, &inventory)
     }
 
     pub(super) fn session_modules<'a>(

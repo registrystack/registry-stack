@@ -217,9 +217,14 @@ impl HttpIssuer {
                     .with_attempt_timeout(timeout)
                     .with_fetch_url_policy(policy.clone())
                     .with_resource(audience);
-                    if !product.scopes.is_empty() {
-                        client_config = client_config
-                            .with_scopes(product.scopes.iter().map(|scope| scope.as_str()));
+                    let scopes = product.scopes.for_audience(audience).ok_or_else(|| {
+                        RuntimeError::Issuer(format!(
+                            "signIns.{kind}.productTokens.scopes does not cover an admitted audience"
+                        ))
+                    })?;
+                    if !scopes.is_empty() {
+                        client_config =
+                            client_config.with_scopes(scopes.iter().map(|scope| scope.as_str()));
                     }
                     let exchange = PrivateKeyJwt::new(client_config)
                         .map_err(|error| RuntimeError::Issuer(format!("{field}: {error}")))?;

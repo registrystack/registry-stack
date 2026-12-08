@@ -547,8 +547,15 @@ signIns:
 Use the identity provider's exact issuer identifier and endpoints, with one sign-in kind per provider.
 The provider's callback must include that issuer identifier in `iss`.
 Session verifies the ID token for `citizen-pages` after one browser round trip and exchanges it at `issuer.token` for each product audience.
-Keep `productTokens.scopes` empty on ThunderID 1.0.3 when the upstream ID token carries no scopes.
+Use a list in `productTokens.scopes` to request the same scopes for every admitted audience.
+For different requests, key the map by the exact audience URIs. Include every admitted audience, including any Casework source audience. Write `[]` where the exchange should omit the scope parameter.
+The Session check names any missing or unexpected audience in the map.
+With the ThunderID 1.0.3 identity generator, keep every requested scope list empty.
 Register each product audience as a ThunderID resource server.
+
+{/* Evidence: crates/registry-session/src/config.rs product_token_scope_findings, audience_set;
+    crates/registry-session/tests/external_identity.rs product_exchange_scopes_follow_the_requested_audience;
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project. */}
 Use the [identity generator](../../operate/advanced/generate-identity-configuration/) with `--session-runtime-config FILE` to configure the exchange connection and client at ThunderID.
 
 In BReg's issuer entry, include `citizen-product-exchange` in `allowedClients` and declare its kind as `human` in `clientActorKinds`.

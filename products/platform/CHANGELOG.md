@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Local preview sign-in pages make the next action visible, and the Registry Session signed-out page links back to sign-in for a configured application page.
+- External Session sign-in and the local eSignet stand-in accept audience-specific product token scope lists, including separate Casework and BReg source scopes.
 
 ## 0.55.1
 

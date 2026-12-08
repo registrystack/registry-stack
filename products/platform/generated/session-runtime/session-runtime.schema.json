@@ -887,12 +887,38 @@
           "$ref": "#/$defs/ExternalId"
         },
         "scopes": {
-          "items": {
-            "$ref": "#/$defs/ScopeToken"
-          },
-          "maxItems": 16,
-          "type": "array",
-          "uniqueItems": true
+          "description": "A scope list shared by every admitted audience, or a map with one scope list for each admitted audience, including any Casework source audience. An empty list omits the scope parameter.",
+          "oneOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ScopeToken"
+              },
+              "maxItems": 16,
+              "type": "array",
+              "uniqueItems": true
+            },
+            {
+              "additionalProperties": {
+                "items": {
+                  "$ref": "#/$defs/ScopeToken"
+                },
+                "maxItems": 16,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "maxProperties": 4,
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId",
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/ResourceUri"
+                  }
+                ]
+              },
+              "type": "object"
+            }
+          ]
         },
         "signingKeyRef": {
           "$ref": "#/$defs/SecretReference",

@@ -13,12 +13,16 @@ use support::{
 };
 
 async fn setup(options: Options) -> (Harness, FakeIssuer) {
+    setup_with_product_scopes(options, "[]").await
+}
+
+async fn setup_with_product_scopes(options: Options, scopes: &str) -> (Harness, FakeIssuer) {
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("sign-in key");
     let mut provider = None;
     let harness = Harness::start_with_issuer(options, |issuer, secrets, document| {
         let (external, config) = external_kind(issuer, secrets, &document, STAFF_CLIENT, &key);
         provider = Some(external);
-        config
+        config.replacen("      scopes: []", &format!("      scopes: {scopes}"), 1)
     })
     .await;
     (harness, provider.expect("external provider"))
@@ -94,6 +98,46 @@ async fn one_browser_hop_exchanges_the_verified_identity_for_all_audiences() {
     assert_eq!(provider.revoke_calls(), 0);
     assert_eq!(harness.issuer.revoke_calls(), 0);
     assert!(provider.end_session_visits().is_empty());
+}
+
+#[tokio::test]
+async fn product_exchange_scopes_follow_the_requested_audience() {
+    for (scopes, expected) in [
+        (
+            format!(
+                "{{{PERSON_AUDIENCE}: [registry:review], {CASEWORK_AUDIENCE}: [casework:work]}}"
+            ),
+            [Some("registry:review"), Some("casework:work")],
+        ),
+        (
+            format!("{{{PERSON_AUDIENCE}: [], {CASEWORK_AUDIENCE}: [casework:work]}}"),
+            [None, Some("casework:work")],
+        ),
+        (
+            "[registry:review, casework:work]".to_owned(),
+            [Some("registry:review casework:work"); 2],
+        ),
+    ] {
+        let (harness, _) = setup_with_product_scopes(
+            Options {
+                source_reads: true,
+                ..Options::default()
+            },
+            &scopes,
+        )
+        .await;
+        harness.sign_in("/staff/", "external-reviewer").await;
+        let requests = harness.issuer.take_exchange_requests();
+        assert_eq!(requests.len(), 2);
+        for ((request, audience), scope) in requests
+            .iter()
+            .zip([PERSON_AUDIENCE, CASEWORK_AUDIENCE])
+            .zip(expected)
+        {
+            assert_eq!(request["resource"], audience);
+            assert_eq!(request.get("scope").map(String::as_str), scope);
+        }
+    }
 }
 
 #[tokio::test]

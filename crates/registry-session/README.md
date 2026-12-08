@@ -107,7 +107,13 @@ For native sign-in at the configured issuer, use `clientSecretRef`.
 Session sends the browser to the external provider once and verifies the ID
 token against that provider and the sign-in nonce. It exchanges the ID token
 at the product issuer for a token for each of the kind's audiences and opens
-the session only after every exchange succeeds. The configured product issuer
+the session only after every exchange succeeds. Write `productTokens.scopes`
+as a list to request those scopes for every admitted audience. To request
+different scopes, write a map keyed by each exact audience URI, including a
+Casework module's BReg source audience when it admits this kind. Use `[]`
+for an audience whose exchange omits the scope parameter. Session check names
+any missing or extra audience in the map.
+The configured product issuer
 is the only issuer of credentials Session attaches to product calls. At a
 product, the exchange client must reach only the human access profile bound
 to that external provider's subjects.

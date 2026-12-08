@@ -42,7 +42,7 @@ use super::{
     clock,
     database::{Database, DatabaseUrls},
     docker::Docker,
-    esignet_preview::{self, ModuleRoute, ProductBinding},
+    esignet_preview::{self, ModuleRoute},
     esignet_run::{self, ExternalKindFact, ProviderBinding},
     explain::{breg_facts, BregFacts, InvalidBregProject},
     generated_yaml, guard,
@@ -1365,18 +1365,7 @@ impl<'a> ProductRunner<'a> {
             .map(|(_, entry)| entry.key().to_owned())
             .collect();
         if let Some(authored) = &build.authored_session {
-            let inventory = build
-                .session_module_products(plan)?
-                .iter()
-                .map(|(id, entry, admits_people)| ProductBinding {
-                    id: id.as_str(),
-                    key: entry.key(),
-                    kind: entry.product.name(),
-                    audience: &entry.audience,
-                    admits_people: *admits_people,
-                })
-                .collect::<Vec<_>>();
-            let modules = esignet_preview::load_modules(authored, &inventory)?;
+            let modules = build.authored_session_modules(authored, plan)?;
             let people = actors
                 .iter()
                 .map(|alias| (alias.clone(), plan.people[alias].subject.clone()))

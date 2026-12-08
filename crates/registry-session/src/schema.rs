@@ -7,6 +7,7 @@
 
 use std::{borrow::Cow, collections::BTreeMap};
 
+use registry_platform_config::session_scopes::{ProductTokenScopes, ScopeList};
 use registry_platform_yaml::{Digest, LocalId, Url};
 use schemars::generate::SchemaSettings;
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
@@ -14,8 +15,8 @@ use serde_json::{json, Value};
 
 use crate::config::{
     Authority, ClaimName, ClusterName, FilterName, GatewayAddress, HostName, ModuleAudience,
-    ModuleProduct, ResourceUri, RewritePrefix, RuntimeConfig, ScopeToken, SourceProfile,
-    RUNTIME_API_VERSION, RUNTIME_KIND,
+    ModuleProduct, ResourceUri, RewritePrefix, RuntimeConfig, SourceProfile, RUNTIME_API_VERSION,
+    RUNTIME_KIND,
 };
 use crate::gateway::{ROUTE_INVENTORY_API_VERSION, ROUTE_INVENTORY_KIND};
 
@@ -310,18 +311,13 @@ pub(crate) fn route_prefix_schema(_generator: &mut SchemaGenerator) -> Schema {
 }
 
 pub(crate) fn scopes_schema(generator: &mut SchemaGenerator) -> Schema {
-    let mut schema = product_token_scopes_schema(generator);
+    let mut schema = ScopeList::json_schema(generator);
     schema.insert("not".to_owned(), json!({"contains": {"const": "openid"}}));
     schema
 }
 
 pub(crate) fn product_token_scopes_schema(generator: &mut SchemaGenerator) -> Schema {
-    json_schema!({
-        "type": "array",
-        "items": generator.subschema_for::<ScopeToken>(),
-        "maxItems": 16,
-        "uniqueItems": true,
-    })
+    ProductTokenScopes::json_schema(generator)
 }
 
 /// The source profile for each sign-in kind the review door admits, keyed
@@ -356,7 +352,6 @@ macro_rules! text_schema {
     };
 }
 
-text_schema!(ScopeToken, 512, "^[!#-\\[\\]-~]+$");
 text_schema!(
     ClaimName,
     64,
