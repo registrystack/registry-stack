@@ -162,14 +162,7 @@ async function verifyPublicAudit(report) {
   const journal = join(dirname(report.runtimeConfigs.session), 'session-audit.jsonl')
   const session = JSON.parse(await readFile(report.runtimeConfigs.session, 'utf8'))
   const declarationDigest = session.functions.declarationDigest.replace(/^sha256:/u, '')
-  const check = new URL('/check/api/functions/search', `http://${session.checkListener}`)
-  assert.equal(check.hostname, '127.0.0.1')
-  const admission = await fetch(check, {
-    headers: { Origin: 'https://other.invalid', 'x-forwarded-for': visitorAddress },
-    signal: AbortSignal.timeout(2_000),
-  })
-  assert.equal(admission.status, 403, 'The Session service accepted a foreign origin.')
-  await admission.body?.cancel()
+  // The preview driver exercises a foreign origin through the application URL before the journey.
   const expected = new Map([
     ['search:served', 3], ['search:refused-by-product', 3], ['search:refused-at-admission', 1],
     ['slots:served', 1], ['slots:refused-by-product', 4],

@@ -1464,15 +1464,19 @@ pub(crate) mod tests {
         assert!(config.functions()[0].as_caller.is_empty());
     }
 
-    #[test]
-    fn a_hosted_public_function_can_use_scheduling_without_giving_staff_its_audience() {
-        let runtime = with_public_function()
+    pub(crate) fn hosted_public_scheduling_runtime() -> String {
+        with_public_function()
             .replace(
                 "  - id: casework\n    product: casework\n    prefix: /api/casework/\n    audience: https://casework.example/api\n    signIns: [staff]",
                 "  - id: slots\n    product: scheduling\n    prefix: /api/scheduling/\n    audience: https://scheduling.example/api\n    signIns: []",
             )
             .replace("{permits: [records:lookup]}", "{appointments: [scheduling:public-availability]}")
-            .replace("[{product: permits, module: breg}]", "[{product: appointments, module: slots}]");
+            .replace("[{product: permits, module: breg}]", "[{product: appointments, module: slots}]")
+    }
+
+    #[test]
+    fn a_hosted_public_function_can_use_scheduling_without_giving_staff_its_audience() {
+        let runtime = hosted_public_scheduling_runtime();
         let loaded = load(&runtime).expect("the hosted service-only module loads");
         assert_eq!(loaded.modules[2].id.as_str(), "slots");
         assert!(!loaded.modules[2].admits("citizen"));

@@ -126,12 +126,23 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                     "tlsTermination": {"const": "development-loopback"}
                 }}}
             },
-            "else": {"properties": {
-                "modules": {"items": {"properties": {"signIns": {"minItems": 1}}}},
-                "functions": {"properties": {"serviceIdentities": {"items": {
-                    "properties": {"productSigningKeys": {"maxProperties": 0}}
-                }}}}
-            }}
+            "else": {
+                "properties": {
+                    "functions": {"properties": {"serviceIdentities": {"items": {
+                        "properties": {"productSigningKeys": {"maxProperties": 0}}
+                    }}}}
+                },
+                // Without a public function, hosted modules must admit a sign-in.
+                // The runtime checks that each service-only module is actually used.
+                "if": {"properties": {"functions": {"properties": {"entries": {
+                    "additionalProperties": {"properties": {"callers": {
+                        "not": {"required": ["public"]}
+                    }}}
+                }}}}},
+                "then": {"properties": {
+                    "modules": {"items": {"properties": {"signIns": {"minItems": 1}}}}
+                }}
+            }
         },
         {
             "if": {"required": ["functions"], "properties": {
@@ -527,6 +538,17 @@ mod tests {
             .unwrap()
             .remove("productSigningKeys");
         assert!(schema.is_valid(&runtime));
+    }
+
+    #[test]
+    fn hosted_schema_accepts_service_only_modules_for_public_functions() {
+        let schema = validator();
+        let mut runtime =
+            as_json(&crate::config::functions_tests::hosted_public_scheduling_runtime());
+        assert!(schema.is_valid(&runtime));
+        runtime["functions"]["entries"]["renew"]["callers"] =
+            json!({"page": {"signIns": ["citizen"]}});
+        assert!(!schema.is_valid(&runtime));
     }
 
     fn validator() -> JSONSchema {

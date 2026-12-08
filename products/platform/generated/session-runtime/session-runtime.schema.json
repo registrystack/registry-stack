@@ -1454,6 +1454,27 @@
     },
     {
       "else": {
+        "if": {
+          "properties": {
+            "functions": {
+              "properties": {
+                "entries": {
+                  "additionalProperties": {
+                    "properties": {
+                      "callers": {
+                        "not": {
+                          "required": [
+                            "public"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "properties": {
           "functions": {
             "properties": {
@@ -1467,12 +1488,16 @@
                 }
               }
             }
-          },
-          "modules": {
-            "items": {
-              "properties": {
-                "signIns": {
-                  "minItems": 1
+          }
+        },
+        "then": {
+          "properties": {
+            "modules": {
+              "items": {
+                "properties": {
+                  "signIns": {
+                    "minItems": 1
+                  }
                 }
               }
             }

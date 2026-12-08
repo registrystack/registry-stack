@@ -354,12 +354,13 @@ The handler receives `(request, ctx)`:
 
 - `request`: the call at its public URL under `/api/functions/NAME`, with any method, query and a
   body up to the function's `limits.bodyBytes`. It has none of the `Authorization`, `Cookie`, `Proxy-Authorization`,
-  `Registry-*`, `X-Envoy-*` and connection headers. Every other header reaches it.
-- `ctx.asCaller`: for a function a page calls, a typed client for each product it declares, acting
-  as the person who called. A Coordinator call has no person, so using one throws.
-- `ctx.caller`: `{ kind: 'person', via: 'page', person }` for a page call, or
-  `{ kind: 'service', via, role, clientId }` for a machine or Coordinator call. `clientId` names
-  the verified machine caller. Treat the `via` values as an open set.
+  `Registry-*`, `X-Envoy-*` and connection headers. Public calls also remove visitor and tracing headers.
+- `ctx.asCaller`: for a signed page function, a typed client for each product it declares, acting
+  as the person who called. This client requires a signed person.
+- `ctx.caller`: `{ kind: 'person', via: 'page', person }` for a signed page call,
+  `{ kind: 'service', via, role, clientId }` for a machine or Coordinator call, and
+  `{ kind: 'public', via: 'public' }` for a public call. `clientId` names the verified machine
+  caller. Treat the `via` values as an open set.
 - `ctx.secrets`: the function's own secrets by name, and no other function's.
 - `ctx.connections`: the function's declared private connections, keyed by name.
 - `ctx.deadline` and `ctx.timeLeft()`: the deadline as a `Date`, and the milliseconds left.
@@ -582,7 +583,7 @@ secrets. Keep `store` and connection `migrations` out of the declaration.
 
 | Limit | Default | Allowed |
 | --- | --- | --- |
-| `limits.timeoutSeconds` | 10 | 1 to 60 with a page caller, 1 to 900 otherwise |
+| `limits.timeoutSeconds` | 10 | 1 to 60 with a page or public caller, 1 to 900 otherwise |
 | `limits.bodyBytes` | 1048576 (1 MiB) | 1 to 8388608 (8 MiB) |
 | `limits.concurrency.perCaller` | 8 | 1 to 64, and not above `total` |
 | `limits.concurrency.total` | 32 | 1 to 256 |
@@ -631,7 +632,7 @@ next step:
 | `rstack.service.function-callers-required` | A function with `asService` that names no `callers`, or a `callers` that names no caller. |
 | `rstack.service.function-as-caller-without-person` | `asCaller` on a function that only machines or Coordinator call. |
 | `rstack.service.function-no-coordinator` | `callers.coordinator` in a service without a Coordinator project. |
-| `rstack.service.function-limit-range` | A `timeoutSeconds` above 60 for a function with a page caller, or `perCaller` above `total`. |
+| `rstack.service.function-limit-range` | A `timeoutSeconds` above 60 for a function with a page or public caller, or `perCaller` above `total`. |
 | `rstack.service.function-service-id` | Functions in a service file without a `service` section. |
 | `rstack.service.function-secret-name` | A secret name out of its form. |
 | `rstack.service.function-outbound-host` | An `outbound` entry that is not a lowercase host name. |

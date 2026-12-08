@@ -465,7 +465,7 @@ impl<G: Grants> Checker<G> {
                 };
             }
             Route::Function(function) if function.is_public() => {
-                return self.public_function_call(function, headers).await;
+                return self.public_function_call(function, method, headers).await;
             }
             _ => {}
         }
@@ -726,6 +726,7 @@ impl<G: Grants> Checker<G> {
     async fn public_function_call(
         &self,
         function: &FunctionConfig,
+        method: &Method,
         headers: &HeaderMap,
     ) -> Decision {
         let inner = &self.inner;
@@ -740,7 +741,7 @@ impl<G: Grants> Checker<G> {
             counts.record(function.id.as_str(), declaration, outcome);
             decision
         };
-        if !public_function_entry(headers, &inner.config.origin()) {
+        if !public_function_entry(method, headers, &inner.config.origin()) {
             return refuse(Decision::Refused, PublicOutcome::RefusedAtAdmission);
         }
         if let Err(answer) = self.admit_unsigned_public().await {
@@ -1132,11 +1133,14 @@ fn function_entry(headers: &HeaderMap, origin: &str) -> bool {
     single_header(headers, CLIENT_HEADER) == Ok(Some("page")) && function_origin(headers, origin)
 }
 
-fn public_function_entry(headers: &HeaderMap, origin: &str) -> bool {
+fn public_function_entry(method: &Method, headers: &HeaderMap, origin: &str) -> bool {
     matches!(
         single_header(headers, CLIENT_HEADER),
         Ok(None | Some("page"))
     ) && function_origin(headers, origin)
+        && (*method == Method::GET
+            || *method == Method::HEAD
+            || headers.contains_key(ORIGIN_HEADER))
 }
 
 fn function_origin(headers: &HeaderMap, origin: &str) -> bool {
@@ -2845,10 +2849,19 @@ pub(crate) mod tests {
             .await;
         assert_problem(&outside, StatusCode::FORBIDDEN, "session.refused");
         assert_eq!(outside.header("registry-call-id"), None);
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            let reply = harness.call(method, public_path, &[]).await;
+            assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+            assert_eq!(reply.header("registry-call-pass"), None);
+        }
         for headers in [
-            vec![("registry-client", "page")],
             vec![
                 ("registry-client", "page"),
+                ("origin", "https://app.example"),
+            ],
+            vec![
+                ("registry-client", "page"),
+                ("origin", "https://app.example"),
                 ("cookie", &cookie),
                 ("traceparent", traceparent),
                 ("authorization", "Bearer visitor-supplied"),
@@ -2904,7 +2917,7 @@ pub(crate) mod tests {
         for _ in 0..2 {
             let reply = harness
                 .call(
-                    "POST",
+                    "GET",
                     &format!("{route}?query=visitor-input"),
                     &[
                         ("registry-client", "page"),
@@ -2923,7 +2936,7 @@ pub(crate) mod tests {
             );
         }
         let limited = harness
-            .call("POST", route, &[("registry-client", "page")])
+            .call("GET", route, &[("registry-client", "page")])
             .await;
         assert_problem(
             &limited,
