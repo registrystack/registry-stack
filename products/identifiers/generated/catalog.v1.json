@@ -7448,7 +7448,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "f5729d474338b571429090f546cfc8047c0824321a822f0246455c0054500c22"
+        "sha256": "f114d434124fd1da58f94e047e12661c66602106c02d0211d66aa754b9220f59"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
@@ -7466,11 +7466,11 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "5ad4db3d2a34f58d855673e7df7fd2025a883f92f63ed6b9c71b2ed28e83d43c"
+        "sha256": "9dd779c211dde6d19e93f4b0f56d9aa2945b1db6d6d5bb096a717ee359607138"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
-        "sha256": "9adede0f4bf2fd92782578076472870bcb15fab170b51f89ee4f7dc7dc2d37a2",
+        "sha256": "02f37adeedb7e9403de3369b3a20cb05fa8ec9c68148d6287a9c1b8ee1c2578b",
         "mediaType": "application/schema+json"
       }
     },
@@ -7484,11 +7484,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "5ad4db3d2a34f58d855673e7df7fd2025a883f92f63ed6b9c71b2ed28e83d43c"
+        "sha256": "9dd779c211dde6d19e93f4b0f56d9aa2945b1db6d6d5bb096a717ee359607138"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "108c5bc01ad78d43166ee588939cc21b01415025d4332fdc43e4fdd21795194d",
+        "sha256": "aa168f4fab7ecdacc1dac20c35a70403b68e879fd82b5a4683eade9c4fda7dad",
         "mediaType": "application/schema+json"
       }
     },
