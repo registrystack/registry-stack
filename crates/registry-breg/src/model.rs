@@ -1343,6 +1343,9 @@ where
                     .map(|constraint| (key, constraint))
                     .map_err(D::Error::custom);
             };
+            if value.get("when").is_some() {
+                return Err(D::Error::custom("invalid generated identifier constraint"));
+            }
             let id = value
                 .get_mut("id")
                 .filter(|id| id.as_str() == Some(key.as_str()))
