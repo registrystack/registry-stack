@@ -43,19 +43,31 @@ const CLEANUP_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The first and longest pauses before a refused database drop is retried.
 const DROP_RETRY_FIRST_PAUSE: Duration = Duration::from_millis(100);
 const DROP_RETRY_MAX_PAUSE: Duration = Duration::from_secs(1);
-/// Bounds the diagnostic read after the cleanup deadline has passed.
-const BACKEND_REPORT_TIMEOUT: Duration = Duration::from_secs(2);
+/// A separate short allowance for diagnostic reads, shared across the same
+/// cleanup attempt if its mutation deadline has passed.
+const CLEANUP_REPORT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Counts the other backends in a database by type, without names. Without
 /// `pg_read_all_stats` the administrator cannot read the type of a backend
 /// whose role it does not hold, so such a backend is counted by whether it
-/// has a role at all: an autovacuum worker has none.
-const CONNECTED_BACKENDS_QUERY: &str = "SELECT coalesce(backend_type, \
-         CASE WHEN usesysid IS NULL THEN 'background process without a role' \
-              ELSE 'session of a role this administrator does not hold' END), \
+/// has a role at all. Use fixed categories for extension-defined backend
+/// types. Count object locks separately, since their holders may be
+/// connected to the maintenance database instead.
+const DATABASE_DROP_ACTIVITY_QUERY: &str = "SELECT 'backend', \
+       CASE WHEN backend_type IN ('client backend', 'autovacuum worker', \
+                  'logical replication worker', 'parallel worker', 'walsender') THEN backend_type \
+            WHEN backend_type IS NOT NULL THEN 'other PostgreSQL backend' \
+            WHEN usesysid IS NULL THEN 'background process without a role' \
+            ELSE 'session of a role this administrator does not hold' END, \
        count(*) \
   FROM pg_catalog.pg_stat_activity \
  WHERE datname = $1 AND pid <> pg_catalog.pg_backend_pid() \
- GROUP BY 1 ORDER BY 1";
+ GROUP BY 2 \
+ UNION ALL \
+ SELECT 'lock', (CASE WHEN granted THEN 'held ' ELSE 'waiting ' END) || mode, count(*) \
+   FROM pg_catalog.pg_locks \
+  WHERE locktype = 'object' AND classid = 'pg_catalog.pg_database'::regclass \
+    AND objid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = $1) \
+ GROUP BY granted, mode ORDER BY 1, 2";
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const RECOVERY_IDENTITY_QUERY: &str = "SELECT system_identifier, \
        pg_catalog.current_database()::text \
@@ -114,6 +126,13 @@ impl OperationFailure {
         matches!(self, Self::IoDeadline { .. })
             || matches!(self, Self::PostgreSql { source, .. } if source.as_db_error().is_none())
     }
+
+    fn is_deadline(&self) -> bool {
+        matches!(
+            self,
+            Self::IoDeadline { .. } | Self::StatementDeadline { .. }
+        )
+    }
 }
 
 async fn bounded_operation<T>(
@@ -133,6 +152,54 @@ fn lacks_privilege(error: &anyhow::Error) -> bool {
         .chain()
         .filter_map(|cause| cause.downcast_ref::<OperationFailure>())
         .any(OperationFailure::lacks_privilege)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the PostgreSQL cleanup operation could not be confirmed on retry ({first})")]
+struct CleanupRetryFailure {
+    first: OperationFailure,
+    #[source]
+    retry: anyhow::Error,
+}
+
+fn cleanup_timed_out(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<OperationFailure>()
+            .is_some_and(OperationFailure::is_deadline)
+            || cause
+                .downcast_ref::<CleanupRetryFailure>()
+                .is_some_and(|failure| failure.first.is_deadline())
+    })
+}
+
+/// Keep our operation labels and PostgreSQL's error code. Server error text
+/// can carry role names, hostnames or values that do not belong in a report.
+fn cleanup_error_detail(error: &anyhow::Error) -> String {
+    let mut parts = Vec::new();
+    for cause in error.chain() {
+        if let Some(postgres) = cause.downcast_ref::<tokio_postgres::Error>() {
+            if let Some(code) = postgres.code() {
+                let detail = match *code {
+                    SqlState::INSUFFICIENT_PRIVILEGE
+                        if postgres.as_db_error().is_some_and(|error| {
+                            error.message() == "permission denied to terminate process"
+                        }) =>
+                    {
+                        "permission denied to terminate process"
+                    }
+                    SqlState::DEPENDENT_OBJECTS_STILL_EXIST => {
+                        "dependent database objects still exist"
+                    }
+                    _ => "server refused the operation",
+                };
+                parts.push(format!("{detail} (SQLSTATE {})", code.code()));
+            }
+            break;
+        }
+        parts.push(cause.to_string());
+    }
+    parts.join(": ")
 }
 
 fn retain_create_acquisition<T>(
@@ -286,19 +353,15 @@ impl AdminTransport {
     }
 }
 
-fn open_admin_session(
+fn connect_admin_session(
     runtime: &Runtime,
     config: &Config,
     transport: &AdminTransport,
-    ownership_lock: &str,
     expected_identity: Option<&RecoveryIdentity>,
     deadline: Instant,
 ) -> Result<(Client, AdminConnectionTask, RecoveryIdentity)> {
     let (client, connection_task) = runtime
         .block_on(transport.connect(config, remaining_timeout(deadline, CONNECTION_TIMEOUT)?))?;
-    // PostgreSQL advisory locks are scoped to one cluster and database. Bind
-    // both before acquiring the lock, or the same run id at another target
-    // could appear to be exclusively owned.
     let identity = match read_recovery_identity(runtime, &client, deadline) {
         Ok(identity) => identity,
         Err(error) => {
@@ -312,6 +375,22 @@ fn open_admin_session(
             return Err(error);
         }
     }
+    Ok((client, connection_task, identity))
+}
+
+fn open_admin_session(
+    runtime: &Runtime,
+    config: &Config,
+    transport: &AdminTransport,
+    ownership_lock: &str,
+    expected_identity: Option<&RecoveryIdentity>,
+    deadline: Instant,
+) -> Result<(Client, AdminConnectionTask, RecoveryIdentity)> {
+    // PostgreSQL advisory locks are scoped to one cluster and database. Bind
+    // both before acquiring the lock, or the same run id at another target
+    // could appear to be exclusively owned.
+    let (client, connection_task, identity) =
+        connect_admin_session(runtime, config, transport, expected_identity, deadline)?;
     let locked = runtime.block_on(bounded_operation(
         "run ownership lock acquisition",
         client.batch_execute(ownership_lock),
@@ -753,10 +832,11 @@ impl Database {
                 ),
             };
             if let Err(error) = result {
-                failures.push(match &acquisition {
-                    Acquisition::Database(_) => format!("database: {error:#}"),
-                    Acquisition::Role(_) => format!("role: {error:#}"),
-                });
+                let kind = match &acquisition {
+                    Acquisition::Database(_) => "database",
+                    Acquisition::Role(_) => "role",
+                };
+                failures.push(format!("{kind}: {}", cleanup_error_detail(&error)));
                 retained.push(acquisition);
             }
         }
@@ -777,8 +857,8 @@ impl Database {
     /// PostgreSQL refuses the whole drop when one of them belongs to a role
     /// this administrator does not hold, or to no role, as a background
     /// worker does. Such a backend is normally about to exit, so the drop is
-    /// retried until the cleanup deadline. A final refusal says what still
-    /// holds the database.
+    /// retried until the cleanup deadline. A final privilege refusal or
+    /// timeout reports the database activity we can still observe.
     fn drop_database(&mut self, name: &str, deadline: Instant) -> Result<()> {
         let statement = format!(
             "DROP DATABASE IF EXISTS {} WITH (FORCE)",
@@ -787,48 +867,84 @@ impl Database {
         let mut pause = DROP_RETRY_FIRST_PAUSE;
         loop {
             let error = match self.execute_cleanup(&statement, deadline) {
-                Err(error) if lacks_privilege(&error) => error,
+                Err(error) => error,
                 other => return other,
             };
-            if deadline.saturating_duration_since(Instant::now()) <= pause {
-                return Err(match self.connected_backends(name) {
-                    Some(backends) => error.context(format!(
-                        "backends still using the database, by type: {backends}"
-                    )),
-                    None => error,
-                });
+            let timed_out = cleanup_timed_out(&error);
+            if lacks_privilege(&error) {
+                if deadline.saturating_duration_since(Instant::now()) > pause {
+                    thread::sleep(pause);
+                    pause = (pause * 2).min(DROP_RETRY_MAX_PAUSE);
+                    continue;
+                }
+            } else if !timed_out {
+                return Err(error);
             }
-            thread::sleep(pause);
-            pause = (pause * 2).min(DROP_RETRY_MAX_PAUSE);
+            let Some((backends, locks)) = self.database_drop_activity(name, deadline) else {
+                return Err(error.context("database activity could not be sampled"));
+            };
+            let error = error.context(format!(
+                "backends still using the database, by type: {backends}"
+            ));
+            return Err(if timed_out {
+                error.context(format!("database object locks, by mode: {locks}"))
+            } else {
+                error
+            });
         }
     }
 
-    fn connected_backends(&mut self, database: &str) -> Option<String> {
-        let queried = self.runtime.block_on(bounded_operation(
-            "connected backend count",
-            self.client.query(CONNECTED_BACKENDS_QUERY, &[&database]),
-            BACKEND_REPORT_TIMEOUT,
-        ));
-        if queried
-            .as_ref()
-            .is_err_and(OperationFailure::effect_is_unconfirmed)
-        {
-            self.retire_admin_session();
+    fn database_drop_activity(
+        &self,
+        database: &str,
+        cleanup_deadline: Instant,
+    ) -> Option<(String, String)> {
+        let deadline = (Instant::now() + CLEANUP_REPORT_TIMEOUT)
+            .min(cleanup_deadline + CLEANUP_REPORT_TIMEOUT);
+        // An I/O timeout can leave the mutation session busy holding the run
+        // lock. Observe the same cluster on a separate read-only path. Only
+        // the administrator session holding that lock can perform cleanup.
+        let (client, task, _) = connect_admin_session(
+            &self.runtime,
+            &self.admin_config,
+            &self.transport,
+            Some(&self.recovery_identity),
+            deadline,
+        )
+        .ok()?;
+        let queried = remaining_timeout(deadline, CLEANUP_REPORT_TIMEOUT)
+            .ok()
+            .and_then(|timeout| {
+                self.runtime
+                    .block_on(bounded_operation(
+                        "database drop activity",
+                        client.query(DATABASE_DROP_ACTIVITY_QUERY, &[&database]),
+                        timeout,
+                    ))
+                    .ok()
+            });
+        task.abort();
+
+        let mut backends = Vec::new();
+        let mut locks = Vec::new();
+        for row in queried? {
+            let counts = match row.try_get::<_, &str>(0).ok()? {
+                "backend" => &mut backends,
+                "lock" => &mut locks,
+                _ => return None,
+            };
+            let kind: &str = row.try_get(1).ok()?;
+            let count: i64 = row.try_get(2).ok()?;
+            counts.push(format!("{kind} ({count})"));
         }
-        let counts = queried
-            .ok()?
-            .iter()
-            .map(|row| {
-                let kind: String = row.try_get(0).ok()?;
-                let count: i64 = row.try_get(1).ok()?;
-                Some(format!("{kind} ({count})"))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(if counts.is_empty() {
-            "none".to_owned()
-        } else {
-            counts.join(", ")
-        })
+        let describe = |counts: Vec<String>| {
+            if counts.is_empty() {
+                "none".to_owned()
+            } else {
+                counts.join(", ")
+            }
+        };
+        Some((describe(backends), describe(locks)))
     }
 
     fn reconnect_admin(&mut self, deadline: Instant) -> Result<()> {
@@ -872,18 +988,18 @@ impl Database {
         );
         match first {
             Ok(()) => Ok(()),
-            Err(first) if first.effect_is_unconfirmed() => {
-                self.reconnect_admin(deadline)?;
-                self.execute_admin_operation(
-                    statement,
-                    "cleanup",
-                    remaining_timeout(deadline, OPERATION_TIMEOUT)?,
-                )
-                .with_context(|| {
-                    format!("the PostgreSQL cleanup operation failed after reconnecting ({first})")
+            Err(first) if first.effect_is_unconfirmed() => self
+                .reconnect_admin(deadline)
+                .and_then(|()| {
+                    self.execute_admin_operation(
+                        statement,
+                        "cleanup",
+                        remaining_timeout(deadline, OPERATION_TIMEOUT)?,
+                    )
+                    .map_err(Into::into)
                 })
-            }
-            Err(error) => Err(error).context("the PostgreSQL cleanup operation failed"),
+                .map_err(|retry| CleanupRetryFailure { first, retry }.into()),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -2550,7 +2666,11 @@ mod tests {
 mod postgres_tests {
     use super::*;
     use registry_platform_provision::sql::quote_literal;
-    use std::{cell::RefCell, sync::mpsc, thread};
+    use std::{
+        cell::RefCell,
+        sync::{mpsc, Arc, Barrier},
+        thread,
+    };
 
     struct Server {
         runtime: Runtime,
@@ -3088,6 +3208,172 @@ mod postgres_tests {
             .expect("a later attempt releases the retained resources");
         assert!(database.pending_names().is_empty());
         assert!(!server.exists(DATABASE_EXISTS, &name));
+    }
+
+    #[test]
+    fn concurrent_rehearsal_drop_deadlines_report_activity_and_preserve_project_data() {
+        let server = Server::start();
+        let admin_url = server.url_as(&server.owner(), &server.owner_password, "postgres");
+        let project_key = Server::run_id();
+        server.track(&project_key, "breg");
+        let statement_run = Server::run_id();
+        let io_run = Server::run_id();
+        let statement_names = server.track(&statement_run, "breg_test");
+        let io_names = server.track(&io_run, "breg_test");
+        let mut statement = Database::connect(&admin_url, Some(&server.ca), &statement_run)
+            .expect("connect the first run's administrator");
+        statement.set_project_key(Some(project_key));
+        let retained = statement.provision("breg", true, false).unwrap();
+        statement.provision("breg_test", true, false).unwrap();
+        let mut io = Database::connect(&admin_url, Some(&server.ca), &io_run)
+            .expect("connect the second run's administrator");
+        io.provision("breg_test", true, false).unwrap();
+
+        let (retained_client, retained_session) = server
+            .runtime
+            .block_on(
+                AdminTransport::Tls(tls_connector(Some(&server.ca)).unwrap()).connect(
+                    &admin_config(&retained.migration).unwrap().0,
+                    CONNECTION_TIMEOUT,
+                ),
+            )
+            .unwrap();
+        server
+            .runtime
+            .block_on(retained_client.batch_execute(
+                "CREATE TABLE registry_data.cleanup_canary (id integer PRIMARY KEY); \
+                 INSERT INTO registry_data.cleanup_canary VALUES (42)",
+            ))
+            .unwrap();
+
+        for names in [&statement_names, &io_names] {
+            server.execute(&format!(
+                "GRANT CONNECT ON DATABASE {} TO {}",
+                quote_identifier(&names.database),
+                quote_identifier(&server.foreign()),
+            ));
+        }
+        let (release_statement, statement_session) =
+            server.foreign_session(&statement_names.database);
+        let (release_io, io_session) = server.foreign_session(&io_names.database);
+
+        statement
+            .execute_admin("SET statement_timeout = '2s'")
+            .unwrap();
+        io.execute_admin("SET statement_timeout = '15s'").unwrap();
+        // COMMENT locks the database object against DROP until this transaction
+        // rolls back. The locks do not block inspection of the maintenance catalog.
+        server.execute(&format!(
+            "BEGIN; COMMENT ON DATABASE {} IS 'cleanup-lock-sentinel'; \
+             COMMENT ON DATABASE {} IS 'cleanup-lock-sentinel'",
+            quote_identifier(&statement_names.database),
+            quote_identifier(&io_names.database),
+        ));
+        let start = Arc::new(Barrier::new(3));
+        let cleanup = |mut database: Database, seconds| {
+            let start = start.clone();
+            thread::spawn(move || {
+                start.wait();
+                let result = database.cleanup_until(Instant::now() + Duration::from_secs(seconds));
+                (result, database)
+            })
+        };
+        let statement = cleanup(statement, 5);
+        let io = cleanup(io, 3);
+        start.wait();
+        let both_waited = server.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let waiting = server.client.query_one(
+                        "SELECT COUNT(*) FROM pg_catalog.pg_locks \
+                          WHERE locktype = 'object' AND classid = 'pg_catalog.pg_database'::regclass \
+                            AND NOT granted AND mode = 'AccessExclusiveLock' \
+                            AND objid IN (SELECT oid FROM pg_catalog.pg_database WHERE datname IN ($1, $2))",
+                        &[&statement_names.database, &io_names.database],
+                    ).await.unwrap().get::<_, i64>(0);
+                    if waiting == 2 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }).await.is_ok()
+        });
+        let (statement_result, statement) = statement.join().unwrap();
+        let (io_result, io) = io.join().unwrap();
+        server.execute("ROLLBACK");
+        drop(release_statement);
+        drop(release_io);
+        statement_session.join().unwrap();
+        io_session.join().unwrap();
+
+        assert!(
+            both_waited,
+            "both drops must contend concurrently on their database locks"
+        );
+        for (result, runner, id, names, expected_failure) in [
+            (
+                statement_result,
+                statement,
+                &statement_run,
+                &statement_names,
+                "statement deadline",
+            ),
+            (io_result, io, &io_run, &io_names, "I/O deadline"),
+        ] {
+            let message = format!(
+                "{:#}",
+                result.expect_err("the database lock blocks cleanup")
+            );
+            assert!(message.contains(expected_failure), "{message}");
+            assert!(
+                message
+                    .contains("database object locks, by mode: held ShareUpdateExclusiveLock (1)"),
+                "{message}"
+            );
+            assert!(
+                message.contains("session of a role this administrator does not hold (1)"),
+                "{message}"
+            );
+            for private in [
+                server.owner().as_str(),
+                server.foreign().as_str(),
+                server.url.host_str().unwrap(),
+                &names.database,
+                &names.migration_role,
+                &names.runtime_role,
+                "cleanup-lock-sentinel",
+                "DETAIL:",
+                "DROP DATABASE",
+            ] {
+                assert!(!message.contains(private), "{message}");
+            }
+            assert_eq!(
+                runner.pending_names(),
+                run_object_names(id, "breg_test", false).unwrap()
+            );
+            assert!(server.exists(DATABASE_EXISTS, &names.database));
+            assert!(server.exists(ROLE_EXISTS, &names.migration_role));
+            assert!(server.exists(ROLE_EXISTS, &names.runtime_role));
+
+            let identity = runner.recovery_identity().clone();
+            drop(runner);
+            let mut recovery =
+                Database::connect_for_recovery(&admin_url, Some(&server.ca), id, &identity)
+                    .expect("reattach using the same cluster and maintenance database");
+            recovery.adopt("breg_test", false).unwrap();
+            recovery.cleanup().expect("recover the interrupted cleanup");
+            assert!(recovery.pending_names().is_empty());
+            assert!(!server.exists(DATABASE_EXISTS, &names.database));
+            assert!(!server.exists(ROLE_EXISTS, &names.migration_role));
+            assert!(!server.exists(ROLE_EXISTS, &names.runtime_role));
+        }
+        let rows = server
+            .runtime
+            .block_on(retained_client.query("SELECT id FROM registry_data.cleanup_canary", &[]))
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get::<_, i32>(0), 42);
+        retained_session.abort();
     }
 }
 
