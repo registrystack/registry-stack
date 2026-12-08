@@ -1,5 +1,5 @@
 // Generated for Stack version 0.55.1, client version 0.55.1.
-// Source SHA-256 5ac404c37885cc668f9a21f9e591ee8cfd20ea1aa0b97056a004a95fa2e69571
+// Source SHA-256 8d1d1f18e6e76eb4631b29e15967e90e53abfbab4f80981b1f65c12fb6c404bb
 // Unconstrained JSON /components/schemas/AppointmentHistoryEntryDocument/properties/detail
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"

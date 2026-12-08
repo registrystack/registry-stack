@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url'
 
 const calls = new Map()
+const publicResponses = new Map()
 const send = message => {
   if (process.connected) process.send(message)
 }
@@ -26,12 +27,15 @@ async function initialize({ name, module, options }) {
   send({ kind: 'ready' })
 }
 
-async function start({ id, url, method, headers, body }) {
+async function start({ id, url, method, headers, body, publicCall }) {
   const controller = new AbortController()
   const call = { controller }
   calls.set(id, call)
+  const publicResponse = publicCall ? Promise.withResolvers() : undefined
+  if (publicResponse) publicResponses.set(id, publicResponse.resolve)
+  const callHost = publicResponse ? Object.freeze({ ...host, publicResponseStatus: publicResponse.promise }) : host
   const request = new Request(url, { method, headers, body, signal: controller.signal })
-  const response = await binding.handle(request, host)
+  const response = await binding.handle(request, callHost)
   if (controller.signal.aborted) {
     await response.body?.cancel()
     return
@@ -61,6 +65,12 @@ process.on('message', async message => {
   const { kind, id } = message
   if (kind === 'init') {
     await initialize(message)
+    return
+  }
+  if (kind === 'public-response-status') {
+    // Body completion and cancellation can both precede the gateway's status.
+    publicResponses.get(id)?.(message.status)
+    publicResponses.delete(id)
     return
   }
   const call = calls.get(id)

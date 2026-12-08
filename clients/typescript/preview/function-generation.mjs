@@ -149,6 +149,7 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
   })
   const ready = Promise.withResolvers()
   const calls = new Map()
+  const publicResponses = new Map()
   let sequence = 0
   let lastDeadline = 0
   let stopped = false
@@ -158,6 +159,8 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
       ? 'Cannot start the sandbox for preview function ' + name + '. Check Bubblewrap and function initialization.'
       : 'Cannot start the child for preview function ' + name + '. Check function initialization.'))
     for (const call of calls.values()) call.fail(new Error('The preview function child exited.'))
+    for (const result of publicResponses.values()) result.resolve(500)
+    publicResponses.clear()
   }
   const stop = () => {
     if (stopped) return
@@ -214,6 +217,18 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
       }
     },
     notStarted,
+    // The gateway owns the final status after it has decoded and bounded the
+    // answer. The receipt may arrive after the host has closed the stream.
+    expectPublicResponse(callId) {
+      if (stopped || !child.connected || publicResponses.has(callId)) return
+      const result = Promise.withResolvers()
+      publicResponses.set(callId, result)
+      return status => {
+        if (publicResponses.get(callId) !== result) return
+        publicResponses.delete(callId)
+        result.resolve(status)
+      }
+    },
     async handle(request, timeout, bodyBytes) {
       if (stopped || !child.connected) return disconnected(request)
       const deadline = performance.now() + timeout
@@ -303,7 +318,14 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
       const headers = new Headers(request.headers)
       headers.set(functionCallHeaders.timeout, String(Math.max(0, Math.floor(deadline - performance.now()))))
       lastDeadline = Math.max(lastDeadline, deadline)
-      send({ kind: 'call', id, url: request.url, method: request.method, headers: [...headers], body })
+      const publicCall = headers.get(functionCallHeaders.caller) === publicCallerHeader
+      send({ kind: 'call', id, url: request.url, method: request.method, headers: [...headers], body, publicCall })
+      if (publicCall) {
+        const status = publicResponses.get(headers.get(functionCallHeaders.id))?.promise ?? Promise.resolve(500)
+        void status.then(status => {
+          if (child.connected) send({ kind: 'public-response-status', id, status })
+        })
+      }
       return answer.promise
     },
   }
