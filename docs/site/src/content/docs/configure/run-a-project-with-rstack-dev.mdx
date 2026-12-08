@@ -256,6 +256,41 @@ preview:
         post: ["/v1/review-tasks/{taskId}/decisions"]
 ```
 
+### Share a preview behind HTTPS
+
+For a shared development server, start the shared Session preview with the experimental `--public-origin` option.
+
+```sh test-skip="requires a running preview and an HTTPS proxy"
+rstack dev start ./medical-renewal --public-origin https://preview.example.test
+```
+
+Use one HTTPS origin with a host and optional port. Omit the trailing slash.
+The option keeps every run listener on loopback. A TLS-terminating reverse proxy must reach the gateway from the same machine or network namespace.
+Use the address shown as **TLS proxy upstream** in the run output.
+
+For example, configure Caddy with the following site and substitute the gateway port from your run.
+
+```caddy
+preview.example.test {
+    tls internal
+    reverse_proxy 127.0.0.1:41000
+}
+```
+
+Use a name that resolves to your proxy and a certificate that your collaborators' browsers trust.
+For this example, clients need to trust the proxy's internal CA.
+Open the **Application** address from the run output and select a test person to sign in.
+Control access at the proxy before sharing the URL. Anyone with access can choose an enabled test person.
+
+The gateway serves browser-facing issuer pages under `/_rstack/issuer/`.
+The issuer identifier and token, revocation and key endpoints use the run's loopback issuer.
+The public origin is configured at startup. The gateway checks the Host and Origin headers against the configured address. Forwarded headers do not set that address.
+The option supports the shared Session preview with the run's built-in development issuer. Standalone applications and eSignet stand-in sign-in are unsupported.
+
+{/* Evidence: crates/registry-rstack-dev/src/lib.rs check_public_preview_mode, parse_public_origin;
+    crates/registry-rstack-dev/src/session_run.rs SessionRuntime;
+    clients/typescript/preview/gateway.mjs startPreviewGateway. */}
+
 ### Choose a service function or a Coordinator flow
 
 Use a service function for work that finishes within one request. In business registration,

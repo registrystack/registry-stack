@@ -1567,7 +1567,7 @@ impl<'a> ProductRunner<'a> {
         let client = BrowserClient::for_callback(
             session_run::CLIENT.to_owned(),
             secret,
-            &origin,
+            self.input.public_origin.as_deref().unwrap_or(&origin),
             session_run::CALLBACK_PATH,
         );
         BrowserServer::start_preview(
@@ -2601,7 +2601,7 @@ impl<'a> ProductRunner<'a> {
         });
         let settings = SessionRuntime {
             run_id: &self.input.run_id,
-            application_origin: origin,
+            application_origin: self.input.public_origin.as_deref().unwrap_or(origin),
             issuer: &self.input.plan.issuer,
             public: public.address,
             check: check.address,
@@ -2624,6 +2624,10 @@ impl<'a> ProductRunner<'a> {
             "actorProfiles": products[build.product.id.as_str()]["actorProfiles"],
             "products": products,
         });
+        if let Some(origin) = &self.input.public_origin {
+            run_config["browserOrigin"] = json!(origin);
+            run_config["issuerUpstream"] = json!(self.input.plan.issuer);
+        }
         if let Some(pass) = settings.pass {
             run_config["passCheckOrigin"] = json!(format!("http://{pass}"));
         }
@@ -4393,7 +4397,17 @@ impl<'a> ProductRunner<'a> {
                         .as_ref()
                         .map_err(|error| anyhow::anyhow!(error.clone()))?;
                     Ok(super::journey_session::Config {
-                        public_origin: public_origin.to_owned(),
+                        public_origin: self
+                            .input
+                            .public_origin
+                            .as_deref()
+                            .unwrap_or(public_origin)
+                            .to_owned(),
+                        gateway_upstream: self
+                            .input
+                            .public_origin
+                            .as_ref()
+                            .map(|_| public_origin.to_owned()),
                         check_origin: check_origin.clone(),
                         issuer_origin: binding.issuer_origin.clone(),
                         external: binding.external,
@@ -10579,6 +10593,7 @@ exit 1
             preview: None,
             preview_review_source: None,
             session_binary: None,
+            public_origin: None,
             automatic_review: false,
             plan: serde_json::from_value(json!({
                 "issuer": "https://issuer.example.invalid",

@@ -123,6 +123,7 @@ fn capture(
         preview: None,
         preview_review_source: None,
         session_binary: None,
+        public_origin: None,
         automatic_review: false,
         plan,
         scenarios: Vec::new(),

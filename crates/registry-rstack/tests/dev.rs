@@ -823,6 +823,33 @@ fn source_start_passes_one_argument_list_and_binary_set() {
 }
 
 #[test]
+fn source_start_passes_the_public_origin_to_the_runner() {
+    let tools = SourceTools::new();
+    write_plan(&tools.project, &["breg"]);
+    let output = tools
+        .command()
+        .args([
+            "dev",
+            "start",
+            "--public-origin",
+            "https://preview.example.test",
+        ])
+        .arg(&tools.project)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        hosted(&output).1,
+        runner_arguments(
+            "start",
+            &["--public-origin=https://preview.example.test"],
+            &tools.project
+        )
+    );
+}
+
+#[test]
 fn source_start_passes_a_built_application_root_to_the_runner() {
     let tools = SourceTools::new();
     write_plan(&tools.project, &["breg"]);

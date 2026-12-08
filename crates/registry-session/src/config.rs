@@ -1949,7 +1949,11 @@ fn endpoint_findings(
         }
     }
     let origin = config.public_origin.to_url();
-    if termination_known && development && !loopback_origin(&origin) {
+    if termination_known
+        && development
+        && !loopback_origin(&origin)
+        && !(config.preview_root() && origin.scheme() == "https")
+    {
         findings.push(Finding::new(
             "platform.session-runtime.development-origin-not-loopback",
             "/publicOrigin",
@@ -3616,6 +3620,24 @@ audit:
         }
         for fine in ["/sessions/", "/sessions", "/sess"] {
             assert_eq!(findings_of(&document().replace("/apply/", fine)), []);
+        }
+    }
+
+    #[test]
+    fn a_namespaced_development_preview_accepts_an_https_browser_origin() {
+        let text = development().replace("http://127.0.0.1:8120", "https://preview.example.test");
+        let text = format!("{text}\ncookieNamespace: \"00000000000040008000000000000123\"\n");
+        assert_eq!(findings_of(&text), []);
+        let (_directory, path) = written(&text);
+        let config = RuntimeConfig::load(&path, TEST_DEVELOPMENT).unwrap().config;
+        for kind in [
+            crate::cookies::BrowserCookie::Session,
+            crate::cookies::BrowserCookie::SignIn,
+        ] {
+            let cookie = kind.set(&config, "opaque", 60);
+            let cookie = cookie.to_str().unwrap();
+            assert!(cookie.ends_with("; HttpOnly; SameSite=Lax; Secure"));
+            assert!(!cookie.contains("Domain="));
         }
     }
 

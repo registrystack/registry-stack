@@ -35,7 +35,9 @@ impl BrowserCookie {
 
     pub(crate) fn set(self, config: &RuntimeConfig, value: &str, max_age: u64) -> HeaderValue {
         let name = self.name(config);
-        let secure = if config.cookie_namespace().is_some() {
+        let secure = if config.cookie_namespace().is_some()
+            && config.public_origin.to_url().scheme() == "http"
+        {
             ""
         } else {
             "; Secure"

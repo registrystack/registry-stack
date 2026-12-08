@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Experimental `rstack dev start --public-origin` serves shared development previews through a local HTTPS reverse proxy.
+
 ## 0.56.0
 
 - Registry Session can serve public pages and functions without sign-in.

@@ -565,7 +565,7 @@ impl BrowserServer {
         );
         let mut clients_by_id = BTreeMap::new();
         for client in clients {
-            validate_client(&client)?;
+            validate_client_for_origin(&client, input.public_origin.as_deref())?;
             ensure!(
                 clients_by_id.insert(client.id.clone(), client).is_none(),
                 "duplicate browser client ID"
@@ -735,7 +735,12 @@ impl BrowserServer {
     }
 }
 
+#[cfg(test)]
 fn validate_client(client: &BrowserClient) -> Result<()> {
+    validate_client_for_origin(client, None)
+}
+
+fn validate_client_for_origin(client: &BrowserClient, public_origin: Option<&str>) -> Result<()> {
     ensure!(
         (1..=256).contains(&client.id.len())
             && !client.id.chars().any(char::is_whitespace)
@@ -746,9 +751,9 @@ fn validate_client(client: &BrowserClient) -> Result<()> {
         (32..=4096).contains(&client.secret.len()) && !client.secret.chars().any(char::is_control),
         "invalid browser client credential"
     );
-    validate_redirect_uri(&client.redirect_uri, "callback")?;
+    validate_native_redirect(&client.redirect_uri, "callback", public_origin)?;
     for uri in &client.post_logout_redirect_uris {
-        validate_redirect_uri(uri, "post-logout return")?;
+        validate_native_redirect(uri, "post-logout return", public_origin)?;
     }
     Ok(())
 }
@@ -888,6 +893,23 @@ fn validate_esignet_client(client: &EsignetClient) -> Result<()> {
         "invalid eSignet client assertion key"
     );
     validate_redirect_uri(&client.redirect_uri, "eSignet callback")
+}
+
+fn validate_native_redirect(uri: &str, purpose: &str, public_origin: Option<&str>) -> Result<()> {
+    let Some(origin) = public_origin else {
+        return validate_redirect_uri(uri, purpose);
+    };
+    let redirect = Url::parse(uri)?;
+    ensure!(
+        redirect.origin().ascii_serialization() == origin
+            && redirect.username().is_empty()
+            && redirect.password().is_none()
+            && redirect.path().len() <= 256
+            && redirect.query().is_none()
+            && redirect.fragment().is_none(),
+        "browser {purpose} must be on the configured public origin"
+    );
+    Ok(())
 }
 
 fn validate_redirect_uri(uri: &str, purpose: &str) -> Result<()> {
@@ -1424,15 +1446,23 @@ fn parse_esignet_authorization(
 
 async fn discovery(State(state): State<Arc<BrowserState>>) -> impl IntoResponse {
     let origin = &state.origin;
+    // Keep the issuer identity and machine endpoints on loopback. Browser endpoints
+    // are published through the gateway only when an HTTPS preview was requested.
+    let browser = state
+        .input
+        .public_origin
+        .as_ref()
+        .map(|public| format!("{public}{}", super::session_run::ISSUER_PREFIX));
+    let browser = browser.as_deref().unwrap_or(origin);
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({
             "issuer": origin,
-            "authorization_endpoint": format!("{origin}/authorize"),
+            "authorization_endpoint": format!("{browser}/authorize"),
             "authorization_response_iss_parameter_supported": true,
             "token_endpoint": format!("{origin}/token"),
             "jwks_uri": format!("{origin}/jwks"),
-            "end_session_endpoint": format!("{origin}/logout"),
+            "end_session_endpoint": format!("{browser}/logout"),
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "revocation_endpoint": format!("{origin}/revoke"),
@@ -1512,7 +1542,12 @@ async fn authorize(
         },
     );
     drop(pending);
-    let page = format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Choose a test person</title><style>{AUTHORIZATION_STYLE}</style></head><body><main class=\"card\"><p class=\"kicker\">Development preview</p><h1>Choose a test person</h1><p class=\"intro\">Use a synthetic identity to explore this local application.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"transaction\" value=\"{}\"><fieldset><legend>Available identities</legend><div class=\"choices\">{}</div><button type=\"submit\">Sign in</button></fieldset></form></main></body></html>", escape_html(&transaction), choices);
+    let prefix = if state.input.public_origin.is_some() {
+        super::session_run::ISSUER_PREFIX
+    } else {
+        ""
+    };
+    let page = format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Choose a test person</title><style>{AUTHORIZATION_STYLE}</style></head><body><main class=\"card\"><p class=\"kicker\">Development preview</p><h1>Choose a test person</h1><p class=\"intro\">Use a synthetic identity to explore this local application.</p><form method=\"post\" action=\"{prefix}/authorize\"><input type=\"hidden\" name=\"transaction\" value=\"{}\"><fieldset><legend>Available identities</legend><div class=\"choices\">{}</div><button type=\"submit\">Sign in</button></fieldset></form></main></body></html>", escape_html(&transaction), choices);
     let callback_origin = authorization.redirect.origin().ascii_serialization();
     let content_security_policy = format!(
         "default-src 'none'; style-src {AUTHORIZATION_STYLE_SOURCE}; form-action 'self' {callback_origin}; base-uri 'none'; frame-ancestors 'none'"
@@ -1676,8 +1711,13 @@ fn issue_code(
         .into_response();
     if let Some(session_id) = session_id {
         if let Ok(cookie) = HeaderValue::from_str(&format!(
-            "{}={session_id}; HttpOnly; SameSite=Lax; Path=/",
-            state.cookie_name
+            "{}={session_id}; HttpOnly; SameSite=Lax; Path=/{}",
+            state.cookie_name,
+            if state.input.public_origin.is_some() {
+                "; Secure"
+            } else {
+                ""
+            }
         )) {
             response.headers_mut().insert(header::SET_COOKIE, cookie);
         }
@@ -2379,8 +2419,13 @@ async fn logout(
     )
         .into_response();
     if let Ok(cookie) = HeaderValue::from_str(&format!(
-        "{}=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/",
-        state.cookie_name
+        "{}=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/{}",
+        state.cookie_name,
+        if state.input.public_origin.is_some() {
+            "; Secure"
+        } else {
+            ""
+        }
     )) {
         response.headers_mut().insert(header::SET_COOKIE, cookie);
     }
