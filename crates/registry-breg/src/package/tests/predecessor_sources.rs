@@ -1750,3 +1750,160 @@ fn entity_id_refusal_names_the_fresh_database_path() {
     let message = PackageError::EntityIdMember.to_string();
     assert!(message.ends_with(FRESH_DATABASE_PATH), "{message}");
 }
+
+/// Seal the minimal example as this release would, with its project written
+/// in the authored `display` shape the previous release sealed, after
+/// `edit` changes the historical project.
+fn authored_display_package(
+    parent: &Path,
+    release: Option<&str>,
+    edit: impl FnOnce(&mut Value),
+) -> PathBuf {
+    let source = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/breg/examples/minimal/registry.yaml"
+    ));
+    let mut prepared = prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "local-directory-0.1.0".to_owned(),
+        schema_fingerprint:
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+        project: PackageSourceFile {
+            path: "source/project.yaml".to_owned(),
+            bytes: source.to_vec(),
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: FIXTURE_JOURNEYS_PATH.to_owned(),
+            bytes: b"journeys: []".to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .unwrap();
+    let mut historical = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(source)
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let project = historical["project"].as_object_mut().unwrap();
+    let label = project.remove("label").unwrap();
+    let description = project.remove("description").unwrap();
+    project.insert(
+        "display".to_owned(),
+        json!({ "label": label, "description": description }),
+    );
+    edit(&mut historical);
+    let bytes = serde_json::to_vec(&historical).unwrap();
+    let path = prepared.manifest.sources.project.clone();
+    let entry = prepared
+        .manifest
+        .files
+        .iter_mut()
+        .find(|entry| entry.path == path)
+        .unwrap();
+    *entry = file_entry(&path, PackageFileRole::SourceProject, &bytes).unwrap();
+    prepared.files.insert(path, bytes);
+    if let Some(release) = release {
+        prepared.manifest.compiler.release = Some(release.to_owned());
+    }
+    let root = parent.join("package");
+    prepared.publish_to_directory(&root).unwrap();
+    root
+}
+
+/// The refusals a current read of `root` returns at startup and in
+/// `bregctl verify` and `bregctl doctor`.
+fn current_read_refusals(root: &Path) -> [PackageError; 2] {
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let Err(startup) = load_package(root, &context) else {
+        panic!("a package in the authored display format is not served");
+    };
+    let Err(inspection) = inspect_package_integrity(root) else {
+        panic!("a package in the authored display format is not verified");
+    };
+    [startup, inspection]
+}
+
+/// An operator who installs this release over a retained predecessor keeps
+/// the database: the refusal names the successor path, never a fresh one.
+#[test]
+fn an_eligible_predecessor_with_authored_display_names_the_successor_path() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = authored_display_package(parent.path(), None, |_| {});
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let predecessor = load_predecessor_package(&root, &context)
+        .expect("the predecessor reader accepts the authored display format");
+    assert!(predecessor.legacy_display);
+
+    for refusal in current_read_refusals(&root) {
+        assert_eq!(refusal, PackageError::PredecessorAuthoredDisplay);
+        let message = refusal.to_string();
+        for step in [
+            "Keep the database",
+            "convert-display.py",
+            "--baseline-package",
+            "bregctl verify",
+            "bregctl plan",
+            "bregctl apply",
+        ] {
+            assert!(message.contains(step), "{step}: {message}");
+        }
+        assert!(!message.contains(FRESH_DATABASE_PATH), "{message}");
+        assert!(
+            !message.to_lowercase().contains("fresh database"),
+            "{message}"
+        );
+        assert!(!message.contains("--initial"), "{message}");
+    }
+}
+
+/// An authored display block beside another source the predecessor reader
+/// also refuses is not a supported predecessor.
+#[test]
+fn authored_display_mixed_with_an_unreadable_source_keeps_the_fresh_database_path() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = authored_display_package(parent.path(), None, |project| {
+        let record_types = project["recordTypes"].as_object_mut().unwrap();
+        let (_, record_type) = record_types.iter_mut().next().unwrap();
+        record_type["changeControl"] = json!({});
+    });
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    assert!(load_predecessor_package(&root, &context).is_err());
+
+    for refusal in current_read_refusals(&root) {
+        let PackageError::PreviousReleaseSources(detail) = &refusal else {
+            panic!("expected the previous-release refusal, got {refusal:?}");
+        };
+        assert!(detail.contains("display"), "{detail}");
+        assert!(refusal.to_string().contains(FRESH_DATABASE_PATH));
+    }
+}
+
+/// A package in the authored display format sealed outside the supported
+/// upgrade path keeps its guarded refusal.
+#[test]
+fn authored_display_from_an_unsupported_release_keeps_the_fresh_database_path() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = authored_display_package(parent.path(), Some("0.53.0"), |_| {});
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    assert!(matches!(
+        load_predecessor_package(&root, &context),
+        Err(PackageError::PredecessorReleaseUnsupported { .. })
+    ));
+
+    for refusal in current_read_refusals(&root) {
+        assert!(
+            matches!(refusal, PackageError::PreviousReleaseSources(_)),
+            "{refusal:?}"
+        );
+        assert!(refusal.to_string().contains(FRESH_DATABASE_PATH));
+    }
+}

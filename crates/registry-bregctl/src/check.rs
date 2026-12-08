@@ -1367,6 +1367,7 @@ fn package_code(error: &PackageError) -> &'static str {
         | PackageError::ReviewedMigration(_) => "breg.package.integrity-refused",
         PackageError::GeneratedArtifactsMismatch => "breg.package.generated-artifacts-refused",
         PackageError::PreviousReleaseSources(_) => "breg.package.predecessor-sources-refused",
+        PackageError::PredecessorAuthoredDisplay => "breg.package.predecessor-successor-required",
         PackageError::PredecessorUnreadable
         | PackageError::PredecessorReleaseUnmarked
         | PackageError::PredecessorReleaseUnsupported { .. }
@@ -1406,6 +1407,9 @@ fn package_action(error: &PackageError) -> &'static str {
         | PackageError::PreviousReleaseSources(_)
         | PackageError::EntityIdMember => PREVIOUS_RELEASE_ACTION,
         PackageError::GeneratedArtifactsMismatch => REBUILD_SUCCESSOR,
+        PackageError::PredecessorAuthoredDisplay => {
+            registry_breg::package::PREDECESSOR_SUCCESSOR_PATH
+        }
         PackageError::PredecessorReleaseUnmarked => {
             "Use BReg v0.55.x to activate a successor from the original sealed predecessor."
         }
@@ -2012,6 +2016,23 @@ mod tests {
                     .contains(registry_breg::package::FRESH_DATABASE_PATH),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn a_retained_predecessor_in_the_authored_display_format_names_the_successor_path() {
+        let error = PackageError::PredecessorAuthoredDisplay;
+        assert_eq!(
+            package_code(&error),
+            "breg.package.predecessor-successor-required"
+        );
+        for text in [package_action(&error).to_owned(), error.to_string()] {
+            assert!(
+                text.contains(registry_breg::package::PREDECESSOR_SUCCESSOR_PATH),
+                "{text}"
+            );
+            assert!(!text.to_lowercase().contains("fresh database"), "{text}");
+            assert!(!text.contains("--initial"), "{text}");
         }
     }
 
