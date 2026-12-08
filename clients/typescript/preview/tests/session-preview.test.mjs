@@ -56,6 +56,48 @@ test('root-relative assets remain public across multiple Session pages while a n
   assert.deepEqual(checked, ['/review.html', '/apply/app.js'])
 })
 
+test('a Session-admitted HEAD for a built public page returns its GET headers with no body', async t => {
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url.startsWith('/check/public/') && ['GET', 'HEAD'].includes(request.method)) {
+      response.writeHead(200, { 'x-envoy-auth-headers-to-remove': 'cookie,authorization' }).end()
+      return
+    }
+    response.writeHead(302, {
+      location: '/session/sign-in?return=%2Fstaff%2Findex.html',
+      'registry-session-answer': '1', 'cache-control': 'no-store',
+    }).end()
+  })
+  const session = createSessionGateway({ publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin })
+  const staticFiles = new Map([
+    ['/public/index.html', { type: 'text/html; charset=utf-8', data: Buffer.from('<p>Public page</p>') }],
+    ['/staff/index.html', { type: 'text/html; charset=utf-8', data: Buffer.from('<p>Staff page</p>') }],
+  ])
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', session,
+    sessionPages: ['/public/', '/staff/'], generations: { current: () => ({ id: 1, staticFiles }) },
+    preview: { page: '/public/index.html', functions: [], actors: { staff: { breg: {} } } },
+  })
+  t.after(() => gateway.close())
+  const page = path => gateway.origin + path
+  const get = await fetch(page('/public/index.html'))
+  const head = await fetch(page('/public/index.html'), { method: 'HEAD' })
+  assert.deepEqual(sessionPeer.calls.map(call => [call.method, call.url]), [
+    ['GET', '/check/public/index.html'], ['HEAD', '/check/public/index.html'],
+  ])
+  const metadata = response => [response.status, response.headers.get('content-type'), response.headers.get('cache-control')]
+  assert.deepEqual(metadata(get), [200, 'text/html; charset=utf-8', 'no-store'])
+  assert.equal(await get.text(), '<p>Public page</p>')
+  assert.deepEqual(metadata(head), metadata(get))
+  assert.equal((await head.arrayBuffer()).byteLength, 0)
+
+  const signed = await fetch(page('/staff/index.html'), { method: 'HEAD', redirect: 'manual' })
+  assert.equal(signed.status, 302)
+  assert.equal(signed.headers.get('location'), '/session/sign-in?return=%2Fstaff%2Findex.html')
+  const missing = page('/public/missing.html')
+  assert.equal((await fetch(missing, { method: 'HEAD' })).status, 403)
+  assert.equal((await fetch(missing, { method: 'HEAD', headers: { 'Registry-Client': 'page' } })).status, 404)
+})
+
 test('a live frontend sends every page, asset and module through Session route checks', async t => {
   const sessionPeer = await listen(t, (request, response) => {
     if ([
