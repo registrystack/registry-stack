@@ -6170,11 +6170,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "2174e795510a030b6ca0d7cb8aab8ffd02aef019be36a803d6f21a7872d567ef"
+        "sha256": "260ddfafde9b5645dc5c6bda67a38f40ef12cd0ac3210f73f712c3119d0f6b75"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "2174e795510a030b6ca0d7cb8aab8ffd02aef019be36a803d6f21a7872d567ef",
+        "sha256": "260ddfafde9b5645dc5c6bda67a38f40ef12cd0ac3210f73f712c3119d0f6b75",
         "mediaType": "application/schema+json"
       }
     },
@@ -6350,11 +6350,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "97b9965f1061fcebe131902729c5dc2f5b0bd00f55ab905f255fd700f3aeb489"
+        "sha256": "a2c5b833fd558e2432c491c31a25415691389457a3aa00e4486b749291825997"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "97b9965f1061fcebe131902729c5dc2f5b0bd00f55ab905f255fd700f3aeb489",
+        "sha256": "a2c5b833fd558e2432c491c31a25415691389457a3aa00e4486b749291825997",
         "mediaType": "application/schema+json"
       }
     },
@@ -6422,11 +6422,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "b9ec88a3b013877e2cb6e0d8fbc81b6202c5933a9c96fa1ef7904f11ef82be33"
+        "sha256": "a46cab9c16b4a44e1f99059d2bf8764a667feeeb70551a24c1d03ad5a0aa2d09"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "b9ec88a3b013877e2cb6e0d8fbc81b6202c5933a9c96fa1ef7904f11ef82be33",
+        "sha256": "a46cab9c16b4a44e1f99059d2bf8764a667feeeb70551a24c1d03ad5a0aa2d09",
         "mediaType": "application/schema+json"
       }
     },
