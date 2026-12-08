@@ -776,9 +776,10 @@ test('preview build and run serve a page only page functions, and Coordinator on
   const sandboxReceipt = join(root, 'function-sandbox.json')
   const noBubblewrap = { PATH: root }
   const unavailable = process.platform === 'linux' ? 'bubblewrap-missing' : 'requires-linux'
-  async function refuseStrict(availability) {
+  async function refuseStrict(availability, path = root) {
     const strict = spawn(process.execPath, [join(artifact, 'run.mjs')], {
-      env: { ...process.env, ...noBubblewrap, [configEnvironment]: configFile, RSTACK_PREVIEW_REQUIRE_SANDBOX: '1' },
+      cwd: root,
+      env: { ...process.env, PATH: path, [configEnvironment]: configFile, RSTACK_PREVIEW_REQUIRE_SANDBOX: '1' },
       timeout: 5000, stdio: ['ignore', 'ignore', 'pipe'],
     })
     let strictError = ''
@@ -793,7 +794,11 @@ test('preview build and run serve a page only page functions, and Coordinator on
   }
   await refuseStrict(unavailable)
   if (process.platform === 'linux') {
+    await mkdir(join(root, 'bwrap'))
+    await refuseStrict('bubblewrap-missing')
+    await rm(join(root, 'bwrap'), { recursive: true })
     await writeFile(join(root, 'bwrap'), '#!/bin/bash\nset -euo pipefail\nexit 1\n', { mode: 0o700 })
+    await refuseStrict('bubblewrap-missing', '')
     await refuseStrict('bubblewrap-unavailable')
     await writeFile(join(root, 'bwrap'), '#!/bin/bash\nset -euo pipefail\nexec /bin/sleep 30\n')
     await refuseStrict('bubblewrap-unavailable')

@@ -1353,6 +1353,16 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
   return { name: 'business-registration', exported: true, bundleDigest: first.report.bundleDigest }
 }
 
+async function withDevUiPreview(project, dev, drive, application = report => report.application) {
+  const report = await dev('start', project, '--ttl', '5m')
+  try {
+    const origin = loopback(application(report)).origin
+    await drive(report, origin)
+  } finally {
+    await dev('stop', report.run_id, '--clean')
+  }
+}
+
 async function devUiPreview(project, browser, dev) {
   const ui = join(project, 'web')
   const reservation = createServer().listen(0, '127.0.0.1')
@@ -1419,61 +1429,79 @@ server.on('upgrade', (req, socket) => {
 server.listen(Number(process.argv[2]), '127.0.0.1')
 `)
   const upstream = `http://127.0.0.1:${port}`
-  const report = await dev('start', project, '--ttl', '5m')
-  const origin = loopback(report.application).origin
-  const page = await browser.newPage()
-  const requestStatus = (path, headers) => new Promise((resolve, reject) => {
-    const pending = request(origin + path, { headers }, response => {
-      response.resume()
-      resolve(response.statusCode)
-    })
-    pending.on('upgrade', (_, socket) => {
-      socket.destroy()
-      reject(new Error('The gateway admitted a refused websocket.'))
-    })
-    pending.on('error', reject)
-    pending.setTimeout(2_000, () => pending.destroy(new Error('Gateway did not answer.')))
-    pending.end()
-  })
-  try {
-    assert.deepEqual(report.signInAs, ['business-claimant', 'registrar', 'second-registrar'])
-    assert.equal(report.previewActors, undefined)
-    assert.equal(await requestStatus('/', {}), 302)
-    for (const actor of report.signInAs) {
-      await page.context().clearCookies()
-      await signInPreview(page, report, actor)
-      const response = await page.goto(origin)
-      assert.equal(response.status(), 200)
-      assert.equal(response.headers()['content-security-policy'], undefined)
-      assert.equal(response.headers()['set-cookie'], undefined)
-      assert.equal(await page.locator('p').textContent(), 'Dev UI /staff/')
-      assert.equal(await page.evaluate(() => new Promise((resolve, reject) => {
-        const socket = new WebSocket(location.origin.replace('http:', 'ws:') + '/hmr')
-        socket.onmessage = event => resolve(event.data)
-        socket.onerror = reject
-        setTimeout(() => reject(new Error('HMR socket did not answer')), 2_000)
-      })), 'ok')
+  for (const invalid of [undefined, 'not a URL']) {
+    let started
+    let cleaned = false
+    try {
+      await assert.rejects(withDevUiPreview(project, dev, () => {
+        assert.fail('An invalid application address reached the browser driver.')
+      }, report => {
+        started = report
+        return invalid
+      }), { code: 'ERR_INVALID_URL' })
+      assert.equal(started.status, 'ready')
+      await assert.rejects(fetch(upstream + '/staff/', { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
+      assert.equal((await command('docker', ['volume', 'ls', '-q', '--filter', `name=${started.database.volume}`])).trim(), '',
+        'An invalid report must release its disposable database volume.')
+      cleaned = true
+    } finally {
+      if (started && !cleaned) await dev('stop', started.run_id, '--clean')
     }
-    const authorised = await browserFetch(page)(origin, {
-      headers: { Authorization: 'Bearer fixture-canary' },
-    })
-    assert.equal(authorised.status, 200)
-    assert.equal(await requestStatus('/', { Host: 'foreign.invalid' }), 403)
-    assert.equal(await requestStatus('/hmr', {
-      Origin: 'http://foreign.invalid', Connection: 'Upgrade', Upgrade: 'websocket',
-      'Sec-WebSocket-Key': randomBytes(16).toString('base64'), 'Sec-WebSocket-Version': '13',
-    }), 403)
-    const registry = '/registry/businesses/v1/records/businesses'
-    assert.equal(await requestStatus(registry, {}), 403)
-    assert.equal(await requestStatus(registry, { 'Registry-Client': 'page', Origin: 'http://foreign.invalid' }), 403)
-    assert.equal(await requestStatus(registry, { 'Registry-Client': 'page', Accept: 'application/json' }), 401)
-    assert.equal((await browserFetch(page)(new URL(registry, origin), {
-      headers: { 'Registry-Client': 'page', Accept: 'application/json' },
-    })).status, 200)
-  } finally {
-    await page.close()
-    await dev('stop', report.run_id, '--clean')
   }
+  await withDevUiPreview(project, dev, async (report, origin) => {
+    const page = await browser.newPage()
+    const requestStatus = (path, headers) => new Promise((resolve, reject) => {
+      const pending = request(origin + path, { headers }, response => {
+        response.resume()
+        resolve(response.statusCode)
+      })
+      pending.on('upgrade', (_, socket) => {
+        socket.destroy()
+        reject(new Error('The gateway admitted a refused websocket.'))
+      })
+      pending.on('error', reject)
+      pending.setTimeout(2_000, () => pending.destroy(new Error('Gateway did not answer.')))
+      pending.end()
+    })
+    try {
+      assert.deepEqual(report.signInAs, ['business-claimant', 'registrar', 'second-registrar'])
+      assert.equal(report.previewActors, undefined)
+      assert.equal(await requestStatus('/', {}), 302)
+      for (const actor of report.signInAs) {
+        await page.context().clearCookies()
+        await signInPreview(page, report, actor)
+        const response = await page.goto(origin)
+        assert.equal(response.status(), 200)
+        assert.equal(response.headers()['content-security-policy'], undefined)
+        assert.equal(response.headers()['set-cookie'], undefined)
+        assert.equal(await page.locator('p').textContent(), 'Dev UI /staff/')
+        assert.equal(await page.evaluate(() => new Promise((resolve, reject) => {
+          const socket = new WebSocket(location.origin.replace('http:', 'ws:') + '/hmr')
+          socket.onmessage = event => resolve(event.data)
+          socket.onerror = reject
+          setTimeout(() => reject(new Error('HMR socket did not answer')), 2_000)
+        })), 'ok')
+      }
+      const authorised = await browserFetch(page)(origin, {
+        headers: { Authorization: 'Bearer fixture-canary' },
+      })
+      assert.equal(authorised.status, 200)
+      assert.equal(await requestStatus('/', { Host: 'foreign.invalid' }), 403)
+      assert.equal(await requestStatus('/hmr', {
+        Origin: 'http://foreign.invalid', Connection: 'Upgrade', Upgrade: 'websocket',
+        'Sec-WebSocket-Key': randomBytes(16).toString('base64'), 'Sec-WebSocket-Version': '13',
+      }), 403)
+      const registry = '/registry/businesses/v1/records/businesses'
+      assert.equal(await requestStatus(registry, {}), 403)
+      assert.equal(await requestStatus(registry, { 'Registry-Client': 'page', Origin: 'http://foreign.invalid' }), 403)
+      assert.equal(await requestStatus(registry, { 'Registry-Client': 'page', Accept: 'application/json' }), 401)
+      assert.equal((await browserFetch(page)(new URL(registry, origin), {
+        headers: { 'Registry-Client': 'page', Accept: 'application/json' },
+      })).status, 200)
+    } finally {
+      await page.close()
+    }
+  })
   await assert.rejects(fetch(upstream, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
   const failed = await dev('start', project, '--ttl', '5m')
   try {

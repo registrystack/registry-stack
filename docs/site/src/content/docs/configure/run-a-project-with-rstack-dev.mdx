@@ -97,6 +97,7 @@ To build a framework UI for a preview or export, add `build` under `ui`, for exa
 Stack launches the argument list in `ui.project` with only `PATH` and `HOME`.
 When `ui.dev` is absent, `start` serves the build directly. If you also declare `ui.dev`, use
 `rstack dev start PROJECT --strict` to serve the built files with the built preview's page policy.
+When the preview declares functions, strict mode also requires [function isolation](#preview-function-isolation).
 
 When you edit a built page, the run rebuilds it and reloads the open page after the build succeeds.
 Built pages and functions share one build generation. If a build fails, the last good page and

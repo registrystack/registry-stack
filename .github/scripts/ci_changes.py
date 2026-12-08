@@ -453,6 +453,7 @@ DISCOVERY_PROVIDER_IMPLEMENTATION_INPUTS = (
     "crates/registry-evidencectl/tests/production_build.rs",
 )
 SERVICE_PREVIEW_INPUTS = (
+    ".github/scripts/prepare-preview-sandbox.sh",
     "clients/typescript/generate-project.ts",
     "clients/typescript/generate-service.ts",
     "clients/typescript/package*.json",

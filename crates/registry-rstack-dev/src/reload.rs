@@ -489,7 +489,7 @@ fn build_diagnostic(log: &str, files: &BTreeSet<PathBuf>) -> BuildDiagnostic {
         };
         if !safe_relative(Path::new(file))
             || !files.contains(Path::new(file))
-            || code.len() != 4
+            || !(4..=5).contains(&code.len())
             || !code.bytes().all(|byte| byte.is_ascii_digit())
             || column.parse::<usize>().is_err()
         {

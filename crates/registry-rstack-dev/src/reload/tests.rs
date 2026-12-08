@@ -290,6 +290,14 @@ fn a_build_failure_reports_only_its_validated_location_and_code() {
     let diagnostic = build_diagnostic("../synthetic-secret.ts:5:2 TS1005", &files);
     assert_eq!(diagnostic.file, "service.yaml");
     assert!(!diagnostic.message.contains("synthetic-secret"));
+    assert_eq!(
+        build_diagnostic("functions/draft/index.ts:11:6 TS18046", &files),
+        BuildDiagnostic {
+            file: "functions/draft/index.ts".into(),
+            line: 11,
+            message: "TS18046".into(),
+        }
+    );
 }
 
 #[test]

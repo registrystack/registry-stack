@@ -936,17 +936,34 @@ fn preview_runs_without_sandbox(root: &Path) -> Result<bool> {
         .read(true)
         .custom_flags(flags.bits() as i32)
         .open(root.join("function-sandbox.json"))
-        .context("cannot open the preview function sandbox status")?;
+        .map_err(|error| {
+            let remedy = if error.kind() == std::io::ErrorKind::NotFound {
+                "Restart the preview to regenerate the missing sandbox status."
+            } else if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
+                "Replace the linked sandbox status by restarting the preview."
+            } else {
+                "Check the permissions of the run directory and restart the preview."
+            };
+            anyhow::Error::new(error).context(remedy)
+        })?;
     let metadata = file.metadata()?;
     ensure!(
         metadata.is_file()
             && metadata.uid() == rustix::process::geteuid().as_raw()
-            && metadata.mode() & 0o077 == 0
-            && metadata.len() <= LIMIT,
-        "preview function sandbox status must be a bounded owner-only file"
+            && metadata.mode() & 0o077 == 0,
+        "The sandbox status must be a regular owner-only file. Use an owner-only run directory and restart the preview."
     );
-    let receipt: Receipt = serde_json::from_reader(file.take(LIMIT))
-        .context("cannot read the preview function sandbox status")?;
+    ensure!(
+        metadata.nlink() == 1,
+        "Replace the linked sandbox status by restarting the preview."
+    );
+    ensure!(
+        metadata.len() <= LIMIT,
+        "Restart the preview to regenerate the oversized sandbox status."
+    );
+    let receipt: Receipt = serde_json::from_reader(file.take(LIMIT)).context(
+        "The sandbox status is invalid. Rebuild the preview runner with matching tools and restart.",
+    )?;
     Ok(!matches!(receipt.availability, Availability::Bubblewrap))
 }
 
@@ -4205,6 +4222,40 @@ mod tests {
         let mut report = json!({"run_id": RUN_ID, "status": "ready"});
         add_preview_sandbox_notice(run.path(), &mut report).unwrap();
         assert!(report.get("substitutions").is_none());
+    }
+
+    #[test]
+    fn invalid_preview_sandbox_status_gives_a_remedy_before_readiness() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let run = tempfile::tempdir().unwrap();
+        let path = run.path().join("function-sandbox.json");
+        let intact = run.path().join("sandbox-receipt");
+        let valid = br#"{"availability":"bubblewrap"}"#;
+        write_private(&intact, valid).unwrap();
+        let assert_refusal = |expected: &str| {
+            let mut report = json!({"run_id": RUN_ID});
+            let error = add_preview_sandbox_notice(run.path(), &mut report).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error:#}");
+            assert!(report.get("substitutions").is_none());
+        };
+
+        assert_refusal("Restart the preview to regenerate the missing sandbox status");
+        symlink(&intact, &path).unwrap();
+        assert_refusal("Replace the linked sandbox status by restarting the preview");
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&intact, &path).unwrap();
+        assert_refusal("Replace the linked sandbox status by restarting the preview");
+        fs::remove_file(&path).unwrap();
+
+        write_private(&path, valid).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_refusal("Use an owner-only run directory and restart the preview");
+        fs::remove_file(&path).unwrap();
+        write_private(&path, br#"{"availability":false}"#).unwrap();
+        assert_refusal("Rebuild the preview runner with matching tools and restart");
+        write_private(&path, &[b' '; 257]).unwrap();
+        assert_refusal("Restart the preview to regenerate the oversized sandbox status");
     }
 
     #[test]
