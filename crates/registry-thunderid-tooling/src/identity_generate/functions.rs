@@ -34,6 +34,7 @@ struct Callers {
     page: Option<serde::de::IgnoredAny>,
     machine: Option<Machine>,
     coordinator: Option<Coordinator>,
+    public: Option<Public>,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +46,10 @@ struct Machine {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Coordinator {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Public {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -148,6 +153,130 @@ fn service_refusal(report: registry_platform_yaml::Report) -> ToolingError {
     }
 }
 
+fn check_public_functions(
+    service: &Document,
+    declarations: &BTreeMap<LocalId, FunctionDeclaration>,
+    deployment: &IdentityDeployment,
+    document: &Document,
+) -> Result<(), ToolingError> {
+    let is_public = |function: &FunctionDeclaration| {
+        function
+            .callers
+            .as_ref()
+            .is_some_and(|callers| callers.public.is_some())
+    };
+    let public_roles: BTreeSet<_> = declarations
+        .values()
+        .filter(|function| is_public(function))
+        .filter_map(|function| {
+            function
+                .as_service
+                .as_ref()
+                .map(|identity| identity.role.as_str())
+        })
+        .collect();
+    let mut errors = Vec::new();
+    for (name, function) in declarations {
+        let pointer = format!("/functions/{name}");
+        if let Some(callers) = function.callers.as_ref().filter(|_| is_public(function)) {
+            if callers.page.is_some()
+                || callers.machine.is_some()
+                || callers.coordinator.is_some()
+                || function.as_service.is_none()
+                || service
+                    .root()
+                    .pointer(&format!("{pointer}/asCaller"))
+                    .is_some()
+            {
+                errors.push(service.diagnostic_at_value(
+                    Severity::Error,
+                    "identity.deployment.invalid-function-role",
+                    &format!("{pointer}/callers"),
+                    "A public function needs its own service role and only the public caller.",
+                    "Use callers.public and asService. Remove asCaller and the other callers.",
+                ));
+            }
+        } else if function
+            .as_service
+            .as_ref()
+            .is_some_and(|identity| public_roles.contains(identity.role.as_str()))
+            || function
+                .callers
+                .as_ref()
+                .and_then(|callers| callers.machine.as_ref())
+                .and_then(|machine| machine.roles.as_ref())
+                .is_some_and(|roles| roles.iter().any(|id| public_roles.contains(id.as_str())))
+        {
+            errors.push(service.diagnostic_at_value(
+                Severity::Error,
+                "identity.deployment.invalid-function-role",
+                &pointer,
+                "This function uses a role reserved for public functions.",
+                "Use a different role for functions that require a caller's identity.",
+            ));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(service_refusal(service.report_with(errors)));
+    }
+    if public_roles.is_empty() {
+        return Ok(());
+    }
+    let mut findings = Findings {
+        document,
+        found: Vec::new(),
+    };
+    let has_public_role = |roles: &[String]| {
+        roles
+            .iter()
+            .any(|role| public_roles.contains(role.as_str()))
+    };
+    for (member, position) in [
+        (
+            "clients",
+            deployment
+                .clients
+                .iter()
+                .position(|client| has_public_role(&client.roles)),
+        ),
+        (
+            "browserApps",
+            deployment
+                .browser_apps
+                .iter()
+                .position(|app| has_public_role(&app.roles)),
+        ),
+        (
+            "sessionApps",
+            deployment
+                .session_apps
+                .iter()
+                .position(|app| has_public_role(&app.roles)),
+        ),
+        (
+            "users",
+            deployment
+                .users
+                .iter()
+                .position(|user| has_public_role(&user.roles)),
+        ),
+    ] {
+        if let Some(index) = position {
+            findings.error(
+                &format!("/{member}/{index}/roles"),
+                "identity.deployment.invalid-function-role",
+                "This role belongs to the public function's generated client.",
+                "Remove this role from the principal's assignments.",
+            );
+        }
+    }
+    if findings.found.is_empty() {
+        Ok(())
+    } else {
+        Err(refused(document, findings.found))
+    }
+}
+
 pub(super) fn bind(
     source: Source<'_>,
     deployment: &IdentityDeployment,
@@ -166,6 +295,7 @@ pub(super) fn bind(
     } else {
         BTreeMap::new()
     };
+    check_public_functions(&service, &declarations, deployment, document)?;
     let mut bindings = FunctionBindings {
         has_functions: !declarations.is_empty(),
         ..FunctionBindings::default()
