@@ -2252,8 +2252,8 @@ def fetch_release(tag: str, platform: str, download: Path, bin_dir: Path,
 
 
 def rehearse_breg_v055_bridge(work: Path, platform: str, candidate: Side) -> dict[str, Any]:
-    """Exercise the two unmarked predecessor seals covered by the v0.55 bridge."""
-    predecessors = (("v053", "v0.53.0"), ("v054", "v0.54.0"))
+    """Exercise unmarked and marked predecessor seals covered by the v0.55 bridge."""
+    predecessors = (("v053", "v0.53.0"), ("v054", "v0.54.0"), ("v055", "v0.55.0"))
     binaries = product_binaries(["breg"])
     command = [sys.executable, str(ROOT / "products/breg/scripts/test-released-predecessors.py"),
                "--postgres-image", POSTGRES_IMAGE]
@@ -2298,7 +2298,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                       help="download and authenticate the previous release's binaries "
                            "into WORK_DIR/from-bin, check their versions, and stop")
     mode.add_argument("--breg-v055-bridge", action="store_true",
-                      help="also rehearse retained BReg seals from v0.53.0 and v0.54.0 "
+                      help="also rehearse retained BReg seals from v0.53.0, v0.54.0, and v0.55.0 "
                            "when the workspace version is v0.55.x")
     parser.add_argument("--from-tag",
                         help="published release to upgrade from; defaults to the newest "
