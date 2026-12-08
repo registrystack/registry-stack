@@ -18,8 +18,11 @@ step runs `schedulingctl` or `scheduling` against one runtime file.
 
 ## What you provide
 
-- PostgreSQL 17 or newer, reachable over TLS. Registry Scheduling requires TLS on every database
-  connection and refuses one it cannot protect.
+- PostgreSQL 17 or newer, reachable over verified TLS. By default Registry Scheduling requires
+  TLS on every database connection and verifies the server certificate and host name. The one
+  plaintext exception accepted in production is `database.transport: loopback-plaintext`. Write it
+  explicitly, and only for a PostgreSQL server on the same host. It accepts a Unix socket, a
+  numeric loopback address, or `localhost` resolving only to loopback addresses.
 - An OpenID Connect issuer whose access tokens carry the read scope and, for bookings, the
   [task grant](../../reference/glossary/#task-grant) another system issues.
 - A directory of secret files that meet the
@@ -202,11 +205,24 @@ The URLs in `database.runtimeUrlRef` and `database.migrationUrlRef` follow the
 transport in the runtime file.
 With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
 set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
-hostname and refuses `verify-ca`. A plaintext transport refuses `require` and `verify-full`.
-Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep
-the configured plaintext transport.
+hostname and refuses `verify-ca`. `database.caBundleRef` names the CA bundle when a private CA
+issued the server certificate.
 
-{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
+With `database.transport: loopback-plaintext`, the runtime connects without TLS. Every host in
+both URLs must then be a Unix socket, a numeric loopback address such as `127.0.0.1` or `::1`, or
+`localhost` resolving only to loopback addresses. Any other host is refused with
+`platform.database.transport-host-mismatch`. `localhost` is looked up once at startup and the
+pool dials only the checked addresses. Omit `sslmode` or set it to `disable`. The runtime
+refuses `require` and `verify-full` with `platform.database.sslmode-transport-mismatch`. Set the
+transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep the configured
+plaintext transport. Use `loopback-plaintext` only when PostgreSQL shares the runtime's host or
+network namespace. `caBundleRef` has no effect under a plaintext transport.
+`private-network-plaintext` requires development posture. See the
+[configuration reference](../../reference/scheduling-configuration/#database).
+
+{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url, postgres_connection;
+    crates/registry-platform-config/src/blocks.rs, DatabaseTransport, check_database_hosts(), DatabaseUrlError;
+    crates/registry-scheduling/src/store.rs, driver_config, a_loopback_name_reaches_the_pool_as_numeric_loopback_addresses. */}
 
 ## Provision PostgreSQL
 
@@ -228,15 +244,19 @@ database other than the product database, such as `postgres`, or `provision` ref
 `platform.provision.target-invalid`. Where the administrator may connect only to the product
 database, `provision` cannot run: add `--print-sql` and give the script to the person who
 administers the server. To pass the URL in
-an environment variable instead, use `--admin-url-env NAME`. By default the connection requires TLS
-and verifies the server certificate against `database.caBundleRef` or the platform roots.
+an environment variable instead, use `--admin-url-env NAME`. The administrator connection follows
+`database.transport`. By default it requires TLS and verifies the server certificate against
+`database.caBundleRef` or the platform roots.
 For the administrator URL with verified TLS, omit `sslmode` or set it to `verify-full` or
 `require`. Both check the server
 certificate chain and hostname. The URL parser refuses `sslmode=verify-ca`.
-When the
-runtime file sets `database.transport: loopback-plaintext`, `provision` connects in plaintext to a
-loopback host (`127.0.0.1`, `::1`, or `localhost` resolving only to loopback) with `sslmode` omitted
-or `disable`. The command never prints the administrator URL or a password.
+When the runtime file sets `database.transport: loopback-plaintext`, `provision` connects in
+plaintext. The administrator URL must then name one TCP host, either a numeric loopback address
+such as `127.0.0.1` or `::1` or `localhost` resolving only to loopback addresses. Its `sslmode`
+must be omitted or `disable`.
+A Unix socket is not accepted for the administrator URL. `provision` refuses
+`private-network-plaintext`: use `--print-sql` instead.
+The command never prints the administrator URL or a password.
 
 The command:
 
@@ -277,11 +297,15 @@ The names come from your URLs. Add `--format json` for a report of each statemen
 and running `provision` again restores that grant. `apply` grants it the rest of what serving needs:
 read and write on the Scheduling tables, usage and select on the outbox identity sequence, and read
 on the activation ledgers. It reissues those grants on every run, so a table a later migration adds
-is covered, but it does not restore `USAGE` on `public`. The runtime requires TLS on its database connection and
-refuses one it cannot verify; `database.caBundleRef` names the CA bundle when a private CA fronts
-PostgreSQL.
+is covered, but it does not restore `USAGE` on `public`.
+
+Under the default `verified-tls` transport, the runtime requires TLS on its database connection
+and refuses one it cannot verify. `database.caBundleRef` names the CA bundle when a private CA
+fronts PostgreSQL. Under
+`loopback-plaintext` it connects without TLS to the checked loopback hosts only.
 
 {/* Evidence: crates/registry-schedulingctl/src/provision.rs;
+    crates/registry-platform-provision/src/admin.rs, admin_config_with_resolver(), AdminConfigError;
     crates/registry-scheduling/migrations/0200_scheduling.sql;
     crates/registry-schedulingctl/src/activation.rs, RoleMode;
     products/scheduling/examples/standalone-exact-time/runtime.example.yaml, database. */}
