@@ -72,13 +72,21 @@ keeps Coordinator, Messaging and OID4VCI server-only, in the type and at run tim
 `createRegistryClient` and `createRegistryServerClient` have no audience
 parameter yet.
 
-The generated file attaches the task helpers. `registry.facility.proposals` uses the first
-profile in the member's `authorProfiles` list. For standalone generation, declare at
-least one profile if your register has Proposals. In a service preview with no
-browser Proposal start route, `proposalsAs(profile)` is available for profiles
-that can read Proposals. It omits `start`, and the client selects no default
-profile. A service function can file under its declared service role. The generator checks that every declared profile can start Proposals on at
-least one Action and names the granted profiles if a check fails.
+The generated file attaches the task helpers. `registry.facility.proposals` uses the
+first profile in the member's `authorProfiles` list. When you generate a standalone
+client for a register with Proposals, declare at least one author profile. The
+generator checks that each declared profile can start Proposals on at least one
+Action and names the granted profiles if a check fails.
+
+Service preview generation also builds the application exported by
+`rstack dev export-preview` for deployment. When the checked preview plan
+supplies no browser Proposal author, use `proposalsAs(profile)` with a profile
+that can read Proposals.
+Choose the profile explicitly. The helper omits `start` and keeps the existing
+commands for reads, transitions and attachments. Returned Proposal links and
+their conditions govern the link-driven commands. The local gateway or deployed
+Session policy and BReg authorization still govern each request. A service
+function can file under its declared service role.
 
 When you install Document Store, `registry.documents` adds the document commands
 and keeps the typed `call` and page methods.

@@ -1904,6 +1904,7 @@ test('an actors preview supplies only the checked Proposal authors', () => {
 })
 
 test('an actors preview builds when only a service function can file a Proposal', async t => {
+  const breg = { get: ['/v1/proposals/{recordId}'] }
   const build = await buildFunctionFixture(t, {
     'file-correction': [
       'import { defineFunction } from "../../generated/server.js"',
@@ -1915,19 +1916,66 @@ test('an actors preview builds when only a service function can file a Proposal'
       '})',
     ].join('\n'),
   }, undefined, {
-    actors: { holder: { breg: { get: ['/v1/proposals/{recordId}'] } } },
+    actors: { holder: { breg } },
     serviceProducts: { 'file-correction': { role: 'intake', products: ['licence-registry'] } },
     openapi: new URL('../../../../products/breg/generated/facility/generated/openapi.json', import.meta.url).pathname,
+    page: [
+      'import { createRegistryClient } from "../../generated/service.js"',
+      'const proposals = createRegistryClient().licences.proposalsAs("facility-correction-applier")',
+      '// @ts-expect-error The checked plan gives no browser actor a start helper.',
+      'void proposals.start',
+    ].join('\n'),
   })
-  const artifact = await build('server-side-intake')
-  const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
-  assert.deepEqual(manifest.preview.actors.holder.breg, { get: ['/v1/proposals/{recordId}'] })
-  assert.deepEqual(manifest.functionServiceProducts, {
-    'file-correction': { role: 'intake', products: ['licence-registry'] },
+  const seen = []
+  const upstream = createServer((request, response) => {
+    seen.push([request.method, request.url])
+    response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
   })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => upstream.close(resolve)))
+  const base = 'http://127.0.0.1:' + upstream.address().port
+  for (const [name, authorPlan, refusal] of [
+    ['omitted', {}],
+    ['empty', { proposalAuthorProfiles: [] }],
+    ['malformed', { proposalAuthorProfiles: [null] }, /cannot start Proposals/u],
+    ['non-browser actor name', { proposalAuthorProfiles: ['intake'] }, /cannot start Proposals/u],
+  ]) {
+    await t.test(name, async subtest => {
+      if (refusal) {
+        await assert.rejects(build(name, authorPlan), refusal)
+        return
+      }
+      const artifact = await build(name, authorPlan)
+      const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
+      assert.deepEqual(manifest.preview.actors.holder.breg, breg)
+      assert.deepEqual(manifest.functionServiceProducts, {
+        'file-correction': { role: 'intake', products: ['licence-registry'] },
+      })
+      const gateway = await startPreviewGateway({
+        origin: null, port: 0, application: base, publicDirectory: join(artifact, manifest.staticOutput),
+        preview: manifest.preview, actor: 'holder', person: pagePerson,
+        products: {
+          'licence-registry': { origin: base, profile: 'facility-correction-applier', authorization: () => 'Bearer fixture',
+            allows: compileRoutes(manifest.preview.actors.holder.breg) },
+        },
+      })
+      subtest.after(() => gateway.close())
+      const headers = { origin: gateway.origin, 'registry-client': 'page', 'content-type': 'application/json' }
+      const prefix = gateway.origin + '/registry/licence-registry'
+      const proposal = prefix + '/v1/proposals/00000000-0000-4000-8000-000000000001'
+      assert.equal((await fetch(proposal + '?accessProfile=facility-correction-applier', { headers })).status, 200)
+      assert.equal((await fetch(proposal + '?accessProfile=facility-correction-author', { headers })).status, 403)
+      assert.equal((await fetch(prefix + '/v1/actions/correct-address/proposals', {
+        headers, method: 'POST', body: '{}',
+      })).status, 404)
+    })
+  }
+  assert.deepEqual(seen, Array.from({ length: 2 }, () => [
+    'GET', '/v1/proposals/00000000-0000-4000-8000-000000000001?accessProfile=facility-correction-applier',
+  ]))
 })
 
-async function buildFunctionFixture(t, sources, shared, { actors, serviceProducts, openapi } = {}) {
+async function buildFunctionFixture(t, sources, shared, { actors, serviceProducts, openapi, page = 'document.title = "Preview"' } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-functions-')))
   t.after(() => rm(root, { recursive: true }))
   const file = join(root, 'service.yaml')
@@ -1936,7 +1984,7 @@ async function buildFunctionFixture(t, sources, shared, { actors, serviceProduct
   await writeFile(file, manifest)
   await mkdir(join(ui, 'src'), { recursive: true })
   await mkdir(join(ui, 'public'))
-  await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Preview"')
+  await writeFile(join(ui, 'src', 'page.ts'), page)
   await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
   const compiler = join(root, 'bregctl')
   await writeFile(compiler, [
@@ -1968,12 +2016,12 @@ async function buildFunctionFixture(t, sources, shared, { actors, serviceProduct
   }
   const env = { RSTACK_BREGCTL_BIN: compiler, BREG_TEST_VERSION: version,
     BREG_TEST_OPENAPI: openapi ?? new URL('../../tests/fixtures/breg-list.openapi.json', import.meta.url).pathname }
-  return async name => {
+  return async (name, overrides = {}) => {
     const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
     Object.assign(process.env, env)
     const artifact = join(root, name)
     try {
-      await buildPreview(plan, artifact)
+      await buildPreview({ ...plan, ...overrides }, artifact)
       return artifact
     } finally {
       for (const [key, value] of Object.entries(previous)) {
