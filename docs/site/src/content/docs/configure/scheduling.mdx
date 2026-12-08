@@ -118,7 +118,7 @@ exception in your starter for the date of the New York clock change the fixture 
 
 ```yaml title="scheduling/records.yaml" test-excerpt="scheduling/records.yaml"
 exceptions:
-  - id: hall-prep
+  hall-prep:
     location: new-york-hall
     kind: closure
     date: "<fold-date>"
@@ -128,7 +128,8 @@ exceptions:
 
 {/* Evidence: crates/registry-scheduling-core/src/policy.rs, HolidaySet and
     OpeningPatternPolicy; crates/registry-scheduling-core/src/fixture.rs;
-    products/scheduling/generated/records/records.schema.json, CalendarExceptionRecord. */}
+    crates/registry-scheduling-core/src/model.rs, CalendarExceptionRecord;
+    products/scheduling/generated/records/records.schema.json. */}
 
 ## Read the hold and reminder rules
 
@@ -276,9 +277,9 @@ schedulingctl explain ./arrival --format json
 The window itself is a record in `./arrival/records.yaml`, with its start, end, and `units`.
 The starter dates both windows on the same upcoming Saturday. After those windows pass, publish
 new dated records for future bookings.
-A `subquotas` entry caps how many of those units one channel, `public` or `assisted`, may take. A
-subquota is a ceiling, not a reservation: the other channel may still use units the first leaves
-free.
+A `subquotas` map entry names a quota by its key and caps how many units one channel, `public`
+or `assisted`, may take.
+The other channel can use units the first leaves free.
 A channel the policy declares but gives no subquota draws from the window's total alone, and a request naming an undeclared channel is refused.
 Nothing in the grammar reserves capacity for a channel.
 
@@ -291,7 +292,8 @@ A window whose record is unchanged keeps what it holds across later records appl
 Bookings in the window consume only the window's units.
 
 {/* Evidence: crates/registry-schedulingctl/src/templates.rs, standalone-arrival-window;
-    products/scheduling/generated/records/records.schema.json, PublishedWindow and WindowSubquota. */}
+    crates/registry-scheduling-core/src/policy.rs, PublishedWindow and WindowSubquota;
+    products/scheduling/generated/records/records.schema.json. */}
 
 ## Send reminders and appointment events
 

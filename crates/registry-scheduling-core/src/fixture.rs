@@ -25,7 +25,7 @@ use crate::admission::{
 use crate::diagnostics::{FindingArea, PolicyCheckReason, SchedulingDiagnostic};
 use crate::model::{
     facts_id_collision, facts_integrity_diagnostics, AdditionalAllocationRequest, AdmissionRequest,
-    LedgerClaim, LedgerKind, LedgerSnapshot, SchedulingFacts,
+    AuthoredSchedulingFacts, LedgerClaim, LedgerKind, LedgerSnapshot, SchedulingFacts,
 };
 use crate::naming::{
     RETIRED_SCHEDULING_FIXTURE_API_VERSION, SCHEDULING_FIXTURE_API_VERSION, SCHEDULING_FIXTURE_KIND,
@@ -379,6 +379,8 @@ pub struct SchedulingFixture {
     pub name: String,
     /// The single observed instant every case runs at.
     pub now: DateTime<Utc>,
+    #[serde(deserialize_with = "AuthoredSchedulingFacts::deserialize")]
+    #[cfg_attr(feature = "schema", schemars(with = "AuthoredSchedulingFacts"))]
     pub facts: SchedulingFacts,
     /// The claims the ledger holds before the first case. A fixture that
     /// starts from an empty ledger omits the member.
@@ -1032,14 +1034,14 @@ name: last-station
 now: 2026-10-05T00:00:00Z
 facts:
   locations:
-    - id: north-counter
+    north-counter:
       timezone: Asia/Bangkok
   pools:
-    - id: update-stations
+    update-stations:
       members:
-        - resourceId: station-1
+        station-1:
           available: true
-        - resourceId: station-2
+        station-2:
           available: true
 cases:
   - name: first-caller-takes-the-last-station
@@ -1147,6 +1149,68 @@ holdPolicy:
             .value
     }
 
+    #[test]
+    fn authored_member_and_subquota_order_preserves_replay_and_array_bytes() {
+        let exact_policy = read_policy(include_str!(
+            "../../../products/scheduling/examples/standalone-exact-time/scheduling.yaml"
+        ));
+        let exact = include_str!(
+            "../../../products/scheduling/examples/standalone-exact-time/fixtures/counter-stations.yaml"
+        );
+        let arrival_policy = read_policy(include_str!(
+            "../../../products/scheduling/examples/standalone-arrival-window/scheduling.yaml"
+        ));
+        let arrival = include_str!(
+            "../../../products/scheduling/examples/standalone-arrival-window/fixtures/household-morning.yaml"
+        );
+        let members = [
+            "        station-1:\n          available: true\n",
+            "        station-2:\n          available: true\n",
+        ];
+        let subquotas = [
+            concat!(
+                "        public-quota:\n          channel: public\n          units: 2\n",
+                "          because: Most households book the public channel.\n",
+            ),
+            concat!(
+                "        assisted-quota:\n          channel: assisted\n          units: 1\n",
+                "          because: Assisted bookings hold a protected unit.\n",
+            ),
+        ];
+        for (yaml, policy, entries, array) in [
+            (exact, exact_policy, members, "/pools/0/members"),
+            (arrival, arrival_policy, subquotas, "/windows/0/subquotas"),
+        ] {
+            let original = entries.concat();
+            assert!(
+                yaml.contains(&original),
+                "the fixture carries both map entries"
+            );
+            let permuted = yaml.replacen(&original, &format!("{}{}", entries[1], entries[0]), 1);
+            let first = read_fixture(yaml, &policy);
+            let second = read_fixture(&permuted, &policy);
+            let expected = first.replay(&policy).unwrap();
+            assert!(
+                expected.iter().all(|case| case.status == CaseStatus::Pass),
+                "{expected:?}"
+            );
+            assert_eq!(second.replay(&policy).unwrap(), expected);
+            let canonical = serde_json::to_value(&first.facts).unwrap();
+            assert_eq!(
+                canonical
+                    .pointer(array)
+                    .and_then(serde_json::Value::as_array)
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert_eq!(
+                serde_json::to_vec(&first.facts).unwrap(),
+                serde_json::to_vec(&second.facts).unwrap()
+            );
+        }
+    }
+
     /// The diagnostics a refused fixture reports, as `pointer code`.
     fn refusals(yaml: &str, policy: &SchedulingPolicy) -> Vec<String> {
         match SchedulingFixture::read(SCHEDULING_FIXTURE_FILE, yaml.as_bytes(), policy) {
@@ -1216,12 +1280,12 @@ name: move-one-booking
 now: 2026-10-05T00:00:00Z
 facts:
   locations:
-    - id: north-counter
+    north-counter:
       timezone: Asia/Bangkok
   pools:
-    - id: update-stations
+    update-stations:
       members:
-        - resourceId: station-1
+        station-1:
           available: true
 initial:
   - id: booking-9
@@ -1307,7 +1371,7 @@ cases:
                 "name: same-key-retry-is-refused",
                 "name: first_caller_takes_the_last_station",
             )
-            .replace("resourceId: station-2", "resourceId: station_1");
+            .replace("station-2:", "station_1:");
         let report =
             SchedulingFixture::read(SCHEDULING_FIXTURE_FILE, lookalikes.as_bytes(), &policy)
                 .expect_err("fixture separator collisions are refused");
@@ -1323,12 +1387,12 @@ cases:
             ),
             (
                 "scheduling.fixture.pool-member-id-collision",
-                "/facts/pools/0/members/1/resourceId",
-                "/facts/pools/0/members/0/resourceId",
+                "/facts/pools/update-stations/members/station_1",
+                "/facts/pools/update-stations/members/station-1",
                 15,
-                23,
+                9,
                 13,
-                23,
+                9,
             ),
         ] {
             let diagnostic = report
@@ -1420,8 +1484,7 @@ cases:
             })
         );
 
-        let lookalike_member =
-            EXACT_TIME_FIXTURE.replace("resourceId: station-2", "resourceId: station_1");
+        let lookalike_member = EXACT_TIME_FIXTURE.replace("station-2:", "station_1:");
         let fixture =
             SchedulingFixture::decode(SCHEDULING_FIXTURE_FILE, lookalike_member.as_bytes())
                 .expect("separator lookalikes remain structurally valid")
@@ -1528,15 +1591,12 @@ cases:
     #[test]
     fn fixture_facts_are_checked_against_the_policy_at_their_position() {
         let policy = policy_for_fixture();
-        let repeated = EXACT_TIME_FIXTURE.replace("resourceId: station-2", "resourceId: station-1");
+        let repeated = EXACT_TIME_FIXTURE.replace("station-2:", "station-1:");
         let found = refusals(&repeated, &policy);
-        assert!(
-            found
-                .iter()
-                .all(|finding| finding.starts_with("/facts/pools/0/members/")),
-            "{found:?}"
+        assert_eq!(
+            found,
+            ["/facts/pools/update-stations/members/station-1 yaml.duplicate-key"],
         );
-        assert!(!found.is_empty());
     }
 
     /// A policy whose mode block is missing fails the fixture with a typed
@@ -1632,10 +1692,10 @@ name: household-morning
 now: 2026-10-09T20:00:00Z
 facts:
   locations:
-    - id: civic-hall
+    civic-hall:
       timezone: Asia/Bangkok
   windows:
-    - id: household-morning-window
+    household-morning-window:
       revision: 2
       offering: household-morning
       location: civic-hall
@@ -1647,11 +1707,11 @@ facts:
         perRecipient: 1
         because: Each recipient consumes one serving slot.
       subquotas:
-        - id: public-quota
+        public-quota:
           channel: public
           units: 2
           because: Most households book the public channel.
-        - id: assisted-quota
+        assisted-quota:
           channel: assisted
           units: 1
           because: Assisted bookings hold a protected unit.
@@ -1778,7 +1838,7 @@ holdPolicy:
     fn window_cases_pick_their_window_by_start() {
         let window = |id: &str, day: u32| {
             format!(
-                "    - id: {id}\n      revision: 1\n      offering: household-morning\n\
+                "    {id}:\n      revision: 1\n      offering: household-morning\n\
                  \x20     location: civic-hall\n      start: 2026-10-{day}T01:00:00Z\n\
                  \x20     end: 2026-10-{day}T03:00:00Z\n      units: 1\n      unitsPolicy:\n\
                  \x20       type: fixed\n        units: 1\n        because: One household, one unit.\n\
@@ -1797,7 +1857,7 @@ holdPolicy:
         let yaml = format!(
             "apiVersion: id.registrystack.org/formats/scheduling/fixture/v1alpha1\n\
              kind: SchedulingFixture\nname: household-saturdays\nnow: 2026-10-09T20:00:00Z\n\
-             facts:\n  locations:\n    - id: civic-hall\n      timezone: Asia/Bangkok\n  windows:\n\
+             facts:\n  locations:\n    civic-hall:\n      timezone: Asia/Bangkok\n  windows:\n\
              {}{}cases:\n{}{}{}{}",
             window("household-morning-10", 10),
             window("household-morning-17", 17),

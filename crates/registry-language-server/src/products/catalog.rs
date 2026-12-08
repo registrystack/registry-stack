@@ -657,10 +657,10 @@ const SCHEDULING_DOCUMENTS: &[DocumentRules] = &[
     DocumentRules {
         pattern: "records.yaml",
         declarations: &[
-            N::global("locations/*/id", "Scheduling location"),
-            N::global("pools/*/id", "Scheduling resource pool"),
-            N::global("windows/*/id", "Scheduling arrival window"),
-            N::scoped("exceptions/*/id", "Scheduling exception", 0, "location"),
+            N::global("locations/$key", "Scheduling location"),
+            N::global("pools/$key", "Scheduling resource pool"),
+            N::global("windows/$key", "Scheduling arrival window"),
+            N::scoped("exceptions/$key", "Scheduling exception", 0, "location"),
         ],
         references: &[
             N::global("windows/*/location", "Scheduling location"),

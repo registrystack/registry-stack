@@ -2028,9 +2028,9 @@ formats:
       requiredText: none
       optionalText: none
       integer: none
-      boolean: /pools/0/members/0/available
-      idList: /locations
-      reference: /exceptions/0/location
+      boolean: /pools/update-stations/members/station-1/available
+      idList: none
+      reference: /exceptions/hall-prep/location
     securityMembers: []
     restrictingMembers: []
   - id: scheduling/fixture
@@ -2065,9 +2065,9 @@ formats:
     conformance:
       requiredText: /name
       optionalText: none
-      integer: /facts/windows/0/units
+      integer: /facts/windows/household-afternoon-window/units
       boolean: none
-      idList: /facts/locations
+      idList: none
     securityMembers: []
     restrictingMembers: []
   - id: scheduling/runtime

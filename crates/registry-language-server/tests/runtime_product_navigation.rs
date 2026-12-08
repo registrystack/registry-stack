@@ -15,7 +15,7 @@ const BREG: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1\nki
 const BREG_MODULE: &str = "apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: <|module|>core\nrecordTypes:\n  <|definition|>person:\n    fields: [{id: <|field|>name, type: string}]\n";
 const CASEWORK: &str = "apiVersion: id.registrystack.org/formats/casework/project/v1\nkind: CaseworkProject\nproject: {id: <|project|>intake, version: '1'}\nqueues: {<|definition|>triage: {label: Triage}}\naccessProfiles: {staff: {principalClaim: sub, requiredScopes: [casework:staff], actsAs: staff}}\nreviewPolicies:\n  decision:\n    version: '1'\n    purpose: answer\n    context: {mode: submitted}\n    stages: [{id: review, queue: <|use|>triage, decidingProfiles: [staff], requiredApprovals: 1}]\n    retention: {terminalRetentionDays: 30, accountabilityRetentionDays: 90}\n    displaySchema: {type: object}\n";
 const SCHEDULING: &str = "apiVersion: id.registrystack.org/formats/scheduling/project/v1alpha1\nkind: SchedulingProject\nservices: {<|definition|>visit: {}}\nofferings: {consultation: {service: <|use|>visit, location: <|location-use|>office, exactTime: {pool: <|pool-use|>stations}}}\n";
-const RECORDS: &str = "locations: [{id: <|location|>office}]\npools: [{id: <|pool|>stations}]\n";
+const RECORDS: &str = "locations: {<|location|>office: {}}\npools: {<|pool|>stations: {}}\n";
 const MESSAGING: &str = "apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1\nkind: MessagingProject\nproviders: {<|definition|>smtp: {}}\nsenderProfiles: {transactional: {provider: <|use|>smtp}}\ntemplates: [{id: <|template|>notice, version: '1'}, {id: notice, version: '2'}]\naccessProfiles: {staff: {senderProfiles: [transactional], templates: [<|template-use|>notice]}}\n";
 
 fn projects() -> Vec<(ProductKind, &'static str, Project, &'static str)> {
@@ -918,7 +918,7 @@ fn casework_current_bad_references_are_reported_at_the_written_values() {
 fn scheduling_reopen_and_messaging_bodies_use_owned_document_contracts() {
     let project=Project::new(&[
         file("scheduling.yaml","kind: SchedulingProject\n"),
-        file("records.yaml","locations: [{id: office}, {id: other}]\nexceptions: [{id: <|closure|>closure, location: office}, {id: closure, location: other}, {id: reopening, location: office, reopens: <|reopens|>closure}]\n"),
+        file("records.yaml","locations: {office: {}, other: {}}\nexceptions: {<|closure|>closure: {location: office}, reopening: {location: office, reopens: <|reopens|>closure}, elsewhere: {location: other, reopens: <|wrong-location|>closure}}\n"),
     ]);
     let index = ProjectIndex::load_product(project.root(), ProductKind::Scheduling).unwrap();
     let records = project.path("records.yaml");
@@ -928,6 +928,9 @@ fn scheduling_reopen_and_messaging_bodies_use_owned_document_contracts() {
         target[0].range.start,
         project.cursor("records.yaml", "closure")
     );
+    assert!(index
+        .definitions_at(&records, project.cursor("records.yaml", "wrong-location"))
+        .is_empty());
     let project=Project::new(&[
         file("messaging.yaml","kind: MessagingProject\nproviders: {smtp: {}}\ntemplates: [{id: notice, version: '1'}]\n"),
         file("templates/notice/1/template.yaml","channel: email\nlocales: [<|locale|>en]\nparts: [subject, <|part|>text]\n"),

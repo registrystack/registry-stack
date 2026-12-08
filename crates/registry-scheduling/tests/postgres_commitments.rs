@@ -8605,7 +8605,7 @@ async fn records_replacement_refuses_a_window_staffed_by_an_exact_time_pool() {
     assert!(
         refusal
             .to_string()
-            .contains("/windows/0/staffing/pool: scheduling.records.shared-supply-unpartitioned"),
+            .contains("/windows/morning-arrivals/staffing/pool: scheduling.records.shared-supply-unpartitioned"),
         "{refusal}"
     );
 
@@ -8664,7 +8664,7 @@ async fn a_supply_identifier_may_not_anchor_both_a_pool_and_a_window() {
     assert!(
         refusal
             .to_string()
-            .contains("/windows/0/id: scheduling.records.supply-identifier-collision"),
+            .contains("/windows/north-counter: scheduling.records.supply-identifier-collision"),
         "{refusal}"
     );
 
@@ -8788,7 +8788,7 @@ async fn policy_publication_refuses_an_exact_time_offering_on_a_deployed_windows
     assert!(
         refusal
             .to_string()
-            .contains("/windows/0/staffing/pool: scheduling.records.shared-supply-unpartitioned"),
+            .contains("/windows/morning-arrivals/staffing/pool: scheduling.records.shared-supply-unpartitioned"),
         "{refusal}"
     );
 

@@ -5,17 +5,17 @@ name: named-interval-reservations
 now: 2026-10-31T00:00:00Z
 facts:
   locations:
-    - id: community-hall
+    community-hall:
       timezone: America/New_York
   pools:
-    - id: meeting-rooms
+    meeting-rooms:
       members:
-        - resourceId: room-a
+        room-a:
           available: true
-        - resourceId: room-b
+        room-b:
           available: true
   exceptions:
-    - id: maintenance-day
+    maintenance-day:
       location: community-hall
       kind: closure
       date: "2026-11-06"

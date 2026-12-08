@@ -777,9 +777,9 @@ async fn records_apply_refuses_a_window_room_requirement_the_policy_cannot_reser
         "{refusal}"
     );
     assert!(
-        refusal
-            .to_string()
-            .contains("/windows/0/resources/0/offering: scheduling.records.mismatched-reference"),
+        refusal.to_string().contains(
+            "/windows/sessions-first/resources/0/offering: scheduling.records.mismatched-reference"
+        ),
         "{refusal}"
     );
     let parents: i64 = fx
@@ -825,9 +825,9 @@ async fn a_policy_publication_refuses_to_strand_a_window_room_requirement() {
         "{refusal}"
     );
     assert!(
-        refusal
-            .to_string()
-            .contains("/windows/0/resources/0/offering: scheduling.records.mismatched-reference"),
+        refusal.to_string().contains(
+            "/windows/sessions-first/resources/0/offering: scheduling.records.mismatched-reference"
+        ),
         "{refusal}"
     );
     assert_eq!(
@@ -931,6 +931,100 @@ async fn each_window_keeps_its_own_subquota_ceiling() {
     assert_eq!(status, StatusCode::CREATED, "{public}");
 }
 
+#[tokio::test]
+async fn reapplying_a_mapped_window_retains_legacy_subquota_bytes_and_revision() {
+    let mut legacy = session(FIRST_WINDOW, 1, session_start(2), 3);
+    legacy.resources = room();
+    legacy.subquotas.insert(
+        0,
+        WindowSubquota {
+            id: "z-public".to_owned(),
+            channel: Channel::Public,
+            units: 2,
+            because: "test".to_owned(),
+        },
+    );
+    let fx = sessions_fixture(vec![legacy.clone()]).await;
+    let parent = window_parent(&fx, FIRST_WINDOW).await;
+    let allocation = allocation_rows(&fx, parent).await;
+    assert!(
+        !allocation.is_empty(),
+        "the legacy window reserves its room"
+    );
+    let served_bytes = async || {
+        let response = fx
+            .http
+            .clone()
+            .oneshot(
+                Request::get(availability_uri(SESSIONS, 0, 4 * 24 * 60))
+                    .header("authorization", format!("Bearer {}", fx.reader))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        to_bytes(response.into_body(), 1 << 20).await.unwrap()
+    };
+    let served_before = served_bytes().await;
+    let (records_before, _) = fx.store.facts().await.unwrap();
+    assert_eq!(records_before.windows, [legacy.clone()]);
+    let window_bytes = async || {
+        fx.admin
+            .query_one(
+                "SELECT w.window_record::text, h.window_record::text FROM scheduling_windows w \
+                 JOIN scheduling_window_revision_heads h USING (window_id) WHERE w.window_id=$1",
+                &[&FIRST_WINDOW],
+            )
+            .await
+            .map(|row| (row.get::<_, String>(0), row.get::<_, String>(1)))
+            .unwrap()
+    };
+    let stored_before = window_bytes().await;
+    assert_eq!(stored_before.0, stored_before.1);
+    assert!(
+        stored_before.0.find("z-public").unwrap()
+            < stored_before.0.find("sessions-first-assisted").unwrap()
+    );
+
+    let mut mapped = legacy.clone();
+    mapped
+        .subquotas
+        .sort_by(|left, right| left.id.cmp(&right.id));
+    let mut facts = records_without(&[]);
+    facts.windows = vec![mapped];
+    fx.store
+        .replace_facts(SCHEDULING_ID, &facts)
+        .await
+        .expect("the same revision with an unordered authoring conversion is accepted");
+    assert_eq!(window_parent(&fx, FIRST_WINDOW).await, parent);
+    assert_eq!(allocation_rows(&fx, parent).await, allocation);
+    assert_eq!(served_bytes().await, served_before);
+    let (records_after, _) = fx.store.facts().await.unwrap();
+    assert_eq!(
+        serde_json::to_vec(&records_after).unwrap(),
+        serde_json::to_vec(&records_before).unwrap()
+    );
+    assert_eq!(window_bytes().await, stored_before);
+
+    facts.windows[0]
+        .subquotas
+        .iter_mut()
+        .find(|quota| quota.id == "z-public")
+        .unwrap()
+        .units = 1;
+    let refusal = fx
+        .store
+        .replace_facts(SCHEDULING_ID, &facts)
+        .await
+        .expect_err("a materially different quota still needs a new revision");
+    assert!(
+        matches!(refusal, StoreError::WindowRevision { .. }),
+        "{refusal}"
+    );
+    assert_eq!(window_bytes().await, stored_before);
+}
+
 /// Records validation refuses two windows of one offering opening at the same
 /// start, so a request's start always names at most one window.
 #[tokio::test]
@@ -947,7 +1041,9 @@ async fn records_refuse_two_windows_of_one_offering_at_one_start() {
         .await
         .expect_err("two windows of one offering may not share a start");
     assert!(
-        refusal.to_string().contains("/windows/1/start"),
+        refusal
+            .to_string()
+            .contains("/windows/sessions-second/start"),
         "{refusal}"
     );
 }

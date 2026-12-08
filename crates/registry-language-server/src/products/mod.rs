@@ -236,6 +236,7 @@ pub(crate) fn is_project_document(
 struct Match<'a> {
     scalar: &'a YamlScalar,
     parents: Vec<&'a YamlValue>,
+    map_value: Option<&'a YamlValue>,
     /// The mapping keys a `*` visited on the way here, innermost first.
     keys: Vec<&'a str>,
 }
@@ -253,6 +254,7 @@ fn at_path<'a>(value: &'a YamlValue, path: &str) -> Vec<Match<'a>> {
                 output.push(Match {
                     scalar,
                     parents: parents.iter().rev().copied().collect(),
+                    map_value: None,
                     keys: keys.iter().rev().copied().collect(),
                 });
             }
@@ -266,6 +268,7 @@ fn at_path<'a>(value: &'a YamlValue, path: &str) -> Vec<Match<'a>> {
                         output.push(Match {
                             scalar: &pair.key,
                             parents: parents.iter().rev().copied().collect(),
+                            map_value: Some(&pair.value),
                             keys: keys.iter().rev().copied().collect(),
                         });
                     }
@@ -305,14 +308,19 @@ fn at_path<'a>(value: &'a YamlValue, path: &str) -> Vec<Match<'a>> {
     output
 }
 
+fn field_value(mut value: &YamlValue, field: &str) -> Option<String> {
+    for key in field.split('.') {
+        value = value.get(key)?;
+    }
+    value.as_scalar().map(|value| value.value.clone())
+}
+
 fn ancestor_field(found: &Match<'_>, skip: usize, field: &str) -> Option<String> {
-    found.parents.iter().skip(skip).find_map(|parent| {
-        let mut value = *parent;
-        for key in field.split('.') {
-            value = value.get(key)?;
-        }
-        value.as_scalar().map(|value| value.value.clone())
-    })
+    found
+        .parents
+        .iter()
+        .skip(skip)
+        .find_map(|parent| field_value(parent, field))
 }
 
 fn scope(found: &Match<'_>, rule: Scope, path: &Path) -> Option<Option<String>> {
@@ -341,7 +349,13 @@ fn scope(found: &Match<'_>, rule: Scope, path: &Path) -> Option<Option<String>> 
             &ancestor_field(found, 0, field)?,
         )?)),
         Scope::Document => Some(Some(path.to_string_lossy().into_owned())),
-        Scope::Ancestor { skip, field } => Some(Some(ancestor_field(found, skip, field)?)),
+        Scope::Ancestor { skip, field } => {
+            let scoped = found.map_value.filter(|_| skip == 0).map_or_else(
+                || ancestor_field(found, skip, field),
+                |body| field_value(body, field),
+            )?;
+            Some(Some(scoped))
+        }
         Scope::EnclosingKey => Some(Some((*found.keys.first()?).to_owned())),
         Scope::OutermostKey => Some(Some((*found.keys.last()?).to_owned())),
         Scope::Composite(fields) => {

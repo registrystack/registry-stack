@@ -556,7 +556,7 @@ def write_scheduling(root, day):
     _write(root / "records.yaml", {
         "apiVersion": "id.registrystack.org/formats/scheduling/records/v1alpha1",
         "kind": "SchedulingRecords",
-        "locations": [{"id": "fixture-desk", "timezone": "UTC"}],
-        "pools": [{"id": "fixture-resources", "members": [{"resourceId": "fixture-one", "available": True}]}],
+        "locations": {"fixture-desk": {"timezone": "UTC"}},
+        "pools": {"fixture-resources": {"members": {"fixture-one": {"available": True}}}},
     })
     return root

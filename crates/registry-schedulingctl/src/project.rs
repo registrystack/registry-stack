@@ -447,14 +447,19 @@ pub(super) fn explain(project: &Path) -> Result<Value> {
             Ok(report)
         })
         .collect::<Result<Vec<_>>>()?;
-    let windows = facts
-        .windows
-        .iter()
+    let mut windows = facts.windows;
+    windows.sort_by_key(|window| window.start);
+    let windows = windows
+        .into_iter()
         .map(|window| {
             let mut units_policy = serde_json::to_value(&window.units_policy)?;
-            units_policy["subquotas"] = json!(window
-                .subquotas
+            units_policy["subquotas"] = json!(policy
+                .channels
                 .iter()
+                .filter_map(|channel| window
+                    .subquotas
+                    .iter()
+                    .find(|quota| quota.channel == *channel))
                 .map(|subquota| json!({
                     "channel": subquota.channel.as_str(),
                     "units": subquota.units,
@@ -1145,19 +1150,30 @@ mod tests {
     }
 
     #[test]
+    fn authored_supply_shape_keeps_the_legacy_package_digest() {
+        let (_root, project) = initialized("standalone-exact-time");
+        let original_digest =
+            "sha256:34defb399cf2fbe97cfb901eb53414be1bace31a835f898bbbf9a7e7b7e52d6e";
+        let candidate = package_dry_run(&project, None).unwrap();
+        assert_eq!(candidate["packageDigest"], original_digest);
+        assert_eq!(candidate["files"].as_array().unwrap().len(), 1);
+        assert_eq!(candidate["files"][0]["path"], AUTHORED_POLICY_FILE);
+    }
+
+    #[test]
     fn check_refuses_records_id_collisions_at_the_authored_members() {
         let (_root, project) = initialized("standalone-exact-time");
         edit(
             &project,
             SCHEDULING_RECORDS_FILE,
-            "id: new-york-hall",
-            "id: bangkok_counter",
+            "new-york-hall:",
+            "bangkok_counter:",
         );
         edit(
             &project,
             SCHEDULING_RECORDS_FILE,
-            "resourceId: station-2",
-            "resourceId: station_1",
+            "station-2:",
+            "station_1:",
         );
 
         let error = check(
@@ -1170,13 +1186,13 @@ mod tests {
         for (code, path, related) in [
             (
                 "scheduling.records.location-id-collision",
-                "/locations/1/id",
-                "/locations/0/id",
+                "/locations/bangkok_counter",
+                "/locations/bangkok-counter",
             ),
             (
                 "scheduling.records.pool-member-id-collision",
-                "/pools/0/members/1/resourceId",
-                "/pools/0/members/0/resourceId",
+                "/pools/update-stations/members/station_1",
+                "/pools/update-stations/members/station-1",
             ),
         ] {
             let diagnostic = report
@@ -1196,7 +1212,7 @@ mod tests {
         }
         assert!(report.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == "scheduling.records.unknown-location"
-                && diagnostic.path == "/exceptions/0/location"
+                && diagnostic.path == "/exceptions/hall-prep/location"
         }));
     }
 
@@ -1204,12 +1220,7 @@ mod tests {
     fn check_refuses_fixture_id_collisions_at_the_authored_values() {
         let (_root, project) = initialized("standalone-exact-time");
         let fixture = "fixtures/counter-stations.yaml";
-        edit(
-            &project,
-            fixture,
-            "resourceId: station-2",
-            "resourceId: station_1",
-        );
+        edit(&project, fixture, "station-2:", "station_1:");
         edit(
             &project,
             fixture,
@@ -1236,12 +1247,12 @@ mod tests {
             ),
             (
                 "scheduling.fixture.pool-member-id-collision",
-                "/facts/pools/0/members/1/resourceId",
-                "/facts/pools/0/members/0/resourceId",
+                "/facts/pools/update-stations/members/station_1",
+                "/facts/pools/update-stations/members/station-1",
                 15,
-                23,
+                9,
                 13,
-                23,
+                9,
             ),
         ] {
             let diagnostic = report
@@ -1500,7 +1511,10 @@ mod tests {
             record_findings[0].code,
             "scheduling.records.wrong-mode-field"
         );
-        assert_eq!(record_findings[0].path, "/windows/0/offering");
+        assert_eq!(
+            record_findings[0].path,
+            "/windows/household-morning-window/offering"
+        );
         assert!(record_findings[0]
             .source
             .as_ref()

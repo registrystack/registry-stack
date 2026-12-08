@@ -432,10 +432,9 @@ hooks:
 fn records() -> &'static str {
     r#"apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1
 kind: SchedulingRecords
-locations: [{id: north-counter, timezone: UTC}]
+locations: {north-counter: {timezone: UTC}}
 pools:
-  - id: north-counter
-    members: [{resourceId: station-1, available: true}]
-exceptions: []
+  north-counter:
+    members: {station-1: {available: true}}
 "#
 }

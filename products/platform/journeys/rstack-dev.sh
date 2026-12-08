@@ -441,7 +441,7 @@ write_keep() {
 	scheduling)
 		local config
 		config=$(jq -er '.runtimeConfigs.scheduling' "$START_FILE")
-		awk '{print} /^locations:$/ {print "  - id: retained-counter"; print "    timezone: UTC"}' "$project/records.yaml" >"$work/keep-records.yaml"
+		awk '{print} /^locations:$/ {print "  retained-counter:"; print "    timezone: UTC"}' "$project/records.yaml" >"$work/keep-records.yaml"
 		journey_step keep -- "$JOURNEY_BIN_DIR/schedulingctl" records apply --runtime-config "$config" --posture development "$work/keep-records.yaml"
 		KEEP_PATH=/v1/locations
 		KEEP_EXPECT=retained-counter
