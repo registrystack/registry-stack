@@ -2,7 +2,9 @@
 
 //! Compile-time rules for `requiredFilters` on a record permission grant.
 
-use registry_breg::model::{CompiledQueryFilterOperator, CompiledQueryKind};
+use registry_breg::model::{
+    CompiledQueryFilterOperator, CompiledQueryKind, CompiledRequiredFilter,
+};
 use registry_breg::{compile_project, parse_project_json, CompileProfile, CompiledRegistry};
 use serde_json::{json, Value};
 
@@ -54,10 +56,7 @@ fn alternatives_compile_onto_the_list_family_only() {
         .remove("temporal");
     let registry = compile(&value).expect("valid alternatives compile");
     // An alternative is a set, so it compiles in field order.
-    let expected = vec![
-        vec!["national-id".to_owned()],
-        vec!["birth-date".to_owned(), "family-name".to_owned()],
-    ];
+    let expected = json!([["national-id"], ["birth-date", "family-name"]]);
     let lists = registry
         .queries()
         .operations
@@ -65,7 +64,14 @@ fn alternatives_compile_onto_the_list_family_only() {
         .filter(|operation| operation.kind == CompiledQueryKind::List)
         .collect::<Vec<_>>();
     assert_eq!(lists.len(), 1);
-    assert_eq!(lists[0].required_filters, expected);
+    assert_eq!(
+        serde_json::to_value(&lists[0].required_filters).unwrap(),
+        expected
+    );
+    assert_eq!(
+        serde_json::from_value::<Vec<CompiledRequiredFilter>>(expected).unwrap(),
+        lists[0].required_filters,
+    );
 }
 
 #[test]
@@ -81,6 +87,78 @@ fn a_grant_without_required_filters_compiles_to_none() {
         .operations
         .iter()
         .all(|operation| operation.required_filters.is_empty()));
+}
+
+#[test]
+fn a_required_filter_can_bound_every_named_term_by_length() {
+    let registry = compile(&source(
+        json!([{"fields":["national-id","family-name"],"minimumLength":3}]),
+        json!(["get", "list"]),
+    ))
+    .expect("a length bound on required string terms compiles");
+    let list = registry
+        .queries()
+        .operations
+        .iter()
+        .find(|operation| operation.kind == CompiledQueryKind::List)
+        .unwrap();
+    assert_eq!(
+        list.required_filters[0].fields(),
+        ["family-name", "national-id"]
+    );
+    assert_eq!(list.required_filters[0].minimum_length(), Some(3));
+    let compiled = serde_json::to_value(&list.required_filters).unwrap();
+    assert_eq!(
+        compiled,
+        json!([{"fields":["family-name","national-id"],"minimumLength":3}])
+    );
+    assert_eq!(
+        serde_json::from_value::<Vec<CompiledRequiredFilter>>(compiled).unwrap(),
+        list.required_filters,
+    );
+    let explanation =
+        serde_json::to_value(registry_breg::access::explain_access(&registry)).unwrap();
+    assert_eq!(
+        explanation["recordTypes"][0]["profiles"][0]["requiredFilters"],
+        json!([{"fields":["family-name","national-id"],"minimumLength":3}])
+    );
+}
+
+#[test]
+fn a_required_term_length_must_be_possible_for_each_field() {
+    let base =
+        "recordTypes[id=person].accessProfiles[id=registrar].requiredFilters[0].minimumLength";
+    for (fields, length) in [
+        (json!(["national-id", "family-name"]), 33),
+        (json!(["birth-date"]), 3),
+    ] {
+        let found = refusal(&source(
+            json!([{"fields":fields,"minimumLength":length}]),
+            json!(["list"]),
+        ));
+        assert!(
+            found.contains(&(
+                "breg.access-profile.required-filters-minimum-length-invalid".to_owned(),
+                base.to_owned(),
+            )),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_zero_minimum_length_is_refused_at_the_authored_member() {
+    let value = source(
+        json!([{"fields":["national-id"],"minimumLength":0}]),
+        json!(["list"]),
+    );
+    let failure = parse_project_json(&serde_json::to_vec(&value).unwrap()).unwrap_err();
+    assert!(failure.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code == "config.out-of-range"
+            && diagnostic
+                .path
+                .ends_with("requiredFilters[0].minimumLength")
+    }));
 }
 
 #[test]
@@ -283,7 +361,12 @@ fn current_and_as_of_lists_carry_the_list_requirement_and_its_eq_fields() {
         (operation.required_filters.clone(), fields)
     };
     let list = eq_fields(CompiledQueryKind::List);
-    assert_eq!(list.0, vec![vec!["national-id".to_owned()]]);
+    assert_eq!(
+        list.0,
+        [CompiledRequiredFilter::Fields(vec![
+            "national-id".to_owned()
+        ])]
+    );
     for kind in [CompiledQueryKind::Current, CompiledQueryKind::AsOf] {
         assert_eq!(eq_fields(kind), list, "{kind:?}");
     }

@@ -2158,7 +2158,7 @@ pub struct CompiledQueryOperation {
     /// Alternative field sets a list must pin with top-level equality
     /// filters. Empty when the grant requires no search criteria.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_filters: Vec<Vec<String>>,
+    pub required_filters: Vec<CompiledRequiredFilter>,
     #[serde(default)]
     pub allow_count: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2172,6 +2172,36 @@ pub struct CompiledQueryOperation {
     pub spatial: Option<CompiledSpatialQueryCapability>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temporal: Option<CompiledQueryTemporalBinding>,
+}
+
+/// A compiled search alternative. A fields-only entry keeps the list shape
+/// used by existing package inventories.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
+pub enum CompiledRequiredFilter {
+    Fields(Vec<String>),
+    MinimumLength {
+        fields: Vec<String>,
+        #[serde(
+            deserialize_with = "crate::contract::bounded_u32::<_, 1, { crate::contract::MAX_REQUIRED_FILTER_MINIMUM_LENGTH }>"
+        )]
+        minimum_length: u32,
+    },
+}
+
+impl CompiledRequiredFilter {
+    pub fn fields(&self) -> &[String] {
+        match self {
+            Self::Fields(fields) | Self::MinimumLength { fields, .. } => fields,
+        }
+    }
+
+    pub fn minimum_length(&self) -> Option<u32> {
+        match self {
+            Self::Fields(_) => None,
+            Self::MinimumLength { minimum_length, .. } => Some(*minimum_length),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -2203,6 +2233,7 @@ impl CompiledQueryOperation {
             .iter()
             .map(|alternative| {
                 alternative
+                    .fields()
                     .iter()
                     .map(|field_id| {
                         entity

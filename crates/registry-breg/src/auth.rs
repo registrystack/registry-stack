@@ -357,7 +357,8 @@ pub(crate) fn compiled_profile_facts(
         let subject_row = profile
             .row_boundaries
             .iter()
-            .any(|boundary| claim_is_principal(&boundary.claim, principal))
+            .filter_map(crate::contract::RowBoundarySource::claim)
+            .any(|claim| claim_is_principal(claim, principal))
             || !profile.membership_boundaries.is_empty();
         let principal_lookup = profile.lookups.iter().any(|lookup| {
             lookup.value_origin == crate::contract::LookupValueOrigin::VerifiedClaim
@@ -393,7 +394,8 @@ pub(crate) fn compiled_profile_facts(
                 target
                     .row_boundaries
                     .iter()
-                    .any(|boundary| claim_is_principal(&boundary.claim, principal))
+                    .filter_map(crate::contract::RowBoundarySource::claim)
+                    .any(|claim| claim_is_principal(claim, principal))
                     || !target.membership_boundaries.is_empty()
             });
             entry.has_subject_row_rule |= subject_row;
@@ -414,7 +416,8 @@ pub(crate) fn compiled_profile_facts(
                         target
                             .row_boundaries
                             .iter()
-                            .any(|boundary| claim_is_principal(&boundary.claim, principal))
+                            .filter_map(crate::contract::RowBoundarySource::claim)
+                            .any(|claim| claim_is_principal(claim, principal))
                             || !target.membership_boundaries.is_empty()
                     });
                 entry.has_subject_row_rule |= subject_row;

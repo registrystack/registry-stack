@@ -286,7 +286,7 @@ fn query_metadata(surface: &AuthorizedSurface<'_>, query: &CompiledQueryOperatio
             .required_filters
             .iter()
             .map(|alternative| {
-                json!({"fields": alternative.iter().map(|id| {
+                json!({"fields": alternative.fields().iter().map(|id| {
                     field_identity(entity, id)
                         .and_then(|field| field.get("apiName").cloned())
                         .unwrap_or_else(|| json!(id))

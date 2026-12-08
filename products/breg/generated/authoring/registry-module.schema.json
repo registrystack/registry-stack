@@ -3767,6 +3767,13 @@
           },
           "type": "array",
           "uniqueItems": true
+        },
+        "minimumLength": {
+          "description": "Minimum number of characters in each named text equality term.",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
         }
       },
       "required": [
@@ -3990,12 +3997,29 @@
     },
     "RowBoundaryEntry": {
       "additionalProperties": false,
-      "description": "A claim entry {field, claim, operator} or a membership entry {field, membership}.",
       "else": {
+        "else": {
+          "required": [
+            "claim"
+          ]
+        },
+        "if": {
+          "required": [
+            "value"
+          ]
+        },
         "required": [
-          "claim",
+          "field",
           "operator"
-        ]
+        ],
+        "then": {
+          "properties": {
+            "claim": false,
+            "operator": {
+              "const": "equals"
+            }
+          }
+        }
       },
       "if": {
         "required": [
@@ -4014,6 +4038,9 @@
         },
         "operator": {
           "$ref": "#/$defs/BoundaryOperator"
+        },
+        "value": {
+          "$ref": "#/$defs/RowBoundaryValue"
         }
       },
       "required": [
@@ -4025,7 +4052,8 @@
           "field": {
             "$ref": "#/$defs/LocalId"
           },
-          "operator": false
+          "operator": false,
+          "value": false
         }
       },
       "type": "object"
@@ -4046,6 +4074,16 @@
     },
     "RowBoundarySource": {
       "additionalProperties": false,
+      "else": {
+        "required": [
+          "claim"
+        ]
+      },
+      "if": {
+        "required": [
+          "value"
+        ]
+      },
       "properties": {
         "claim": {
           "type": "string"
@@ -4055,14 +4093,41 @@
         },
         "operator": {
           "$ref": "#/$defs/BoundaryOperator"
+        },
+        "value": {
+          "$ref": "#/$defs/RowBoundaryValue"
         }
       },
       "required": [
         "field",
-        "claim",
         "operator"
       ],
+      "then": {
+        "properties": {
+          "claim": false,
+          "operator": {
+            "const": "equals"
+          }
+        }
+      },
       "type": "object"
+    },
+    "RowBoundaryValue": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "format": "int64",
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A fixed boundary uses a scalar in the Record field's JSON wire type."
     },
     "ScalarLiteral": {
       "description": "A comparison literal: a boolean, a number, or text.",

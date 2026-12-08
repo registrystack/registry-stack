@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: required-filters-test
+  version: '1'
+  defaultLanguage: en
+  canonicalBaseIri: https://registry.example.test
+datasets:
+  records: {}
+recordTypes:
+  item:
+    primaryDataset: records
+    route: items
+    mutationMode: mutable
+    classification: internal
+    fields:
+      - {id: label, type: string, maximumLength: 64, required: true, classification: internal}
+      - {id: code, type: string, maximumLength: 64, required: true, classification: internal}
+      - {id: published, type: boolean, required: true, classification: internal}
+    lookups:
+      - {id: by-code, fields: [code]}
+accessProfiles:
+  reader:
+    default: true
+    actorKind: service
+    requesterClients: [portal]
+    principalClaim: sub
+    requiredScopes: [registry.read]
+    permissions:
+      records:
+        - recordType: item
+          operations: [get, list, lookup]
+          readableFields: [label]
+          filterableFields: [label]
+          requiredFilters:
+            - {fields: [label], minimumLength: 4}
+          rowBoundaries:
+            - {field: published, operator: equals, value: true}
+          lookups:
+            - {selector: by-code, valueOrigin: request}
+  operator:
+    principalClaim: sub
+    requiredScopes: [registry.operate]
+    permissions:
+      records:
+        - recordType: item
+          operations: [create, list, revisions]
+          rowBoundaries: unrestricted
+          revisionAccess: true
+          allowDataExport: true
+          readableFields: [label, published]
+          writableFields: [label, code, published]

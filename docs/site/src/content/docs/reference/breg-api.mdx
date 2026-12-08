@@ -222,10 +222,10 @@ A `400 query.invalid` response can name the offending parameter in `fieldPath`.
 Some query faults report the whole query or omit the location.
 An unknown field and a withheld field return the same problem, and the field itself is never named.
 
-A grant that sets `requiredFilters` also refuses a list, and a `$count`, whose `$filter` does not
-pin every field of one listed set with a top-level `eq` predicate. The answer is
-`400 query.filter-required`, whose `requiredFilters` member names the acceptable sets as API field
-names.
+A grant that sets `requiredFilters` requires a list or `$count` to pin a complete field set with
+top-level `eq` predicates. An alternative can also require a minimum length for each term. If no
+alternative qualifies, BReg returns `400 query.filter-required` before running the query. The
+problem's `requiredFilters` member names the acceptable sets as API field names.
 See [Require search criteria for lists](../../configure/breg-access/#require-search-criteria-for-lists).
 
 <ApiReferenceTable id="query-options" />

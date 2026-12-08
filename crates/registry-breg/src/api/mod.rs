@@ -3763,7 +3763,14 @@ fn verified_row_boundaries_from_sources(
     row_boundaries
         .iter()
         .map(|boundary| {
-            let values = claims.direct_claim(&boundary.claim)?.values();
+            let values = match &boundary.operand {
+                crate::contract::RowBoundaryOperand::Claim { claim } => {
+                    claims.direct_claim(claim)?.values()
+                }
+                crate::contract::RowBoundaryOperand::Fixed { value } => {
+                    BTreeSet::from([value.as_wire_value().into_owned()])
+                }
+            };
             let operator = match boundary.operator {
                 BoundaryOperator::Equals if values.len() == 1 => RowBoundaryOperator::Equals,
                 BoundaryOperator::Equals => return None,
@@ -4089,10 +4096,8 @@ async fn read_query(
     }))
 }
 
-/// Whether the filter pins one of the operation's required field sets. A field
-/// is pinned by an `eq` predicate in the top-level conjunction, looking through
-/// groups. A predicate under `or` or `not` does not count, and neither does
-/// any other operator, since each can match many rows.
+/// Whether the top-level conjunction pins one required field set with `eq`
+/// terms that meet its length bound. Look through groups but not `or` or `not`.
 fn required_filters_satisfied(
     operation: &CompiledQueryOperation,
     filter: Option<&ReadFilterExpr>,
@@ -4100,30 +4105,39 @@ fn required_filters_satisfied(
     if operation.required_filters.is_empty() {
         return true;
     }
-    let mut pinned = BTreeSet::new();
+    let mut pinned = BTreeMap::new();
     if let Some(filter) = filter {
-        collect_pinned_fields(filter, &mut pinned);
+        collect_pinned_lengths(filter, &mut pinned);
     }
     operation.required_filters.iter().any(|alternative| {
-        alternative
-            .iter()
-            .all(|field| pinned.contains(field.as_str()))
+        let minimum = alternative.minimum_length().unwrap_or_default() as usize;
+        alternative.fields().iter().all(|field| {
+            pinned
+                .get(field.as_str())
+                .is_some_and(|length| *length >= minimum)
+        })
     })
 }
 
-fn collect_pinned_fields<'a>(expr: &'a ReadFilterExpr, pinned: &mut BTreeSet<&'a str>) {
+fn collect_pinned_lengths<'a>(expr: &'a ReadFilterExpr, pinned: &mut BTreeMap<&'a str, usize>) {
     match expr {
         ReadFilterExpr::Binary {
             op: ReadLogicalOp::And,
             left,
             right,
         } => {
-            collect_pinned_fields(left, pinned);
-            collect_pinned_fields(right, pinned);
+            collect_pinned_lengths(left, pinned);
+            collect_pinned_lengths(right, pinned);
         }
-        ReadFilterExpr::Group(inner) => collect_pinned_fields(inner, pinned),
+        ReadFilterExpr::Group(inner) => collect_pinned_lengths(inner, pinned),
         ReadFilterExpr::Predicate(predicate) if predicate.operator == ReadFilterOperator::Eq => {
-            pinned.insert(predicate.field_id.as_str());
+            if let [value] = predicate.values.as_slice() {
+                let length = value.chars().count();
+                pinned
+                    .entry(predicate.field_id.as_str())
+                    .and_modify(|previous| *previous = (*previous).min(length))
+                    .or_insert(length);
+            }
         }
         ReadFilterExpr::Binary { .. } | ReadFilterExpr::Not(_) | ReadFilterExpr::Predicate(_) => {}
     }

@@ -4852,11 +4852,11 @@ mod tests {
         assert!(hook_target_authority(&grant).is_some());
         grant.targets[0]
             .row_boundaries
-            .push(crate::contract::RowBoundarySource {
-                field: "owner".into(),
-                claim: "sub".into(),
-                operator: crate::contract::BoundaryOperator::Equals,
-            });
+            .push(crate::contract::RowBoundarySource::for_claim(
+                "owner".into(),
+                "sub".into(),
+                crate::contract::BoundaryOperator::Equals,
+            ));
         assert!(hook_target_authority(&grant).is_none());
         grant.targets[0].row_boundaries.clear();
         grant.targets[0]

@@ -7,7 +7,6 @@ use crate::task_grant::TaskGrantBinding;
 use registry_platform_oidc::{ActorKind, GrantClaims};
 use serde_json::Value;
 
-const MAX_DIRECT_VALUE_BYTES: usize = 512;
 const MAX_STRING_SET_VALUES: usize = 64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -803,10 +802,7 @@ fn validate_claim_name(value: String) -> Result<String, VerifiedContextError> {
 }
 
 fn validate_value(value: String) -> Result<String, VerifiedContextError> {
-    if value.is_empty()
-        || value.len() > MAX_DIRECT_VALUE_BYTES
-        || value.chars().any(char::is_control)
-    {
+    if !crate::data::valid_authority_value(&value) {
         return Err(VerifiedContextError::InvalidDirectValue);
     }
     Ok(value)

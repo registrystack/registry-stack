@@ -19,11 +19,15 @@ use registry_breg::api::{
 };
 use registry_breg::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use registry_breg::cursor::CursorCodec;
+use registry_breg::data::{DataError, DataExportPlan};
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, install_compiled_schema,
-    PostgresRecordReadService, RegistryLockKey, RegistryStateTestIdentity,
+    PostgresRecordMutationService, PostgresRecordReadService, PostgresRevisionReadService,
+    RegistryLockKey, RegistryStateTestIdentity,
 };
-use registry_breg::{compile_project, parse_project_json, CompileProfile, CompiledRegistry};
+use registry_breg::{
+    compile_project, parse_project_json, parse_project_yaml, CompileProfile, CompiledRegistry,
+};
 use registry_platform_audit::AuditProfile;
 use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
@@ -35,10 +39,10 @@ use zeroize::Zeroizing;
 
 const PACKAGE: &str = "required-filters-test";
 const AUDIENCE: &str = "urn:breg:required-filters-test";
-const ROWS: [(&str, &str); 3] = [
-    ("00000000-0000-4000-8000-000000000011", "visible"),
-    ("00000000-0000-4000-8000-000000000012", "visible"),
-    ("00000000-0000-4000-8000-000000000013", "other"),
+const ROWS: [(&str, &str, bool); 3] = [
+    ("00000000-0000-4000-8000-000000000011", "visible", true),
+    ("00000000-0000-4000-8000-000000000012", "visible", true),
+    ("00000000-0000-4000-8000-000000000013", "other", false),
 ];
 
 struct Ready;
@@ -48,17 +52,22 @@ impl ReadinessProbe for Ready {
     }
 }
 
-fn compiled() -> CompiledRegistry {
-    let source = json!({"datasets":{"records": {}},
+fn source() -> Value {
+    json!({"datasets":{"records": {}},
         "apiVersion":"id.registrystack.org/formats/breg/project/v1", "kind":"BRegProject",
         "project":{"id":PACKAGE,"version":"1","defaultLanguage":"en","canonicalBaseIri":"https://registry.example.test"},
         "recordTypes":{"item": {"primaryDataset":"records","route":"items","mutationMode":"mutable","classification":"internal",
-            "fields":[{"id":"label","type":"string","maximumLength":64,"required":true,"classification":"internal"}]}},
+            "fields":[{"id":"label","type":"string","maximumLength":64,"required":true,"classification":"internal"},
+                      {"id":"code","type":"string","maximumLength":64,"required":true,"classification":"internal"},
+                      {"id":"published","type":"boolean","required":true,"classification":"internal"}]}},
         "accessProfiles":{"reader": {"default":true,"principalClaim":"sub","requiredScopes":"unrestricted",
             "permissions":{"records":[{"recordType":"item","operations":["get","list"],"rowBoundaries":"unrestricted",
                 "readableFields":["label"],"filterableFields":["label"],
                 "requiredFilters":[{"fields":["label"]}]}]}}}
-    });
+    })
+}
+
+fn compiled(source: &Value) -> CompiledRegistry {
     compile_project(
         &parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap(),
         &[],
@@ -68,8 +77,15 @@ fn compiled() -> CompiledRegistry {
 }
 
 async fn setup() -> (TestDatabase, Router, MockIdp) {
+    setup_with(compiled(&source()), &ROWS).await
+}
+
+async fn setup_with(
+    registry: CompiledRegistry,
+    rows: &[(&str, &str, bool)],
+) -> (TestDatabase, Router, MockIdp) {
     let database = TestDatabase::create(2).await;
-    let registry = Arc::new(compiled());
+    let registry = Arc::new(registry);
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -87,16 +103,18 @@ async fn setup() -> (TestDatabase, Router, MockIdp) {
     .await
     .unwrap();
     let entity = &registry.entities()["item"];
-    for (id, label) in ROWS {
+    for (id, label, published) in rows {
         database
             .admin
             .execute(
                 &format!(
-                    "INSERT INTO registry_data.\"{}\" (record_id,record_revision,record_lifecycle,active_package_revision,\"{}\")
-                     VALUES ($1::text::uuid,1,'active',$3,$2)",
-                    entity.physical_table, entity.fields["label"].physical_name
+                    "INSERT INTO registry_data.\"{}\" (record_id,record_revision,record_lifecycle,active_package_revision,\"{}\",\"{}\",\"{}\")
+                     VALUES ($1::text::uuid,1,'active',$3,$2,$4,$1)",
+                    entity.physical_table, entity.fields["label"].physical_name,
+                    entity.fields["published"].physical_name,
+                    entity.fields["code"].physical_name,
                 ),
-                &[&id, &label, &identity.activation_id],
+                &[id, label, &identity.activation_id, published],
             )
             .await
             .unwrap();
@@ -123,14 +141,36 @@ async fn setup() -> (TestDatabase, Router, MockIdp) {
     let cursors = Arc::new(
         CursorCodec::new(Zeroizing::new(vec![0x63; 32]), Duration::from_secs(300)).unwrap(),
     );
+    let pool = database.runtime_config.build_pool().unwrap();
+    let lock = RegistryLockKey::derive(PACKAGE).unwrap();
+    let timeout = Duration::from_secs(2);
+    let audit =
+        database.audit(AuditProfile::production_from_secret_bytes(vec![0x52; 32].into()).unwrap());
     let reads = PostgresRecordReadService::new(
-        database.runtime_config.build_pool().unwrap(),
+        pool.clone(),
         registry.clone(),
         identity.clone(),
-        RegistryLockKey::derive(PACKAGE).unwrap(),
-        Duration::from_secs(2),
-        database.audit(AuditProfile::production_from_secret_bytes(vec![0x52; 32].into()).unwrap()),
+        lock,
+        timeout,
+        audit.clone(),
         cursors.clone(),
+    );
+    let revisions = PostgresRevisionReadService::new(
+        pool.clone(),
+        registry.clone(),
+        identity.clone(),
+        lock,
+        timeout,
+        audit.clone(),
+    );
+    let mutations = PostgresRecordMutationService::new(
+        pool,
+        registry.clone(),
+        identity.clone(),
+        "required-filters-instance",
+        lock,
+        timeout,
+        audit,
     );
     let service = HttpService::new(
         registry,
@@ -141,20 +181,40 @@ async fn setup() -> (TestDatabase, Router, MockIdp) {
         Arc::new(reads),
         Arc::new(Ready),
         cursors,
-    );
+    )
+    .with_postgres_revisions(Arc::new(revisions))
+    .with_postgres_mutations(Arc::new(mutations));
     (database, authenticated_router(Arc::new(service), auth), idp)
 }
 
 async fn list(app: &Router, idp: &MockIdp, query: &str) -> (StatusCode, Value) {
+    request(
+        app,
+        idp,
+        Method::GET,
+        &format!("/v1/records/items{query}"),
+        None,
+    )
+    .await
+}
+
+async fn request(
+    app: &Router,
+    idp: &MockIdp,
+    method: Method,
+    path: &str,
+    payload: Option<Value>,
+) -> (StatusCode, Value) {
     let token = idp.mint_token(json!({"aud":AUDIENCE,"sub":"reader-subject","client_id":"portal","scope":"registry.read","registry_actor_kind":"service"}));
     let response = app
         .clone()
         .oneshot(
             Request::builder()
-                .method(Method::GET)
-                .uri(format!("/v1/records/items{query}"))
+                .method(method)
+                .uri(path)
                 .header("authorization", format!("Bearer {token}"))
-                .body(Body::empty())
+                .header("content-type", "application/json")
+                .body(payload.map_or_else(Body::empty, |value| Body::from(value.to_string())))
                 .unwrap(),
         )
         .await
@@ -171,6 +231,97 @@ fn labels(body: &Value) -> Vec<String> {
         .iter()
         .map(|item| item["domainData"]["label"].as_str().unwrap().to_owned())
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_public_read_profile_keeps_its_filter_projection_and_row_ceiling() {
+    let project = parse_project_yaml(include_bytes!("fixtures/public-read-ceiling/registry.yaml"))
+        .expect("the public read fixture parses");
+    let registry = compile_project(&project, &[], CompileProfile::Authoring)
+        .expect("the public read fixture compiles");
+    assert!(matches!(
+        DataExportPlan::from_compiled(&registry, "item", "reader", ["label"]),
+        Err(DataError::InvalidBinding)
+    ));
+    assert!(DataExportPlan::from_compiled(&registry, "item", "operator", ["label"]).is_ok());
+
+    let hidden = "00000000-0000-4000-8000-000000000019";
+    let rows = [ROWS[0], (hidden, "visible", false)];
+    let (database, app, idp) = setup_with(registry, &rows).await;
+    let filter = "?$filter=label%20eq%20'visible'";
+    let (status, body) = list(&app, &idp, filter).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(labels(&body), ["visible"]);
+    assert_eq!(body["items"][0]["recordId"], ROWS[0].0);
+    assert_eq!(body["items"][0]["domainData"], json!({"label":"visible"}));
+    assert!(body.get("count").is_none());
+    assert!(body["pageInfo"]["nextCursor"].is_null());
+
+    for (record, expected) in [(ROWS[0].0, StatusCode::OK), (hidden, StatusCode::NOT_FOUND)] {
+        let (status, body) = request(
+            &app,
+            &idp,
+            Method::GET,
+            &format!("/v1/records/items/{record}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, expected, "{body}");
+        let (status, body) = request(
+            &app,
+            &idp,
+            Method::POST,
+            "/v1/records/items:lookup",
+            Some(json!({"selector":"by-code","values":{"code":record}})),
+        )
+        .await;
+        assert_eq!(status, expected, "{body}");
+    }
+
+    for (query, code) in [
+        ("", "query.filter-required"),
+        ("?$filter=label%20eq%20'viz'", "query.filter-required"),
+        ("?$filter=published%20eq%20true", "query.invalid"),
+        (
+            "?$filter=label%20eq%20'visible'&$count=true",
+            "query.invalid",
+        ),
+    ] {
+        let (status, body) = list(&app, &idp, query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+        assert_eq!(body["code"], code);
+    }
+    for (method, path) in [
+        (
+            Method::GET,
+            format!(
+                "/v1/records/items/{}/revisions?accessProfile=operator",
+                ROWS[0].0
+            ),
+        ),
+        (
+            Method::POST,
+            "/v1/records/items?accessProfile=operator".to_owned(),
+        ),
+    ] {
+        let (status, body) = request(&app, &idp, method, &path, None).await;
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            "{path}: {body}"
+        );
+    }
+    database.assert_every_audit_request_answered_once();
+    let records = database.audit_records();
+    assert!(records.iter().any(|entry| {
+        entry["selectedAccessProfile"] == "reader"
+            && entry["operationId"] == "records.item.list"
+            && entry["phase"] == "attempt"
+            && entry["principalReference"].is_string()
+    }));
+    assert!(!serde_json::to_string(&records)
+        .unwrap()
+        .contains("reader-subject"));
+    database.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

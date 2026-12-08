@@ -20,11 +20,11 @@ use serde::{de::IgnoredAny, Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
     AccessProfileSource, AccessRequirementsSource, ActionTargetPermissionSource, ActorKindSource,
-    CompiledTaskGrantSource, ConsentRequirementSource, EntityPermissionSource,
+    BoundaryOperator, CompiledTaskGrantSource, ConsentRequirementSource, EntityPermissionSource,
     LookupPermissionSource, MembershipBoundarySource, MembershipRowBoundarySource, Operation,
     PermissionsSource, ProposalTargetPermissionSource, ProvenanceFieldSource,
-    ReadPathPermissionSource, ReadableFields, RequiredFilterSource, RowBoundarySource,
-    SpatialQueryPermissionSource, UniqueSet,
+    ReadPathPermissionSource, ReadableFields, RequiredFilterSource, RowBoundaryOperand,
+    RowBoundarySource, RowBoundaryValue, SpatialQueryPermissionSource, UniqueSet,
 };
 
 const UNRESTRICTED: &str = "unrestricted";
@@ -174,11 +174,11 @@ pub(super) enum RequiredScopes {
 
 shape_union!(RequiredScopes { scalar => Unrestricted, list => Listed });
 
-/// A row is bounded either by a direct claim or a membership Record type.
+/// A row is bounded by an operand on a stored field or by a membership Record type.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(super) enum RowBoundaryEntry {
-    Claim(RowBoundarySource),
+    Direct(RowBoundarySource),
     Membership(MembershipRowBoundarySource),
 }
 
@@ -189,23 +189,70 @@ impl schemars::JsonSchema for RowBoundaryEntry {
     }
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        row_boundary_schema(generator, true)
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for RowBoundarySource {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "RowBoundarySource".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        row_boundary_schema(generator, false)
+    }
+}
+
+#[cfg(feature = "schema")]
+fn row_boundary_schema(
+    generator: &mut schemars::SchemaGenerator,
+    supports_membership: bool,
+) -> schemars::Schema {
+    use serde_json::json;
+
+    let mut properties = json!({
+        "field": {"type": "string"},
+        "claim": {"type": "string"},
+        "operator": generator.subschema_for::<BoundaryOperator>(),
+        "value": generator.subschema_for::<RowBoundaryValue>()
+    });
+    let direct = json!({
+        "required": ["field", "operator"],
+        "if": {"required": ["value"]},
+        "then": {"properties": {"claim": false, "operator": {"const": "equals"}}},
+        "else": {"required": ["claim"]}
+    });
+    let mut shape = if supports_membership {
         let local_id = generator.subschema_for::<LocalId>();
-        let operator = generator.subschema_for::<super::BoundaryOperator>();
-        schemars::json_schema!({
-            "type": "object",
-            "description": "A claim entry {field, claim, operator} or a membership entry {field, membership}.",
-            "additionalProperties": false,
+        properties["membership"] = json!(local_id);
+        json!({
             "required": ["field"],
-            "properties": {
-                "field": {"type": "string"},
-                "claim": {"type": "string"},
-                "operator": operator,
-                "membership": local_id.clone()
-            },
             "if": {"required": ["membership"]},
-            "then": {"properties": {"field": local_id, "claim": false, "operator": false}},
-            "else": {"required": ["claim", "operator"]}
+            "then": {"properties": {
+                "field": local_id, "claim": false, "operator": false, "value": false
+            }},
+            "else": direct
         })
+    } else {
+        direct
+    };
+    shape["type"] = json!("object");
+    shape["additionalProperties"] = json!(false);
+    shape["properties"] = properties;
+    schemars::Schema::try_from(shape).expect("the row boundary schema is an object")
+}
+
+impl<'de> Deserialize<'de> for RowBoundarySource {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match RowBoundaryEntry::deserialize(deserializer)? {
+            RowBoundaryEntry::Direct(boundary) => Ok(boundary),
+            RowBoundaryEntry::Membership(_) => Err(Invalid::expected(
+                "a claim or fixed-value entry",
+                "Write exactly one of claim and value with the field and operator.",
+            )
+            .into_error()),
+        }
     }
 }
 
@@ -219,7 +266,9 @@ impl<'de> Deserialize<'de> for RowBoundaryEntry {
             #[serde(default, deserialize_with = "present")]
             claim: Option<String>,
             #[serde(default, deserialize_with = "present")]
-            operator: Option<super::BoundaryOperator>,
+            value: Option<RowBoundaryValue>,
+            #[serde(default, deserialize_with = "present")]
+            operator: Option<BoundaryOperator>,
             #[serde(default, deserialize_with = "present")]
             membership: Option<LocalId>,
         }
@@ -229,15 +278,18 @@ impl<'de> Deserialize<'de> for RowBoundaryEntry {
             T::deserialize(deserializer).map(Some)
         }
         let entry = Entry::deserialize(deserializer)?;
-        match (entry.field, entry.claim, entry.operator, entry.membership) {
-            (Some(field), Some(claim), Some(operator), None) => {
-                Ok(Self::Claim(RowBoundarySource {
+        match (entry.field, entry.claim, entry.value, entry.operator, entry.membership) {
+            (Some(field), Some(claim), None, Some(operator), None) => {
+                Ok(Self::Direct(RowBoundarySource::for_claim(field, claim, operator)))
+            }
+            (Some(field), None, Some(value), Some(BoundaryOperator::Equals), None) => {
+                Ok(Self::Direct(RowBoundarySource {
                     field,
-                    claim,
-                    operator,
+                    operand: RowBoundaryOperand::Fixed { value },
+                    operator: BoundaryOperator::Equals,
                 }))
             }
-            (Some(field), None, None, Some(membership)) => {
+            (Some(field), None, None, None, Some(membership)) => {
                 Ok(Self::Membership(MembershipRowBoundarySource {
                     field: LocalId::new(field)
                         .map_err(Invalid::into_error)?
@@ -246,8 +298,8 @@ impl<'de> Deserialize<'de> for RowBoundaryEntry {
                 }))
             }
             _ => Err(Invalid::expected(
-                "a claim entry {field, claim, operator} or a membership entry {field, membership}",
-                "Write exactly one of the two rowBoundaries entry shapes.",
+                "a claim, fixed-value, or membership row boundary",
+                "Write exactly one of claim, value, and membership. Use operator: equals for a fixed value.",
             )
             .into_error()),
         }
@@ -327,7 +379,7 @@ impl RowBoundaries {
         let mut memberships = Vec::new();
         for entry in entries {
             match entry {
-                RowBoundaryEntry::Claim(claim) => claims.push(claim),
+                RowBoundaryEntry::Direct(direct) => claims.push(direct),
                 RowBoundaryEntry::Membership(membership) => memberships.push(membership),
             }
         }
@@ -344,7 +396,7 @@ impl RowBoundaries {
             Self::Listed(Listed(
                 claims
                     .into_iter()
-                    .map(RowBoundaryEntry::Claim)
+                    .map(RowBoundaryEntry::Direct)
                     .chain(memberships.into_iter().map(RowBoundaryEntry::Membership))
                     .collect(),
                 PhantomData,

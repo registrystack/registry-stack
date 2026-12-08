@@ -2759,17 +2759,16 @@ fn validate_row_boundaries(
 ) {
     let mut seen = BTreeSet::new();
     for boundary in boundaries {
-        if boundary.claim.is_empty()
-            || !seen.insert((
-                boundary.field.as_str(),
-                boundary.claim.as_str(),
-                boundary.operator,
-            ))
+        let field_type = crate::authority::compiled_authority_field_type(entity, &boundary.field);
+        if field_type
+            .as_ref()
+            .is_some_and(|field_type| !boundary.valid_operand_for(field_type))
+            || !seen.insert(boundary)
         {
             errors.push(Diagnostic::error(
                 "breg.action.permission-row-boundary-invalid",
                 path,
-                "action target row boundaries must be direct, non-empty, and duplicate-free",
+                "action target row boundaries must be unique and use a nonempty claim or a fixed value of the field's type",
             ));
         }
         if boundary.field == "id" {

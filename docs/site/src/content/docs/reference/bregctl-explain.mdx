@@ -137,7 +137,9 @@ The local development runner (`rstack dev`) reads Model `requiresPostgis` and Ac
 
 ### Access
 
-- `v2` uses `label` and `description` on access profiles.
+- `v2` uses `label` and `description` on access profiles. It describes fixed `value` row boundaries
+  alongside claim boundaries. The profile's `requiredFilters` entries carry `fields` and any configured
+  `minimumLength`.
 - `v1alpha9` pins `claimContract.purposeRequired` and adds the pinned
   `claimContract.requesterClients`: every client any Record profile, statistical dataset, Action or
   Proposal permission restricts its requester to.

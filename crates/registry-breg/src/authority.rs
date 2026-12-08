@@ -189,14 +189,17 @@ impl AuthorityInventory {
     ) -> Result<(), AuthorityInventoryError> {
         // The engine fills reserved consent claims from the verified client;
         // no token supplies them, so they are never read from one.
-        for boundary in boundaries
-            .iter()
-            .filter(|boundary| !crate::consent::is_reserved_claim(&boundary.claim))
-        {
+        for boundary in boundaries {
+            let Some(claim) = boundary.claim() else {
+                continue;
+            };
+            if crate::consent::is_reserved_claim(claim) {
+                continue;
+            }
             let field_type = compiled_authority_field_type(entity, &boundary.field)
                 .ok_or(AuthorityInventoryError::BoundaryFieldNotCompiled)?;
             self.claim(
-                &boundary.claim,
+                claim,
                 field_type,
                 boundary.operator == BoundaryOperator::In,
                 AuthorityClaimUse {

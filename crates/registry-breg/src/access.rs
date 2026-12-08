@@ -48,23 +48,29 @@ pub(crate) fn validate_access_requirements(
                 ));
             }
             for (index, boundary) in requirements.row_boundaries.iter().enumerate() {
-                let valid_field = boundary.field == "id"
-                    || entity.fields.iter().any(|field| {
-                        field.id == boundary.field
-                            && !matches!(
-                                field.field_type,
-                                FieldTypeSource::Structured { .. }
-                                    | FieldTypeSource::Crs84Point { .. }
-                                    | FieldTypeSource::Crs84Polygon { .. }
-                            )
-                    });
-                if !valid_field
-                    || boundary.claim.is_empty()
+                let field_type = if boundary.field == "id" {
+                    Some(&FieldTypeSource::Uuid)
+                } else {
+                    entity
+                        .fields
+                        .iter()
+                        .find(|field| {
+                            field.id == boundary.field
+                                && !matches!(
+                                    field.field_type,
+                                    FieldTypeSource::Structured { .. }
+                                        | FieldTypeSource::Crs84Point { .. }
+                                        | FieldTypeSource::Crs84Polygon { .. }
+                                )
+                        })
+                        .map(|field| &field.field_type)
+                };
+                if !field_type.is_some_and(|field_type| boundary.valid_operand_for(field_type))
                     || requirements.row_boundaries[..index].contains(boundary)
                 {
                     errors.push(Diagnostic::error("breg.access.requirements-row-boundary-invalid",
                         format!("{path}.rowBoundaries[{index}]"),
-                        "use a declared scalar stored field or id, a nonempty verified claim, and a unique binding"));
+                        "use a unique boundary on a scalar stored field or id, with a nonempty claim or a fixed value of the field's type"));
                 }
             }
             for profile in &entity.access_profiles {
@@ -199,7 +205,7 @@ pub(crate) fn check_profile(
             errors.push(Diagnostic::error(
                 "breg.access.requirements-row-boundary-missing",
                 format!("{path}.rowBoundaries[field={}]", boundary.field),
-                "Include the Record type's exact field, claim and operator binding. Request filters and other claim names do not satisfy this requirement.",
+                "Include the Record type's exact field, operand and operator binding.",
             ));
         }
     }
@@ -242,7 +248,7 @@ pub(crate) fn access_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<
                 && !caller_is_bounded
             {
                 findings.push(Diagnostic::finding("breg.access.profile-unrestricted-collection", format!("{path}.rowBoundaries"),
-                    "this profile lists rows without claim-bound or membership restrictions; configured consent and other disclosure checks still apply. Caller filters are not authorization. Review this broad access and restrict the profile to intended callers. Statistical release publishers require unrestricted reads of their dataset dependencies"));
+                    "this profile lists rows without direct or membership row boundaries. Configured consent and other disclosure checks still apply. Caller filters are not authorization. Review this broad access and restrict the profile to intended callers. Statistical release publishers require unrestricted reads of their dataset dependencies"));
             }
             // A reference grant serves no read: an unrestricted one lets the
             // profile's writes name any active record, as every write could
@@ -255,7 +261,7 @@ pub(crate) fn access_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<
                 && !caller_is_bounded
             {
                 findings.push(Diagnostic::finding("breg.access.profile-unrestricted-rows", format!("{path}.rowBoundaries"),
-                    "this profile has no claim-bound row restriction for its granted operations; Review this registry-wide access"));
+                    "this profile has no direct or membership row restriction for its granted operations. Review this registry-wide access"));
             }
             // A task grant's row claims come only from its signed identity, so a
             // profile that authors no row boundary applies its ceiling to every
@@ -281,7 +287,7 @@ pub(crate) fn access_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<
                     &format!("this profile grants {} and names no writable field, so every write naming a field is refused and a required field can never be supplied. List the fields this profile may write, or remove the write operations", write_operations.join(", "))));
             }
             // A row boundary compiles to an INSERT `WITH CHECK` pinning its field to
-            // the caller's claim, so a permission that creates must keep the field
+            // the boundary's value, so a permission that creates must keep the field
             // writable. The record id is never a writable field, so a boundary on it
             // is outside that advice.
             let creates = profile.operations.contains(&Operation::Create)
@@ -293,7 +299,7 @@ pub(crate) fn access_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<
                 .map(|b| b.field.as_str())
                 .filter(|field| *field != "id")
                 .collect::<BTreeSet<_>>();
-            // Equality binds both the old and new row to one claim value. Only
+            // Equality binds both the old and new row to one value. Only
             // an `in` boundary allows a patch to move between authorized values.
             if patches
                 && profile.row_boundaries.iter().any(|b| {
@@ -314,7 +320,7 @@ pub(crate) fn access_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<
                     .filter(|field| !profile.writable_fields.contains(**field))
                 {
                     findings.push(Diagnostic::finding("breg.access.profile-row-boundary-not-writable", format!("{path}.writableFields"),
-                        &format!("create is permitted, but row boundary field `{field}` is not writable: a create cannot name it, the row policy pins it to the caller's claim on insert, and every create is refused. Add `{field}` to writableFields, or remove create from this permission")));
+                        &format!("create is permitted, but row boundary field `{field}` is not writable: a create cannot name it, the row policy pins it to the boundary value on insert, and every create is refused. Add `{field}` to writableFields, or remove create from this permission")));
                 }
             }
             if profile.revision_access && profile.operations.contains(&Operation::Revisions) {
@@ -1345,7 +1351,7 @@ pub fn explain_access(registry: &CompiledRegistry) -> AccessExplanation {
         access_profiles: registry.access_profile_displays().to_vec(),
         scope_matching: "all required scopes must be present",
         purpose_matching: "one allowed purpose must match; a profile that names none accepts every purpose",
-        row_matching: "all claim-bound and current membership row predicates must hold; rowBoundaries written as unrestricted mean no claim-bound row restriction; Proposal caller ownership additionally limits Proposal operations",
+        row_matching: "All claim, fixed-value and current membership row predicates must hold. Unrestricted rowBoundaries impose no direct or membership predicate. Proposal caller ownership also limits Proposal operations.",
         profile_selection: "one profile per request; selecting its name never grants authority and profiles are not merged",
         relationship_matching: "relationship paths use the root profile row boundaries and the path's target field permissions; target direct profiles do not apply",
         missing_claims: "missing required direct claims cannot satisfy their row boundary or verified-claim lookup; types and scalar/set shape are listed in claimContract",

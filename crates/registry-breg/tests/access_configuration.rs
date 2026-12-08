@@ -610,7 +610,7 @@ fn create_grants_keep_the_row_boundary_field_writable() {
         registry_breg::contract::BoundaryOperator::Equals
     );
     assert_eq!(profile.row_boundaries[0].field, "district");
-    assert_eq!(profile.row_boundaries[0].claim, "districts");
+    assert_eq!(profile.row_boundaries[0].claim(), Some("districts"));
 
     // Taking the patch-only advice on a create-bearing grant refuses every create.
     value["accessProfiles"]["reader"]["permissions"]["records"][0]["writableFields"] =

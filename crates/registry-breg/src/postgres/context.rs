@@ -27,7 +27,6 @@ pub(crate) use proposal::{
     begin_proposal_transaction, ProposalAuthority, ProposalAuthorityOperation, ProposalTargetPhase,
 };
 
-const MAX_CONTEXT_VALUE_BYTES: usize = 512;
 const MAX_BOUNDARY_SET_VALUES: usize = 64;
 const MAX_BOUNDARY_CONTEXT_BYTES: usize = 64 * 1024;
 const MAX_ENTITY_ID_BYTES: usize = 256;
@@ -2003,10 +2002,7 @@ fn validate_caller_issuer(issuer: String) -> Result<String> {
 }
 
 fn validate_required_context_value(value: &str) -> Result<()> {
-    if value.is_empty()
-        || value.len() > MAX_CONTEXT_VALUE_BYTES
-        || value.chars().any(char::is_control)
-    {
+    if !crate::data::valid_authority_value(value) {
         return Err(invalid_context());
     }
     Ok(())
