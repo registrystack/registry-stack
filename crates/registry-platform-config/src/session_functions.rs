@@ -387,7 +387,7 @@ impl Default for ServiceCallsPerPerson {
 }
 
 /// A token audience written as an RFC 8707 absolute resource URI.
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
 #[serde(transparent)]
 pub struct ResourceUri(String);
 

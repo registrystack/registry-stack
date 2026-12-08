@@ -1851,9 +1851,11 @@ returns `404 Unknown preview route` unless the preview serves that exact path.
 
 Use `clientSigningKeyRef` for the eSignet client. Give the `productTokens`
 client its own signing key, and name that client in the product profile it
-should use. Each audience admitted by a sign-in kind receives the same
-`productTokens.scopes` list. Every exchange for that kind needs to allow that
-list. The product still decides which calls to admit.
+should use. Use one `productTokens.scopes` list for every audience the kind
+admits, or map each admitted audience URI to its own list. Include both the
+Casework audience and its BReg source audience when you preview current-source
+review. The run issuer checks the requested scopes against the list for that
+audience. The product still decides which calls to admit.
 For local Casework, set the preview person's `client` in `dev.yaml` to that
 same `productTokens.clientId`. The runner uses the declared clients when it
 configures Casework's issuer.
@@ -1873,14 +1875,16 @@ uses `/` if the module admits that page. Otherwise, it needs one admitted
 page. It signs out after the journey completes.
 
 The stand-in can exercise scoped Casework access in development. The hosted
-ThunderID 1.0.3 identity generator requires an empty `productTokens.scopes`
-list for eSignet exchange. Use a different sign-in kind for deployed Casework
+ThunderID 1.0.3 identity generator requires each `productTokens.scopes`
+list to be empty for eSignet exchange. Use a different sign-in kind for deployed Casework
 modules whose access profiles require scopes. Verify the real issuer, network
 trust, and registered key and redirect URI in a hosted run. For running with an
 external provider on your machine, see
 [Run the external sign-in locally](../session/#run-the-external-sign-in-locally).
 
 {/* Evidence: crates/registry-rstack-dev/src/esignet_run.rs, prepare_external_sign_ins and project;
+    crates/registry-rstack-dev/src/browser.rs esignet_product_exchange_binds_each_provider_and_downstream_client;
+    products/platform/scripts/service-preview-current-source.mjs stageCurrentSourcePreview;
     crates/registry-rstack-dev/src/products.rs, prepare_preview_browser, preview_identity_report and shared_project_config;
     crates/registry-rstack-dev/src/esignet_preview.rs, add_status and casework_journey;
     crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs, project;

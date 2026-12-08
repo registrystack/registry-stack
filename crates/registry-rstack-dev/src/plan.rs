@@ -1720,8 +1720,8 @@ pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
     load_with_signals(root, &AtomicBool::new(false))
 }
 
-fn check_preview_session<Person>(
-    decoded: &AuthoredPlan<Person>,
+fn check_preview_session(
+    decoded: &AuthoredPlan,
     preview: Option<&super::preview::BuildPlan>,
     use_dev_ui: bool,
 ) -> Result<()> {
@@ -1729,7 +1729,7 @@ fn check_preview_session<Person>(
         return Ok(());
     };
     preview
-        .check_authored_session(use_dev_ui)
+        .check_authored_session(&decoded.value, use_dev_ui)
         .map_err(|error| authored_error(&decoded.document, decoded.sources.as_ref(), error))
 }
 

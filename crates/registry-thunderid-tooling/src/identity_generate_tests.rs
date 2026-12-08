@@ -123,6 +123,29 @@ fn external_session_identity_projects_exchange_only() {
 }
 
 #[test]
+fn external_session_identity_applies_the_product_scope_rule_to_every_audience() {
+    let empty = SESSION_EXCHANGE_RUNTIME.replace(
+        "      scopes: []",
+        "      scopes:\n        urn:breg:example: []\n        urn:casework:review: []\n        urn:breg:source: []",
+    );
+    let legacy = run_session_projection(SESSION_EXCHANGE_RUNTIME).unwrap();
+    let mapped = run_session_projection(&empty).unwrap();
+    assert_eq!(
+        agent_for(&mapped, "citizen-product-exchange"),
+        agent_for(&legacy, "citizen-product-exchange"),
+    );
+    for audience in ["urn:breg:example", "urn:casework:review", "urn:breg:source"] {
+        let nonempty = empty.replace(&format!("{audience}: []"), &format!("{audience}: [review]"));
+        let error = run_session_projection(&nonempty)
+            .err()
+            .expect("ThunderID refuses any list that requests scopes");
+        assert!(matches!(error, ToolingError::IdentityRefused {
+            code: "identity.session.exchange-scopes", ..
+        }));
+    }
+}
+
+#[test]
 fn external_session_identity_refuses_ambiguous_or_reserved_registrations() {
     for (from, to) in [
         ("session:\n  absoluteLifetimeSeconds: 900", r#"functions:

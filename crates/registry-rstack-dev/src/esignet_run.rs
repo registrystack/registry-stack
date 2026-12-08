@@ -18,8 +18,10 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use registry_platform_config::session_functions::{SessionFunctionsBlock, SESSION_RUNTIME_FORMAT};
+use registry_platform_config::session_scopes::ProductTokenScopes;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PublicJwk};
 use registry_platform_yaml::{Expect, LocalId, Reader, Severity};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use url::Url;
 use zeroize::Zeroizing;
@@ -117,7 +119,8 @@ pub(super) fn prepare_external_sign_ins(
         private_directory(root)?;
     }
 
-    let authored_document = read_authored(authored, Some(expected_digest))?;
+    let source = read_authored_document(authored, Some(expected_digest))?;
+    let authored_document = source.to_json_value();
     let authored_object = authored_document
         .as_object()
         .context("the Session file must be a mapping")?;
@@ -130,7 +133,7 @@ pub(super) fn prepare_external_sign_ins(
     let mut material_kinds = BTreeMap::new();
     for setting in RETAINED_SETTINGS {
         if let Some(value) = authored_object.get(*setting) {
-            collect_secret_references(value, &mut material_kinds)?;
+            collect_secret_references(value, &mut material_kinds, false)?;
         }
     }
     let mut secret_references = BTreeMap::new();
@@ -250,19 +253,6 @@ pub(super) fn prepare_external_sign_ins(
             provider_client_id != product_client_id,
             "external sign-in kind {kind} must use distinct provider and product clients"
         );
-        let product_scopes = product
-            .get("scopes")
-            .and_then(Value::as_array)
-            .with_context(|| format!("productTokens for kind {kind} has no scopes list"))?
-            .iter()
-            .map(|scope| {
-                scope
-                    .as_str()
-                    .filter(|scope| !scope.is_empty())
-                    .map(str::to_owned)
-                    .with_context(|| format!("productTokens for kind {kind} has an invalid scope"))
-            })
-            .collect::<Result<BTreeSet<_>>>()?;
         let product_key_reference = product
             .get("signingKeyRef")
             .and_then(Value::as_str)
@@ -319,7 +309,7 @@ pub(super) fn prepare_external_sign_ins(
                     .all(|(product_key, audience)| !product_key.is_empty() && !audience.is_empty()),
             "external sign-in kind {kind} has no exact compiled product binding"
         );
-        let product_keys = products.keys().cloned().collect();
+        let product_scopes = scopes_by_product(&source, kind, products)?;
         providers.push(PreparedProvider {
             kind: kind.clone(),
             listener,
@@ -337,8 +327,7 @@ pub(super) fn prepare_external_sign_ins(
             provider_key: provider_issuer.public_key(),
             client_id: product_client_id,
             public_key: product_public_key,
-            scopes: product_scopes,
-            product_keys,
+            product_scopes,
             subjects,
         });
         provider_bindings.insert(
@@ -370,6 +359,13 @@ pub(super) fn prepare_external_sign_ins(
 }
 
 pub(super) fn read_authored(path: &Path, expected_digest: Option<&str>) -> Result<Value> {
+    Ok(read_authored_document(path, expected_digest)?.to_json_value())
+}
+
+pub(super) fn read_authored_document(
+    path: &Path,
+    expected_digest: Option<&str>,
+) -> Result<registry_platform_yaml::Document> {
     let bytes = plan::read(path, registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64)
         .with_context(|| format!("cannot read Session file {}", path.display()))?;
     if let Some(expected_digest) = expected_digest {
@@ -379,8 +375,7 @@ pub(super) fn read_authored(path: &Path, expected_digest: Option<&str>) -> Resul
         );
     }
     Ok(Reader::new(path.display().to_string())
-        .read(&bytes, &Expect::one(&SESSION_RUNTIME_FORMAT))?
-        .to_json_value())
+        .read(&bytes, &Expect::one(&SESSION_RUNTIME_FORMAT))?)
 }
 
 fn reused_identity_provider(authored: &Map<String, Value>) -> Result<Option<String>> {
@@ -426,17 +421,7 @@ fn check_identity_provider_ids(authored: &Map<String, Value>) -> Result<()> {
 pub(super) fn external_sign_in_kinds(
     authored: &super::preview::AuthoredSession,
 ) -> Result<BTreeSet<String>> {
-    let bytes = plan::read(
-        &authored.file,
-        registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64,
-    )
-    .with_context(|| format!("cannot read Session file {}", authored.file.display()))?;
-    ensure!(
-        registry_platform_config::sha256_uri(&bytes) == authored.digest,
-        "the checked authored Session file changed after application preparation"
-    );
-    let decoded = Reader::new(authored.file.display().to_string())
-        .read(&bytes, &Expect::one(&SESSION_RUNTIME_FORMAT))?;
+    let decoded = read_authored_document(&authored.file, Some(&authored.digest))?;
     let value = decoded.to_json_value();
     let document = value
         .as_object()
@@ -469,6 +454,56 @@ pub(super) fn external_sign_in_kinds(
         .collect())
 }
 
+fn read_product_scopes(product: &Map<String, Value>, kind: &str) -> Result<ProductTokenScopes> {
+    let path = format!(
+        "/signIns/{}/productTokens/scopes",
+        registry_platform_yaml::escape_pointer_segment(kind)
+    );
+    let scopes = product
+        .get("scopes")
+        .with_context(|| format!("{path} is required"))?;
+    ProductTokenScopes::deserialize(scopes).map_err(|_| {
+        anyhow::anyhow!("{path} must be a scope list or an audience map of scope lists")
+    })
+}
+
+pub(super) fn scopes_by_product(
+    source: &registry_platform_yaml::Document,
+    kind: &str,
+    products: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let path = format!(
+        "/signIns/{}/productTokens/scopes",
+        registry_platform_yaml::escape_pointer_segment(kind)
+    );
+    let scopes: ProductTokenScopes = source.decode_at(&path)?;
+    let audiences = products.values().map(String::as_str).collect::<Vec<_>>();
+    let findings = scopes
+        .audience_mismatches(&audiences)
+        .into_iter()
+        .map(|mismatch| {
+            let (code, message, action) = mismatch.diagnostic_details();
+            source.diagnostic_at_value(Severity::Error, code, &path, &message, action)
+        })
+        .collect::<Vec<_>>();
+    if !findings.is_empty() {
+        return Err(source.report_with(findings).into());
+    }
+
+    products
+        .iter()
+        .map(|(key, audience)| {
+            let list = scopes
+                .for_audience(audience)
+                .context("missing checked product scope list")?;
+            Ok((
+                key.clone(),
+                list.iter().map(|scope| scope.as_str().to_owned()).collect(),
+            ))
+        })
+        .collect()
+}
+
 fn required_text(object: &Map<String, Value>, name: &str, kind: &str) -> Result<String> {
     object
         .get(name)
@@ -481,10 +516,15 @@ fn required_text(object: &Map<String, Value>, name: &str, kind: &str) -> Result<
 fn collect_secret_references(
     value: &Value,
     references: &mut BTreeMap<String, MaterialKind>,
+    inside_product_tokens: bool,
 ) -> Result<()> {
     match value {
         Value::Object(object) => {
             for (name, value) in object {
+                // Audience keys are data, including URIs that end in Ref.
+                if inside_product_tokens && name == "scopes" {
+                    continue;
+                }
                 if name.ends_with("Ref") {
                     let reference = value
                         .as_str()
@@ -501,13 +541,13 @@ fn collect_secret_references(
                         );
                     }
                 } else {
-                    collect_secret_references(value, references)?;
+                    collect_secret_references(value, references, name == "productTokens")?;
                 }
             }
         }
         Value::Array(values) => {
             for value in values {
-                collect_secret_references(value, references)?;
+                collect_secret_references(value, references, false)?;
             }
         }
         _ => {}
@@ -737,7 +777,12 @@ pub(super) fn project(
         match authored.get(*setting) {
             Some(value) => {
                 let mut value = value.clone();
-                replace_secret_references(&mut value, secret_references, &mut used_references)?;
+                replace_secret_references(
+                    &mut value,
+                    secret_references,
+                    &mut used_references,
+                    false,
+                )?;
                 if matches!(*setting, "modules" | "pages") && !development.contains_key("gateway") {
                     for route in value.as_array_mut().into_iter().flatten() {
                         if let Some(route) = route.as_object_mut() {
@@ -852,23 +897,7 @@ pub(super) fn project(
             product_client_id != client_id,
             "external sign-in kind {kind} must use distinct provider and product clients"
         );
-        let product_scopes = product
-            .get("scopes")
-            .and_then(Value::as_array)
-            .with_context(|| format!("external sign-in kind {kind} has no product scopes list"))?
-            .iter()
-            .map(|scope| {
-                scope
-                    .as_str()
-                    .filter(|scope| !scope.is_empty())
-                    .map(str::to_owned)
-                    .with_context(|| format!("external sign-in kind {kind} has an invalid scope"))
-            })
-            .collect::<Result<BTreeSet<_>>>()?;
-        ensure!(
-            product_scopes.len() == product["scopes"].as_array().expect("checked list").len(),
-            "external sign-in kind {kind} repeats a product scope"
-        );
+        read_product_scopes(product, kind)?;
     }
     Ok(Value::Object(std::mem::take(development)))
 }
@@ -963,10 +992,15 @@ fn replace_secret_references(
     value: &mut Value,
     replacements: &BTreeMap<String, String>,
     used: &mut BTreeSet<String>,
+    inside_product_tokens: bool,
 ) -> Result<()> {
     match value {
         Value::Object(object) => {
             for (name, value) in object {
+                // Audience keys are data, including URIs that end in Ref.
+                if inside_product_tokens && name == "scopes" {
+                    continue;
+                }
                 if name.ends_with("Ref") {
                     let authored = value
                         .as_str()
@@ -983,13 +1017,13 @@ fn replace_secret_references(
                     used.insert(authored.to_owned());
                     *value = json!(generated);
                 } else {
-                    replace_secret_references(value, replacements, used)?;
+                    replace_secret_references(value, replacements, used, name == "productTokens")?;
                 }
             }
         }
         Value::Array(values) => {
             for value in values {
-                replace_secret_references(value, replacements, used)?;
+                replace_secret_references(value, replacements, used, false)?;
             }
         }
         _ => {}
@@ -1106,6 +1140,50 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
     }
 
     #[test]
+    fn builds_external_sign_ins_with_authored_product_scope_maps() {
+        let root = tempfile::tempdir().unwrap();
+        let text = AUTHORED
+            .replace("urn:registry:records", "urn:registry:recordsRef")
+            .replace(
+                "      scopes: [registry.read]",
+                "      scopes:\n        urn:registry:recordsRef: [registry.read]",
+            );
+        let authored = authored(root.path(), &text);
+        let digest = registry_platform_config::sha256_uri(text.as_bytes());
+        let prepared = prepare_external_sign_ins(
+            &authored,
+            &digest,
+            &root.path().join("run"),
+            None,
+            "http://127.0.0.1:45100",
+            &BTreeMap::from([("alice".to_owned(), "person-alice".to_owned())]),
+            &BTreeMap::from([(
+                "resident".to_owned(),
+                BTreeMap::from([("records".to_owned(), "urn:registry:recordsRef".to_owned())]),
+            )]),
+        )
+        .unwrap();
+        assert_eq!(prepared.exchanges.len(), 1);
+        assert_eq!(
+            prepared.exchanges[0].product_scopes["records"],
+            BTreeSet::from(["registry.read".to_owned()]),
+        );
+        let projected = project(
+            &authored,
+            Some(&digest),
+            DEPLOYMENT_DECLARATION_DIGEST,
+            development(),
+            &prepared.provider_bindings,
+            &prepared.secret_references,
+        )
+        .unwrap();
+        assert_eq!(
+            projected["signIns"]["resident"]["productTokens"]["scopes"],
+            json!({"urn:registry:recordsRef": ["registry.read"]}),
+        );
+    }
+
+    #[test]
     fn checked_authored_external_kinds_generate_exact_retained_private_bindings() {
         use std::os::unix::fs::MetadataExt;
 
@@ -1151,8 +1229,11 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         assert_eq!(first.exchanges[0].provider_client_id, "resident-login");
         assert_eq!(first.exchanges[0].client_id, "resident-product");
         assert_eq!(
-            first.exchanges[0].product_keys,
-            BTreeSet::from(["records".to_owned()])
+            first.exchanges[0].product_scopes,
+            BTreeMap::from([(
+                "records".to_owned(),
+                BTreeSet::from(["registry.read".to_owned()]),
+            )])
         );
         assert_eq!(first.secret_references.len(), 4);
         for reference in first.secret_references.values() {

@@ -302,8 +302,9 @@ resolves no secret.
   use only the token exchange grant with `private_key_jwt`. The generator
   registers the audiences reached by each kind as resource servers, including
   Casework source audiences, without granting product permissions. Set
-  `productTokens.scopes: []` for the pinned ThunderID 1.0.3. Token lifetimes
-  use the configured Session absolute lifetime, capped at 3600 seconds.
+  `productTokens.scopes: []` for the pinned ThunderID 1.0.3. If you use an
+  audience map, set every audience's scope list to `[]`. Token lifetimes use
+  the configured Session absolute lifetime, capped at 3600 seconds.
 - Point Session's file secret provider to the hosted bundle's
   `secrets/session` directory or mount that directory at the configured root.
   The host generates each exchange signing key at its configured

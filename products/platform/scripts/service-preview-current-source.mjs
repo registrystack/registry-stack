@@ -16,11 +16,8 @@ export async function stageCurrentSourcePreview(project, { eSignet = false, page
   await cp(join(products, 'breg/examples/facility'), join(project, 'facility'), { recursive: true })
   await cp(join(products, 'casework/examples/canonical-review'), join(project, 'review'), { recursive: true })
   const policy = join(project, 'review/casework.yaml')
-  let casework = (await readFile(policy, 'utf8'))
+  const casework = (await readFile(policy, 'utf8'))
     .replace('deploymentRef: facility-registry', 'deploymentRef: facility-proposal-context')
-  if (eSignet) {
-    casework = casework.replace('requiredScopes: [casework:staff]', 'requiredScopes: [registry:proposal:review]')
-  }
   await writeFile(policy, casework)
   const facilityPlan = await readFile(join(project, 'facility/dev.yaml'), 'utf8')
   const facilityService = await readFile(join(project, 'facility/service.yaml'), 'utf8')
@@ -163,7 +160,9 @@ ${pageAsService ? `      asService:
     productTokens:
       clientId: reviewer
       signingKeyRef: secret:file/product-exchange-key
-      scopes: [registry:proposal:review]
+      scopes:
+        urn:example:facility-registry: [registry:proposal:review]
+        urn:example:facility-review: [casework:staff]
 me:
   claims: [sub]
 `)

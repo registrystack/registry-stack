@@ -3,7 +3,9 @@
 //! runtime schema and checks the configuration before opening a listener.
 
 use super::*;
-use registry_platform_config::{SecretProvider, SecretReference};
+use registry_platform_config::{
+    session_scopes::ProductTokenScopes, SecretProvider, SecretReference,
+};
 use registry_platform_yaml::{
     ApiVersion, EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, Reader, UniqueList,
 };
@@ -75,7 +77,7 @@ struct IdentityProvider {
 struct ProductTokens {
     client_id: ExternalId,
     signing_key_ref: SecretReference,
-    scopes: Vec<String>,
+    scopes: ProductTokenScopes,
 }
 
 #[derive(Deserialize)]
@@ -240,10 +242,10 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
                 at,
             ));
         }
-        if !tokens.scopes.is_empty() {
+        if tokens.scopes.requests_scopes() {
             return Err(invalid(
                 "identity.session.exchange-scopes",
-                "ThunderID 1.0.3 requires an empty productTokens.scopes list",
+                "ThunderID 1.0.3 requires every productTokens.scopes list to be empty",
                 at,
             ));
         }

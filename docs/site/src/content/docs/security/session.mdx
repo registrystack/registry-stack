@@ -60,13 +60,14 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
 
 The service requests authorization codes with PKCE, state and nonce.
 A kind that signs in at `issuer` also requests a resource in each authorization hop.
-A kind with an identity provider requests the resources in the subsequent exchanges at `issuer.token`.
+A kind with an identity provider requests each admitted resource at `issuer.token`, using its configured scope list for that audience.
 A callback consumes its pending sign-in once.
 Every audience grant must be available before the service opens a session.
 Writes to modules need the page header and an exact same-origin request.
 A module's `signIns` list routes kinds of sessions, but grants no product permission.
 
 {/* Evidence: crates/registry-session/src/signin.rs authorization_location, complete, open_session;
+    crates/registry-session/tests/external_identity.rs product_exchange_scopes_follow_the_requested_audience;
     crates/registry-session/src/check.rs same_origin_page_call;
     crates/registry-session/tests/public.rs every_callback_refusal_consumes_the_flow;
     crates/registry-session/README.md. */}

@@ -24,13 +24,15 @@ use registry_platform_audit::{
     MIN_AUDIT_ROTATE_BYTES,
 };
 pub use registry_platform_config::describe_secret_failure;
+pub use registry_platform_config::session_scopes::ScopeToken;
+use registry_platform_config::session_scopes::{ProductTokenScopes, ScopeList};
 use registry_platform_config::{
     AuditKeyConfig, ConfigBlockError, ConfigBlockErrorKind, DevelopmentSetting, FoundSetting,
     ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig, PrivateListenerConfig, RemovedKey,
     RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvidersConfig, SecretReference,
     SettingOrigin, TlsTermination,
 };
-use registry_platform_httputil::{loopback::loopback_host, valid_scope_token};
+use registry_platform_httputil::loopback::loopback_host;
 use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{
     escape_pointer_segment, BoundedU32, BoundedU64, Diagnostic, ExternalId, Identified, Invalid,
@@ -61,12 +63,8 @@ pub const MAXIMUM_AUDIENCES_PER_KIND: usize = 4;
 /// The word a module writes as its `audience` to use the person audience.
 const PERSON_AUDIENCE: &str = "person";
 
-/// The most scopes one sign-in kind requests beside `openid`.
-const MAXIMUM_SCOPES: usize = 16;
 /// The most ID-token claims who-am-I may return.
 const MAXIMUM_CLAIMS: usize = 32;
-/// The longest scope token, claim name or resource, in bytes.
-const MAXIMUM_TOKEN_BYTES: usize = 512;
 /// The longest module or page path prefix, in bytes.
 const MAXIMUM_PREFIX_BYTES: usize = 256;
 /// The most sessions, or sign-ins in progress, the service may hold.
@@ -604,12 +602,11 @@ pub struct SignInConfig {
     #[cfg_attr(feature = "schema", schemars(with = "Option<SecretReference>"))]
     pub client_signing_key_ref: Option<SecretReference>,
     /// Scopes requested beside `openid`, which the service always requests.
-    #[serde(deserialize_with = "scope_list")]
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "crate::schema::scopes_schema")
     )]
-    pub scopes: UniqueList<ScopeToken>,
+    pub scopes: ScopeList,
     /// The external provider, when the kind does not sign in at the product issuer.
     #[serde(default, deserialize_with = "present")]
     pub identity_provider: Option<IdentityProviderConfig>,
@@ -634,12 +631,11 @@ pub struct IdentityProviderConfig {
 pub struct ProductTokensConfig {
     pub client_id: ExternalId,
     pub signing_key_ref: SecretReference,
-    #[serde(deserialize_with = "scope_list")]
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "crate::schema::product_token_scopes_schema")
     )]
-    pub scopes: UniqueList<ScopeToken>,
+    pub scopes: ProductTokenScopes,
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -938,18 +934,6 @@ macro_rules! checked_text {
 }
 
 checked_text!(
-    /// An RFC 6749 scope token: 1 to 512 bytes of printable ASCII other than
-    /// space, `"`, and `\`, checked with the platform's own scope grammar.
-    ScopeToken,
-    |text| text.len() <= MAXIMUM_TOKEN_BYTES && valid_scope_token(text),
-    Invalid::expected(
-        "an RFC 6749 scope token of 1 to 512 printable ASCII characters, without spaces, quotes, \
-         or backslashes",
-        "Write the scope as one token, exactly as the authorization server issues it."
-    )
-);
-
-checked_text!(
     /// An ID-token claim name: 1 to 64 ASCII letters, digits, `_`, `-`, `.`
     /// or `:`.
     ClaimName,
@@ -1074,14 +1058,6 @@ pub use source_reads::SourceReadsConfig;
 
 fn name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':')
-}
-
-/// A set of 0 to 16 scopes.
-fn scope_list<'de, D>(deserializer: D) -> Result<UniqueList<ScopeToken>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    bounded(deserializer, MAXIMUM_SCOPES, &"0 to 16 items")
 }
 
 /// A set of 0 to 32 claim names, or none written.
@@ -1494,6 +1470,16 @@ pub(crate) fn read_runtime_file(
 /// Whether a member that decides which audiences a kind reaches holds an
 /// expression the check did not substitute.
 fn deferred_audience_inputs(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> bool {
+    deferred_module_audiences(config, defers)
+        || config.sign_ins.iter().any(|sign_in| {
+            defers(&format!(
+                "/signIns/{}",
+                escape_pointer_segment(sign_in.id.as_str())
+            ))
+        })
+}
+
+fn deferred_module_audiences(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> bool {
     defers("/personAudience")
         || (0..config.modules.len()).any(|index| {
             [
@@ -1505,12 +1491,6 @@ fn deferred_audience_inputs(config: &RuntimeConfig, defers: &dyn Fn(&str) -> boo
             ]
             .iter()
             .any(|member| defers(&format!("/modules/{index}/{member}")))
-        })
-        || config.sign_ins.iter().any(|sign_in| {
-            defers(&format!(
-                "/signIns/{}",
-                escape_pointer_segment(sign_in.id.as_str())
-            ))
         })
 }
 
@@ -1672,6 +1652,26 @@ fn sign_in_authentication_findings(
     }
 }
 
+fn product_token_scope_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
+    for sign_in in &config.sign_ins {
+        let Some(tokens) = &sign_in.product_tokens else {
+            continue;
+        };
+        let kind = sign_in.id.as_str();
+        let pointer = format!(
+            "/signIns/{}/productTokens/scopes",
+            escape_pointer_segment(kind)
+        );
+        for mismatch in tokens
+            .scopes
+            .audience_mismatches(&config.audience_set(kind))
+        {
+            let (code, message, action) = mismatch.diagnostic_details();
+            findings.push(Finding::new(code, &pointer, &message, action));
+        }
+    }
+}
+
 /// Every refusal of a decoded file.
 fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -1724,9 +1724,12 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
             .map(block_finding),
     );
     sign_in_authentication_findings(config, defers, &mut findings);
+    if !deferred_module_audiences(config, defers) {
+        product_token_scope_findings(config, &mut findings);
+    }
     endpoint_findings(config, defers, &mut findings);
     for sign_in in &config.sign_ins {
-        for (index, scope) in sign_in.scopes.iter().enumerate() {
+        for (index, scope) in sign_in.scopes.as_slice().iter().enumerate() {
             if scope.as_str() == "openid" {
                 findings.push(Finding::new(
                     "platform.session-runtime.openid-scope",
@@ -4083,6 +4086,61 @@ audit:
             &scopes("[a, openid]"),
             &code("openid-scope"),
             "/signIns/citizen/scopes/1",
+        );
+    }
+
+    #[test]
+    fn product_token_scope_maps_name_the_unexpected_and_missing_audiences() {
+        let external = external_sign_in(&document(), "staff", "https://staff-identity.example");
+        let text = external.replace(
+            "      scopes: []",
+            "      scopes:\n        https://api.example/person: []\n        https://unknown.example/api: []",
+        );
+        let pointer = "/signIns/staff/productTokens/scopes";
+        let deferred_provider = text.replace(
+            "token: https://staff-identity.example/token",
+            "token: ${SESSION_TEST_UNSET_TOKEN}",
+        );
+        assert_ne!(text, deferred_provider);
+        for text in [text, deferred_provider] {
+            let (_directory, path) = written(&text);
+            let findings = check_runtime(&path, false, TEST_DEVELOPMENT).diagnostics;
+            for (code, audience) in [
+                (
+                    "unknown-product-scope-audience",
+                    "https://unknown.example/api",
+                ),
+                (
+                    "missing-product-scope-audience",
+                    "https://casework.example/api",
+                ),
+            ] {
+                assert!(
+                    findings.iter().any(|finding| {
+                        finding.code == self::code(code)
+                            && finding.path == pointer
+                            && finding.message.contains(audience)
+                            && finding
+                                .source
+                                .as_ref()
+                                .is_some_and(|source| source.line.is_some())
+                    }),
+                    "{findings:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn product_token_scope_map_errors_keep_the_scope_item_position() {
+        let external = external_sign_in(&document(), "staff", "https://staff-identity.example");
+        refused(
+            &external.replace(
+                "      scopes: []",
+                "      scopes:\n        https://api.example/person: [first, \"not a scope\"]\n        https://casework.example/api: []",
+            ),
+            "config.invalid-value",
+            "/signIns/staff/productTokens/scopes/https:~1~1api.example~1person/1",
         );
     }
 
