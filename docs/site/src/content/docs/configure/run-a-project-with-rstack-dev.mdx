@@ -908,16 +908,169 @@ Unset the variables named in the error to use the managed release.
 | Render | `RSTACK_RENDER_BIN` | `RSTACK_RENDER_BIN` |
 | Discovery | `RSTACK_DISCOVERYCTL_BIN` | `RSTACK_DISCOVERY_BIN` |
 
-On macOS, a source build of the products links a dynamic FIPS library that the loader cannot find,
-so a binary started outside Cargo aborts with `Library not loaded`. Source the helper in your
-current shell and build through it, as `CONTRIBUTING.md` in the checkout describes. Installed
-releases do not need this.
+On macOS, source `scripts/cargo-runtime-library-path.sh` in your current shell and use
+`registry_cargo_build "$PWD"` in place of `cargo build` with the same build arguments.
+The helper uses Cargo's build messages to find the exact AWS-LC FIPS library directory and
+exports `DYLD_FALLBACK_LIBRARY_PATH` for direct execution in that shell.
+If you see `Library not loaded` after opening another shell, run the helper there too.
+Installed releases carry their required libraries.
+
+{/* Evidence: scripts/cargo-runtime-library-path.sh, registry_cargo_build(), DYLD_FALLBACK_LIBRARY_PATH;
+    scripts/cargo_runtime_library_path.py, resolve_aws_lc_fips_artifacts(). */}
 
 The development runner is the `crates/registry-rstack-dev` crate. Each supported product CLI links
 it behind a hidden subcommand, and `rstack dev` runs it through the CLI of the plan's first product
 in the order BReg, Casework, Evidence, Messaging, Scheduling, Documents, Coordinator, Adapter, Render, and Discovery.
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs COMMAND. */}
+
+#### Prepare an Evidence request from source
+
+From the Stack source root, build the launcher, Evidence tool, and Evidence runtime from the same checkout.
+On macOS, use the library preparation above and keep the loader path in the shell that runs the binaries.
+
+```sh test-skip="needs a Registry Stack source checkout and a Rust toolchain"
+cargo build --locked -p registry-rstack -p registry-evidencectl -p registry-evidence --bins
+export RSTACK_EVIDENCECTL_BIN="$PWD/target/debug/evidencectl"
+export RSTACK_EVIDENCE_BIN="$PWD/target/debug/evidence"
+RSTACK="$PWD/target/debug/rstack"
+```
+
+Copy `products/evidence/examples/standalone` outside the checkout with `cp -pR`.
+Preserve mode `0755` on the public `access/` and `access/clients/` directories and mode
+`0644` on `access/clients/example-caller.yaml` so Evidence accepts the caller declaration.
+In your copy, start the synthetic source in its own terminal with
+`python3 serve-source.py --port 8081`. From the same copy in your build shell, use
+`jq` to read the run report and pass its settings to the matching Evidence tool.
+
+```sh test-skip="needs the running standalone synthetic source and source-built Evidence binaries"
+umask 077
+install_root="$PWD/.rstack-source"
+"$RSTACK" --install-root "$install_root" --format json dev start . > run.json
+run_id="$(jq -er .run_id run.json)"
+evidence_url="$(jq -er .products.evidence run.json)"
+runtime_config="$(jq -er .runtimeConfigs.evidence run.json)"
+headers="$("$RSTACK" --install-root "$install_root" dev token "$run_id" --as caller |
+  awk '$1 == "evidence" && $2 == "headers" {sub(/^[[:blank:]]*[^[:blank:]]+ headers /, ""); print}')"
+
+"$RSTACK_EVIDENCECTL_BIN" request prepare adult-status \
+  --posture development \
+  --evidence-url "$evidence_url" \
+  --header @"$headers" \
+  --runtime-config "$runtime_config" \
+  --purpose age-check --subject subject:record-id=adult --name adult
+```
+
+The command creates `.evidence/requests/adult/request.json` and
+`.evidence/requests/adult/verification.json` in your example copy. Keep the
+authorization file it creates private. Use a fresh name for each request.
+`--posture development` lets the tool discover definitions from the development
+server. Use the generated runtime configuration from the report to pin the
+signer and subject bindings for this run.
+
+The Evidence overrides select binaries for `rstack dev`.
+The `rstack evidence` command resolves its tool from the selected managed installation,
+so a source-only install root gives a missing-component error for that command.
+Use the direct `evidencectl` invocation above for source-only runs.
+
+Stop the run, then interrupt the synthetic source in its terminal.
+
+```sh test-skip="needs the running source-built Evidence example"
+"$RSTACK" --install-root "$install_root" dev stop "$run_id"
+```
+
+{/* Evidence: crates/registry-rstack/src/cli.rs dispatch_dev, dispatch_product;
+    crates/registry-rstack-dev/src/lib.rs runtimeConfigs;
+    crates/registry-evidencectl/src/request.rs prepare_local;
+    crates/registry-evidencectl/src/access.rs validate_path_mode;
+    products/evidence/examples/standalone/dev-journeys.yaml. */}
+
+#### Build a portable macOS archive
+
+On Apple silicon, use the macOS command-line developer tools, the checkout's Rust toolchain
+with the `aarch64-apple-darwin` target, Python 3, CMake, and Go.
+Run these commands from the Stack source root.
+Use a fresh Cargo target directory to avoid reusing libraries compiled with a different
+deployment target, then set the macOS minimum before Cargo builds the executable and its
+AWS-LC FIPS library.
+
+```sh test-skip="needs an Apple silicon source-build environment"
+macos_work="$(mktemp -d "${TMPDIR:-/tmp}/registry-macos.XXXXXX")"
+export CARGO_TARGET_DIR="$macos_work/target"
+export MACOSX_DEPLOYMENT_TARGET=11.0
+export AWS_LC_FIPS_SYS_STATIC=0
+. "$PWD/scripts/cargo-runtime-library-path.sh"
+registry_cargo_build "$PWD" --locked --release --target aarch64-apple-darwin \
+  -p registry-evidencectl --bin evidencectl
+printf '%s\n' "$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH"
+"$CARGO_TARGET_DIR/aarch64-apple-darwin/release/evidencectl" --version
+```
+
+The helper exports `REGISTRY_CARGO_RUNTIME_LIBRARY_PATH` when it finds one matching output
+directory containing the linked crypto dylib. Check the printed path and the tool's version.
+
+{/* Evidence: scripts/cargo-runtime-library-path.sh, REGISTRY_CARGO_RUNTIME_LIBRARY_PATH;
+    scripts/cargo_runtime_library_path.py, resolve_aws_lc_fips_artifacts();
+    scripts/test_cargo_runtime_library_path.py, test_a_stale_sibling_cannot_be_selected();
+    release/scripts/build-release-native-platform.sh, MACOSX_DEPLOYMENT_TARGET, AWS_LC_FIPS_SYS_STATIC. */}
+
+Run the archive check with the library path from the successful build.
+The packager checks the Mach-O minimum for both the executable and every bundled FIPS dylib,
+relocates the library loads, and signs and verifies the relocated files.
+Extraction checks the archive contents.
+The final command runs the extracted binary with the build-time loader variables cleared.
+
+```sh test-skip="needs the macOS source build above and the macOS packaging tools"
+bundle="$(mktemp -d "${TMPDIR:-/tmp}/registry-bundle.XXXXXX")"
+asset=evidencectl-macos-arm64
+packager="$PWD/release/scripts/macos_fips_packaging.py"
+python3 "$packager" archive \
+  --binary "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/evidencectl" \
+  --asset-name "$asset" --library-root "$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH" \
+  --notice "$PWD/THIRD_PARTY_NOTICES" --output "$bundle/$asset.tar.gz"
+python3 "$packager" extract \
+  --archive "$bundle/$asset.tar.gz" --destination "$bundle/extracted" \
+  --expected-executable "$asset"
+(
+  unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES
+  "$bundle/extracted/$asset" --version
+)
+```
+
+If the packager reports a minimum above macOS 11.0, rebuild in a fresh target directory with
+`MACOSX_DEPLOYMENT_TARGET=11.0` and repeat the archive check.
+A successful `--version` on your current macOS only checks whether it runs on that host.
+
+{/* Evidence: release/scripts/macos_fips_packaging.py, MACOS_DEPLOYMENT_TARGET,
+    _assert_supported_macos_deployment_target(), bundle_macos_fips(), archive_macos_fips_binary(),
+    extract_macos_binary_archive(). */}
+
+To check a cached build, keep the target directory and the same build settings.
+Clear the previous loader path so the helper has to find it again.
+
+```sh test-skip="needs the macOS source build above"
+unset REGISTRY_CARGO_RUNTIME_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
+registry_cargo_build "$PWD" --locked --release --target aarch64-apple-darwin \
+  -p registry-evidencectl --bin evidencectl
+printf '%s\n' "$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH"
+"$CARGO_TARGET_DIR/aarch64-apple-darwin/release/evidencectl" --version
+```
+
+If path resolution reports zero or multiple AWS-LC FIPS outputs, check that the packages,
+target, and profile match the original build.
+If the helper still cannot resolve one directory, use the first block to build in a fresh
+target directory. Different build outputs can contain different libraries with the same
+filename. Repeat the archive check after successful path preparation.
+
+For hosted verification, `release-native-benchmark.yml` accepts a reachable commit and its
+workspace version and exercises cold, review-only macOS release archives.
+`macos-contributor.yml` exercises direct Cargo binary execution with a Cargo cache.
+To compare cold and cached results for the same checkout, run both preparations and the archive
+check above in one `macos-26` job, keeping the target directory between the two preparations.
+
+{/* Evidence: .github/workflows/release-native-benchmark.yml, workflow_dispatch;
+    .github/workflows/macos-contributor.yml, registry_cargo_build;
+    release/scripts/build-release-native-platform.sh, check_version(). */}
 
 ## Run one product on its own
 
@@ -994,6 +1147,67 @@ rstack dev stop "$RUN"
 
 Success is `Run RUN_ID stopped`. Stop and TTL expiry remove run-scoped resources.
 Add `--clean` to stop and delete the managed volume and project state.
+
+### Preview a lookup-only directory
+
+Use the `lookup-only-directory` example to try a governed Base Registry Engine (BReg)
+lookup from a service without running a user interface.
+Copy `products/breg/examples/lookup-only-directory` from the checkout matching
+your installed version. The example uses the run-scoped client credential exchange.
+Run these commands from the directory containing the copy. You need Docker and the BReg component.
+
+```sh test-skip="requires Docker and the matching lookup-only BReg example"
+rstack dev check ./lookup-only-directory
+rstack --format json dev start ./lookup-only-directory > lookup-run.json
+rstack dev status ./lookup-only-directory
+```
+
+`check` validates the plan and the role bindings. `start` first runs BReg's native fixture in
+`tests/journeys.yaml`, then runs the HTTP journey in `dev-journeys.yaml` against the live
+registry. Check that the `lookup-only-directory` scenario passed and that project status
+lists the run ID. The HTTP journey creates one synthetic record as `seed`, resolves it as
+`lookup`, and checks that the lookup identity receives `404` for list and `403` for create.
+
+- `service.yaml` connects the seed and lookup roles to separate BReg access profiles.
+- `dev.yaml` assigns the roles to two distinct test identities. `lookup` uses the
+  `directory-provider` client and opts into the run's credential exchange with
+  `clientCredentials: true`.
+- `registry.yaml` binds the lookup profile to that requester client and the `service` actor kind.
+  The profile permits only a lookup by `uin`, and `directory_status` limits it to active records.
+
+If `check` reports `rstack.dev.invalid-role-assignment`, compare the named
+`people.<alias>.roles` entry with `roles.<role>.accessProfiles.breg` in `service.yaml`.
+The person's `client` must match the profile's `requesterClients`, and the service role's
+`actorKind` must match the profile's `actorKind`. The lookup claim must be allowed by the role's
+`claims` and supplied under `people.lookup.claims.breg`.
+If a native fixture step cannot resolve its authority, match its `actor` to the alias
+in `people`, and its `accessProfile`, `claims.scopes`, and any `claims.purpose` to that
+person's grant. A `schemaTestPeople` assignment, when present, must name the same actor.
+
+For an external lookup, use the `directory-provider` entry in `lookup-run.json`.
+Give the client access to the private key file named by `clients.directory-provider.key_file`.
+The client uses the reported `token_endpoint`, signs its client assertion for the reported
+`issuer`, and requests the BReg resource listed under `clients.directory-provider.resources`.
+Request `registry:directory:lookup` or omit the scope to use the resource's grant.
+Use the resulting access token against `products.breg` and select `directory-lookup`
+as `accessProfile`. The run gives the caller fresh credentials on each start.
+The [eSignet provider settings](../../explanation/esignet-authentication-over-breg/#use-the-provider-with-a-lookup-only-run)
+show where to pass these values.
+
+Stop the run using `run_id` from `lookup-run.json`:
+
+```sh test-skip="needs the running lookup-only example"
+rstack dev stop RUN_ID
+```
+
+{/* Evidence: products/breg/examples/lookup-only-directory/service.yaml;
+    products/breg/examples/lookup-only-directory/dev.yaml;
+    products/breg/examples/lookup-only-directory/registry.yaml;
+    products/breg/examples/lookup-only-directory/dev-journeys.yaml;
+    products/breg/examples/lookup-only-directory/tests/journeys.yaml;
+    crates/registry-rstack-dev/src/bindings.rs report_client_credentials, issue_token;
+    crates/registry-rstack-dev/src/roles.rs rstack.dev.invalid-role-assignment;
+    crates/registry-rstack-dev/src/products.rs schemaTestPeople. */}
 
 ### Other products on their own
 

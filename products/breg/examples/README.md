@@ -1,6 +1,9 @@
 # Standalone BReg examples
 
 `minimal/` is a directory project with one Record type and generated CRUD.
+[`lookup-only-directory/`](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/#preview-a-lookup-only-directory)
+has a seed identity, a lookup-only service client, and native and HTTP journeys for
+a synthetic population directory.
 [`required-attachment/`](required-attachment/README.md) adds a manual name
 correction whose Submit requires a supporting text file. It includes a
 reproducible OpenAPI document with the attachment problem responses.

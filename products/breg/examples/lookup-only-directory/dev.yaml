@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: run
+products:
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: urn:example:lookup-only-directory
+people:
+  seed:
+    subject: synthetic-directory-seeder
+    client: directory-seeder
+    roles: [directory-seed]
+  lookup:
+    subject: synthetic-directory-provider
+    client: directory-provider
+    roles: [directory-lookup]
+    claims:
+      breg:
+        directory_status: active
+    clientCredentials: true
+journeyFile: dev-journeys.yaml

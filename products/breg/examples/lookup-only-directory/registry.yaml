@@ -1,0 +1,68 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: lookup-only-directory
+  canonicalBaseIri: https://lookup-only-directory.example.test
+  version: 0.1.0
+  defaultLanguage: en
+  display:
+    label: Synthetic population directory
+    description: One directory for testing a lookup-only integration.
+package:
+  sourceRevision: lookup-only-directory-0.1.0
+datasets:
+  directory: {}
+recordTypes:
+  person:
+    route: population
+    primaryDataset: directory
+    mutationMode: mutable
+    fields:
+      - id: uin
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 32
+        classification: internal
+      - id: status
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 16
+        classification: internal
+    constraints:
+      - type: unique
+        fields: [uin]
+    lookups:
+      - id: by-uin
+        fields: [uin]
+accessProfiles:
+  directory-seed:
+    principalClaim: registry_principal
+    actorKind: human
+    requesterClients: [directory-seeder]
+    requiredScopes: [registry:directory:seed]
+    permissions:
+      records:
+        - recordType: person
+          operations: [create]
+          readableFields: [uin, status]
+          writableFields: [uin, status]
+          rowBoundaries: unrestricted
+  directory-lookup:
+    principalClaim: registry_principal
+    actorKind: service
+    requesterClients: [directory-provider]
+    requiredScopes: [registry:directory:lookup]
+    permissions:
+      records:
+        - recordType: person
+          operations: [lookup]
+          readableFields: [uin, status]
+          lookups:
+            - selector: by-uin
+              valueOrigin: request
+          rowBoundaries:
+            - field: status
+              claim: directory_status
+              operator: equals
