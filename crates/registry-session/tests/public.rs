@@ -71,6 +71,52 @@ async fn a_citizen_signs_in_in_one_hop() {
 }
 
 #[tokio::test]
+async fn an_exact_root_page_selects_its_sign_in_kind_and_checks_only_root() {
+    let harness = Harness::start_with(Options {
+        functions: true,
+        edit: Box::new(|text| text.replace("prefix: /apply/", "prefix: /\n    match: exact")),
+        ..Options::default()
+    })
+    .await;
+    let staff = harness.sign_in("/staff/", "staff-reader").await;
+    let wrong_role = harness
+        .check("GET", "/?view=home", Some(&staff.cookie))
+        .await;
+    assert_eq!(wrong_role.status, StatusCode::FOUND);
+    assert_eq!(
+        wrong_role.location(),
+        "/session/sign-in?return=%2F%3Fview%3Dhome"
+    );
+
+    let citizen = harness.sign_in("/?view=home", "citizen-reader").await;
+    assert_eq!(citizen.page.continue_path().as_deref(), Some("/?view=home"));
+    let me = harness.get("/session/me", Some(&citizen.cookie)).await;
+    assert_eq!(me.json()["signIn"], "citizen");
+    let home = harness
+        .check("GET", "/?view=home", Some(&citizen.cookie))
+        .await;
+    assert_eq!(home.status, StatusCode::OK);
+    assert!(home.header("authorization").is_none());
+    assert!(home.header("registry-call-pass").is_none());
+
+    for path in [
+        "/assets/home.js",
+        "/session/me",
+        "/api/functions/renew",
+        "/api/registry/v1/registry",
+        "/products/permits/v1/registry",
+        "/registry-call-pass",
+    ] {
+        let refused = harness.start_sign_in(path).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(refused.json()["code"], "session.return-refused", "{path}");
+    }
+    let unknown = harness.check("GET", "/api/functions/absent", None).await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.json()["code"], "session.not-found");
+}
+
+#[tokio::test]
 async fn session_cookies_are_secure_and_host_only_in_both_postures() {
     let production = Harness::start_with(Options {
         posture: Posture::Production,

@@ -28,6 +28,9 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
   For a module call, the gateway attaches the person's token for that module's audience.
   It strips cookies before forwarding the call.
   A page upstream receives neither cookies nor bearer tokens.
+- An exact root page applies the page check only to the path `/`.
+  Session endpoints, product modules and function routes keep their own checks.
+  The preview's loopback doors and per-product signing keys require the development listener and a cookie namespace.
 - A Casework module receives its ordinary dedicated bearer from the check.
   The check attaches no second token, and refuses a call carrying `Registry-Source-Profile` before renewal or credential release.
   Generated routes strip `Registry-Source-Authorization` from requests and responses.
@@ -52,6 +55,8 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
     crates/registry-session/src/public.rs cookie;
     crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call, decide_route;
     crates/registry-session/src/gateway.rs routes, service_route_rules;
+    crates/registry-session/src/config.rs preview_root, a_hosted_root_page_is_exact_and_keeps_the_other_routes;
+    crates/registry-session/src/gateway/verify.rs an_exact_root_page_is_verified_beside_host_routes_and_functions;
     crates/registry-session/src/issuer.rs redeem, refresh, access_token_check;
     crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/tests/issuer_tokens.rs production_refuses_each_development_marked_token_at_sign_in, production_ends_the_session_if_either_renewed_token_is_development_marked;

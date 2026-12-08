@@ -41,6 +41,10 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     runtime["properties"]["kind"]["const"] = json!(RUNTIME_KIND);
     set_audit_destination_constraints(&mut runtime);
     set_rewrite_slash_constraints(&mut runtime);
+    runtime["$defs"]["PageConfig"]["allOf"] = json!([{
+        "if": {"required": ["match"], "properties": {"match": {"const": "exact"}}},
+        "then": {"properties": {"prefix": {"pattern": "^/$"}}}
+    }]);
     let sign_in = &mut runtime["properties"]["signIns"]["additionalProperties"];
     sign_in["oneOf"] = json!([
         {"required": ["clientSecretRef"]},
@@ -89,6 +93,23 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         }
     ]);
     runtime["allOf"] = json!([
+        {
+            "if": {
+                "not": {
+                    "required": ["cookieNamespace"],
+                    "properties": {"listener": {"properties": {
+                        "tlsTermination": {"const": "development-loopback"}
+                    }}}
+                }
+            },
+            "then": {"properties": {"pages": {"items": {
+                "if": {"properties": {"prefix": {"pattern": "^/$"}}},
+                "then": {
+                    "required": ["match"],
+                    "properties": {"match": {"const": "exact"}}
+                }
+            }}}}
+        },
         {
             "if": {
                 "required": ["cookieNamespace"],
@@ -218,7 +239,7 @@ fn route_inventory_schema() -> Value {
         "$id": ROUTE_INVENTORY_SCHEMA_ID,
         "$defs": generator.take_definitions(true),
         "title": "Checked Registry Session route inventory",
-        "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding. Routes use the longest matching prefix at a path segment boundary. Casework source reads use the gateway's separate review door when configured.",
+        "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding. Prefix routes use the longest matching prefix at a path segment boundary. An exact root page matches only /. Casework source reads use the gateway's separate review door when configured.",
         "type": "object",
         "additionalProperties": false,
         "required": ["apiVersion", "kind", "publicOrigin", "gatewayDigest", "signInDigest", "selectedModule", "modules", "pages"],
@@ -248,8 +269,12 @@ fn route_inventory_schema() -> Value {
                 "items": {
                     "type": "object", "additionalProperties": false,
                     "required": ["prefix", "signIn"],
+                    "if": {"required": ["match"]},
+                    "then": {"properties": {"prefix": {"pattern": "^/$"}}},
+                    "else": {"properties": {"prefix": {"minLength": 2}}},
                     "properties": {
-                        "prefix": {"type": "string", "maxLength": 256, "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))+$"},
+                        "prefix": {"type": "string", "maxLength": 256, "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))*$"},
+                        "match": {"const": "exact", "description": "Present for an exact match of the root path /. Omit this member for a prefix match."},
                         "signIn": id
                     }
                 }
@@ -307,6 +332,15 @@ pub(crate) fn route_prefix_schema(_generator: &mut SchemaGenerator) -> Schema {
         "minLength": 2,
         "maxLength": 256,
         "pattern": "^/(?!session(?:/|$))(?!api/functions(?:/|$))(?!registry-call-pass$)(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
+    })
+}
+
+pub(crate) fn page_prefix_schema(generator: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "anyOf": [
+            {"type": "string", "pattern": "^/$"},
+            route_prefix_schema(generator)
+        ]
     })
 }
 
@@ -571,6 +605,25 @@ mod tests {
         assert!(reader_accepts(&text));
         assert!(validator().is_valid(&as_json(&text)));
         assert!(validator().is_valid(&as_json(&document())));
+    }
+
+    #[test]
+    fn an_exact_page_match_is_judged_alike_by_schema_and_reader() {
+        let schema = validator();
+        for (page, accepted) in [
+            ("prefix: /\n    match: exact", true),
+            ("prefix: /\n    match: prefix", false),
+            ("prefix: /", false),
+            ("prefix: /apply/\n    match: prefix", true),
+            ("prefix: /apply/\n    match: exact", false),
+            ("prefix: /\n    match: null", false),
+        ] {
+            let text = document().replace("prefix: /apply/", page);
+            assert_eq!(reader_accepts(&text), accepted, "{page}");
+            if !page.ends_with("null") {
+                assert_eq!(schema.is_valid(&as_json(&text)), accepted, "{page}");
+            }
+        }
     }
 
     #[test]

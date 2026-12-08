@@ -337,6 +337,8 @@ formats:
         whenOmitted: closed
       - pointer: /pages/*/signIn
         whenOmitted: refused
+      - pointer: /pages/*/match
+        whenOmitted: closed
       - pointer: /signIns/*/clientId
         whenOmitted: refused
       - pointer: /signIns/*/clientSecretRef

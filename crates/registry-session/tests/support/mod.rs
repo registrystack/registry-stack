@@ -1262,6 +1262,8 @@ impl registry_session::clock::Clock for TestClock {
 pub struct Options {
     /// Rewrites the runtime document before it is written.
     pub edit: Box<dyn Fn(String) -> String>,
+    /// The browser origin when a test runs a real gateway in front of Session.
+    pub gateway_origin: Option<String>,
     pub audit_sink: Option<AuditSink>,
     /// Appended to the runtime document, such as a `rateLimits` block.
     pub extra_document: String,
@@ -1281,6 +1283,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             edit: Box::new(|document| document),
+            gateway_origin: None,
             audit_sink: None,
             extra_document: String::new(),
             clock: None,
@@ -1402,6 +1405,7 @@ pub struct Harness {
 fn document(
     public: std::net::SocketAddr,
     check: std::net::SocketAddr,
+    origin: &str,
     issuer: &str,
     secrets: &Path,
     audit: &Path,
@@ -1411,7 +1415,7 @@ fn document(
 kind: PlatformSessionRuntimeConfig\n\
 listener:\n  bind: \"{public}\"\n  tlsTermination: development-loopback\n\
 checkListener: \"{check}\"\n\
-publicOrigin: http://{public}\n\
+publicOrigin: {origin}\n\
 secretProviders:\n  file:\n    root: {secrets}\n\
 issuer:\n  id: {issuer}\n  authorization: {issuer}/authorize\n  endSession: {issuer}/logout\n  token: {issuer}/token\n  revocation: {issuer}/revoke\n  jwks: {issuer}/jwks\n\
 personAudience: {PERSON_AUDIENCE}\n\
@@ -1553,10 +1557,11 @@ impl Harness {
         let public_address = public_listener.local_addr().expect("address");
         let check_address = check_listener.local_addr().expect("address");
         let public = format!("http://{public_address}");
+        let origin = options.gateway_origin.as_deref().unwrap_or(&public);
         let public_origin = if posture.posture == Posture::Production {
-            format!("https://{public_address}")
+            origin.replacen("http:", "https:", 1)
         } else {
-            public.clone()
+            origin.to_owned()
         };
         let citizen_secret = random(24);
         let staff_secret = random(24);
@@ -1593,6 +1598,7 @@ impl Harness {
         let mut text = document(
             public_address,
             check_address,
+            origin,
             issuer.origin(),
             &secrets,
             &audit_path,

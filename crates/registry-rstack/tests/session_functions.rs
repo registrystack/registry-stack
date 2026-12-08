@@ -425,6 +425,64 @@ fn prints_and_checks_the_complete_k3_block() {
 type Refusal = (fn(&mut Value, &mut Value), &'static str, &'static str);
 
 #[test]
+fn hosted_functions_accept_an_exact_root_page_and_refuse_conflicts() {
+    let receipt = receipt(SERVICE);
+    let mut runtime = session();
+    runtime["functions"] = generated_functions(SERVICE, &runtime, &receipt);
+    runtime["pages"] = json!([{"prefix":"/", "match":"exact", "signIn":"clerk"}]);
+    let checked = run(SERVICE, &runtime, &receipt, true);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+
+    let mut broad = runtime.clone();
+    broad["pages"][0].as_object_mut().unwrap().remove("match");
+    let refused = run(SERVICE, &broad, &receipt, true);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("match: exact"));
+    assert_refusal(refused, "function-prefix-overlap", "/pages/0/prefix");
+
+    let mut repeated = runtime.clone();
+    let duplicate = runtime["pages"][0].clone();
+    repeated["pages"].as_array_mut().unwrap().push(duplicate);
+    let duplicate = run(SERVICE, &repeated, &receipt, true);
+    let error = String::from_utf8_lossy(&duplicate.stderr);
+    assert!(
+        error
+            .lines()
+            .any(|line| line.trim_start().starts_with("note: ") && line.contains("/pages/0/prefix")),
+        "{error}"
+    );
+    assert_refusal(duplicate, "duplicate-prefix", "/pages/1/prefix");
+
+    for (prefix, code) in [
+        ("/session/me", "session-prefix-overlap"),
+        ("/api/functions/renewal", "function-prefix-overlap"),
+        ("/api/machine/functions/renewal", "function-prefix-overlap"),
+        ("/api/registry", "duplicate-prefix"),
+    ] {
+        let mut conflicting = runtime.clone();
+        conflicting["pages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"prefix":prefix, "signIn":"staff"}));
+        assert_refusal(
+            run(SERVICE, &conflicting, &receipt, true),
+            code,
+            "/pages/1/prefix",
+        );
+    }
+    let mut wrong_match = runtime;
+    wrong_match["pages"][0]["prefix"] = json!("/elsewhere/");
+    assert_refusal(
+        run(SERVICE, &wrong_match, &receipt, true),
+        "exact-page-requires-root",
+        "/pages/0/match",
+    );
+}
+
+#[test]
 fn refuses_retired_sender_keys_with_the_session_remedies() {
     let receipt = receipt(SERVICE);
     let cases = [

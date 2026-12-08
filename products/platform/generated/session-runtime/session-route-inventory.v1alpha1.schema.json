@@ -42,7 +42,7 @@
   "$id": "https://id.registrystack.org/schemas/platform/session-route-inventory/session-route-inventory.v1alpha1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding. Routes use the longest matching prefix at a path segment boundary. Casework source reads use the gateway's separate review door when configured.",
+  "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding. Prefix routes use the longest matching prefix at a path segment boundary. An exact root page matches only /. Casework source reads use the gateway's separate review door when configured.",
   "properties": {
     "apiVersion": {
       "const": "id.registrystack.org/formats/platform/session-route-inventory/v1alpha1",
@@ -140,10 +140,26 @@
     "pages": {
       "items": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "prefix": {
+              "minLength": 2
+            }
+          }
+        },
+        "if": {
+          "required": [
+            "match"
+          ]
+        },
         "properties": {
+          "match": {
+            "const": "exact",
+            "description": "Present for an exact match of the root path /. Omit this member for a prefix match."
+          },
           "prefix": {
             "maxLength": 256,
-            "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))+$",
+            "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))*$",
             "type": "string"
           },
           "signIn": {
@@ -154,6 +170,13 @@
           "prefix",
           "signIn"
         ],
+        "then": {
+          "properties": {
+            "prefix": {
+              "pattern": "^/$"
+            }
+          }
+        },
         "type": "object"
       },
       "maxItems": 64,

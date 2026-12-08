@@ -1053,6 +1053,154 @@ impl Drop for Container {
 
 #[tokio::test]
 #[ignore = "requires Docker and the pinned Envoy image"]
+async fn pinned_envoy_serves_an_exact_root_page_and_functions_on_one_origin() {
+    use axum::{extract::Request, http::StatusCode, Router};
+    use std::time::Duration;
+
+    let public = std::net::TcpListener::bind("127.0.0.1:0").expect("public address");
+    let listen = public.local_addr().expect("ingress address").to_string();
+    let origin = format!("http://{listen}");
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream.local_addr().unwrap();
+    let functions = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let function_address = functions.local_addr().unwrap();
+    let stub = Router::new().fallback(|request: Request| async move {
+        let headers = request.headers();
+        let bearer = headers.contains_key("authorization");
+        let pass = headers.contains_key("registry-call-pass");
+        if !headers.contains_key("cookie") {
+            match (request.uri().path(), bearer, pass) {
+                ("/", false, false) => return (StatusCode::OK, "root page"),
+                ("/api/functions/renew", false, true) => return (StatusCode::OK, "function"),
+                ("/v1/registry", true, false) => return (StatusCode::OK, "product"),
+                _ => {}
+            }
+        }
+        (StatusCode::BAD_GATEWAY, "unexpected upstream request")
+    });
+    let function_stub = stub.clone();
+    tokio::spawn(async move { axum::serve(upstream, stub).await.unwrap() });
+    tokio::spawn(async move { axum::serve(functions, function_stub).await.unwrap() });
+
+    let harness = Harness::start_with(Options {
+        gateway_origin: Some(origin.clone()),
+        functions: true,
+        source_reads: true,
+        edit: Box::new(move |text| {
+            text.replace("prefix: /apply/", "prefix: /\n    match: exact")
+                .replace(
+                    "unix:/run/registry/doors/functions.sock",
+                    "unix:/tmp/root-functions.sock",
+                )
+                .replace(
+                    "unix:/run/registry/doors/review.sock",
+                    "unix:/tmp/root-review.sock",
+                )
+                .replace(
+                    "unix:/run/registry/functions/host.sock",
+                    &function_address.to_string(),
+                )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let config = harness.directory.path().join("envoy.json");
+    let runtime = runtime_file(&harness);
+    let mut command = runtime_command(&runtime);
+    command
+        .args([
+            "gateway",
+            "envoy",
+            "--posture",
+            "development",
+            "--standalone-out",
+        ])
+        .arg(&config)
+        .args(["--listen", &listen]);
+    for cluster in ["registry", "documents", "casework", "pages"] {
+        command.args(["--upstream", &format!("{cluster}={upstream_address}")]);
+    }
+    let (exit, _, stderr) = run_command(&mut command);
+    assert_eq!(exit, 0, "{stderr}");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "development",
+                "--verify-assembled",
+            ])
+            .arg(&config),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+
+    drop(public);
+    let _container = Container::pinned_envoy(&config, &["--network", "host"]);
+    let get = |path: &str| harness.http.get(format!("{origin}{path}"));
+    let mut home = None;
+    for _ in 0..100 {
+        if let Ok(answer) = get("/?view=home").send().await {
+            home = Some(support::page(answer).await);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let home = home.expect("gateway answers");
+    assert_eq!(home.status, StatusCode::FOUND);
+    let start = support::page(get(home.location()).send().await.unwrap()).await;
+    assert_eq!(start.status, StatusCode::FOUND);
+    let flow = start
+        .cookie_pair(support::FLOW_COOKIE)
+        .expect("a flow cookie");
+    let callback = harness.authorize_as(start.location(), "root-reader").await;
+    assert!(callback.starts_with(&format!("{origin}/session/callback?")));
+    let signed_in = harness.callback(&callback, Some(&flow)).await;
+    assert_eq!(signed_in.status, StatusCode::OK);
+    assert_eq!(signed_in.continue_path().as_deref(), Some("/?view=home"));
+    let cookie = signed_in
+        .cookie_pair(support::SESSION_COOKIE)
+        .expect("a session cookie");
+
+    for (path, body) in [
+        ("/?view=home", "root page"),
+        ("/api/functions/renew", "function"),
+        ("/api/registry/v1/registry", "product"),
+    ] {
+        let response = get(path)
+            .header("cookie", &cookie)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.text().await.unwrap(), body);
+    }
+    for path in [
+        "/assets/home.js",
+        "/session/unknown",
+        "/products/permits/v1/registry",
+        "/registry-call-pass",
+    ] {
+        let response = get(path).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let unknown = support::page(
+        get("/api/functions/absent")
+            .header("cookie", &cookie)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.json()["code"], "session.not-found");
+    assert!(unknown.header("registry-call-id").is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
 async fn envoy_marks_an_unreachable_function_check_and_removes_the_carrier_header() {
     let root = tempfile::tempdir().expect("directory");
     let runtime = functions_standalone_runtime().replace(
@@ -2623,7 +2771,10 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
 fn gateway_inventory_lists_the_function_routes_apart() {
     let root = tempfile::tempdir().expect("directory");
     let runtime = root.path().join("runtime.yaml");
-    let checked = |text: String| text.replace("https://app.example", "https://127.0.0.1:8080");
+    let checked = |text: String| {
+        text.replace("https://app.example", "https://127.0.0.1:8080")
+            .replace("prefix: /apply/", "prefix: /\n    match: exact")
+    };
     std::fs::write(&runtime, checked(functions_standalone_runtime())).expect("runtime");
     let assembly = root.path().join("envoy.json");
     let routes = root.path().join("routes.json");
@@ -2664,6 +2815,10 @@ fn gateway_inventory_lists_the_function_routes_apart() {
         json!([{"id": "renew", "prefix": "/api/functions/renew", "signIns": ["citizen"],
                 "modules": ["breg"]}])
     );
+    assert_eq!(
+        inventory["pages"][0],
+        json!({"prefix":"/", "match":"exact", "signIn":"citizen"})
+    );
     let modules = inventory["modules"].as_array().expect("modules");
     assert!(modules.iter().all(|module| !module["prefix"]
         .as_str()
@@ -2686,6 +2841,12 @@ fn gateway_inventory_lists_the_function_routes_apart() {
         let mut marked_as_module = inventory.clone();
         marked_as_module["functions"][0]["prefix"] = json!("/api/registry/");
         assert!(!validator.is_valid(&marked_as_module));
+        let mut ambiguous_root = inventory.clone();
+        ambiguous_root["pages"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("match");
+        assert!(!validator.is_valid(&ambiguous_root));
     }
 
     // The sign-in digest binds who may call a function: the same modules and

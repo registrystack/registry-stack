@@ -190,6 +190,13 @@ prefix, so one file may not hold both. A prefix and its `upstream.prefixRewrite`
 both end with `/` or neither does, so `/` rewrites only a prefix that ends with
 `/` (`platform.session-runtime.prefix-rewrite-slash-mismatch`).
 
+Set `prefix: /` and `match: exact` on a page to use the origin root. Session
+selects the page's `signIn` kind for that path, including requests with a
+query. Envoy emits a `path` match and applies the usual page credential
+stripping. Other paths follow their own routes. The hosted functions check
+refuses a root prefix when `match: exact` is missing. The supervised
+development preview keeps its existing root prefix fallback.
+
 Page route names replace each inner slash with a hyphen. The runtime check
 refuses prefixes such as `/a/b/` and `/a-b/`, which both become `page-a-b`.
 

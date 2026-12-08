@@ -23,7 +23,9 @@ use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyl
 use serde_json::{json, Value};
 
 use super::*;
-use crate::config::{door_sockets_overlap, FunctionConfig, GatewayAddress, ModuleProduct};
+use crate::config::{
+    door_sockets_overlap, FunctionConfig, GatewayAddress, ModuleProduct, PageConfig,
+};
 use crate::wire::{
     CALL_PASS_HEADER, CLIENT_HEADER, FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER,
 };
@@ -159,8 +161,8 @@ struct Expected {
     host_filters: Vec<String>,
     /// The host filters some generated route keeps on.
     kept: Vec<String>,
-    /// The path prefixes the generated routes serve, `/session/` included.
-    prefixes: Vec<String>,
+    /// The path matches the generated routes serve, `/session/` included.
+    paths: Vec<(PageMatch, String)>,
     /// The clusters only generated routes may reach: every module and page
     /// upstream and the service's own.
     protected: Vec<String>,
@@ -222,39 +224,39 @@ impl Expected {
             .iter()
             .map(|module| {
                 (
-                    module.prefix.clone(),
+                    (PageMatch::Prefix, module.prefix.clone()),
                     route_upstream(module.upstream.as_ref()),
                 )
             })
-            .chain(
-                config
-                    .pages
-                    .iter()
-                    .map(|page| (page.prefix.clone(), route_upstream(page.upstream.as_ref()))),
-            )
+            .chain(config.pages.iter().map(|page| {
+                (
+                    (page.match_mode, page.prefix.clone()),
+                    route_upstream(page.upstream.as_ref()),
+                )
+            }))
             .chain(
                 config
                     .functions()
                     .iter()
-                    .map(|function| (function.prefix(), None)),
+                    .map(|function| ((PageMatch::Prefix, function.prefix()), None)),
             );
         let clusters = items(fragment("clusters.yaml")?);
         let mut kept = Vec::new();
-        let mut prefixes = vec![SESSION_PREFIX.to_owned()];
+        let mut paths = vec![(PageMatch::Prefix, SESSION_PREFIX.to_owned())];
         // With a function, the generated route for a path no function holds
         // serves the whole of the functions' prefix.
         if !config.functions().is_empty() {
-            prefixes.push(FUNCTIONS_PREFIX.to_owned());
+            paths.push((PageMatch::Prefix, FUNCTIONS_PREFIX.to_owned()));
         }
         if config.has_machine_door() {
-            prefixes.push(MACHINE_FUNCTIONS_PREFIX.to_owned());
+            paths.push((PageMatch::Prefix, MACHINE_FUNCTIONS_PREFIX.to_owned()));
         }
         let mut protected: Vec<String> = clusters
             .iter()
             .map(|cluster| name_of(cluster).to_owned())
             .collect();
-        for (prefix, upstream) in upstreams {
-            prefixes.push(prefix);
+        for (path, upstream) in upstreams {
+            paths.push(path);
             if let Some((cluster, keep_host_filters)) = upstream {
                 protected.push(cluster.to_owned());
                 kept.extend(
@@ -294,7 +296,7 @@ impl Expected {
                 .map(|name| name.as_str().to_owned())
                 .collect(),
             kept,
-            prefixes,
+            paths,
             protected,
             function_clusters: internal_listener
                 .iter()
@@ -1076,7 +1078,10 @@ pub fn write_verified_route_inventory(
             .modules
             .iter()
             .any(|other| other.id != module.id && overlap(&other.prefix))
-        || config.pages.iter().any(|page| overlap(&page.prefix))
+        || config
+            .pages
+            .iter()
+            .any(|page| page_overlaps_prefix(page, &module.prefix))
     {
         return Err(standalone_refusal(
             "Select a disjoint BReg module prefix that rewrites to the product root.",
@@ -1103,9 +1108,10 @@ pub fn write_verified_route_inventory(
         ));
     }
     if config.pages.iter().any(|page| {
-        config.modules.iter().any(|module| {
-            lies_under(&page.prefix, &module.prefix) || lies_under(&module.prefix, &page.prefix)
-        })
+        config
+            .modules
+            .iter()
+            .any(|module| page_overlaps_prefix(page, &module.prefix))
     }) {
         return Err(standalone_refusal(
             "Use page prefixes disjoint from all module prefixes in a checked inventory.",
@@ -1150,7 +1156,13 @@ pub fn write_verified_route_inventory(
     let pages: Vec<_> = config
         .pages
         .iter()
-        .map(|page| json!({"prefix": page.prefix, "signIn": page.sign_in.as_str()}))
+        .map(|page| {
+            let mut item = json!({"prefix": page.prefix, "signIn": page.sign_in.as_str()});
+            if page.match_mode == PageMatch::Exact {
+                item["match"] = json!(page.match_mode);
+            }
+            item
+        })
         .collect();
     // A function route is listed apart from the modules: its call carries a
     // pass to the function's host, never a token.
@@ -2326,6 +2338,11 @@ fn lies_under(path: &str, prefix: &str) -> bool {
             || matches!(path.as_bytes().get(prefix.len()), None | Some(b'/' | b'?')))
 }
 
+fn page_overlaps_prefix(page: &PageConfig, prefix: &str) -> bool {
+    lies_under(&page.prefix, prefix)
+        || (page.match_mode == PageMatch::Prefix && lies_under(prefix, &page.prefix))
+}
+
 fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<String>) {
     verify_chain(expected, manager, findings);
     for upgrade in array(manager, "upgrade_configs") {
@@ -3311,9 +3328,9 @@ fn verify_host_route(
     if !in_generated_host {
         return;
     }
-    let Some(path) = ["prefix", "path", "path_separated_prefix"]
-        .iter()
-        .find_map(|key| text(matcher, key))
+    let Some((field, path)) = ["prefix", "path", "path_separated_prefix"]
+        .into_iter()
+        .find_map(|key| text(matcher, key).map(|path| (key, path)))
     else {
         findings.push(format!(
             "{place} matches paths in a way this check cannot compare with the generated \
@@ -3325,15 +3342,27 @@ fn verify_host_route(
         findings.push(format!(
             "{place} matches a path under /session/, which the service keeps for its own routes"
         ));
-    } else if let Some(prefix) = expected
-        .prefixes
-        .iter()
-        .find(|prefix| lies_under(path, prefix))
-    {
+    } else if let Some((mode, matched)) = expected.paths.iter().find(|(mode, matched)| {
+        match mode {
+            PageMatch::Prefix => lies_under(path, matched),
+            PageMatch::Exact => {
+                // A host prefix can name the start of the query string.
+                let path = if field == "prefix" {
+                    path.split_once('?').map_or(path, |(path, _)| path)
+                } else {
+                    path
+                };
+                mode.holds(matched, path)
+            }
+        }
+    }) {
+        let label = match mode {
+            PageMatch::Prefix => "under the generated prefix",
+            PageMatch::Exact => "at the generated exact path",
+        };
         findings.push(format!(
-            "{place} matches a path under the generated prefix {}, which only the generated \
-             route serves",
-            quoted(prefix)
+            "{place} matches a path {label} {}, which only the generated route serves",
+            quoted(matched)
         ));
     }
 }
@@ -5106,6 +5135,37 @@ end
             let mut document = assembled();
             host_routes(&mut document).push(marker_removing_route("late", matcher.clone()));
             refuses(&document, "matches a path under the generated prefix");
+        }
+    }
+
+    #[test]
+    fn an_exact_root_page_is_verified_beside_host_routes_and_functions() {
+        let runtime =
+            functions_fixture_text().replace("prefix: /apply/", "prefix: /\n    match: exact");
+        let mut document = assembled_from(&runtime);
+        assert_eq!(route(&mut document, "page-")["match"], json!({"path":"/"}));
+        assert_eq!(
+            route(&mut document, "page-")["request_headers_to_remove"],
+            json!(["cookie", "authorization", "registry-source-authorization"])
+        );
+        verified_against(&runtime, &document)
+            .expect("a host route below the root path can coexist");
+
+        let mut broad = document.clone();
+        route(&mut broad, "page-")["match"] = json!({"prefix":"/"});
+        assert!(verified_against(&runtime, &broad).is_err());
+        for matcher in [json!({"path":"/"}), json!({"prefix":"/?view="})] {
+            let mut conflicted = document.clone();
+            host_routes(&mut conflicted).push(marker_removing_route("late-root", matcher));
+            let err =
+                verified_against(&runtime, &conflicted).expect_err("root is owned by Session");
+            let GatewayError::Assembled(findings) = err else {
+                panic!("{err:?}");
+            };
+            assert!(
+                findings.iter().any(|finding| finding.contains("late-root")),
+                "{findings:?}"
+            );
         }
     }
 
