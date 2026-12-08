@@ -21,6 +21,8 @@ expectedFailures:
   reason: missing config.duplicate-item at /deployment/packages/1 41:7; unexpected coordinator.deployment.configuration at /deployment/packages/1/root 41:13 (and 1 more problem)
   digest: fcb820e4cc97
 unreachedFormats:
+- format: breg/access-explanation
+  reason: syntax json; the corpus mutates YAML text
 - format: breg/backup-binding
   reason: syntax json; the corpus mutates YAML text
 - format: breg/data-export-checkpoint
