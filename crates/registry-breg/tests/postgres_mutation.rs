@@ -54,6 +54,7 @@ const BREG_SEC_13_ZONE_CANARY: &str = "breg-sec-13-zone-a";
 const BREG_SEC_13_LABEL_CANARY: &str = "breg-sec-13-unique-label";
 const BREG_SEC_13_QUANTITY_CANARY: &str = "4242";
 const BREG_SEC_13_PROFILE_CANARY: &str = "breg-sec-13-access-profile-canary";
+const BREG_SEC_13_CONFLICT_TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4242";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_idempotency_response_bound_holds_after_fresh_install_and_reinstall() {
@@ -2565,6 +2566,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
     );
 
     let before_breg_sec_13_conflict = durable_counts(&database, &table).await;
+    let conflict_traceparent = format!("00-{BREG_SEC_13_CONFLICT_TRACE_ID}-00f067aa0ba902b7-01");
     let breg_sec_13_conflict = send(
         &app,
         Method::POST,
@@ -2573,6 +2575,7 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         &[
             ("content-type", "application/json"),
             ("idempotency-key", BREG_SEC_13_IDEMPOTENCY_CANARY),
+            ("traceparent", &conflict_traceparent),
             (
                 "authorization",
                 "Bearer breg-sec-13-credential-canary.breg-sec-13-raw-token-canary",
@@ -5043,8 +5046,7 @@ async fn assert_unique_violation_conflict_is_value_free(
         .split('-')
         .nth(1)
         .expect("canonical traceparent carries trace ID");
-    assert_eq!(trace_id.len(), 32);
-    assert_ne!(trace_id, "00000000000000000000000000000000");
+    assert_eq!(trace_id, BREG_SEC_13_CONFLICT_TRACE_ID);
     let problem: Value = serde_json::from_slice(&body).expect("problem JSON is valid");
     assert_eq!(
         problem,
@@ -5067,10 +5069,17 @@ async fn assert_unique_violation_conflict_is_value_free(
     );
     let public_error_text = format!("{} {:?}", MutationError::Conflict, MutationError::Conflict);
     assert_diagnostic_text_excludes_canaries_and_database_details(
-        std::str::from_utf8(&body).expect("problem body is UTF-8"),
+        problem["detail"].as_str().expect("problem detail is text"),
         compiled,
     );
     assert_diagnostic_text_excludes_canaries_and_database_details(&public_error_text, compiled);
+}
+
+#[test]
+#[should_panic(expected = "public diagnostic text leaked forbidden fragment \"4242\"")]
+fn conflict_diagnostic_detail_still_refuses_the_quantity_canary() {
+    let detail = format!("The mutation conflicts with quantity {BREG_SEC_13_QUANTITY_CANARY}.");
+    assert_diagnostic_text_excludes_canaries_and_database_details(&detail, &compiled_registry());
 }
 
 fn assert_diagnostic_text_excludes_canaries_and_database_details(
