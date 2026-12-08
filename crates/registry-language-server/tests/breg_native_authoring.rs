@@ -151,6 +151,37 @@ fn facility_plans_proposal_grants_and_guards_navigate_and_complete_in_scope() {
 }
 
 #[test]
+fn record_title_field_navigates_within_its_record_type() {
+    let project = Project::new(&[file(
+        "registry.yaml",
+        r#"apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: title-fields}
+recordTypes:
+  person:
+    titleField: <|title|>name
+    fields: [{id: <|field|>name, type: string}]
+  unrelated:
+    fields: [{id: other-name, type: string}]
+"#,
+    )]);
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
+    assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
+    let path = project.path("registry.yaml");
+    let position = project.cursor("registry.yaml", "title");
+    let field = project.cursor("registry.yaml", "field");
+    let definitions = index.definitions_at(&path, position);
+    assert_eq!(definitions.len(), 1, "{definitions:?}");
+    assert_eq!(definitions[0].range.start, field);
+    let references = index.references_at(&path, field, false);
+    assert_eq!(references.len(), 1, "{references:?}");
+    assert_eq!(references[0].range.start, position);
+    let candidates = index.completions_at(&path, position);
+    assert!(candidates.iter().any(|item| item.label == "name"));
+    assert!(!candidates.iter().any(|item| item.label == "other-name"));
+}
+
+#[test]
 fn generated_identifier_scopes_navigate_and_complete_within_the_record_type() {
     let project = Project::new(&[file(
         "registry.yaml",
