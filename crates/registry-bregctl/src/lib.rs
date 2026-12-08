@@ -8003,7 +8003,8 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
         }
         ApplyLifecycleError::TargetPackage(error @ PackageError::EngineFeatureUpgradeRequired)
         | ApplyLifecycleError::TargetPackage(error @ PackageError::EntityIdMember)
-        | ApplyLifecycleError::TargetPackage(error @ PackageError::PreviousReleaseSources(_)) => {
+        | ApplyLifecycleError::TargetPackage(error @ PackageError::PreviousReleaseSources(_))
+        | ApplyLifecycleError::TargetPackage(error @ PackageError::PredecessorAuthoredDisplay) => {
             return previous_release_package_failure(command, "package", &error);
         }
         ApplyLifecycleError::CurrentPackage(error @ PackageError::EngineFeatureUpgradeRequired)
@@ -9070,7 +9071,8 @@ fn package_refusal_message(
         | PackageError::PredecessorBeforeRecordTimers
         | PackageError::PredecessorAlphaFormat
         | PackageError::RetiredApiVersion
-        | PackageError::PreviousReleaseSources(_) => error.to_string().into(),
+        | PackageError::PreviousReleaseSources(_)
+        | PackageError::PredecessorAuthoredDisplay => error.to_string().into(),
         _ => fallback.into(),
     }
 }
@@ -9129,6 +9131,10 @@ fn package_refusal(error: &PackageError) -> (&'static str, SuggestedAction) {
         PackageError::EntityIdMember => ("entity-id-refused", SuggestedAction::CorrectPackageBuild),
         PackageError::PreviousReleaseSources(_) => (
             "predecessor-sources-refused",
+            SuggestedAction::CorrectPackageBuild,
+        ),
+        PackageError::PredecessorAuthoredDisplay => (
+            "predecessor-successor-required",
             SuggestedAction::CorrectPackageBuild,
         ),
         PackageError::PredecessorUnreadable
@@ -20368,6 +20374,48 @@ fn apply_reports_an_unavailable_database_before_maintenance_as_retryable() {
         "{}",
         diagnostic.message
     );
+}
+
+#[cfg(test)]
+#[test]
+fn a_retained_predecessor_in_the_authored_display_format_keeps_its_database() {
+    assert_eq!(
+        package_refusal(&PackageError::PredecessorAuthoredDisplay),
+        (
+            "predecessor-successor-required",
+            SuggestedAction::CorrectPackageBuild
+        )
+    );
+    assert_eq!(
+        package_refusal_message(&PackageError::PredecessorAuthoredDisplay, "fallback"),
+        PackageError::PredecessorAuthoredDisplay.to_string()
+    );
+    for command in ["apply", "plan"] {
+        let report = lifecycle_failure(
+            command,
+            ApplyLifecycleError::TargetPackage(PackageError::PredecessorAuthoredDisplay),
+        );
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(
+            diagnostic.code,
+            "apply.package.predecessor-successor-required"
+        );
+        assert_eq!(diagnostic.path, "package");
+        assert!(
+            diagnostic
+                .message
+                .contains(registry_breg::package::PREDECESSOR_SUCCESSOR_PATH),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            !diagnostic
+                .message
+                .contains(registry_breg::package::FRESH_DATABASE_PATH),
+            "{}",
+            diagnostic.message
+        );
+    }
 }
 
 #[cfg(test)]

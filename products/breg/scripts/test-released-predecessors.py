@@ -421,9 +421,13 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     ] == digest(baseline)
     # Verify the original authored layout with the tools that sealed it.
     ctl(legacy[0], "verify", "--runtime-config", restored)
-    if release != "55":
-        ctl(candidate[0], "verify", "--runtime-config", restored,
-            refusal="verify.package.predecessor-sources-refused")
+    # The candidate does not serve the authored display layout, but every leg
+    # is an eligible predecessor: keep the database and derive a successor.
+    refused = ctl(candidate[0], "verify", "--runtime-config", restored,
+                  refusal="verify.package.predecessor-successor-required")
+    message = refused["diagnostics"][0]["message"]
+    assert "--baseline-package" in message, message
+    assert "fresh database" not in message.lower(), message
     converted = candidate_fixture(project, root / "converted-project")
     diff = ctl(candidate[0], "diff", converted, "--runtime-config", restored)
     assert diff["changes"] == [], diff["changes"]

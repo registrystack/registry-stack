@@ -859,6 +859,10 @@ impl VerifiedPackage {
 /// The recovery path when an older package format requires a fresh database.
 pub const FRESH_DATABASE_PATH: &str = "create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`";
 
+/// The recovery path for a retained package that a supported predecessor
+/// release sealed in the authored `display` format.
+pub const PREDECESSOR_SUCCESSOR_PATH: &str = "Keep the database. Convert the authored project with this release's `convert-display.py`, build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the original package, run `bregctl verify` on the successor, then `bregctl plan` and `bregctl apply` it";
+
 /// Value-free failures. Paths, source values, SQL, key material, signatures,
 /// and deployment bindings are deliberately absent from both Display and Debug.
 #[derive(Debug, Error, Clone, Eq, PartialEq)]
@@ -916,6 +920,14 @@ pub enum PackageError {
         path = FRESH_DATABASE_PATH
     )]
     PreviousReleaseSources(String),
+    /// A package a supported predecessor release sealed, whose only source
+    /// refusal is the authored `display` format this release reads only as a
+    /// successor baseline. Its database is retained.
+    #[error(
+        "the package was sealed by a supported predecessor release in the authored `display` format, which this release reads only as the baseline for a successor. {path}",
+        path = PREDECESSOR_SUCCESSOR_PATH
+    )]
+    PredecessorAuthoredDisplay,
     #[error(
         "the package was built before this release and predates the required Record timer store. It cannot be upgraded in place: {path}",
         path = FRESH_DATABASE_PATH
@@ -4394,7 +4406,8 @@ pub(crate) fn load_verified_package_for_startup(
 ) -> Result<VerifiedPackage> {
     let production = context.posture == registry_platform_config::Posture::Production;
     let (manifest, loaded) = load_verified_closure(root, shared, production)?;
-    let (registry, reviewed_migration_plan, placeholder_identity) = rederive(&manifest, &loaded)?;
+    let (registry, reviewed_migration_plan, placeholder_identity) = rederive(&manifest, &loaded)
+        .map_err(|error| classify_strict_refusal(root, context, shared, error))?;
 
     Ok(VerifiedPackage {
         posture: context.posture,
@@ -4519,7 +4532,13 @@ pub fn inspect_package_integrity_with_verified_envelope(
     shared: &SharedVerifiedPackage,
 ) -> Result<IntegrityInspectedPackage> {
     let (manifest, loaded) = load_verified_closure(root, shared, true)?;
-    let (registry, _reviewed_migration_plan, _) = rederive(&manifest, &loaded)?;
+    let (registry, _reviewed_migration_plan, _) =
+        rederive(&manifest, &loaded).map_err(|error| {
+            let context = PackageLoadContext {
+                posture: registry_platform_config::Posture::Production,
+            };
+            classify_strict_refusal(root, &context, shared, error)
+        })?;
     #[cfg(feature = "tooling")]
     let migration = migration_inspection_summary(&manifest, _reviewed_migration_plan.as_ref())?;
 
@@ -4530,6 +4549,29 @@ pub fn inspect_package_integrity_with_verified_envelope(
         #[cfg(feature = "tooling")]
         migration,
     })
+}
+
+/// Name the supported path for a package the strict read refuses only
+/// because a supported predecessor release sealed it in the authored
+/// `display` format. The same verified envelope is read again, read-only,
+/// through the predecessor reader, which checks the whole closure, its
+/// bindings and the sealing release. Any other refusal, including a package
+/// the predecessor reader also refuses, is returned unchanged.
+fn classify_strict_refusal(
+    root: &Path,
+    context: &PackageLoadContext,
+    shared: &SharedVerifiedPackage,
+    error: PackageError,
+) -> PackageError {
+    if !matches!(error, PackageError::PreviousReleaseSources(_)) {
+        return error;
+    }
+    match load_predecessor_closure(root, context, shared) {
+        Ok((predecessor, _)) if predecessor.legacy_display => {
+            PackageError::PredecessorAuthoredDisplay
+        }
+        _ => error,
+    }
 }
 
 /// Verify a predecessor package for read-only successor planning.
