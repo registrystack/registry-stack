@@ -1695,7 +1695,7 @@ facts:
     civic-hall:
       timezone: Asia/Bangkok
   windows:
-    household-morning-window:
+    - id: household-morning-window
       revision: 2
       offering: household-morning
       location: civic-hall
@@ -1838,7 +1838,7 @@ holdPolicy:
     fn window_cases_pick_their_window_by_start() {
         let window = |id: &str, day: u32| {
             format!(
-                "    {id}:\n      revision: 1\n      offering: household-morning\n\
+                "    - id: {id}\n      revision: 1\n      offering: household-morning\n\
                  \x20     location: civic-hall\n      start: 2026-10-{day}T01:00:00Z\n\
                  \x20     end: 2026-10-{day}T03:00:00Z\n      units: 1\n      unitsPolicy:\n\
                  \x20       type: fixed\n        units: 1\n        because: One household, one unit.\n\

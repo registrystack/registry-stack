@@ -1511,10 +1511,7 @@ mod tests {
             record_findings[0].code,
             "scheduling.records.wrong-mode-field"
         );
-        assert_eq!(
-            record_findings[0].path,
-            "/windows/household-morning-window/offering"
-        );
+        assert_eq!(record_findings[0].path, "/windows/0/offering");
         assert!(record_findings[0]
             .source
             .as_ref()

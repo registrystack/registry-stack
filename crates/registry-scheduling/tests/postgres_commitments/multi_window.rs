@@ -7,7 +7,10 @@
 //! booking carries only units.
 
 use super::*;
-use registry_scheduling_core::WindowResourceRequirement;
+use registry_scheduling_core::{
+    SchedulingRecords, WindowResourceRequirement, SCHEDULING_RECORDS_API_VERSION,
+    SCHEDULING_RECORDS_KIND,
+};
 
 /// The arrival offering that serves every window naming it.
 const SESSIONS: &str = "registry-sessions";
@@ -777,9 +780,9 @@ async fn records_apply_refuses_a_window_room_requirement_the_policy_cannot_reser
         "{refusal}"
     );
     assert!(
-        refusal.to_string().contains(
-            "/windows/sessions-first/resources/0/offering: scheduling.records.mismatched-reference"
-        ),
+        refusal
+            .to_string()
+            .contains("/windows/0/resources/0/offering: scheduling.records.mismatched-reference"),
         "{refusal}"
     );
     let parents: i64 = fx
@@ -825,9 +828,9 @@ async fn a_policy_publication_refuses_to_strand_a_window_room_requirement() {
         "{refusal}"
     );
     assert!(
-        refusal.to_string().contains(
-            "/windows/sessions-first/resources/0/offering: scheduling.records.mismatched-reference"
-        ),
+        refusal
+            .to_string()
+            .contains("/windows/0/resources/0/offering: scheduling.records.mismatched-reference"),
         "{refusal}"
     );
     assert_eq!(
@@ -1041,9 +1044,7 @@ async fn records_refuse_two_windows_of_one_offering_at_one_start() {
         .await
         .expect_err("two windows of one offering may not share a start");
     assert!(
-        refusal
-            .to_string()
-            .contains("/windows/sessions-second/start"),
+        refusal.to_string().contains("/windows/1/start"),
         "{refusal}"
     );
 }
@@ -1073,6 +1074,84 @@ async fn allocation_rows(fx: &Fixture, claim_id: Uuid) -> Vec<Value> {
         .iter()
         .map(|row| row.get(0))
         .collect()
+}
+
+#[tokio::test]
+async fn authored_window_order_decides_reservations_and_reverse_rolls_back() {
+    let mut fixed = session("z-fixed", 1, session_start(2), 2);
+    fixed.resources = room();
+    let mut flexible = session("a-flexible", 1, fixed.start - TimeDelta::minutes(30), 2);
+    flexible.end = fixed.end;
+    flexible.resources = vec![WindowResourceRequirement {
+        requirement: "room".to_owned(),
+        offering: "registry-update-60".to_owned(),
+        resource: None,
+        units: 1,
+    }];
+
+    let mut facts = records_without(&[]);
+    let pool = facts
+        .pools
+        .iter_mut()
+        .find(|pool| pool.id == "north-counter")
+        .expect("the exact-time pool");
+    let mut spare = pool.members[0].clone();
+    spare.resource_id = "station-3".to_owned();
+    pool.members.push(spare);
+    let policy = read_policy(&sessions_policy()).expect("the sessions policy");
+    let read_order = |windows| {
+        let authored = SchedulingRecords {
+            api_version: SCHEDULING_RECORDS_API_VERSION.to_owned(),
+            kind: SCHEDULING_RECORDS_KIND.to_owned(),
+            locations: facts.locations.clone(),
+            pools: facts.pools.clone(),
+            windows,
+            exceptions: facts.exceptions.clone(),
+        };
+        let yaml = serde_norway::to_string(&authored).expect("write the authored records");
+        SchedulingRecords::read("records.yaml", yaml.as_bytes(), &policy)
+            .expect("read the authored records")
+            .value
+            .into_facts()
+    };
+
+    let ordered = sessions_fixture(Vec::new()).await;
+    ordered
+        .store
+        .replace_facts(
+            SCHEDULING_ID,
+            &read_order(vec![fixed.clone(), flexible.clone()]),
+        )
+        .await
+        .expect("the fixed-first order reserves both stations");
+    for (window, station) in [("z-fixed", "station-1"), ("a-flexible", "station-3")] {
+        let parent = window_parent(&ordered, window).await;
+        let allocations = allocation_rows(&ordered, parent).await;
+        assert_eq!(allocations.len(), 1);
+        assert_eq!(allocations[0]["resource_id"], station);
+    }
+
+    let reversed = sessions_fixture(Vec::new()).await;
+    let (before, before_revision) = reversed.store.facts().await.unwrap();
+    let refusal = reversed
+        .store
+        .replace_facts(SCHEDULING_ID, &read_order(vec![flexible, fixed]))
+        .await
+        .expect_err("the flexible window takes the room the fixed window needs");
+    assert!(matches!(refusal, StoreError::FactsInUse(_)), "{refusal}");
+    assert!(refusal
+        .to_string()
+        .contains("window z-fixed physical allocation refused"));
+    let (after, after_revision) = reversed.store.facts().await.unwrap();
+    assert_eq!(after_revision, before_revision);
+    assert_eq!(after, before);
+    let allocation_count: i64 = reversed
+        .admin
+        .query_one("SELECT count(*) FROM scheduling_claim_allocations", &[])
+        .await
+        .expect("count allocations after refusal")
+        .get(0);
+    assert_eq!(allocation_count, 0, "the refused batch rolls back");
 }
 
 /// A second window cannot take a room another window already holds over an

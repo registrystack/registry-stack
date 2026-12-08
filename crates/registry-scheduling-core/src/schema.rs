@@ -324,13 +324,24 @@ mod tests {
     }
 
     #[test]
-    fn authored_windows_and_subquotas_hold_identity_in_map_keys() {
+    fn authored_windows_hold_ids_and_subquotas_are_keyed_maps() {
         let records = schema(RECORDS_SCHEMA_PATH);
         let windows = &records["properties"]["windows"];
-        assert_eq!(windows["type"], "object");
-        assert_eq!(windows["maxProperties"], 256);
-        let window = &windows["additionalProperties"];
-        assert!(window["properties"].get("id").is_none());
+        assert_eq!(windows["type"], "array");
+        assert_eq!(windows["maxItems"], 256);
+        let window_ref = windows["items"]["$ref"]
+            .as_str()
+            .unwrap()
+            .strip_prefix('#')
+            .unwrap();
+        let window = records.pointer(window_ref).unwrap();
+        assert!(window["required"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("id")));
+        for collection in ["locations", "pools", "exceptions"] {
+            assert_eq!(records["properties"][collection]["type"], "object");
+        }
         let subquotas_ref = window["properties"]["subquotas"]["$ref"]
             .as_str()
             .unwrap()

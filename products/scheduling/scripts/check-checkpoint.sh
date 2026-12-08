@@ -63,7 +63,7 @@ def require(condition, detail):
         sys.exit(f"{project.name}: {detail} for UTC init dates {first_day} to {last_day}")
 
 if project.name == "standalone-arrival-window":
-    starts = {window["start"].date() for window in records["windows"].values()}
+    starts = {window["start"].date() for window in records["windows"]}
     require(len(starts) == 1, "arrival windows must share one date")
     start = starts.pop()
     earliest = first_day + timedelta(days=7)
@@ -155,7 +155,7 @@ import yaml
 
 path = Path(sys.argv[1])
 document = yaml.safe_load(path.read_text(encoding="utf-8"))
-for window in document["windows"].values():
+for window in document["windows"]:
     window["unitsPolicy"] = {
         "type": "banded-table",
         "input": "service-recipient-count",

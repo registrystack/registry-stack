@@ -286,13 +286,17 @@ Nothing in the grammar reserves capacity for a channel.
 A records window may also list `resources`.
 Each names an exact-time requirement offering at the window's location with `partyCounts: optional` that sells the window's whole span, an optional resource, and physical units.
 The window reserves them once for its whole span through a parent claim in the allocation ledger, so the reservation conflicts with exact-time bookings and other windows that need the same resource.
-`records apply` refuses a window whose resource is unavailable, busy, or not freshly covered by a configured busy source.
+`records apply` reserves resources for new and changed windows in `windows` list order.
+If overlapping windows draw from the same pool, place a window that needs a specific resource
+before one that can use another member. The whole apply rolls back when any reservation fails,
+including when a resource is unavailable, busy, or lacks fresh coverage from a configured busy source.
 `records apply` and a policy publication both refuse a requirement the deployed policy cannot reserve that way with `mismatched-reference`.
 A window whose record is unchanged keeps what it holds across later records applies and policy publications, and a later absence of its resource shows in `resourceImpacts` instead.
 Bookings in the window consume only the window's units.
 
 {/* Evidence: crates/registry-schedulingctl/src/templates.rs, standalone-arrival-window;
     crates/registry-scheduling-core/src/policy.rs, PublishedWindow and WindowSubquota;
+    crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, authored_window_order_decides_reservations_and_reverse_rolls_back;
     products/scheduling/generated/records/records.schema.json. */}
 
 ## Send reminders and appointment events

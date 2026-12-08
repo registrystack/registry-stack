@@ -545,13 +545,14 @@ pub(crate) struct AuthoredSchedulingFacts {
     pools: Vec<ResourcePool>,
     #[serde(
         default,
-        deserialize_with = "read_authored_supply::<_, AuthoredWindow, _>",
+        deserialize_with = "read_authored_windows",
         skip_serializing_if = "Vec::is_empty"
     )]
     #[cfg_attr(
         feature = "schema",
         schemars(
-            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<AuthoredWindow, 0, 256>"
+            with = "registry_platform_yaml::UniqueIdList<AuthoredWindow>",
+            length(max = 256)
         )
     )]
     windows: Vec<PublishedWindow>,
@@ -586,6 +587,22 @@ where
 {
     let authored: Vec<A> = items.iter().cloned().map(Into::into).collect();
     registry_platform_yaml::serialize_id_keyed(&authored, serializer)
+}
+
+fn read_authored_windows<'de, D>(de: D) -> Result<Vec<PublishedWindow>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    crate::typed::unique_id_list::<D, AuthoredWindow>(de)
+        .map(|windows| windows.into_iter().map(Into::into).collect())
+}
+
+fn write_authored_windows<S>(windows: &[PublishedWindow], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    let authored: Vec<AuthoredWindow> = windows.iter().cloned().map(Into::into).collect();
+    authored.serialize(serializer)
 }
 
 impl SchedulingFacts {
@@ -685,8 +702,8 @@ impl SchedulingFacts {
             }
         }
         findings.extend(policy.check_window_records(&self.windows));
-        for window in &self.windows {
-            let path = window_record_path(window);
+        for (index, window) in self.windows.iter().enumerate() {
+            let path = window_record_path(index);
             if !locations.contains(window.location.as_str()) {
                 findings.push(finding(
                     format!("{path}/location"),
@@ -695,7 +712,7 @@ impl SchedulingFacts {
             }
             if pools.contains(window.id.as_str()) {
                 findings.push(finding(
-                    path.clone(),
+                    format!("{path}/id"),
                     PolicyCheckReason::SupplyIdentifierCollision,
                 ));
             }
@@ -874,16 +891,18 @@ pub struct SchedulingRecords {
         )
     )]
     pub pools: Vec<ResourcePool>,
+    /// Published windows reserve physical resources in the order written here.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "read_authored_supply::<_, AuthoredWindow, _>",
-        serialize_with = "write_authored_supply::<_, AuthoredWindow, _>"
+        deserialize_with = "read_authored_windows",
+        serialize_with = "write_authored_windows"
     )]
     #[cfg_attr(
         feature = "schema",
         schemars(
-            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<AuthoredWindow, 0, 256>"
+            with = "registry_platform_yaml::UniqueIdList<AuthoredWindow>",
+            length(max = 256)
         )
     )]
     pub windows: Vec<PublishedWindow>,
@@ -1008,29 +1027,41 @@ fn records_integrity_diagnostics(decoded: &Decoded<SchedulingRecords>) -> Vec<Di
     )
 }
 
-type FactsIdNamespace<'a> = (&'static str, Vec<(&'a str, String)>);
+struct FactId<'a> {
+    id: &'a str,
+    pointer: String,
+    is_key: bool,
+}
+
+type FactsIdNamespace<'a> = (&'static str, Vec<FactId<'a>>);
 
 fn facts_id_namespaces<'a>(
     facts: &'a SchedulingFacts,
     pointer_prefix: &str,
 ) -> Vec<FactsIdNamespace<'a>> {
-    fn keyed_ids<'a, T: Identified>(base: &str, values: &'a [T]) -> Vec<(&'a str, String)> {
+    fn keyed_ids<'a, T: Identified>(base: &str, values: &'a [T]) -> Vec<FactId<'a>> {
         values
             .iter()
-            .map(|value| {
-                (
-                    value.id(),
-                    format!("{base}/{}", escape_pointer_segment(value.id())),
-                )
+            .map(|value| FactId {
+                id: value.id(),
+                pointer: format!("{base}/{}", escape_pointer_segment(value.id())),
+                is_key: true,
             })
             .collect()
     }
 
     let mut supplies = keyed_ids(&format!("{pointer_prefix}/pools"), &facts.pools);
-    supplies.extend(keyed_ids(
-        &format!("{pointer_prefix}/windows"),
-        &facts.windows,
-    ));
+    supplies.extend(
+        facts
+            .windows
+            .iter()
+            .enumerate()
+            .map(|(index, window)| FactId {
+                id: &window.id,
+                pointer: format!("{pointer_prefix}{}/id", window_record_path(index)),
+                is_key: false,
+            }),
+    );
     let resources = facts
         .pools
         .iter()
@@ -1056,11 +1087,11 @@ fn facts_id_namespaces<'a>(
         ("supply-id-collision", supplies),
         ("pool-member-id-collision", resources),
     ];
-    for window in &facts.windows {
+    for (index, window) in facts.windows.iter().enumerate() {
         namespaces.push((
             "window-subquota-id-collision",
             keyed_ids(
-                &format!("{pointer_prefix}{}/subquotas", window_record_path(window)),
+                &format!("{pointer_prefix}{}/subquotas", window_record_path(index)),
                 &window.subquotas,
             ),
         ));
@@ -1072,10 +1103,10 @@ pub(crate) fn facts_id_collision(facts: &SchedulingFacts) -> Option<(&str, &str)
     facts_id_namespaces(facts, "")
         .into_iter()
         .find_map(|(_, values)| {
-            lookalike_local_id_pairs(values.iter().map(|(id, _)| *id))
+            lookalike_local_id_pairs(values.iter().map(|value| value.id))
                 .into_iter()
                 .next()
-                .map(|(first, second)| (values[first].0, values[second].0))
+                .map(|(first, second)| (values[first].id, values[second].id))
         })
 }
 
@@ -1090,7 +1121,13 @@ pub(crate) fn facts_integrity_diagnostics(
         .flat_map(|(suffix, values)| {
             let entries = values
                 .iter()
-                .map(|(id, pointer)| AuthoredId::at_key(id, pointer))
+                .map(|value| {
+                    if value.is_key {
+                        AuthoredId::at_key(value.id, &value.pointer)
+                    } else {
+                        AuthoredId::at_value(value.id, &value.pointer)
+                    }
+                })
                 .collect::<Vec<_>>();
             local_id_collision_diagnostics(document, &format!("{code_prefix}.{suffix}"), &entries)
         })
@@ -1912,15 +1949,14 @@ holdPolicy:
         for (body, pointer) in [
             ("locations: [{id: office, timezone: UTC}]", "/locations"),
             ("pools: [{id: stations, members: []}]", "/pools"),
-            ("windows: []", "/windows"),
             ("exceptions: []", "/exceptions"),
             (
                 "pools: {stations: {members: [{resourceId: station-1, available: true}]}}",
                 "/pools/stations/members",
             ),
             (
-                "windows: {morning: {subquotas: []}}",
-                "/windows/morning/subquotas",
+                "windows: [{id: morning, subquotas: []}]",
+                "/windows/0/subquotas",
             ),
         ] {
             let report = SchedulingRecords::decode(
@@ -1949,6 +1985,71 @@ holdPolicy:
                 );
             }
         }
+    }
+
+    #[test]
+    fn authored_windows_refuse_maps_in_records_and_fixtures() {
+        let records = concat!(
+            "apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1\n",
+            "kind: SchedulingRecords\nwindows: {}\n",
+        );
+        let fixture = concat!(
+            "apiVersion: id.registrystack.org/formats/scheduling/fixture/v1alpha1\n",
+            "kind: SchedulingFixture\nname: shape-check\nnow: 2026-10-05T00:00:00Z\n",
+            "facts: {windows: {}}\ncases: []\n",
+        );
+        let records = SchedulingRecords::decode(SCHEDULING_RECORDS_FILE, records.as_bytes())
+            .expect_err("records require a window list");
+        let fixture = crate::SchedulingFixture::decode("fixture.yaml", fixture.as_bytes())
+            .expect_err("fixture facts require a window list");
+        for (report, pointer) in [(records, "/windows"), (fixture, "/facts/windows")] {
+            assert!(report.diagnostics().iter().any(|finding| finding.path == pointer
+                && finding.code == "config.invalid-type"), "{}", report.render_human());
+        }
+    }
+
+    #[test]
+    fn authored_location_pool_and_exception_permutations_preserve_facts() {
+        let maps = [
+            (
+                "locations",
+                [
+                    "  north-counter: {timezone: Asia/Bangkok}\n",
+                    "  south-counter: {timezone: UTC}\n",
+                ],
+            ),
+            (
+                "pools",
+                [
+                    "  stations: {members: {station-1: {available: true}}}\n",
+                    "  spare: {members: {station-2: {available: true}}}\n",
+                ],
+            ),
+            (
+                "exceptions",
+                [
+                    "  training: {location: north-counter, kind: closure, date: '2026-10-07', startTime: '09:00', endTime: '10:00'}\n",
+                    "  maintenance: {location: north-counter, kind: closure, date: '2026-10-08', startTime: '09:00', endTime: '10:00'}\n",
+                ],
+            ),
+        ];
+        let policy = records_policy();
+        let read = |order: [usize; 2]| {
+            let mut yaml = format!(
+                "apiVersion: {SCHEDULING_RECORDS_API_VERSION}\nkind: {SCHEDULING_RECORDS_KIND}\n"
+            );
+            for (name, entries) in maps {
+                yaml.push_str(&format!("{name}:\n"));
+                for index in order {
+                    yaml.push_str(entries[index]);
+                }
+            }
+            let records =
+                SchedulingRecords::read(SCHEDULING_RECORDS_FILE, yaml.as_bytes(), &policy)
+                    .unwrap_or_else(|report| panic!("{}", report.render_human()));
+            serde_json::to_vec(&records.value.into_facts()).unwrap()
+        };
+        assert_eq!(read([0, 1]), read([1, 0]));
     }
 
     /// The diagnostics a refused records document reports, as `pointer code`.
@@ -2045,7 +2146,7 @@ holdPolicy:
         format!(
             "{RECORDS_HEAD}pools:\n  rooms:\n    members:\n      room-a:\n\
              \x20       capabilities: []\n        available: true\n\
-             windows:\n  workshop-12:\n    revision: 1\n    offering: workshop\n\
+             windows:\n  - id: workshop-12\n    revision: 1\n    offering: workshop\n\
              \x20   location: north-counter\n    start: 2026-10-12T03:00:00Z\n\
              \x20   end: 2026-10-12T04:00:00Z\n    units: 12\n\
              \x20   unitsPolicy:\n      type: fixed\n      units: 1\n      because: One unit per booking.\n\
@@ -2079,31 +2180,28 @@ holdPolicy:
         let refused = workshop_refusals(&workshop_records("room-z"));
         assert!(
             refused.contains(
-                &"/windows/workshop-12/resources/0/resource scheduling.records.unknown-resource"
-                    .to_owned()
+                &"/windows/0/resources/0/resource scheduling.records.unknown-resource".to_owned()
             ),
             "{refused:?}"
         );
         let unknown_offering =
             workshop_records("room-a").replace("offering: room-hire", "offering: room-rental");
         assert!(workshop_refusals(&unknown_offering).contains(
-            &"/windows/workshop-12/resources/0/offering scheduling.records.unknown-offering"
-                .to_owned()
+            &"/windows/0/resources/0/offering scheduling.records.unknown-offering".to_owned()
         ));
         // The parent reservation spans the window, so the resource offering
         // must sell that duration.
         let unsellable = workshop_records("room-a")
             .replace("end: 2026-10-12T04:00:00Z", "end: 2026-10-12T04:30:00Z");
         assert!(workshop_refusals(&unsellable).contains(
-            &"/windows/workshop-12/resources/0/offering scheduling.records.mismatched-reference"
-                .to_owned()
+            &"/windows/0/resources/0/offering scheduling.records.mismatched-reference".to_owned()
         ));
     }
 
     #[test]
     fn records_integrity_uses_the_supply_and_global_resource_namespaces() {
         let yaml = format!(
-            "{RECORDS_HEAD}pools:\n  service-pool:\n    members:\n      station-1:\n        available: true\n  reserve-pool:\n    members:\n      station_1:\n        available: true\nwindows:\n  service_pool:\n    revision: 1\n    offering: missing-arrival-offering\n    location: north-counter\n    start: 2026-10-10T01:00:00Z\n    end: 2026-10-10T02:00:00Z\n    units: 1\n    unitsPolicy:\n      type: fixed\n      units: 1\n      because: One party uses one unit.\n    because: A published test window.\n"
+            "{RECORDS_HEAD}pools:\n  service-pool:\n    members:\n      station-1:\n        available: true\n  reserve-pool:\n    members:\n      station_1:\n        available: true\nwindows:\n  - id: service_pool\n    revision: 1\n    offering: missing-arrival-offering\n    location: north-counter\n    start: 2026-10-10T01:00:00Z\n    end: 2026-10-10T02:00:00Z\n    units: 1\n    unitsPolicy:\n      type: fixed\n      units: 1\n      because: One party uses one unit.\n    because: A published test window.\n"
         );
         let report =
             SchedulingRecords::read(SCHEDULING_RECORDS_FILE, yaml.as_bytes(), &records_policy())
@@ -2112,7 +2210,7 @@ holdPolicy:
         for (code, path, related, first, second) in [
             (
                 "scheduling.records.supply-id-collision",
-                "/windows/service_pool",
+                "/windows/0/id",
                 "/pools/service-pool",
                 "service-pool",
                 "service_pool",

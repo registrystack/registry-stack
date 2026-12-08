@@ -967,8 +967,8 @@ impl AsRef<[WindowSubquota]> for AuthoredWindowSubquotas {
     }
 }
 
-pub(crate) fn window_record_path(window: &PublishedWindow) -> String {
-    format!("/windows/{}", escape_pointer_segment(&window.id))
+pub(crate) fn window_record_path(index: usize) -> String {
+    format!("/windows/{index}")
 }
 
 impl<Q> Identified for WindowRecord<Q> {
@@ -1788,14 +1788,14 @@ impl SchedulingPolicy {
                 .any(|other| other.offering == window.offering && other.start == window.start)
             {
                 findings.push(SchedulingDiagnostic::records(
-                    format!("{}/start", window_record_path(window)),
+                    format!("{}/start", window_record_path(index)),
                     PolicyCheckReason::DuplicateIdentifier,
                 ));
             }
         }
-        for window in windows {
+        for (index, window) in windows.iter().enumerate() {
             let mut window_findings = Vec::new();
-            self.check_window(window, windows, &mut window_findings);
+            self.check_window(window, windows, index, &mut window_findings);
             findings.extend(
                 window_findings
                     .into_iter()
@@ -1809,10 +1809,11 @@ impl SchedulingPolicy {
         &self,
         window: &PublishedWindow,
         windows: &[PublishedWindow],
+        index: usize,
         findings: &mut Vec<SchedulingDiagnostic>,
     ) {
-        let path = window_record_path(window);
-        check_identifier(&window.id, &path, findings);
+        let path = window_record_path(index);
+        check_identifier(&window.id, &format!("{path}/id"), findings);
         if window.revision == 0 {
             findings.push(SchedulingDiagnostic::new(
                 format!("{path}/revision"),
@@ -1842,7 +1843,7 @@ impl SchedulingPolicy {
         // pool still depends on.
         if self.sells_pool(&window.id) {
             findings.push(SchedulingDiagnostic::new(
-                path.clone(),
+                format!("{path}/id"),
                 PolicyCheckReason::SupplyIdentifierCollision,
             ));
         }
@@ -3503,10 +3504,8 @@ maximumRecipients: 1
         windows[1].end = windows[0].end;
         let rendered = rendered(&policy.check_window_records(&windows));
         assert!(
-            rendered.contains(
-                &"/windows/household-morning-17/start: scheduling.records.duplicate-identifier"
-                    .to_owned()
-            ),
+            rendered
+                .contains(&"/windows/1/start: scheduling.records.duplicate-identifier".to_owned()),
             "{rendered:?}"
         );
     }
@@ -3667,10 +3666,8 @@ maximumRecipients: 1
         let mut windows = household_windows();
         windows[0].subquotas[0].units = 3;
         let rendered = rendered(&policy.check_window_records(&windows));
-        assert!(rendered.contains(
-            &"/windows/household-morning-window/subquotas: scheduling.records.subquota-overdrawn"
-                .to_owned()
-        ));
+        assert!(rendered
+            .contains(&"/windows/0/subquotas: scheduling.records.subquota-overdrawn".to_owned()));
     }
 
     #[test]
@@ -3687,10 +3684,7 @@ maximumRecipients: 1
         windows[0].units = i32::MAX as u32 + 1;
         assert_eq!(
             rendered(&policy.check_window_records(&windows)),
-            vec![
-                "/windows/household-morning-window/units: scheduling.records.invalid-bound"
-                    .to_owned()
-            ]
+            vec!["/windows/0/units: scheduling.records.invalid-bound".to_owned()]
         );
     }
 
@@ -3701,7 +3695,8 @@ maximumRecipients: 1
         windows[0].subquotas[1].channel = Channel::Public;
         let rendered = rendered(&policy.check_window_records(&windows));
         assert!(rendered.contains(
-            &"/windows/household-morning-window/subquotas/assisted-quota/channel: scheduling.records.duplicate-identifier".to_owned()
+            &"/windows/0/subquotas/assisted-quota/channel: scheduling.records.duplicate-identifier"
+                .to_owned()
         ));
     }
 
@@ -3720,12 +3715,14 @@ maximumRecipients: 1
         let rendered_findings = rendered(&policy.check_window_records(&windows));
         assert!(
             rendered_findings.contains(
-                &"/windows/household-morning-window/subquotas/public-quota/channel: scheduling.records.unknown-channel".to_owned()
+                &"/windows/0/subquotas/public-quota/channel: scheduling.records.unknown-channel"
+                    .to_owned()
             ),
             "{rendered_findings:?}"
         );
-        assert!(!rendered_findings.iter().any(|finding| finding
-            .starts_with("/windows/household-morning-window/subquotas/assisted-quota/channel:")));
+        assert!(!rendered_findings
+            .iter()
+            .any(|finding| finding.starts_with("/windows/0/subquotas/assisted-quota/channel:")));
 
         // An empty declaration is refused on the project, and every subquota
         // draws on an undeclared channel.
@@ -3793,7 +3790,7 @@ maximumRecipients: 1
         let rendered_findings = rendered(&policy.check_window_records(&windows));
         assert!(
             rendered_findings.contains(
-                &"/windows/household-morning-window: scheduling.records.supply-identifier-collision".to_owned()
+                &"/windows/0/id: scheduling.records.supply-identifier-collision".to_owned()
             ),
             "{rendered_findings:?}"
         );
@@ -3818,7 +3815,7 @@ maximumRecipients: 1
             because: "The morning block is staffed by the duty officers.".to_owned(),
         });
         policy.offerings.push(exact_time_offering("officer-pool"));
-        let shared = "/windows/household-morning-window/staffing/pool: scheduling.records.shared-supply-unpartitioned";
+        let shared = "/windows/0/staffing/pool: scheduling.records.shared-supply-unpartitioned";
         assert!(rendered(&policy.check_window_records(&windows)).contains(&shared.to_owned()));
 
         // A partition does not attribute the supply across modes, so the mix
@@ -3937,7 +3934,7 @@ maximumRecipients: 1
             Vec::<String>::new()
         );
 
-        let mismatched = "/windows/household-morning-window/resources/0/offering: scheduling.records.mismatched-reference";
+        let mismatched = "/windows/0/resources/0/offering: scheduling.records.mismatched-reference";
         // A requirement whose offering needs party counts cannot back a
         // reservation no party makes.
         let mut counted = policy.clone();
@@ -3981,14 +3978,14 @@ maximumRecipients: 1
         let again = repeated[0].resources[0].clone();
         repeated[0].resources.push(again);
         assert!(rendered(&policy.check_window_records(&repeated)).contains(
-            &"/windows/household-morning-window/resources/1/requirement: scheduling.records.duplicate-identifier"
+            &"/windows/0/resources/1/requirement: scheduling.records.duplicate-identifier"
                 .to_owned()
         ));
         let mut unknown = windows.clone();
         unknown[0].resources[0].offering = "hall-rental".to_owned();
         assert_eq!(
             rendered(&policy.check_window_records(&unknown)),
-            vec!["/windows/household-morning-window/resources/0/offering: scheduling.records.unknown-offering".to_owned()]
+            vec!["/windows/0/resources/0/offering: scheduling.records.unknown-offering".to_owned()]
         );
         let mut crowded = windows;
         crowded[0].resources = (0..=crate::MAXIMUM_ALLOCATION_REQUIREMENTS)
@@ -3997,10 +3994,8 @@ maximumRecipients: 1
                 ..crowded[0].resources[0].clone()
             })
             .collect();
-        assert!(rendered(&policy.check_window_records(&crowded)).contains(
-            &"/windows/household-morning-window/resources: scheduling.records.too-many-entries"
-                .to_owned()
-        ));
+        assert!(rendered(&policy.check_window_records(&crowded))
+            .contains(&"/windows/0/resources: scheduling.records.too-many-entries".to_owned()));
     }
 
     /// AT-10, pure half: a normal reduction below standing commitments is
@@ -4417,7 +4412,7 @@ maximumRecipients: 1
         windows[0].leftover = Some(LeftoverCapacityPolicy::BecomesWalkIn);
         assert_eq!(
             rendered(&policy.check_window_records(&windows)),
-            ["/windows/household-morning-window/leftover: scheduling.records.leftover-unsupported"]
+            ["/windows/0/leftover: scheduling.records.leftover-unsupported"]
         );
     }
 
