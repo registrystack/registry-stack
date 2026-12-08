@@ -473,13 +473,15 @@ class ForwardPathFloorTest(unittest.TestCase):
     source reads its immediate predecessor's state and the floor moves with it.
     """
 
-    def run_main(self, arguments: list[str]) -> tuple[int, str, str, dict[str, Any]]:
+    def run_main(
+        self, arguments: list[str], version: str = "0.55.0"
+    ) -> tuple[int, str, str, dict[str, Any]]:
         seen: dict[str, Any] = {"sides": [], "legs": []}
 
         def binaries(side, expected_version, names):
             seen["sides"].append((side.label, side.bin_dir, expected_version))
-            version = "0.54.0" if side.label == "from" else "0.55.0-dev"
-            return {name: f"{name} {version}" for name in names}
+            binary_version = "0.54.0" if side.label == "from" else f"{version}-dev"
+            return {name: f"{name} {binary_version}" for name in names}
 
         def leg(product):
             def run(work, keys, *rest):
@@ -488,7 +490,7 @@ class ForwardPathFloorTest(unittest.TestCase):
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
-                unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.55.0"), \
+                unittest.mock.patch.object(MODULE, "workspace_version", return_value=version), \
                 unittest.mock.patch.object(MODULE, "released_versions",
                                            return_value=["0.53.0", "0.54.0"]), \
                 unittest.mock.patch.object(MODULE, "published_tags",
@@ -502,9 +504,12 @@ class ForwardPathFloorTest(unittest.TestCase):
                 unittest.mock.patch.object(MODULE, "rehearse_messaging",
                                            side_effect=leg("messaging")), \
                 unittest.mock.patch.object(MODULE, "rehearse_breg", create=True,
-                                           side_effect=leg("breg")):
+                                           side_effect=leg("breg")), \
+                unittest.mock.patch.object(MODULE, "rehearse_breg_v055_bridge",
+                                           return_value={"retainedRecordsVerified": True}) as bridge:
             status = MODULE.main(arguments)
         seen["fetched"] = fetched.call_args_list
+        seen["bridge"] = bridge.call_args_list
         return status, stdout.getvalue(), stderr.getvalue(), seen
 
     def test_current_source_reads_state_from_v0_54_0(self) -> None:
@@ -531,11 +536,36 @@ class ForwardPathFloorTest(unittest.TestCase):
                          {name: f"{name} 0.55.0-dev" for name in MODULE.BINARIES})
         self.assertEqual(len(seen["fetched"]), 1)
         self.assertEqual(seen["fetched"][0].args[0], "v0.54.0")
+        self.assertEqual(seen["bridge"], [])
         from_bin = Path(temporary).resolve() / "work/from-bin"
         self.assertEqual(seen["sides"], [("from", from_bin, "0.54.0"), ("to", built, None)])
         self.assertEqual(seen["legs"],
                          [("evidence", from_bin, built), ("messaging", from_bin, built),
                           ("breg", from_bin, built)])
+
+    def test_the_optional_breg_bridge_runs_only_on_v0_55(self) -> None:
+        for version in ("0.55.0", "0.55.2", "0.56.0"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                built = root / "bin"
+                report = root / "report.json"
+                status, _, stderr, seen = self.run_main(
+                    ["--breg-v055-bridge", "--platform", "linux-amd64",
+                     "--to-bin-dir", str(built), "--work-dir", str(root / "work"),
+                     "--report", str(report)], version)
+                self.assertEqual(status, 0, stderr)
+                document = json.loads(report.read_text(encoding="utf-8"))
+                self.assertEqual(document["from"], "v0.54.0")
+                if version.startswith("0.55."):
+                    self.assertEqual(len(seen["bridge"]), 1)
+                    work, platform, candidate = seen["bridge"][0].args
+                    self.assertEqual(work, root / "work/breg-v055-bridge")
+                    self.assertEqual(platform, "linux-amd64")
+                    self.assertEqual(candidate.bin_dir, built)
+                    self.assertTrue(document["bregV055Bridge"]["retainedRecordsVerified"])
+                else:
+                    self.assertEqual(seen["bridge"], [])
+                    self.assertNotIn("bregV055Bridge", document)
 
     def test_fetch_only_downloads_v0_54_0(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -565,7 +595,8 @@ class ForwardPathFloorTest(unittest.TestCase):
                        ["--from-tag", "v0.53.0", "--from-bin-dir", "/previous"],
                        ["--from-tag", "v0.53.0", "--product", "evidence"],
                        ["--from-tag", "v0.53.0", "--product", "messaging"],
-                       ["--from-tag", "v0.53.0", "--product", "breg"]):
+                       ["--from-tag", "v0.53.0", "--product", "breg"],
+                       ["--from-tag", "v0.53.0", "--breg-v055-bridge"]):
             with self.subTest(chosen=chosen), tempfile.TemporaryDirectory() as temporary:
                 work = Path(temporary) / "work"
                 status, _stdout, stderr, seen = self.run_main(
@@ -578,6 +609,7 @@ class ForwardPathFloorTest(unittest.TestCase):
                 self.assertIn("installs on fresh state", stderr)
                 self.assertNotIn("one release at a time", stderr)
                 self.assertEqual(seen["fetched"], [])
+                self.assertEqual(seen["bridge"], [])
                 self.assertEqual(seen["sides"], [])
                 self.assertEqual(seen["legs"], [])
 
@@ -612,6 +644,51 @@ class ForwardPathFloorTest(unittest.TestCase):
 
 
 class AssetAuthenticationTest(unittest.TestCase):
+    def test_bridge_requires_checksum_signature_provenance_and_exact_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tag = "v0.53.0"
+            download, installed = root / "download", root / "bin"
+            assets = ("breg-v0.53.0-linux-amd64", "bregctl-v0.53.0-linux-amd64")
+            signature = f"registry-stack-{tag}-SHA256SUMS.sigstore.json"
+            provenance = f"registry-stack-{tag}-SHA256SUMS.intoto.jsonl"
+            sums = str(download / "SHA256SUMS")
+
+            def command(args):
+                if args[:3] == ["gh", "release", "view"]:
+                    return unittest.mock.Mock(stdout=json.dumps({
+                        "isDraft": False, "isPrerelease": False, "tagName": tag,
+                    }))
+                if args[:3] == ["gh", "release", "download"]:
+                    (download / "SHA256SUMS").write_text("".join(
+                        f"{hashlib.sha256(asset.encode()).hexdigest()}  {asset}\n"
+                        for asset in assets), encoding="utf-8")
+                    for asset in assets:
+                        (download / asset).write_bytes(asset.encode())
+                return unittest.mock.Mock()
+
+            with unittest.mock.patch.object(MODULE, "run", side_effect=command) as run:
+                MODULE.fetch_release(tag, "linux-amd64", download, installed,
+                                     ("breg", "bregctl"), require_provenance=True)
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(commands[1], [
+                "gh", "release", "download", tag, "--repo", "registrystack/registry-stack",
+                "--dir", str(download), "--pattern", "SHA256SUMS", "--pattern", signature,
+                "--pattern", provenance, "--pattern", assets[0], "--pattern", assets[1],
+            ])
+            self.assertEqual(commands[2:], [
+                ["cosign", "verify-blob", sums, "--bundle", str(download / signature),
+                 "--certificate-identity", "https://github.com/registrystack/registry-stack/"
+                 ".github/workflows/release.yml@refs/heads/main", "--certificate-oidc-issuer",
+                 "https://token.actions.githubusercontent.com"],
+                ["gh", "attestation", "verify", sums, "--bundle", str(download / provenance),
+                 "--repo", "registrystack/registry-stack", "--signer-workflow",
+                 "registrystack/registry-stack/.github/workflows/release.yml", "--source-ref",
+                 "refs/heads/main", "--deny-self-hosted-runners"],
+            ])
+            for binary, asset in zip(("breg", "bregctl"), assets, strict=True):
+                self.assertEqual((installed / binary).read_bytes(), asset.encode())
+
     def test_names_one_asset_per_rehearsed_binary(self) -> None:
         linux = MODULE.asset_names("v0.33.0", "linux-amd64")
         self.assertEqual(sorted(linux), sorted(MODULE.BINARIES))
@@ -744,6 +821,34 @@ def dump_json(path: Path, document: object) -> None:
 
 
 class BregSuccessorRehearsalTest(unittest.TestCase):
+    def test_v055_bridge_runs_the_native_fixture_with_both_verified_releases(self) -> None:
+        root = Path("/private/fixture")
+        work = root / "bridge"
+        built = root / "bin"
+        side = MODULE.Side("to", built, root / "ca.pem")
+        with contextlib.redirect_stdout(io.StringIO()), \
+                unittest.mock.patch.object(MODULE, "fetch_release") as fetch, \
+                unittest.mock.patch.object(MODULE, "run", return_value=unittest.mock.Mock(stdout="")) as run:
+            result = MODULE.rehearse_breg_v055_bridge(work, "linux-amd64", side)
+        self.assertEqual(fetch.call_args_list, [
+            unittest.mock.call(tag, "linux-amd64", work / tag / "download", work / tag / "bin",
+                               ("breg", "bregctl"), require_provenance=True)
+            for tag in ("v0.53.0", "v0.54.0")
+        ])
+        [command] = run.call_args.args
+        self.assertEqual(Path(command[1]), ROOT / "products/breg/scripts/test-released-predecessors.py")
+        self.assertEqual(dict(zip(command[2::2], command[3::2], strict=True)), {
+            "--candidate-breg": str(built / "breg"),
+            "--candidate-bregctl": str(built / "bregctl"),
+            "--v053-breg": str(work / "v0.53.0/bin/breg"),
+            "--v053-bregctl": str(work / "v0.53.0/bin/bregctl"),
+            "--v054-breg": str(work / "v0.54.0/bin/breg"),
+            "--v054-bregctl": str(work / "v0.54.0/bin/bregctl"),
+            "--postgres-image": MODULE.POSTGRES_IMAGE,
+        })
+        self.assertEqual(result["from"], ["v0.53.0", "v0.54.0"])
+        self.assertTrue(result["retainedRecordsVerified"])
+
     def test_different_releases_use_the_existing_registry_model(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
@@ -2223,7 +2328,8 @@ class GateWiringTest(unittest.TestCase):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         for required in ("workflow_dispatch:", "pull_request:", "release/manifests/**",
                          "release/scripts/rehearse-upgrade.py",
-                         "sigstore/cosign-installer@", "--platform linux-amd64",
+                         "products/breg/scripts/test-released-predecessors.py",
+                         "sigstore/cosign-installer@", "--platform linux-amd64", "--breg-v055-bridge",
                          "-p registry-messaging -p registry-messagingctl",
                          "-p registry-breg -p registry-bregctl"):
             self.assertTrue(required in workflow, f"workflow lacks {required!r}")
