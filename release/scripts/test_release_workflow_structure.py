@@ -2681,6 +2681,112 @@ class PublicationWorkflowStructureTest(unittest.TestCase):
         self.assertIn('gh run watch "${target_run_id}"', run)
         self.assertIn("--exit-status", run)
 
+    def test_waits_for_the_dispatched_identifier_run_to_be_visible(self) -> None:
+        _, document = workflow("release.yml")
+        script = step_run(
+            document,
+            "publish-identifiers",
+            "Dispatch and verify exact identifier publication",
+        )
+        inputs = {
+            "tag": "v1.2.3",
+            "source_sha": "a" * 40,
+            "identifier_catalog_sha256": "b" * 64,
+        }
+        for key, value in inputs.items():
+            script = script.replace("${{ needs.verify.outputs." + key + " }}", value)
+        self.assertNotIn("${{", script)
+        repository = "registrystack/registrystack-id"
+        run_id = "12345"
+        dispatch = [
+            "api", "--method", "POST",
+            f"repos/{repository}/actions/workflows/deploy-cloudflare-workers.yml/dispatches",
+            "-f", "ref=main",
+            "-f", f"inputs[released_tag]={inputs['tag']}",
+            "-f", f"inputs[source_sha]={inputs['source_sha']}",
+            "-f", f"inputs[catalog_sha256]={inputs['identifier_catalog_sha256']}",
+            "-f", "inputs[request_id]=fixture-request",
+            "-F", "return_run_details=true",
+            "--jq", ".workflow_run_id",
+        ]
+        probe = ["api", f"repos/{repository}/actions/runs/{run_id}", "--silent"]
+        watch = ["run", "watch", run_id, "--repo", repository, "--exit-status"]
+
+        for replies, watch_status, expected_probes, expected_status, expected_error in (
+            (["404", "visible"], 0, 2, 0, ""),
+            (["404"], 0, 10, 1, "gh: Not Found (HTTP 404)\n"),
+            (["401"], 0, 1, 1, "gh: Bad credentials (HTTP 401)\n"),
+            (["visible"], 1, 1, 1, "fixture child run failed\n"),
+        ):
+            with self.subTest(replies=replies, watch_status=watch_status):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    root = Path(temporary_directory)
+                    gh = root / "gh"
+                    gh.write_text(
+                        f"#!{sys.executable}\n"
+                        "import json, os, sys\n"
+                        "from pathlib import Path\n"
+                        "fixture = json.loads(os.environ['FIXTURE'])\n"
+                        "events = Path('commands.jsonl')\n"
+                        "prior = [json.loads(line) for line in events.read_text().splitlines()] "
+                        "if events.exists() else []\n"
+                        "args = sys.argv[1:]\n"
+                        "with events.open('a') as stream:\n"
+                        "    stream.write(json.dumps(args) + '\\n')\n"
+                        "if args == fixture['dispatch']:\n"
+                        "    print(fixture['id'])\n"
+                        "elif args == fixture['probe']:\n"
+                        "    replies = fixture['replies']\n"
+                        "    reply = replies[min(prior.count(args), len(replies) - 1)]\n"
+                        "    if reply == 'visible':\n"
+                        "        sys.exit(0)\n"
+                        "    message = {'404': 'Not Found', '401': 'Bad credentials'}[reply]\n"
+                        "    sys.exit(f'gh: {message} (HTTP {reply})')\n"
+                        "elif args == fixture['watch']:\n"
+                        "    if prior.count(fixture['probe']) < fixture['expected_probes']:\n"
+                        "        sys.exit('gh: Not Found (HTTP 404)')\n"
+                        "    if fixture['watch_status']:\n"
+                        "        sys.exit('fixture child run failed')\n"
+                        "else:\n"
+                        "    sys.exit(f'unexpected gh command: {args}')\n",
+                        encoding="utf-8",
+                    )
+                    gh.chmod(0o755)
+                    sleep = root / "sleep"
+                    sleep.write_text("#!/usr/bin/env bash\nset -euo pipefail\n", encoding="utf-8")
+                    sleep.chmod(0o755)
+                    fixture = {
+                        "id": run_id, "dispatch": dispatch, "probe": probe, "watch": watch,
+                        "replies": replies, "watch_status": watch_status,
+                        "expected_probes": expected_probes,
+                    }
+                    result = subprocess.run(
+                        ["/bin/bash", "--noprofile", "--norc"],
+                        input=script,
+                        cwd=root,
+                        env={
+                            "PATH": f"{root}:/usr/bin:/bin",
+                            "RELEASE_REQUEST_ID": "fixture-request",
+                            "FIXTURE": json.dumps(fixture),
+                        },
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    events = [
+                        json.loads(line)
+                        for line in (root / "commands.jsonl").read_text(
+                            encoding="utf-8"
+                        ).splitlines()
+                    ]
+                self.assertEqual(result.returncode, expected_status, result.stderr)
+                self.assertEqual(result.stderr, expected_error)
+                expected = [dispatch, *([probe] * expected_probes)]
+                if replies[-1] == "visible":
+                    expected.append(watch)
+                self.assertEqual(events, expected)
+
     def test_promotes_exact_client_packages_with_oidc_and_retry_safety(self) -> None:
         text, document = workflow("release.yml")
         npm = document["jobs"]["publish_client_npm"]

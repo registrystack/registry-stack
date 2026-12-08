@@ -1647,6 +1647,23 @@ jobs:
             exit 1
           fi
           echo "Identifier publication run: https://github.com/registrystack/registrystack-id/actions/runs/${target_run_id}"
+          # The dispatch can return a run ID before that run's read endpoint
+          # becomes visible. Retry only that endpoint's transient 404.
+          visibility_attempts=10
+          for ((attempt = 1; attempt <= visibility_attempts; attempt++)); do
+            if probe_error="$(
+              gh api "repos/registrystack/registrystack-id/actions/runs/${target_run_id}" --silent 2>&1
+            )"; then
+              break
+            else
+              probe_status=$?
+            fi
+            if [[ "${probe_error}" != *"(HTTP 404)" || "${attempt}" == "${visibility_attempts}" ]]; then
+              printf '%s\n' "${probe_error}" >&2
+              exit "${probe_status}"
+            fi
+            sleep 2
+          done
           gh run watch "${target_run_id}" \
             --repo registrystack/registrystack-id \
             --exit-status
