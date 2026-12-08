@@ -760,6 +760,46 @@ under `gateway.service.machineCheckPort`. The command checks those settings.
 The YAML includes references to service identity keys. Mount those key files
 under Session's declared file secret provider.
 
+### Review the access declared for each function
+
+Run the access report from the directory containing your service declaration.
+
+```sh
+rstack service access-report service.yaml
+```
+
+The report lists each service identity, the products it reaches, and the functions that share it.
+For each function it shows who may call it and what it can reach as the person or as the service.
+It lists secret and connection names, effective call limits, and outbound hosts marked
+`declared, not enforced`. `rstack dev check` summarises each function on one line.
+
+Use `--function ID` to focus on one function. Compare your current declaration with a
+Git revision or a saved JSON report to review widening and narrowing of the reported access.
+
+```sh
+rstack service access-report service.yaml --since HEAD
+rstack service access-report service.yaml --against previous-report.json
+```
+
+Save a full baseline for a future comparison with `--format json`. To require review of
+subsequent changes, write `access-report.txt` alongside the declaration and keep it in your project.
+
+```sh
+rstack service access-report service.yaml --write
+```
+
+When that file exists, `rstack service check` and `rstack dev export-preview` check it.
+`rstack service access-report service.yaml --check` runs the same check directly.
+If you see `rstack.service.access-report-stale`, review the reported differences and rewrite
+the kept report after you approve them.
+
+{/* Evidence: crates/registry-rstack/tests/access_report.rs
+    access_report_has_stable_text_and_json_and_filters_by_function,
+    access_report_compares_json_and_historical_declarations,
+    a_kept_report_is_optional_until_written_and_fails_closed_when_stale;
+    crates/registry-rstack-dev/src/lib.rs write_check_report, export_preview;
+    crates/registry-platform-config/src/service_compiler/access_report.rs check_kept. */}
+
 ### Export the preview bundle
 
 To serve the compiled page and functions outside `rstack dev`, export the bundle into a new
@@ -770,7 +810,7 @@ a project without `preview`.
 rstack dev export-preview . --output ../preview-bundle
 ```
 
-The bundle holds the preview's `manifest.json`, each compiled function under `functions/`, and
+The bundle holds the preview's `manifest.json`, `access-report.json`, each compiled function under `functions/`, and
 the assets the built preview serves. The asset types are HTML, JavaScript, CSS, SVG, PNG,
 ICO, WOFF, WOFF2, TrueType, and OpenType. Files with unsupported extensions or paths are omitted
 from `staticOutput` and do not affect the bundle digest. The reserved `/api`, `/registry`,
@@ -787,7 +827,7 @@ service that exports its preview names `service.publicService`.
 The report gives the bundle digest and the manifest's `declarationDigest`.
 The declaration digest hashes the bytes of `service.yaml` with only the `ui.dev` member omitted.
 `rstack service session-functions` uses the same digest for Session's deployment pin.
-The bundle digest is the
+The function access report uses this declaration digest. The bundle digest is the
 lowercase hex SHA-256 of a compact UTF-8 JSON array with one `["path","sha256"]` pair per file:
 the path relative to the bundle with `/` separators, and the file's lowercase hex SHA-256. The
 pairs are sorted by the bytes of the path. Two exports of the same source give the same bytes,

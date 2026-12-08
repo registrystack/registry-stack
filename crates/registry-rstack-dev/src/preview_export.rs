@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The bundle `rstack dev export-preview` writes from a built service preview:
-//! the manifest, each compiled function and every file of the manifest's
-//! static output, with one digest a deployment can pin.
+//! the manifest, the function access report, each compiled function and every
+//! file of the manifest's static output, with one digest a deployment can pin.
 
 use anyhow::{bail, ensure, Context, Result};
+use registry_platform_config::service_compiler::access_report::{AccessReport, BUNDLE_FILE};
 use registry_platform_yaml::LocalId;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -14,6 +15,17 @@ use std::path::{Component, Path, PathBuf};
 
 const MANIFEST: &str = "manifest.json";
 const MAXIMUM_MANIFEST_BYTES: u64 = 1024 * 1024;
+
+pub(super) fn write_access_report(built: &Path, report: &AccessReport) -> Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(built.join(BUNDLE_FILE))
+        .context("cannot create the preview access report")?;
+    serde_json::to_writer(&mut file, report)?;
+    file.write_all(b"\n")?;
+    Ok(())
+}
 
 /// What an export wrote.
 pub(super) struct Exported {
@@ -61,7 +73,7 @@ pub(super) fn export_bundle(built: &Path, output: &Path) -> Result<Exported> {
     })
 }
 
-/// Digest the same manifest, function modules and static files the export writes.
+/// Digest the same files the export writes.
 pub(super) fn bundle_digest(built: &Path) -> Result<String> {
     let manifest = read_file(&built.join(MANIFEST), MAXIMUM_MANIFEST_BYTES)?;
     let (_, mut paths) = bundle_paths(built, &manifest)?;
@@ -119,8 +131,9 @@ fn already_exists(output: &Path) -> String {
 }
 
 /// The manifest's declaration digest and the relative path of every file the
-/// bundle holds: the manifest, each compiled function and every file below
-/// the manifest's `staticOutput`. Each function is an item whose `entry` is
+/// bundle holds: the manifest, access report when present, each compiled
+/// function and every file below the manifest's `staticOutput`.
+/// Each function is an item whose `entry` is
 /// its module, `functions/<id>.mjs`, and the manifest names the service.
 fn bundle_paths(built: &Path, manifest: &[u8]) -> Result<(String, Vec<String>)> {
     let manifest: serde_json::Value =
@@ -143,6 +156,12 @@ fn bundle_paths(built: &Path, manifest: &[u8]) -> Result<(String, Vec<String>)> 
         .filter(|path| inside(Path::new(path)))
         .context("the preview manifest's staticOutput must be a relative path inside the build")?;
     let mut paths = vec![MANIFEST.to_owned()];
+    match fs::symlink_metadata(built.join(BUNDLE_FILE)) {
+        Ok(metadata) if metadata.is_file() => paths.push(BUNDLE_FILE.to_owned()),
+        Ok(_) => bail!("the preview access report must be a regular file"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("cannot inspect the preview access report"),
+    }
     for function in functions {
         let entry = function["id"]
             .as_str()
@@ -301,6 +320,24 @@ mod tests {
     /// The reference host pins the same digest for the same fixture in
     /// deploy/examples/business-registration/tests/host.test.mjs.
     const FIXTURE_DIGEST: &str = "1a3c16d6fdb0a5e0a6be792168d651fd1fa2239785974e7ea7aea93fa7895f22";
+
+    #[test]
+    fn exports_the_access_report_and_includes_its_exact_bytes_in_the_bundle_digest() {
+        let scratch = tempfile::tempdir().unwrap();
+        let built = built_preview(scratch.path());
+        let report = b"{\"reportVersion\":1}\n";
+        fs::write(built.join("access-report.json"), report).unwrap();
+        let output = scratch.path().join("exported");
+        let exported = export_bundle(&built, &output).unwrap();
+        assert!(exported
+            .files
+            .iter()
+            .any(|path| path == "access-report.json"));
+        assert_eq!(fs::read(output.join("access-report.json")).unwrap(), report);
+        assert_eq!(bundle_digest(&output).unwrap(), exported.digest);
+        fs::write(output.join("access-report.json"), b"{}\n").unwrap();
+        assert_ne!(bundle_digest(&output).unwrap(), exported.digest);
+    }
 
     fn fixture() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))

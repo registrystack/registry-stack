@@ -23,6 +23,8 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(any(feature = "service-authoring", test))]
+pub mod access_report;
 mod deployment;
 
 /// Version of the JSON returned by `rstack service plan`.
@@ -417,7 +419,8 @@ pub struct MachineCallers {
 }
 
 /// Bounds on a function's calls.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledLimits {
     pub timeout_seconds: u32,
     /// The largest request body of one call.
@@ -710,15 +713,22 @@ impl ServicePlan {
 
     /// Project validated names to the descriptors the function host reads.
     pub fn manifest_connections(&self, function: &CompiledFunction) -> Vec<ManifestConnection> {
-        function
-            .connections
-            .iter()
-            .map(|name| ManifestConnection {
-                name: name.clone(),
-                kind: self.connections[name].kind,
-            })
-            .collect()
+        manifest_connections(&self.connections, function)
     }
+}
+
+fn manifest_connections(
+    connections: &BTreeMap<LocalId, CompiledConnection>,
+    function: &CompiledFunction,
+) -> Vec<ManifestConnection> {
+    function
+        .connections
+        .iter()
+        .map(|name| ManifestConnection {
+            name: name.clone(),
+            kind: connections[name].kind,
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -770,6 +780,14 @@ fn resolve_ui(
         }
     }
     Ok(ui)
+}
+
+fn deployment_digest(bytes: &[u8], doc: &Document, exact_digest: &str) -> Result<String, Report> {
+    if doc.span_of("/ui/dev").is_some() {
+        Ok(declaration_digest(&deployment::declaration(bytes, doc)?))
+    } else {
+        Ok(exact_digest.to_owned())
+    }
 }
 
 /// Resolve the opted-in frontend without compiling unrelated service function wiring.
@@ -837,11 +855,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         .parent()
         .expect("a readable service file has a directory");
     let doc = &decoded.document;
-    let deployment_declaration_digest = if doc.span_of("/ui/dev").is_some() {
-        self::declaration_digest(&deployment::declaration(&bytes, doc)?)
-    } else {
-        declaration_digest.clone()
-    };
+    let deployment_declaration_digest = deployment_digest(&bytes, doc, &declaration_digest)?;
     let input = decoded.value;
     let service = input
         .service
@@ -1665,16 +1679,31 @@ fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument
         return Err(unreadable(authored));
     }
     let bytes = read(&file)?;
-    let reader = || Reader::new(file.display().to_string());
+    let (decoded, roles) = decode_service(&file.display().to_string(), &bytes)?;
+    Ok(ServiceDocument {
+        file,
+        workspace,
+        decoded,
+        roles,
+        declaration_digest: declaration_digest(&bytes),
+        bytes,
+    })
+}
+
+fn decode_service(
+    source: &str,
+    bytes: &[u8],
+) -> Result<(Decoded<ServiceFile>, ServiceRoles), Report> {
+    let reader = || Reader::new(source);
     let decoded = reader()
         .with_hook(&mut AuthoredExpressions)
-        .decode::<ServiceFile>(&bytes, &Expect::one(&SERVICE_FORMAT))
+        .decode::<ServiceFile>(bytes, &Expect::one(&SERVICE_FORMAT))
         .map_err(|report| {
             // The retired list of function IDs is named with the mapping
             // that replaces it.
             let Ok(document) = reader()
                 .with_hook(&mut AuthoredExpressions)
-                .read(&bytes, &Expect::one(&SERVICE_FORMAT))
+                .read(bytes, &Expect::one(&SERVICE_FORMAT))
             else {
                 return report;
             };
@@ -1709,14 +1738,7 @@ fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument
     } else {
         ServiceRoles::new()
     };
-    Ok(ServiceDocument {
-        file,
-        workspace,
-        decoded,
-        roles,
-        declaration_digest: declaration_digest(&bytes),
-        bytes,
-    })
+    Ok((decoded, roles))
 }
 
 /// The one product inventory of a development directory: the `products` of
@@ -1874,6 +1896,16 @@ fn products(
     directory: &Path,
     workspace: &Path,
 ) -> Result<Vec<Product>, Report> {
+    compile_products(references, doc, |path, pointer, manifest| {
+        product_path(doc, directory, workspace, path, pointer, manifest)
+    })
+}
+
+fn compile_products(
+    references: ProductReferences,
+    doc: &Document,
+    resolve_project: impl Fn(&Path, &str, &str) -> Result<PathBuf, Report>,
+) -> Result<Vec<Product>, Report> {
     let mut entries = Vec::new();
     let mut members = BTreeMap::new();
     for (kind, label, manifest, named) in [
@@ -1906,14 +1938,7 @@ fn products(
                     None
                 };
                 let source = format!("{pointer}/path");
-                let project = product_path(
-                    doc,
-                    directory,
-                    workspace,
-                    &reference.path,
-                    &source,
-                    manifest,
-                )?;
+                let project = resolve_project(&reference.path, &source, manifest)?;
                 entries.push(Product {
                     id,
                     product: kind,
@@ -1935,14 +1960,7 @@ fn products(
     ] {
         if let Some(reference) = reference {
             let source = format!("/products/{kind}/path");
-            let project = product_path(
-                doc,
-                directory,
-                workspace,
-                &reference.path,
-                &source,
-                manifest,
-            )?;
+            let project = resolve_project(&reference.path, &source, manifest)?;
             entries.push(Product {
                 id: LocalId::new(kind).expect("product kind is a local identifier"),
                 product: kind,

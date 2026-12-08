@@ -7,7 +7,7 @@ use registry_platform_config::service_authoring::{
     inspect_review, review_tool_failure, run_review_tool, ReviewToolFailure,
 };
 use registry_platform_config::service_compiler::{
-    development_plan_with_review, DevelopmentSources,
+    self as service, access_report::AccessReport, development_plan_with_review, DevelopmentSources,
 };
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
@@ -1594,10 +1594,13 @@ pub(super) struct LoadedPlan {
     pub review_access: Option<Value>,
 }
 
-pub(crate) fn check(
-    root: &Path,
-    terminate: &AtomicBool,
-) -> Result<(Report, Option<super::products::PreviewReviewSource>)> {
+#[derive(Default)]
+pub(super) struct CheckedService {
+    pub(super) review_source: Option<super::products::PreviewReviewSource>,
+    pub(super) access_report: Option<AccessReport>,
+}
+
+pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, CheckedService)> {
     let (decoded, authored_digests, review_access) = read_plan(root, true, terminate)?;
     validate_plan(root, &decoded)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
@@ -1640,12 +1643,71 @@ pub(crate) fn check(
     validate_application_authority(&decoded.value, &inspection)
         .map_err(|refusal| refusal_report(&decoded, &refusal))?;
     let mut report = decoded.document.warnings();
-    if let Some(preview) = preview {
+    let access_report = if let Some(preview) = preview {
         let mut service_report = Report::new(preview.warnings);
         service_report.set_files_checked(1);
         report.extend(service_report);
+        preview.access_report
+    } else {
+        checked_development_access(root, &authored_digests)?
+    };
+    Ok((
+        report,
+        CheckedService {
+            review_source: inspection.preview_review_source,
+            access_report,
+        },
+    ))
+}
+
+fn checked_development_access(
+    root: &Path,
+    digests: &AuthoredDigests,
+) -> Result<Option<AccessReport>> {
+    let file = root.join("service.yaml");
+    match fs::symlink_metadata(&file) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && digests.service.is_none() => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error).context("cannot inspect service.yaml"),
     }
-    Ok((report, inspection.preview_review_source))
+    let file = resolve_file_inside(
+        root,
+        Path::new("service.yaml"),
+        "/functions",
+        "sibling service.yaml",
+    )?;
+    let bytes = read(
+        &file,
+        registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1,
+    )?;
+    let digest = registry_platform_config::sha256_uri(&bytes);
+    anyhow::ensure!(
+        digests
+            .service
+            .as_ref()
+            .is_none_or(|expected| expected == &digest),
+        "The service declaration changed while checking the development plan. Start again."
+    );
+    let document = Reader::new(file.to_string_lossy())
+        .with_hook(&mut registry_platform_config::AuthoredExpressions)
+        .read(&bytes, &Expect::one(&service::SERVICE_FORMAT))?;
+    if document.span_of("/functions").is_none() {
+        return Ok(None);
+    }
+    let plan = service::plan(
+        &file,
+        service::Options {
+            workspace_root: Some(root),
+            ..Default::default()
+        },
+    )?;
+    anyhow::ensure!(
+        digest.strip_prefix("sha256:") == Some(plan.declaration_digest()),
+        "The service declaration changed while checking function access. Start again."
+    );
+    Ok(Some(AccessReport::from(&plan)))
 }
 
 pub(super) fn application_ui(

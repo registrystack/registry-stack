@@ -711,13 +711,25 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                     exit = DOMAIN_REFUSAL_EXIT;
                 }
                 return ExitCode::from(write_check_report(
-                    report, exit, json, stdout, stderr, true, None,
+                    report,
+                    exit,
+                    json,
+                    stdout,
+                    stderr,
+                    true,
+                    &plan::CheckedService::default(),
                 ));
             }
             if let Err((code, message, action)) = require_development(declared(None)) {
                 let report = Report::new(vec![Diagnostic::error(code, "", message, action)]);
                 return ExitCode::from(write_check_report(
-                    report, USAGE_EXIT, json, stdout, stderr, false, None,
+                    report,
+                    USAGE_EXIT,
+                    json,
+                    stdout,
+                    stderr,
+                    false,
+                    &plan::CheckedService::default(),
                 ));
             }
             return ExitCode::from(check(&project, deny_warnings, json, stdout, stderr));
@@ -1258,15 +1270,15 @@ fn check(
             let terminate = signals()?;
             plan::check(&project, &terminate)
         });
-    let (report, exit, review_source) = match outcome {
-        Ok((report, review_source)) => {
+    let (report, exit, service) = match outcome {
+        Ok((report, service)) => {
             let refused = report.has_errors()
                 || (deny_warnings
                     && registry_platform_config::has_denied_warnings(report.diagnostics()));
-            (report, u8::from(refused), review_source)
+            (report, u8::from(refused), service)
         }
         Err(error) => match error.downcast::<Report>() {
-            Ok(report) => (report, DOMAIN_REFUSAL_EXIT, None),
+            Ok(report) => (report, DOMAIN_REFUSAL_EXIT, plan::CheckedService::default()),
             Err(error) => {
                 if let Some(unavailable) = error.downcast_ref::<products::InspectionUnavailable>() {
                     let mut diagnostic = Diagnostic::error(
@@ -1284,7 +1296,7 @@ fn check(
                         stdout,
                         stderr,
                         false,
-                        None,
+                        &plan::CheckedService::default(),
                     );
                 }
                 let (code, action, exit) = if error.is::<io::Error>() {
@@ -1303,20 +1315,12 @@ fn check(
                 (
                     Report::new(vec![Diagnostic::error(code, "", error.to_string(), action)]),
                     exit,
-                    None,
+                    plan::CheckedService::default(),
                 )
             }
         },
     };
-    write_check_report(
-        report,
-        exit,
-        machine,
-        stdout,
-        stderr,
-        false,
-        review_source.as_ref(),
-    )
+    write_check_report(report, exit, machine, stdout, stderr, false, &service)
 }
 
 fn write_check_report(
@@ -1326,7 +1330,7 @@ fn write_check_report(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
     structure_only: bool,
-    review_source: Option<&products::PreviewReviewSource>,
+    service: &plan::CheckedService,
 ) -> u8 {
     let result = if machine {
         let mut payload = json!({
@@ -1338,7 +1342,7 @@ fn write_check_report(
         if structure_only {
             payload["assessment"] = json!("owner-report-structure");
         }
-        if let Some(source) = review_source {
+        if let Some(source) = &service.review_source {
             payload["previewReviewSources"] = json!(source
                 .actors
                 .iter()
@@ -1348,6 +1352,9 @@ fn write_check_report(
                     "profile": source.profile,
                 }))
                 .collect::<Vec<_>>());
+        }
+        if let Some(access) = &service.access_report {
+            payload["functionAccess"] = json!(access.functions());
         }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
@@ -1360,13 +1367,18 @@ fn write_check_report(
         };
         (|| {
             writeln!(stdout, "{message}")?;
-            if let Some(source) = review_source {
+            if let Some(source) = &service.review_source {
                 for actor in &source.actors {
                     writeln!(
                         stdout,
                         "  Actor {actor} reads review context for Action {} using BReg profile {}.",
                         source.action, source.profile
                     )?;
+                }
+            }
+            if let Some(access) = &service.access_report {
+                for function in access.functions() {
+                    writeln!(stdout, "  {}", function.summary())?;
                 }
             }
             write!(stdout, "{}", report.render_human())
@@ -1600,9 +1612,14 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
     let signals = signals()?;
     let loaded = plan::load_with_signals(&project, &signals)?;
     let plan = loaded.plan;
-    let build = loaded
+    let mut build = loaded
         .preview
         .context("dev.yaml declares no preview; add preview to export a preview bundle")?;
+    let access_report = build
+        .access_report
+        .take()
+        .context("missing checked function access")?;
+    access_report.check_kept(&build.file)?;
     products::require_canonical_review_pair(&project, &plan)?;
     let preview = preview::Build {
         helper: preview::helper(&project)?,
@@ -1678,6 +1695,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         runner.capture_preview_project()?;
         runner.check()?;
         runner.build_preview(&built, true)?;
+        preview_export::write_access_report(&built, &access_report)?;
         preview_export::export_bundle(&built, &output)
     })()
     .with_context(|| {
