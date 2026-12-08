@@ -2,7 +2,8 @@
 //! Distinct Proposal resources and exact, caller-controlled transition attempts.
 
 use crate::{
-    client::{validate_record_uuid, ProblemContext},
+    client::{fixed_operation_segments, validate_record_uuid, ProblemContext},
+    metadata::valid_metadata_identifier,
     *,
 };
 use serde::{Deserialize, Serialize};
@@ -1302,8 +1303,7 @@ impl BRegProposalCollection {
             .ok_or(BRegMetadataSelectionErrorKind::ContractMismatch)?;
         if value.get("method").and_then(Value::as_str) != Some("GET")
             || !path.starts_with("/v1/")
-            || path.contains(['?', '#', '%', '\\'])
-            || path.split('/').skip(1).any(|segment| !identifier(segment))
+            || fixed_operation_segments(path).is_err()
         {
             return Err(BRegMetadataSelectionErrorKind::ContractMismatch);
         }
@@ -1331,7 +1331,7 @@ fn require_proposal_read_profile(
     if !identifier(profile)
         || profiles
             .iter()
-            .any(|candidate| !candidate.as_str().is_some_and(identifier))
+            .any(|candidate| !candidate.as_str().is_some_and(valid_metadata_identifier))
     {
         return Err(BRegMetadataSelectionErrorKind::ContractMismatch);
     }

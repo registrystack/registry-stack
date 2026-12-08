@@ -4276,16 +4276,19 @@ fn bounded_short_text(value: Value) -> Result<String, BRegMetadataError> {
 
 fn identifier(value: Value) -> Result<String, BRegMetadataError> {
     let value = string(value)?;
-    let mut bytes = value.bytes();
-    if value.len() > MAX_IDENTIFIER_BYTES
-        || !bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
-        || !bytes.all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')
-        })
-    {
+    if !valid_metadata_identifier(&value) {
         return Err(metadata_error(BRegMetadataErrorKind::Identifier));
     }
     Ok(value)
+}
+
+pub(crate) fn valid_metadata_identifier(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    value.len() <= MAX_IDENTIFIER_BYTES
+        && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')
+        })
 }
 
 fn api_name(value: Value) -> Result<String, BRegMetadataError> {
