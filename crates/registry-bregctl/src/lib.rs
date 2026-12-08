@@ -5565,19 +5565,16 @@ fn field_encryption_preflight_failure(
         FieldEncryptionPreflightLifecycleError::RuntimeConfig(_) => unreachable!("handled before match"),
         FieldEncryptionPreflightLifecycleError::ActiveRegistry(_) => unreachable!("handled before match"),
         FieldEncryptionPreflightLifecycleError::PredecessorPackage(error) => {
-            let action = match error {
-                PackageError::UnsafePath => SuggestedAction::VerifyPackagePath,
-                PackageError::Permissions => SuggestedAction::VerifyPackagePermissions,
-                PackageError::Binding => SuggestedAction::VerifyPackageBinding,
-                _ => SuggestedAction::VerifyPackageIntegrity,
-            };
-            (
-                "field-encryption.preflight.predecessor-package.refused",
-                "package",
-                "the active runtime package was refused",
+            return source_failure(
+                "field-encryption preflight",
+                diagnostic(
+                    "field-encryption.preflight.predecessor-package.refused",
+                    "package",
+                    &package_refusal_message(&error, "the active runtime package was refused"),
+                ),
                 DiagnosticArtifact::VerifiedPackage,
-                action,
-            )
+                package_refusal_action(&error),
+            );
         }
         FieldEncryptionPreflightLifecycleError::TargetPackage(error) => {
             let action = match error {
@@ -8020,7 +8017,8 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
         | ApplyLifecycleError::CurrentPackage(
             error @ PackageError::PredecessorBeforeRecordTimers,
         )
-        | ApplyLifecycleError::CurrentPackage(error @ PackageError::PredecessorAlphaFormat) => {
+        | ApplyLifecycleError::CurrentPackage(error @ PackageError::PredecessorAlphaFormat)
+        | ApplyLifecycleError::CurrentPackage(error @ PackageError::RetiredApiVersion) => {
             return previous_release_package_failure(command, "package.root", &error);
         }
         error => error,
@@ -9071,6 +9069,7 @@ fn package_refusal_message(
         | PackageError::PredecessorReleaseUnsupported { .. }
         | PackageError::PredecessorBeforeRecordTimers
         | PackageError::PredecessorAlphaFormat
+        | PackageError::RetiredApiVersion
         | PackageError::PreviousReleaseSources(_) => error.to_string().into(),
         _ => fallback.into(),
     }
@@ -20497,6 +20496,50 @@ fn package_derivation_refuses_with_build_guidance_and_preserves_integrity_refusa
             SuggestedAction::VerifyPackageIntegrity
         );
         assert!(diagnostic.message.contains("release line that sealed it"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn field_encryption_preflight_keeps_sealed_predecessor_recovery_guidance() {
+    for (error, fragment, action) in [
+        (
+            PackageError::PredecessorReleaseUnmarked,
+            "Use BReg v0.55.x to activate a successor",
+            SuggestedAction::VerifyPackageIntegrity,
+        ),
+        (
+            PackageError::PredecessorReleaseUnsupported {
+                major: 0,
+                minor: 98,
+                patch: 3,
+            },
+            "v0.98.3, outside this release's supported upgrade path",
+            SuggestedAction::VerifyPackageIntegrity,
+        ),
+        (
+            PackageError::RetiredApiVersion,
+            "fresh database",
+            SuggestedAction::CorrectPackageBuild,
+        ),
+    ] {
+        let report = field_encryption_preflight_failure(
+            FieldEncryptionPreflightLifecycleError::PredecessorPackage(error),
+        );
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(report.command, "field-encryption preflight");
+        assert!(!report.ok);
+        assert_eq!(
+            diagnostic.code,
+            "field-encryption.preflight.predecessor-package.refused"
+        );
+        assert_eq!(diagnostic.path, "package");
+        assert_eq!(diagnostic.suggested_action, action);
+        assert!(
+            diagnostic.message.contains(fragment),
+            "{}",
+            diagnostic.message
+        );
     }
 }
 

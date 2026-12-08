@@ -916,9 +916,10 @@ pub enum PackageError {
     /// The package carries [`RETIRED_PACKAGE_API_VERSION`]. A package is
     /// generated and never edited, so the fix is a rebuild with this release.
     #[error(
-        "the package apiVersion `{retired}` is retired; the current apiVersion is `{current}`",
+        "the package apiVersion `{retired}` is retired. The current apiVersion is `{current}`. BReg used the retired format through v0.39.x. Use the BReg release line that sealed it to inspect the original package and keep its database for reconciliation. BReg v0.40.0 introduced a fresh database baseline. To deploy this release, {path}",
         retired = RETIRED_PACKAGE_API_VERSION,
-        current = PACKAGE_API_VERSION
+        current = PACKAGE_API_VERSION,
+        path = FRESH_DATABASE_PATH
     )]
     RetiredApiVersion,
     // The wrapped reason is one of `ReviewedMigrationError`'s own fixed,
@@ -4468,7 +4469,11 @@ fn load_verified_closure(
 ) -> Result<(PackageManifest, BTreeMap<String, Vec<u8>>)> {
     let (envelope, size) = read_verified_envelope(root, shared, production)?;
     let manifest = parse_package_manifest(envelope)?;
-    let loaded = load_closure(root, &manifest.files, size, production, shared)?;
+    let entries = manifest
+        .files
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.size, entry.sha256.as_str()));
+    let loaded = load_closure(root, entries, size, production, shared)?;
     Ok((manifest, loaded))
 }
 
@@ -4560,11 +4565,14 @@ fn load_predecessor_closure(
 ) -> Result<(VerifiedPredecessorPackage, BTreeMap<String, Vec<u8>>)> {
     let production = context.posture == registry_platform_config::Posture::Production;
     let (envelope, size) = read_verified_envelope(root, shared, production)?;
-    let seal = PredecessorSeal::deserialize(&envelope["manifest"])
-        .map_err(|_| PackageError::CanonicalJson)?;
-    let loaded = load_closure(root, &seal.files, size, production, shared)?;
-    validate_source_inventory(&seal.sources, &seal.files).map_err(predecessor_model_refusal)?;
-    classify_predecessor_seal(&seal, &envelope["manifest"]["engineFeatures"], &loaded)?;
+    let header = &envelope["manifest"];
+    let seal = PredecessorSeal::deserialize(header).map_err(|_| PackageError::CanonicalJson)?;
+    let entries = seal
+        .files
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.size, entry.sha256.as_str()));
+    let loaded = load_closure(root, entries, size, production, shared)?;
+    classify_predecessor_seal(&seal.compiler, header, &loaded)?;
 
     let manifest = parse_package_manifest(envelope).map_err(predecessor_model_refusal)?;
     validate_engine_features(&manifest).map_err(predecessor_model_refusal)?;
@@ -4621,29 +4629,40 @@ fn predecessor_model_refusal(error: PackageError) -> PackageError {
 }
 
 /// The part of the manifest needed to check the closure and identify the
-/// writing release before decoding its engine features or authored model.
+/// writing release before decoding its file roles or engine features.
 #[derive(Deserialize)]
 struct PredecessorSeal {
     compiler: CompilerIdentity,
-    files: Vec<PackageFile>,
-    sources: CapturedSources,
+    files: Vec<SealedFile>,
+}
+
+#[derive(Deserialize)]
+struct SealedFile {
+    path: String,
+    size: u64,
+    sha256: String,
 }
 
 fn classify_predecessor_seal(
-    seal: &PredecessorSeal,
-    engine_features: &Value,
+    compiler: &CompilerIdentity,
+    manifest: &Value,
     loaded: &BTreeMap<String, Vec<u8>>,
 ) -> Result<()> {
-    let release = validate_predecessor_compiler_release(&seal.compiler, env!("CARGO_PKG_VERSION"));
+    let release = validate_predecessor_compiler_release(compiler, env!("CARGO_PKG_VERSION"));
     // Older unmarked packages need the historical format diagnosis even
     // after the v0.55 bridge for unmarked v1 packages has closed.
     match release {
         Ok(()) | Err(PackageError::PredecessorReleaseUnmarked) => {}
         Err(error) => return Err(error),
     }
-    let sources = std::iter::once(&seal.sources.project)
-        .chain(seal.sources.modules.iter().map(|module| &module.path));
-    for path in sources {
+    let sources = CapturedSources::deserialize(&manifest["sources"])
+        .map_err(|_| PackageError::CanonicalJson)?;
+    let files = Vec::<PackageFile>::deserialize(&manifest["files"])
+        .map_err(|_| PackageError::CanonicalJson)?;
+    validate_source_inventory(&sources, &files).map_err(predecessor_model_refusal)?;
+    let paths =
+        std::iter::once(&sources.project).chain(sources.modules.iter().map(|module| &module.path));
+    for path in paths {
         let bytes = loaded.get(path).ok_or(PackageError::Closure)?;
         // The source parser keeps its structural and integrity diagnostics
         // when there is no readable header to classify here.
@@ -4657,11 +4676,10 @@ fn classify_predecessor_seal(
             version.as_ref().and_then(Value::as_str),
             Some(ALPHA_PROJECT_API_VERSION | ALPHA_MODULE_API_VERSION)
         ) {
-            if let Some(Ok(features)) = seal
-                .compiler
+            if let Some(Ok(features)) = compiler
                 .release
                 .is_none()
-                .then(|| BTreeSet::<PackageEngineFeature>::deserialize(engine_features))
+                .then(|| BTreeSet::<PackageEngineFeature>::deserialize(&manifest["engineFeatures"]))
             {
                 if features == legacy_engine_features() {
                     return Err(PackageError::PredecessorBeforeRecordTimers);
@@ -5208,43 +5226,43 @@ fn validate_predecessor_registry_bindings(
     Ok(())
 }
 
-fn load_closure(
+fn load_closure<'a>(
     root: &Path,
-    entries: &[PackageFile],
+    entries: impl ExactSizeIterator<Item = (&'a str, u64, &'a str)>,
     manifest_size: usize,
     production: bool,
     shared: &SharedVerifiedPackage,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
-    if entries.is_empty() || entries.len() > MAX_PACKAGE_FILES {
+    if entries.len() == 0 || entries.len() > MAX_PACKAGE_FILES {
         return Err(PackageError::Integrity);
     }
     let mut listed = BTreeSet::new();
     let mut loaded = BTreeMap::new();
     let mut total = u64::try_from(manifest_size).map_err(|_| PackageError::Bounds)?;
     let mut previous = None;
-    for entry in entries {
-        validate_relative(&entry.path)?;
-        if previous.is_some_and(|path: &str| path >= entry.path.as_str())
-            || !listed.insert(entry.path.as_str())
-            || entry.size > MAX_FILE_BYTES
-            || !valid_digest(&entry.sha256)
+    for (name, size, sha256) in entries {
+        validate_relative(name)?;
+        if previous.is_some_and(|path: &str| path >= name)
+            || !listed.insert(name)
+            || size > MAX_FILE_BYTES
+            || !valid_digest(sha256)
         {
             return Err(PackageError::Closure);
         }
-        previous = Some(entry.path.as_str());
-        let relative = Path::new(&entry.path);
+        previous = Some(name);
+        let relative = Path::new(name);
         reject_relative_symlinks(root, relative)?;
         let path = root.join(relative);
         let bytes = read_bounded_regular(&path, MAX_FILE_BYTES, production)?;
-        bind_shared_file(shared, &entry.path, &bytes)?;
-        if bytes.len() as u64 != entry.size || digest(&bytes) != entry.sha256 {
+        bind_shared_file(shared, name, &bytes)?;
+        if bytes.len() as u64 != size || digest(&bytes) != sha256 {
             return Err(PackageError::Integrity);
         }
-        total = total.checked_add(entry.size).ok_or(PackageError::Bounds)?;
+        total = total.checked_add(size).ok_or(PackageError::Bounds)?;
         if total > MAX_PACKAGE_BYTES {
             return Err(PackageError::Bounds);
         }
-        loaded.insert(entry.path.clone(), bytes);
+        loaded.insert(name.to_owned(), bytes);
     }
     let actual = enumerate_files(root, production)?;
     let mut expected = listed

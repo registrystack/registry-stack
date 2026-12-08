@@ -623,6 +623,14 @@ fn a_package_under_the_retired_api_version_is_refused_as_a_predecessor_too() {
     ));
     let message = PackageError::RetiredApiVersion.to_string();
     assert!(message.contains(PACKAGE_API_VERSION), "{message}");
+    for guidance in [
+        "v0.39.x",
+        "release line that sealed it",
+        "v0.40.0",
+        "fresh database",
+    ] {
+        assert!(message.contains(guidance), "{message}");
+    }
 }
 
 #[test]
