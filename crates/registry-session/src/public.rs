@@ -2,7 +2,8 @@
 
 //! The public listener: the routes the gateway sends under `/session/` and
 //! nothing else. Every answer is `no-store`, `nosniff` and `no-referrer`, and
-//! HTML answers carry a content security policy that allows nothing.
+//! HTML answers carry a content security policy that allows only their exact
+//! static style.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -122,7 +123,7 @@ async fn harden(mut response: Response) -> Response {
     if html {
         headers.insert(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+            HeaderValue::from_static(pages::CONTENT_SECURITY_POLICY),
         );
     }
     response
@@ -262,6 +263,13 @@ fn end_session_location<G>(app: &App<G>, kind: &str) -> Option<String> {
     Some(location.to_string())
 }
 
-async fn signed_out() -> Response {
-    html(StatusCode::OK, pages::signed_out())
+async fn signed_out<G: Grants + Redeemer>(State(app): State<Arc<App<G>>>) -> Response {
+    let return_to = app
+        .config
+        .pages
+        .iter()
+        .find(|page| page.prefix == "/")
+        .or_else(|| app.config.pages.first())
+        .map(|page| page.prefix.as_str());
+    html(StatusCode::OK, pages::signed_out(return_to))
 }
