@@ -5,6 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "fixtures/public_functions.rs"]
+mod public_functions;
+
 const SERVICE: &str = r#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
 service: {manifest: manifest.yaml, publicService: renew-medical-licence}
@@ -123,6 +126,51 @@ fn reports_service_capabilities_without_an_installation_or_project() {
             "serviceApiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
             "serviceKind": "RStackService",
         })
+    );
+}
+
+#[test]
+fn checks_public_functions_against_the_current_product_profiles() {
+    let fixture = Fixture::new();
+    let service = SERVICE.replace(
+        "functions: {renew: {asCaller: [medical-licences]}}",
+        "roles:\n  reader:\n    actorKind: service\n    accessProfiles: {breg: [read]}\nfunctions:\n  renew:\n    callers: {public: {}}\n    asService: {role: reader, products: [medical-licences]}",
+    );
+    fs::write(fixture.root.join("service.yaml"), service).unwrap();
+    let check = |format| {
+        Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .current_dir(&fixture.root)
+            .env("RSTACK_BREGCTL_BIN", fixture.root.join("bregctl"))
+            .args(["service", "check", "service.yaml", "--format", format])
+            .output()
+            .unwrap()
+    };
+    let mut access = public_functions::breg_access("renew-medical-licence-functions-reader");
+    public_functions::write_breg_tool(&fixture.root, &access);
+    let output = check("json");
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["publicFunctions"],
+        json!([{
+            "function": "renew", "role": "reader",
+            "products": [{"product": "medical-licences", "profiles": ["read"]}]
+        }])
+    );
+    let human = check("human");
+    assert!(human.status.success(), "{human:?}");
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(human.lines().any(|line| line.contains("renew")
+        && line.contains("reader")
+        && line.contains("medical-licences")
+        && line.contains("read")));
+
+    access["recordTypes"][0]["profiles"][0]["allowCount"] = json!(true);
+    public_functions::write_breg_tool(&fixture.root, &access);
+    assert_refusal(
+        check("json"),
+        "rstack.service.function-public-authority",
+        "/functions/renew/asService/role",
     );
 }
 
