@@ -386,10 +386,10 @@ enum DevCommand {
     },
     /// Build a project's service preview and export the bundle a host serves outside rstack dev.
     ///
-    /// Writes exactly the preview manifest, each compiled function and every file of the
-    /// manifest's static output into a new directory, and prints the bundle digest a
-    /// deployment pins with the declaration digest of the checked service.yaml. Starts
-    /// no service.
+    /// Writes the preview manifest, access-report.json, each compiled function and every
+    /// file of the manifest's static output into a new directory. Prints the bundle digest a
+    /// deployment pins with the declaration digest of the checked service.yaml.
+    /// Starts no service.
     #[command(
         after_help = "Example:\n  rstack dev export-preview ./my-service --output ./preview-bundle"
     )]
