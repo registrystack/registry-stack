@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use registry_platform_config::identity_facts;
+use registry_platform_config::public_function_access::{
+    check_breg_profiles, scheduling_availability_scope, PublicAuthorityError as Error,
+};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+const CLIENT: &str = "portal-functions-reader";
+
+fn breg() -> Value {
+    // The pinned owner example includes real Action and Proposal authorities,
+    // alongside the Record-only `facility-reader` role.
+    let mut report: Value = serde_json::from_str(include_str!(
+        "../../../products/breg/examples/formats/explain/access-explanation.json"
+    ))
+    .unwrap();
+    for record in report["recordTypes"].as_array_mut().unwrap() {
+        for profile in record["profiles"].as_array_mut().unwrap() {
+            if profile["id"] == "facility-reader" {
+                profile.as_object_mut().unwrap().remove("readPaths");
+            }
+        }
+    }
+    report
+}
+
+fn check(explanation: &Value) -> Result<BTreeSet<String>, Error> {
+    check_breg_profiles(explanation, &["facility-reader".into()], CLIENT)
+}
+
+#[test]
+fn uses_current_record_profiles_and_their_exact_scope_union() {
+    let report = breg();
+    assert_eq!(
+        check(&report).unwrap(),
+        BTreeSet::from(["registry:facility:read".into()])
+    );
+    assert!(matches!(
+        check_breg_profiles(&report, &["typo".into()], CLIENT),
+        Err(Error::UnknownBregProfile(_))
+    ));
+
+    for member in [
+        "actions",
+        "statisticalDatasets",
+        "routes",
+        "claimContractError",
+    ] {
+        let mut malformed = report.clone();
+        malformed.as_object_mut().unwrap().remove(member);
+        assert_eq!(check(&malformed), Err(Error::BregReport));
+    }
+    let mut old = report;
+    old["apiVersion"] = json!("id.registrystack.org/formats/breg/access-explanation/v1");
+    assert_eq!(check(&old), Err(Error::BregReport));
+
+    let mut malformed = breg();
+    malformed["actions"]["actions"][0]["execution"]["mode"] = json!("immediate");
+    assert_eq!(check(&malformed), Err(Error::BregReport));
+}
+
+#[test]
+fn refuses_record_caps_and_other_surfaces_reached_by_the_same_token() {
+    let record = |value: &mut Value| {
+        value["recordTypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|record| {
+                record["profiles"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["id"] == "facility-reader")
+            })
+            .unwrap()
+    };
+    let report = breg();
+    for (field, value) in [
+        ("operations", json!(["get", "list", "create"])),
+        ("allowCount", json!(true)),
+        ("allowDataExport", json!(true)),
+        ("revisionAccess", json!(true)),
+        ("readableAttachments", json!(["external-document"])),
+        ("readPaths", json!([{}])),
+    ] {
+        let mut wider = report.clone();
+        let index = record(&mut wider);
+        wider["recordTypes"][index]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["id"] == "facility-reader")
+            .unwrap()[field] = value;
+        assert!(
+            matches!(check(&wider), Err(Error::BregRecordCeiling(_))),
+            "{field}"
+        );
+    }
+
+    let mut wider = report.clone();
+    wider["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!(["registry:facility:read"]);
+    assert!(matches!(check(&wider), Err(Error::BregAlternateProfile(_))));
+    wider["recordTypes"][0]["profiles"][0]["requesterClients"] = json!(["different-client"]);
+    assert!(check(&wider).is_ok());
+
+    let mut wider = report.clone();
+    wider["actions"]["actions"][0]["permissions"][0]["requiredScopes"] =
+        json!(["registry:facility:read"]);
+    assert!(matches!(check(&wider), Err(Error::BregAction(_))));
+
+    let mut wider = report.clone();
+    wider["actions"]["actions"][1]["execution"]["proposal"]["permissions"][0]["profileId"] =
+        json!("facility-reader");
+    assert!(matches!(check(&wider), Err(Error::BregProposal(_))));
+
+    let mut wider = report;
+    wider["statisticalDatasets"] = json!([{"accessProfiles": [{
+        "id": "statistics", "requiredScopes": ["registry:facility:read"]
+    }], "readLive": ["statistics"], "readExact": [], "publish": [], "readReleases": [] }]);
+    assert!(matches!(check(&wider), Err(Error::BregStatistics(_))));
+}
+
+#[test]
+fn scope_free_profiles_still_require_the_dedicated_client_and_exact_reach() {
+    let mut report = breg();
+    for record in report["recordTypes"].as_array_mut().unwrap() {
+        for profile in record["profiles"].as_array_mut().unwrap() {
+            if profile["id"] == "facility-reader" {
+                profile["requiredScopes"] = json!([]);
+                profile["actorKind"] = json!("service");
+                profile["requesterClients"] = json!([CLIENT]);
+            }
+        }
+    }
+    assert_eq!(check(&report).unwrap(), BTreeSet::new());
+
+    report["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!([]);
+    report["recordTypes"][0]["profiles"][0]["requesterClients"] = json!([CLIENT]);
+    assert!(matches!(
+        check(&report),
+        Err(Error::BregAlternateProfile(_))
+    ));
+    report["recordTypes"][0]["profiles"][0]["requesterClients"] = json!(["staff"]);
+    assert!(check(&report).is_ok());
+    assert!(matches!(
+        check_breg_profiles(&report, &["facility-reader".into()], "staff"),
+        Err(Error::BregClient(_))
+    ));
+}
+
+#[test]
+fn scheduling_requires_one_profile_and_one_scope_not_reused_by_another_profile() {
+    let input = b"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: scheduling
+issuer: https://identity.example.test
+audience: urn:scheduling:public
+allowedClients: [portal-functions-reader]
+accessProfiles:
+  - id: availability
+    scopes: [calendar:availability]
+  - id: reads
+    scopes: [calendar:read]
+";
+    let mut facts = identity_facts::read("scheduling-facts.yaml", input).unwrap();
+    let availability = ["availability".into()];
+    assert_eq!(
+        scheduling_availability_scope(&facts, &availability, CLIENT),
+        Ok("calendar:availability")
+    );
+    assert_eq!(
+        scheduling_availability_scope(&facts, &["availability".into(), "reads".into()], CLIENT),
+        Err(Error::SchedulingProfile)
+    );
+    assert_eq!(
+        scheduling_availability_scope(&facts, &availability, "different-client"),
+        Err(Error::SchedulingClient)
+    );
+    facts.access_profiles[1].scopes = vec!["calendar:availability".into()];
+    assert_eq!(
+        scheduling_availability_scope(&facts, &availability, CLIENT),
+        Err(Error::SchedulingScope)
+    );
+    facts.access_profiles[0].scopes.push("calendar:read".into());
+    assert_eq!(
+        scheduling_availability_scope(&facts, &availability, CLIENT),
+        Err(Error::SchedulingScope)
+    );
+}

@@ -22,6 +22,7 @@ pub mod package;
 mod posture;
 #[cfg(test)]
 mod posture_load_tests;
+pub mod public_function_access;
 #[cfg(feature = "schema")]
 pub mod schema;
 mod secrets;

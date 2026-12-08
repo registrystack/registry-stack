@@ -28,6 +28,8 @@ use std::sync::{
 mod access_report;
 #[path = "function_call.rs"]
 mod function_call;
+#[path = "public_functions.rs"]
+mod public_functions;
 #[path = "session_functions.rs"]
 mod session_functions;
 
@@ -225,6 +227,9 @@ enum ServiceCommand {
         /// Allow references to sibling projects within this directory.
         #[arg(long)]
         workspace_root: Option<PathBuf>,
+        /// Scheduling identity facts when checking a public availability function.
+        #[arg(long = "facts", value_name = "FILE")]
+        scheduling_facts: Option<PathBuf>,
         /// Exit 1 for an unaccepted warning.
         #[arg(long = "deny-warnings")]
         deny_warnings: bool,
@@ -248,6 +253,9 @@ enum ServiceCommand {
         /// Generated identity-receipt.json from this deployment.
         #[arg(long)]
         identity: PathBuf,
+        /// Scheduling identity facts used to generate the receipt for public availability.
+        #[arg(long = "facts", value_name = "FILE")]
+        scheduling_facts: Option<PathBuf>,
         /// Check the existing functions block without writing YAML.
         #[arg(long)]
         check: bool,
@@ -1230,14 +1238,27 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     service,
                     session,
                     identity,
+                    scheduling_facts,
                     check,
                 },
-        }) => session_functions::run(service, session, identity, *check, format)?,
+        }) => {
+            let terminate = service_signals()?;
+            session_functions::run(
+                service,
+                session,
+                identity,
+                scheduling_facts.as_deref(),
+                *check,
+                format,
+                |product, args| service_review_tool(&cli, product, args, &terminate),
+            )?;
+        }
         Some(Command::Service {
             command:
                 ServiceCommand::Check {
                     file,
                     workspace_root,
+                    scheduling_facts,
                     deny_warnings,
                 },
         }) => match service_plan::plan(
@@ -1253,6 +1274,16 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 {
                     return refuse_service(report, format);
                 }
+                let terminate = service_signals()?;
+                let functions = match public_functions::check(
+                    &plan,
+                    scheduling_facts.as_deref(),
+                    None,
+                    |product, args| service_review_tool(&cli, product, args, &terminate),
+                ) {
+                    Ok(functions) => functions,
+                    Err(report) => return refuse_service(report, format),
+                };
                 let warnings = Report::new(plan.warnings);
                 if *deny_warnings
                     && registry_platform_config::has_denied_warnings(warnings.diagnostics())
@@ -1269,11 +1300,11 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                             )?;
                         }
                         reportln!("Checked service declaration {}", file.display());
+                        public_functions::print_functions(&functions)?;
                     }
-                    ReportFormat::Json => reportln!(
-                        "{}",
-                        json!({"ok": true, "diagnostics": warnings.to_json_value()})
-                    ),
+                    ReportFormat::Json => {
+                        reportln!("{}", public_functions::check_report(&warnings, &functions))
+                    }
                 }
             }
             Err(report) => return refuse_service(report, format),
@@ -1295,14 +1326,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     session_route,
                 },
         }) => {
-            let terminate = Arc::new(AtomicBool::new(false));
-            for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
-                signal_hook::flag::register(signal, Arc::clone(&terminate)).map_err(|error| {
-                    CliFailure::operational(format!(
-                        "cannot install service plan signal handler: {error}"
-                    ))
-                })?;
-            }
+            let terminate = service_signals()?;
             let plan = match service_plan::plan(
                 file,
                 service_plan::Options {
@@ -1696,6 +1720,18 @@ fn service_review_tool(
         .map_err(|_| ReviewToolFailure::Failed)?
         .ok_or(ReviewToolFailure::Unavailable)?;
     service_plan::run_review_tool(&tool.path, args, terminate)
+}
+
+fn service_signals() -> Result<Arc<AtomicBool>, CliFailure> {
+    let terminate = Arc::new(AtomicBool::new(false));
+    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        signal_hook::flag::register(signal, Arc::clone(&terminate)).map_err(|error| {
+            CliFailure::operational(format!(
+                "cannot install service inspection signal handler: {error}"
+            ))
+        })?;
+    }
+    Ok(terminate)
 }
 
 fn product_help_request(

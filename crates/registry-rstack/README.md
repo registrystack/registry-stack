@@ -109,6 +109,15 @@ scopes into that role's `requiredScopes` and omits the product when the receipt
 affirms an empty scope set. Regenerate the identity receipt when it lacks
 service-role bindings or the deployment changes.
 
+`rstack service check` lists each public function with its service role,
+products and checked access profiles. Use a matching `bregctl` for public
+Record functions. For public Scheduling availability, pass `--facts FILE` with
+the Scheduling identity facts generated from the deployed runtime. Pass the
+same facts to `rstack service session-functions` and its `--check` form. They
+verify the receipt's input digest, audience and scopes against those facts.
+The public service client must use a distinct audience for each product it
+reaches.
+
 ## Develop a composed project
 
 Run a project's BReg, Casework, Evidence and Messaging services, alone or

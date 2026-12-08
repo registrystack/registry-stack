@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use registry_platform_config::service_compiler::declaration_digest;
 use registry_platform_config::session_functions::{SessionFunctionsBlock, SESSION_RUNTIME_FORMAT};
+use registry_platform_config::{service_compiler::declaration_digest, sha256_uri};
 use registry_platform_yaml::{Expect, Reader};
 use serde_json::{json, Value};
 use std::fs;
 use std::process::{Command, Output};
+
+#[path = "fixtures/public_functions.rs"]
+mod public_functions;
 
 const SERVICE: &str = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
@@ -100,12 +103,24 @@ fn receipt(service: &str) -> Value {
 }
 
 fn run(service: &str, session: &Value, receipt: &Value, check: bool) -> Output {
+    run_with_inputs(service, session, receipt, check, None, &[])
+}
+
+fn run_with_inputs(
+    service: &str,
+    session: &Value,
+    receipt: &Value,
+    check: bool,
+    scheduling_facts: Option<&str>,
+    args: &[&str],
+) -> Output {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     for file in [
         "manifest.yaml",
         "register/registry.yaml",
         "workflow/workflow.yaml",
+        "calendar/scheduling.yaml",
         "functions/daily/index.ts",
         "functions/renewal/index.ts",
         "functions/visit/index.ts",
@@ -130,10 +145,18 @@ fn run(service: &str, session: &Value, receipt: &Value, check: bool) -> Output {
         .arg(root.join("session.yaml"))
         .arg("--identity")
         .arg(root.join("identity-receipt.json"));
+    let breg_access = public_functions::breg_access("permits-functions-reader");
+    public_functions::write_breg_tool(root, &breg_access);
+    command.env("RSTACK_BREGCTL_BIN", root.join("bregctl"));
+    if let Some(facts) = scheduling_facts {
+        let path = root.join("scheduling-facts.yaml");
+        fs::write(&path, facts).unwrap();
+        command.arg("--facts").arg(path);
+    }
     if check {
         command.arg("--check");
     }
-    command.output().unwrap()
+    command.args(args).output().unwrap()
 }
 
 const ROLE_BINDING: &str = "/functionBindings/serviceRoles/reader";
@@ -172,6 +195,100 @@ fn projects_a_public_function_without_signed_caller_authority() {
     assert_eq!(
         function["asService"],
         json!({"role": "reader", "products": [{"product": "permits", "module": "registry"}]}),
+    );
+
+    let mut runtime = session();
+    runtime["functions"] = functions;
+    let checked = run_with_inputs(
+        &service,
+        &runtime,
+        &identity,
+        true,
+        None,
+        &["--format", "json"],
+    );
+    assert!(checked.status.success(), "{checked:?}");
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(
+        report["publicFunctions"],
+        json!([{
+            "function": "renewal", "role": "reader", "products": [{"product": "permits", "profiles": ["read"]}]
+        }])
+    );
+    identity.pointer_mut(PRODUCT_BINDING).unwrap()["scopes"] =
+        json!(["permits:read", "permits:write"]);
+    assert_refusal(
+        run(&service, &runtime, &identity, true),
+        "rstack.service.function-public-scopes",
+        &format!("{PRODUCT_BINDING}/scopes"),
+    );
+}
+
+#[test]
+fn public_session_functions_check_rebinds_exact_scheduling_facts_and_scopes() {
+    let service = SERVICE
+        .replace("  coordinator:\n", "  scheduling: {path: calendar}\n  coordinator:\n")
+        .replace("breg: [read, renew], coordinator: [run]", "scheduling: [availability]")
+        .replace(
+            "    callers:\n      page: {roles: [clerk]}\n      machine: {roles: [scheduler]}\n      coordinator: {}\n    asCaller: [permits]\n    asService: {role: reader, products: [permits]}",
+            "    callers: {public: {}}\n    asService: {role: reader, products: [scheduling]}",
+        );
+    let facts = "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: scheduling
+issuer: https://identity.example.test
+audience: urn:scheduling:permits
+allowedClients: [permits-functions-reader]
+accessProfiles:
+  - id: availability
+    scopes: [schedule:availability]
+  - id: reads
+    scopes: [schedule:read]
+";
+    let mut identity = receipt(&service);
+    identity["inputs"]["facts"]["scheduling"] = json!({"digest": sha256_uri(facts.as_bytes())});
+    identity.pointer_mut(ROLE_BINDING).unwrap()["products"] = json!({"scheduling": {
+        "kind": "scheduling", "accessProfiles": ["availability"],
+        "audience": "urn:scheduling:permits", "scopes": ["schedule:availability"]
+    }});
+    let mut runtime = session();
+    runtime["modules"].as_array_mut().unwrap().push(json!({
+        "id": "calendar", "product": "scheduling", "prefix": "/api/schedule", "audience": "urn:scheduling:permits"
+    }));
+    let output = run_with_inputs(&service, &runtime, &identity, false, Some(facts), &[]);
+    assert!(output.status.success(), "{output:?}");
+    runtime["functions"] = Reader::new("functions.yaml")
+        .scan(&output.stdout)
+        .unwrap()
+        .unwrap()
+        .to_json_value()["functions"]
+        .clone();
+    let checked = run_with_inputs(&service, &runtime, &identity, true, Some(facts), &[]);
+    assert!(checked.status.success(), "{checked:?}");
+    let listing = String::from_utf8(checked.stdout).unwrap();
+    assert!(listing.lines().any(|line| line.contains("renewal")
+        && line.contains("reader")
+        && line.contains("scheduling")
+        && line.contains("availability")));
+
+    assert_refusal(
+        run(&service, &runtime, &identity, true),
+        "rstack.service.function-public-facts",
+        "/functions/renewal/asService/role",
+    );
+
+    let stale = format!("{facts}\n# Replaced facts after identity generation.\n");
+    assert_refusal(
+        run_with_inputs(&service, &runtime, &identity, true, Some(&stale), &[]),
+        "rstack.service.function-public-facts-digest",
+        "/inputs/facts/scheduling/digest",
+    );
+    identity.pointer_mut(ROLE_BINDING).unwrap()["products"]["scheduling"]["scopes"] =
+        json!(["schedule:availability", "schedule:read"]);
+    assert_refusal(
+        run_with_inputs(&service, &runtime, &identity, true, Some(facts), &[]),
+        "rstack.service.function-public-scopes",
+        "/functionBindings/serviceRoles/reader/products/scheduling/scopes",
     );
 }
 

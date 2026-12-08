@@ -531,6 +531,26 @@ fn breg_explanation(
     serde_json::from_value(report).map_err(|_| ReviewToolFailure::Failed)
 }
 
+/// Retrieve the owning BReg access explanation for public function checks.
+pub fn breg_access_explanation(
+    product: &Product,
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<Value, ReviewToolFailure> {
+    let mut report = owner_report(
+        run,
+        product,
+        &[
+            "explain".as_ref(),
+            "access".as_ref(),
+            product.project.as_os_str(),
+        ],
+    )?;
+    report
+        .as_object_mut()
+        .and_then(|report| report.remove("explanation"))
+        .ok_or(ReviewToolFailure::Failed)
+}
+
 fn breg_contracts(
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
     product: &Product,

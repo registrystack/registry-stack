@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::Path;
 
 use registry_platform_config::identity_facts::{valid_resource_uri, valid_scope};
+use registry_platform_config::service_authoring::{ReviewToolFailure, ReviewToolOutput};
 use registry_platform_config::service_compiler::{
     self, CompiledFunction, CompiledServiceIdentity, PageCallers, ProductRef, ServicePlan,
 };
@@ -27,6 +29,7 @@ use registry_thunderid_tooling::identity_generate::session_receipt::{
 };
 use serde_json::Value;
 
+use crate::cli::public_functions::{self, PublicFunction};
 use crate::cli::{refuse_service, write_stdout, CliFailure, ReportFormat};
 
 const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
@@ -57,14 +60,22 @@ pub(super) fn run(
     service: &Path,
     session: &Path,
     identity: &Path,
+    scheduling_facts: Option<&Path>,
     check: bool,
     format: ReportFormat,
+    run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<(), CliFailure> {
-    let result = prepare(service, session, identity, check);
-    let (block, warnings) = match result {
+    let result = prepare(service, session, identity, scheduling_facts, check, run);
+    let (block, warnings, public) = match result {
         Ok(value) => value,
         Err(report) => return refuse_service(report, format),
     };
+    if check && !public.is_empty() && matches!(format, ReportFormat::Json) {
+        return write_stdout(format_args!(
+            "{}",
+            public_functions::check_report(&warnings, &public)
+        ));
+    }
     if !warnings.diagnostics().is_empty() {
         use std::io::Write;
         std::io::stderr()
@@ -78,6 +89,8 @@ pub(super) fn run(
                 CliFailure::operational("cannot serialize the Session functions block".to_owned())
             })?;
         write_stdout(format_args!("{}", text.trim_end()))?;
+    } else {
+        public_functions::print_functions(&public)?;
     }
     Ok(())
 }
@@ -86,8 +99,10 @@ fn prepare(
     service: &Path,
     session: &Path,
     identity: &Path,
+    scheduling_facts: Option<&Path>,
     check: bool,
-) -> Result<(SessionFunctionsBlock, Report), Report> {
+    run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<(SessionFunctionsBlock, Report, Vec<PublicFunction>), Report> {
     let compiled = service_compiler::plan(service, Default::default())?;
     let session_bytes = read(session)?;
     let session = Reader::new(session.display().to_string())
@@ -105,6 +120,12 @@ fn prepare(
         &receipt.value,
         &receipt.document,
         caps,
+    )?;
+    let public = public_functions::check(
+        &compiled,
+        scheduling_facts,
+        Some((&receipt.value, &receipt.document)),
+        run,
     )?;
     block.service_calls_per_person = rate;
     if check {
@@ -124,7 +145,7 @@ fn prepare(
             ));
         }
     }
-    Ok((block, warnings))
+    Ok((block, warnings, public))
 }
 
 fn override_at<T: Default + serde::de::DeserializeOwned>(

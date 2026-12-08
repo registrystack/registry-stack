@@ -1352,11 +1352,15 @@ formats:
       id: https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v2.schema.json
       origin: hand-written
       differentialTest: crates/registry-bregctl/tests/explain_contract.rs
-    reader: none
+    reader:
+      crate: registry-platform-config
+      file: crates/registry-platform-config/src/public_function_access.rs
+      function: check_breg_profiles
+      type: BregAccessExplanation
     emittedBy:
       file: crates/registry-bregctl/src/lib.rs
       symbol: ACCESS_EXPLANATION
-    check: none
+    check: rstack service check {project}/service.yaml
     example: products/breg/examples/formats/explain/access-explanation.json
     conformance: none
     securityMembers: []
