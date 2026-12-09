@@ -25,11 +25,11 @@ The single-server preparation stores retained application volumes below `/var/li
 | Session and gateway | Session image from the same commit or release, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
 | Page and function host | Partner-built OCI image of the reference host and a frozen preview bundle claim |
 | Coordinator and Messaging | Same-release images, sealed packages, their own PostgreSQL databases and machine clients, and for Messaging the institution's mail relay |
-| Document Store | Same-release image (v0.57.0 and later), sealed package, its own PostgreSQL database and machine clients, the institution's content verifier, and optional S3-compatible storage |
+| Document Store | Image built from `release/docker/Dockerfile.documents` with the same release's binaries, sealed package, its own PostgreSQL database and machine clients, the institution's content verifier, and optional S3-compatible storage |
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
 
-Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Document Store is held from the release. Check the selected release manifest for Adapter binaries or images and any other additional services.
+Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Document Store ships its binaries from v0.57.0, and its image follows under its own release gate. Until then, build the image from `release/docker/Dockerfile.documents`. Check the selected release manifest for Adapter binaries or images and any other additional services.
 
 ## Install one Ubuntu server
 

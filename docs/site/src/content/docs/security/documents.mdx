@@ -282,6 +282,8 @@ The guarantees hold only when you meet these obligations.
     A profile in `operatorProfiles` alone reads stuck work and cannot change it.
 15. Keep the reason for each operator action in your own change record.
     The journal holds a keyed reference to the reason, so it cannot give the text back.
+16. Tell the owning system when you discard a verification job, so it can upload the document
+    again (DOCUMENTS-RES-22).
 
 {/* Evidence: crates/registry-documents/tests/postgres_operator.rs
     apply_requires_the_migration_credential,
@@ -595,6 +597,21 @@ The window needs write access to the parent directory and loses no content.
 
 {/* Evidence: crates/registry-documents/src/service/operator.rs, verification_jobs and
     hook_deliveries; crates/registry-documents/migrations/0100_documents.sql. */}
+
+### DOCUMENTS-RES-22: a discarded verification is silent to the owning system
+
+- Condition: an operator discards a dead-lettered verification job.
+- Consequence: the version is never released, but no event fires and the document view does not
+  change. The owning system cannot tell a version whose verification an operator ended from one
+  still being verified.
+- Mitigation: the operator tells the owning system out of band, so it can upload the document
+  again, as [Replay or discard an item](../../operate/documents/#replay-or-discard-an-item)
+  describes.
+- Related: DOCUMENTS-SEC-58, DOCUMENTS-SEC-59.
+
+{/* Evidence: crates/registry-documents/src/verification.rs, discard;
+    crates/registry-documents/tests/postgres_operator_actions.rs,
+    a_discarded_verification_never_releases_its_version. */}
 
 ## Report a vulnerability
 

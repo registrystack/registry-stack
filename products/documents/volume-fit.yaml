@@ -4,7 +4,9 @@
 # incompressible bytes into custody through the runtime's router (reserve,
 # upload, verify), then sizes the schema and times a custom-format pg_dump of
 # it and a pg_restore of that dump into a fresh database. Sizes are bytes;
-# times are wall-clock seconds.
+# times are wall-clock seconds. The test prints each point and the
+# `postgresqlVersion` and `storageBackend` fields. `measuredOn`, `host`,
+# `clientTools` and `content` are recorded by hand.
 measuredOn: "2026-12-09"
 host: shared development host, timings directional
 postgresqlVersion: "17.11"

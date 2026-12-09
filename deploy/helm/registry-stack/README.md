@@ -22,7 +22,8 @@ This chart deploys nine independently controlled workloads:
 - Registry Evidence from the same Registry Stack release.
 - Registry Coordinator from the same Registry Stack release.
 - Registry Messaging from the same Registry Stack release.
-- Registry Document Store, in Beta, from the same Registry Stack release.
+- Registry Document Store, in Beta, from an image the adopter builds from the
+  same Registry Stack release.
 - One prebuilt Registry App Kit image supplied by the adopter.
 - Registry Session and its Envoy gateway, the one public front of a service
   project, from the same Registry Stack release.
@@ -73,8 +74,9 @@ Every image is `repository@sha256:<digest>`. Tags are not accepted. Supply:
 - `casework.image.repository` and `casework.image.digest` from that manifest.
 - `coordinator.image.repository` and `.digest`, and
   `messaging.image.repository` and `.digest`, from that manifest.
-- `documents.image.repository` and `.digest` from that manifest (Document
-  Store images start with v0.57.0).
+- `documents.image.repository` and `.digest` for the image you build from
+  `release/docker/Dockerfile.documents` and push. Releases do not publish a
+  Document Store image yet. It follows under its own release gate.
 - `evidence.image.repository` and `evidence.image.digest` from that manifest.
 - `evidence.transitProxy.image.repository` and `.digest` for the reviewed
   workload-local Vault/OpenBao proxy image.
@@ -427,7 +429,8 @@ Messaging's also admits the mail relay.
 
 The Document Store holds document bytes in custody for an owning system and
 releases an exact, verified version to the recipient a document grant names.
-It is in Beta. Pin its release image by digest from the release manifest:
+It is in Beta. Build its image from `release/docker/Dockerfile.documents` with
+the release's binaries, push it, and pin it by digest:
 `documents` is the entrypoint and `documentsctl` sits beside it in
 `/usr/local/bin`, as `messagingctl` does in the Messaging image. It serves one
 replica and has its own database roles. The inputs follow the Messaging

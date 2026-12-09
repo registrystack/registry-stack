@@ -52,7 +52,7 @@ repos:
     local: ../..
     openapi: products/coordinator/generated/openapi/coordinator.openapi.json
 
-  # The Document Store runtime ships in releases from v0.57.0. Only its
+  # The Document Store has not entered an archived docset yet. Only its
   # product-owned OpenAPI artifact is pulled; the start, tutorial, operate, and
   # configuration reference pages are hand-authored.
   registry-documents:

@@ -7,8 +7,9 @@ content verification decides whether a version may ever be released; a
 document grant names one recipient, one version, and an expiry.
 
 The product is in Beta and pre-1.0. Registry Stack releases ship `documents`
-and `documentsctl` from v0.57.0, with an installer, an `rstack` component, and
-the `documents` container image. The reference Helm chart in `deploy/` has an
+and `documentsctl` from v0.57.0, with an installer and an `rstack` component.
+The container image follows under its own release gate. Until then, build it
+from `release/docker/Dockerfile.documents`. The reference Helm chart in `deploy/` has an
 opt-in Document Store entry. Custody, PostgreSQL and S3 storage, upload with
 digest and length checks, content verification on dispatch, document grants, and release of a verified
 version are implemented and served behind OAuth access-token verification,
@@ -247,7 +248,7 @@ PostgreSQL 17.11, on a shared development host whose timings are
 directional, the schema held 1.06 to 1.07 bytes per stored byte at 1,000
 and 5,000 documents of 256 KiB. At 5,000 documents (1.31 GB of content) the
 schema was 1.40 GB, the dump 1.50 GB in 67 seconds, and the restore took
-13 seconds. Plan backup space at about 1.15 times the content held, and
+about 14 seconds. Plan backup space at about 1.15 times the content held, and
 expect dump time to grow linearly with it.
 
 ## Crates
