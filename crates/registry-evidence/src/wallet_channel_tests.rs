@@ -1215,10 +1215,10 @@ async fn correctly_assigned_channel_sources_are_not_refused() {
 }
 
 /// With `subjectLink: attribute-match` and a shared service actor as the
-/// session creator, resident binding happens by matching disclosed credential
-/// claims against the requested resident attribute: a mismatch releases no
-/// assertion, while a matching presentation releases an `attribute-match`
-/// holder-presented assertion.
+/// session creator, a presentation whose disclosed resident claim misses the
+/// requested resident is refused because this test's pack route compares the
+/// disclosed resident claim with the expected resident, while a matching
+/// presentation releases an `attribute-match` holder-presented assertion.
 #[tokio::test]
 async fn attribute_match_refuses_a_presentation_whose_disclosed_claims_miss_the_resident() {
     const SERVICE_ACTOR: &str = "intake-service-actor";

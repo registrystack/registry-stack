@@ -768,9 +768,12 @@ storage. The verifier binds each session to the caller token principal
 under `applicantTokens.issuers` (`actorKind: service` or `clientActorKinds`)
 must present a token carrying `sub`, because a `sub`-less client-credentials
 token opens a session (`201`) that Evidence cannot read (`404`). When a shared
-service actor opens sessions on behalf of residents, the Evidence requirement
-must use `subjectLink: attribute-match` so disclosed credential claims are
-matched against the requested resident; `possession` alone binds no resident.
+service actor opens sessions for residents, resident binding comes from a
+comparison the reviewed pack performs against the expected record, which
+Evidence does not enforce itself. For a credential that carries no resident
+claim, use `subjectLink: possession` and an authority check in the calling
+application. See the holder-presented limits in the Evidence security model
+(`docs/site/src/content/docs/security/evidence.mdx`).
 
 Every source declares its acquisition posture, exactly equal to the posture in
 the digest-pinned Adapter route contract. Its requirement inherits that
