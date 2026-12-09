@@ -1668,7 +1668,10 @@ impl DeliveryFailureReason {
         }
     }
 
-    fn from_spelling(value: &str) -> Result<Self, DeliveryError> {
+    /// The reason a stored spelling names, for a product that reads the
+    /// delivery state table itself. A spelling outside the closed
+    /// vocabulary is refused as [`DeliveryError::Unavailable`].
+    pub fn from_spelling(value: &str) -> Result<Self, DeliveryError> {
         match value {
             "http-non-success" => Ok(Self::HttpNonSuccess),
             "destination-timeout" => Ok(Self::DestinationTimeout),
