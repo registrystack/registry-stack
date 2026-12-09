@@ -82,7 +82,10 @@ Every image is `repository@sha256:<digest>`. Tags are not accepted. Supply:
 - `envoy.image.repository` and `envoy.image.digest` for the Envoy release the
   Session documentation names. The gateway and the Pod's relay both use it.
 - `application.image.repository` and `application.image.digest` for the page
-  and function host image.
+  and function host image. From v0.56.1 this can be
+  `ghcr.io/registrystack/functions-host` at the digest in the verified release
+  manifest (Linux amd64, default UID and GID 65532), and
+  `application.securityContext` still decides the workload UID.
 - `staging.image.repository` and `staging.image.digest` for a small image with
   `/bin/sh`, `cp`, `chmod`, and `mkdir`. The test fixture uses the verified
   multi-platform BusyBox 1.37.0 index digest.
@@ -496,8 +499,12 @@ for internal routing. For default K3s this starts with `10.42.0.0/16` and
 `10.43.0.0/16`. Keep the DNS selectors aligned with the cluster DNS Pods.
 The proxy policy excludes these ranges along with private, loopback,
 link-local and metadata ranges. The proxy itself also refuses those
-destinations. Loopback within a Pod is governed by the proxy rules because
-Kubernetes NetworkPolicy governs traffic between network endpoints.
+destinations. The proxy governs function HTTP requests made through the
+global dispatcher (`fetch` and the Node HTTP modules). Kubernetes
+NetworkPolicy governs traffic between network endpoints, not within a Pod,
+so function code with its own agent or a raw socket can reach any loopback
+listener in its Pod directly. Do not rely on the proxy to protect a same-Pod
+listener.
 
 On Compose, an outside name lookup from the function host fails. On the chart,
 the configured cluster resolver may answer or forward an outside name lookup.
