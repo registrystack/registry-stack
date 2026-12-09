@@ -1012,7 +1012,7 @@ impl Prepared {
         generation: i64,
     ) -> Result<i64, registry_platform_hooks::delivery::DeliveryError> {
         self.hook_delivery
-            .replay_for_test(event_id, compiled_delivery_id, generation)
+            .replay(event_id, compiled_delivery_id, generation)
             .await
     }
 

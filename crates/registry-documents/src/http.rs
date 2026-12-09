@@ -23,8 +23,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use registry_documents_core::{
-    type_uri, Caller, IssueGrantRequest, ProblemCode, ReserveDocumentRequest, WorkState,
-    HEALTH_PATH, READY_PATH,
+    type_uri, Caller, IssueGrantRequest, OperatorActionRequest, ProblemCode,
+    ReserveDocumentRequest, WorkState, HEALTH_PATH, READY_PATH,
 };
 use registry_platform_authcommon::{
     parse_bearer_token, DeclaredScope, FailedCheck, RefusalClass, RefusalNote,
@@ -42,7 +42,7 @@ use uuid::Uuid;
 use crate::audit::DocumentsAudit;
 use crate::auth::{AuthenticationError, DocumentsAuthenticator};
 use crate::metrics::{serve_metrics, MetricsState, METRICS_PATH};
-use crate::service::{DocumentService, PageRequest, ServiceError};
+use crate::service::{DocumentService, OperatorAction, PageRequest, ServiceError, WorkItem};
 use crate::store::PostgresStore;
 use registry_platform_config::{Posture, PostureReport};
 use registry_platform_httpsec::refusal_detail::name_failed_check;
@@ -57,9 +57,12 @@ pub const HTTP_PROBLEMS: &[ProblemCode] = ProblemCode::ALL;
 pub use registry_documents_core::{
     DOCUMENTS_PATH, DOCUMENT_CONTENT_PATH, DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH,
     DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
-    OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
-    OPERATOR_HOOK_DELIVERY_PATH, OPERATOR_VERIFICATION_JOBS_PATH, OPERATOR_VERIFICATION_JOB_PATH,
-    POLICIES_PATH, UPLOAD_CONTENT_PATH,
+    OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_DISCARD_PATH, OPERATOR_ERASURE_JOB_PATH,
+    OPERATOR_ERASURE_JOB_REPLAY_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
+    OPERATOR_HOOK_DELIVERY_DISCARD_PATH, OPERATOR_HOOK_DELIVERY_PATH,
+    OPERATOR_HOOK_DELIVERY_REPLAY_PATH, OPERATOR_VERIFICATION_JOBS_PATH,
+    OPERATOR_VERIFICATION_JOB_DISCARD_PATH, OPERATOR_VERIFICATION_JOB_PATH,
+    OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, UPLOAD_CONTENT_PATH,
 };
 
 /// Apply the shared fallbacks and boundary layers. `limited` routes take
@@ -212,9 +215,26 @@ fn current_trace() -> TraceContext {
         .unwrap_or_else(|_| TraceContext::server_created())
 }
 
+/// A problem body, and the current generation of the item an operator
+/// action named another generation of.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Problem {
+    #[serde(flatten)]
+    body: ProblemBody,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_generation: Option<u64>,
+}
+
 /// Render one problem: the pinned code, title, status, and detail from the
 /// closed vocabulary, under the answering request's trace.
 pub(crate) fn problem_response(problem: ProblemCode) -> Response {
+    problem_response_naming(problem, None)
+}
+
+/// Render one problem, naming the item's current generation when one is
+/// given.
+fn problem_response_naming(problem: ProblemCode, current_generation: Option<u64>) -> Response {
     let trace = current_trace();
     let status = problem.http_status();
     let body = ProblemBody {
@@ -229,7 +249,10 @@ pub(crate) fn problem_response(problem: ProblemCode) -> Response {
     let mut response = (
         status,
         [(CONTENT_TYPE, "application/problem+json")],
-        Json(body),
+        Json(Problem {
+            body,
+            current_generation,
+        }),
     )
         .into_response();
     trace.apply(response.headers_mut());
@@ -353,6 +376,24 @@ pub fn router(routes: DocumentRoutes) -> Router {
         .route(OPERATOR_ERASURE_JOB_PATH, get(erasure_job))
         .route(OPERATOR_HOOK_DELIVERIES_PATH, get(hook_deliveries))
         .route(OPERATOR_HOOK_DELIVERY_PATH, get(hook_delivery))
+        .route(
+            OPERATOR_VERIFICATION_JOB_REPLAY_PATH,
+            post(replay_verification_job),
+        )
+        .route(
+            OPERATOR_VERIFICATION_JOB_DISCARD_PATH,
+            post(discard_verification_job),
+        )
+        .route(OPERATOR_ERASURE_JOB_REPLAY_PATH, post(replay_erasure_job))
+        .route(OPERATOR_ERASURE_JOB_DISCARD_PATH, post(discard_erasure_job))
+        .route(
+            OPERATOR_HOOK_DELIVERY_REPLAY_PATH,
+            post(replay_hook_delivery),
+        )
+        .route(
+            OPERATOR_HOOK_DELIVERY_DISCARD_PATH,
+            post(discard_hook_delivery),
+        )
         .with_state(routes.clone())
         .merge(probes);
     let unlimited = Router::new()
@@ -365,6 +406,16 @@ pub fn router(routes: DocumentRoutes) -> Router {
 /// does not say whether anything exists.
 fn identifier(text: &str) -> Result<Uuid, ServiceError> {
     Uuid::parse_str(text).map_err(|_| ServiceError::concealed(FailedCheck::Visibility))
+}
+
+/// The event and delivery ids of a hook delivery path. A delivery id is a
+/// hook id; one outside that grammar names nothing, like a malformed path
+/// id.
+fn delivery_key(event_id: &str, delivery_id: String) -> Result<(Uuid, LocalId), ServiceError> {
+    let event_id = identifier(event_id)?;
+    let delivery_id =
+        LocalId::new(delivery_id).map_err(|_| ServiceError::concealed(FailedCheck::Visibility))?;
+    Ok((event_id, delivery_id))
 }
 
 /// A failed operation, and the values the deployment declared about it when
@@ -416,7 +467,12 @@ const SCOPE_REMEDY: &str = "issue the access profile's required scope to the cli
 /// check in the response's extensions, which are never serialized, for the
 /// layer that records it; the bytes of the answer are those of its problem.
 pub(crate) fn refusal_response(error: ServiceError) -> Response {
-    let mut response = problem_response(error.problem());
+    let current_generation = if let ServiceError::GenerationMismatch { current } = error {
+        Some(current)
+    } else {
+        None
+    };
+    let mut response = problem_response_naming(error.problem(), current_generation);
     if let Some(check) = error.failed_check() {
         let note = RefusalNote::new(check);
         let note = match check {
@@ -821,11 +877,7 @@ async fn hook_delivery(
         async {
             let caller = routes.caller(&headers).await?;
             let scope = routes.service.operator_scope(&caller)?;
-            let event_id = identifier(&event_id)?;
-            // A delivery id is a hook id; one outside that grammar names
-            // nothing, like a malformed path id.
-            let delivery_id = LocalId::new(delivery_id)
-                .map_err(|_| ServiceError::concealed(FailedCheck::Visibility))?;
+            let (event_id, delivery_id) = delivery_key(&event_id, delivery_id)?;
             let view = routes
                 .service
                 .hook_delivery(&scope, event_id, delivery_id)
@@ -834,6 +886,109 @@ async fn hook_delivery(
         }
         .await,
     )
+}
+
+/// Replay or discard the item `item` names, as an operator of its policy.
+/// The caller is verified and its operator scope resolved before the path,
+/// the key, or the body is read; the item is hidden from any caller that
+/// cannot read it before anything about the request is checked against it.
+async fn operator_action(
+    routes: DocumentRoutes,
+    request: Request,
+    action: OperatorAction,
+    item: impl FnOnce() -> Result<WorkItem, ServiceError>,
+) -> Response {
+    answer(
+        async {
+            let headers = request.headers().clone();
+            let caller = routes.caller(&headers).await?;
+            let scope = routes.service.operator_scope(&caller)?;
+            let item = item()?;
+            let key = idempotency_key(&headers)?;
+            let body: OperatorActionRequest = json_body(&headers, &buffered(request).await?)?;
+            body.check()?;
+            let view = routes
+                .service
+                .act(&caller, &scope, key, &item, action, &body)
+                .await?;
+            Ok(Json(view).into_response())
+        }
+        .await,
+    )
+}
+
+async fn replay_verification_job(
+    State(routes): State<DocumentRoutes>,
+    Path(version_id): Path<String>,
+    request: Request,
+) -> Response {
+    operator_action(routes, request, OperatorAction::Replay, || {
+        identifier(&version_id).map(WorkItem::Verification)
+    })
+    .await
+}
+
+async fn discard_verification_job(
+    State(routes): State<DocumentRoutes>,
+    Path(version_id): Path<String>,
+    request: Request,
+) -> Response {
+    operator_action(routes, request, OperatorAction::Discard, || {
+        identifier(&version_id).map(WorkItem::Verification)
+    })
+    .await
+}
+
+async fn replay_erasure_job(
+    State(routes): State<DocumentRoutes>,
+    Path(version_id): Path<String>,
+    request: Request,
+) -> Response {
+    operator_action(routes, request, OperatorAction::Replay, || {
+        identifier(&version_id).map(WorkItem::Erasure)
+    })
+    .await
+}
+
+async fn discard_erasure_job(
+    State(routes): State<DocumentRoutes>,
+    Path(version_id): Path<String>,
+    request: Request,
+) -> Response {
+    operator_action(routes, request, OperatorAction::Discard, || {
+        identifier(&version_id).map(WorkItem::Erasure)
+    })
+    .await
+}
+
+fn hook_item(event_id: &str, delivery_id: String) -> Result<WorkItem, ServiceError> {
+    let (event_id, delivery_id) = delivery_key(event_id, delivery_id)?;
+    Ok(WorkItem::Hook {
+        event_id,
+        delivery_id,
+    })
+}
+
+async fn replay_hook_delivery(
+    State(routes): State<DocumentRoutes>,
+    Path((event_id, delivery_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    operator_action(routes, request, OperatorAction::Replay, || {
+        hook_item(&event_id, delivery_id)
+    })
+    .await
+}
+
+async fn discard_hook_delivery(
+    State(routes): State<DocumentRoutes>,
+    Path((event_id, delivery_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    operator_action(routes, request, OperatorAction::Discard, || {
+        hook_item(&event_id, delivery_id)
+    })
+    .await
 }
 
 async fn policies(State(routes): State<DocumentRoutes>, headers: HeaderMap) -> Response {

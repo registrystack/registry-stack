@@ -204,6 +204,8 @@ entries:
       - {path: crates/registry-documents/tests/postgres_operator.rs, name: serve_refuses_an_activated_database_with_a_newer_schema_version}
   - id: DOCUMENTS-SEC-36
     tests:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_verification_of_content_being_removed_is_not_replayed}
       - {path: crates/registry-documents/tests/postgres_operator.rs, name: replay_refuses_an_unknown_version_and_an_unactivated_database}
       - {path: crates/registry-documents/tests/postgres_operator.rs, name: replay_returns_a_dead_lettered_verification_to_pending}
       - {path: crates/registry-documents/tests/postgres_operator.rs, name: a_replay_whose_audit_request_is_refused_changes_nothing}
@@ -366,3 +368,21 @@ entries:
       - {path: crates/registry-documents-core/src/project.rs, name: an_operator_profile_naming_an_institution_is_refused}
       - {path: crates/registry-documents-core/src/access.rs, name: an_operator_resolves_to_its_profile_and_has_no_standing_on_any_document}
       - {path: crates/registry-documents-core/src/wire.rs, name: operator_views_are_closed}
+  - id: DOCUMENTS-SEC-58
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: concurrent_replays_of_one_item_commit_exactly_once}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_stale_generation_or_live_work_is_refused_and_changes_nothing}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_repeated_command_answers_its_first_outcome_and_another_body_under_its_key_is_refused}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_returns_each_family_to_pending_under_the_next_generation_and_it_completes}
+      - {path: crates/registry-documents-core/src/wire.rs, name: an_operator_action_names_a_generation_and_a_bounded_printable_reason}
+      - {path: crates/registry-documents-core/src/wire.rs, name: a_generation_mismatch_names_the_current_generation}
+      - {path: crates/registry-documents/src/audit.rs, name: a_reason_reference_is_stable_and_hides_the_text}
+      - {path: crates/registry-documents/src/schema.rs, name: operator_actions_take_a_key_and_a_closed_body_and_answer_their_conflicts, features: [schema]}
+  - id: DOCUMENTS-SEC-59
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discarded_verification_never_releases_its_version}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_owed_erasure_is_never_discarded}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discarded_hook_delivery_is_never_sent_again_and_keeps_its_attempts}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_verification_of_content_being_removed_is_not_replayed}

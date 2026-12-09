@@ -43,6 +43,11 @@ path = "tests/postgres_operator_reads.rs"
 required-features = ["postgres-test"]
 
 [[test]]
+name = "postgres_operator_actions"
+path = "tests/postgres_operator_actions.rs"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "postgres_metrics"
 path = "tests/postgres_metrics.rs"
 required-features = ["postgres-test"]

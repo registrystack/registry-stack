@@ -841,10 +841,12 @@ async fn a_posture_transition_updates_hook_response_policy_with_the_database_fen
         .scalar("SELECT posture FROM documents_activations")
         .await;
     assert_eq!(activation, "development");
+    // Every delivery is captured for operator replay, so a dead letter
+    // keeps its payload until an operator replays or discards it.
     let replayable: bool = deployment
         .scalar("SELECT operator_replay FROM registry_webhook_deliveries")
         .await;
-    assert!(!replayable);
+    assert!(replayable);
     assert_eq!(
         prepared.deliver_hooks_once().await.unwrap(),
         DeliveryOutcome::Idle
@@ -1035,10 +1037,6 @@ async fn a_failing_destination_is_retried_then_dead_lettered_without_touching_th
     assert_eq!(prepared.verify_due().await, 1);
     let stored: Vec<u8> = deployment
         .scalar("SELECT payload FROM registry_outbox")
-        .await;
-    // Opt the fixture into shared operator replay so the dead letter retains its payload.
-    deployment
-        .execute("UPDATE registry_webhook_deliveries SET operator_replay = true")
         .await;
 
     assert_eq!(
@@ -1260,7 +1258,46 @@ async fn a_destination_changed_under_a_pending_delivery_refuses_startup_until_it
     );
     drop((prepared, api));
 
-    // Once it has drained, the same change starts.
+    // A dead letter an operator may still replay pins the binding too.
+    deployment.bind_hooks("https://moved.example.test/document-events");
+    prepare_with_verifier(&deployment.runtime, verifier.clone(), support::TEST_POSTURE)
+        .await
+        .expect_err("a replayable dead letter pins its destination binding");
+
+    // Once an operator discards it, the same change starts.
+    deployment.bind_hooks(UNREACHABLE_HOOKS_URL);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (event, delivery): (uuid::Uuid, String) = {
+        let row = deployment
+            .admin
+            .query_one(
+                &format!(
+                    "SELECT event_id, compiled_delivery_id
+                       FROM {}.registry_webhook_delivery_state",
+                    deployment.schema
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    let discarded = api
+        .send_json(
+            support::operator::OPERATOR,
+            axum::http::Method::POST,
+            &format!("/v1/operator/hook-deliveries/{event}/{delivery}/discard"),
+            Some("discard-before-moving"),
+            &json!({"expectedGeneration": 1, "reason": "the destination moves"}),
+        )
+        .await;
+    assert_eq!(
+        discarded.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&discarded.body)
+    );
+    drop((prepared, api));
     deployment.bind_hooks("https://moved.example.test/document-events");
     prepare_with_verifier(&deployment.runtime, verifier, support::TEST_POSTURE)
         .await

@@ -227,6 +227,42 @@ pub async fn replay(
     })
 }
 
+/// End the dead-lettered job of `version_id` under its current verifier
+/// binding for good, inside `transaction`: it moves to `expired` under the
+/// next generation, keeps its attempt count, and is never claimed, replayed,
+/// or re-armed again. The version stays pending and suspended, so it is
+/// never released; its custodian may still remove it. The update locks the
+/// row and changes it only while it is dead-lettered at
+/// `expected_generation`, so a concurrent replay or discard changes it at
+/// most once. Returns whether it changed the job.
+pub(crate) async fn discard(
+    transaction: &Transaction<'_>,
+    version_id: Uuid,
+    expected_generation: i64,
+) -> Result<bool, tokio_postgres::Error> {
+    let changed = transaction
+        .execute(
+            &format!(
+                "UPDATE documents_verification_jobs AS j
+                    SET generation = j.generation + 1, state = 'expired',
+                        next_attempt_at = NULL, attempt_started_at = NULL,
+                        lease_expires_at = NULL, lease_token = NULL, delivered_at = NULL,
+                        dead_lettered_at = NULL, expired_at = transaction_timestamp(),
+                        updated_at = transaction_timestamp()
+                   FROM documents_versions AS v
+                  WHERE v.version_id = j.version_id
+                    AND j.version_id = $1
+                    AND {current}
+                    AND j.generation = $3
+                    AND j.state = 'dead-lettered'",
+                current = current_part_condition("$2"),
+            ),
+            &[&version_id, &JOB_DOMAIN, &expected_generation],
+        )
+        .await?;
+    Ok(changed == 1)
+}
+
 /// Where a verdict comes from: the configured HTTP verifier, or no
 /// verifier at all.
 #[async_trait]
@@ -1012,21 +1048,29 @@ impl DispatchTransport for VerificationTransport {
 /// pending job under that binding. A job that already finished under the
 /// same binding is re-armed as a new generation, and a pending job under any
 /// other binding is cancelled, so no worker spends an attempt on a binding
-/// that can no longer record a verdict. Returns how many versions were
-/// suspended.
+/// that can no longer record a verdict. A version whose job an operator
+/// discarded ([`discard`]) is left as it is: it is never verified again.
+/// Returns how many versions were suspended.
 pub async fn sweep_bindings(store: &PostgresStore, binding: &str) -> Result<u64, StoreError> {
     let mut client = store.client().await?;
     let transaction = client.transaction().await?;
     store.fence(&transaction).await?;
     let rows = transaction
         .query(
-            "UPDATE documents_versions
-                SET eligibility = 'suspended', verification_binding_digest = $1,
-                    revision = revision + 1
-              WHERE upload_state = 'finalized' AND verification_state <> 'rejected'
-                AND erasure_state = 'none' AND verification_binding_digest <> $1
-              RETURNING version_id",
-            &[&binding],
+            &format!(
+                "UPDATE documents_versions AS v
+                    SET eligibility = 'suspended', verification_binding_digest = $1,
+                        revision = v.revision + 1
+                  WHERE v.upload_state = 'finalized' AND v.verification_state <> 'rejected'
+                    AND v.erasure_state = 'none' AND v.verification_binding_digest <> $1
+                    AND NOT EXISTS (
+                        SELECT 1 FROM documents_verification_jobs AS j
+                         WHERE j.version_id = v.version_id AND j.state = 'expired'
+                           AND {current})
+                  RETURNING v.version_id",
+                current = current_part_condition("$2"),
+            ),
+            &[&binding, &JOB_DOMAIN],
         )
         .await?;
     for row in &rows {

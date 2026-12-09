@@ -1743,10 +1743,10 @@ jobs:
         env:
           DOCUMENTSCTL_BIN: ${{ github.workspace }}/target/debug/documentsctl
         run: uv run --no-project --with PyYAML==6.0.2 products/documents/scripts/check-checkpoint.sh
-      - name: Verify database readiness, activation, the served runtime, operator reads, and S3 storage
+      - name: Verify database readiness, activation, the served runtime, operator reads and actions, and S3 storage
         env:
           DOCUMENTS_TEST_DATABASE_URL: postgresql://documents:documents_test@localhost:${{ job.services.postgres.ports['5432'] }}/documents
-        run: cargo test --locked -p registry-documents --features postgres-test --test postgres_startup --test postgres_operator --test postgres_operator_reads --test postgres_documents --test postgres_s3
+        run: cargo test --locked -p registry-documents --features postgres-test --test postgres_startup --test postgres_operator --test postgres_operator_reads --test postgres_operator_actions --test postgres_documents --test postgres_s3
       - name: Verify the documentsctl activation verbs against PostgreSQL
         env:
           DOCUMENTS_TEST_DATABASE_URL: postgresql://documents:documents_test@localhost:${{ job.services.postgres.ports['5432'] }}/documents

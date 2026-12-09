@@ -255,7 +255,9 @@ decisions:
       same for erasure jobs, the only way back for a dead-lettered erasure,
       which the sweep never re-arms. All use the runtime credential against
       an activated database and write the replay to the documentsctl
-      companion audit journal. No HTTP route lists or replays a job.
+      companion audit journal. Over HTTP, the operator routes list jobs
+      (DOCUMENTS-DEC-38) and replay them only for a policy's recoveryProfiles
+      (DOCUMENTS-SEC-58).
     alsoTrue: >-
       A replay names the current generation, so a replay issued from a stale
       listing fails rather than races.
@@ -549,3 +551,59 @@ decisions:
       answers the closed dead-letter reason the delivery table records.
     evidence:
       - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: each_family_lists_dead_lettered_work_with_its_generation_and_failure_class}
+  - id: DOCUMENTS-DEC-40
+    subject: An owed erasure is never discarded
+    decision: >-
+      The erasure-job discard route refuses every job with
+      operator.erasure-discard-refused once the caller may act on it. A
+      discard never erases, and an erasure a custodian asked for cannot be
+      abandoned, so the job stays dead-lettered, the version stays
+      erasure-pending with its bytes held, and the operator replays the job
+      once the storage answers or pauses erasure while it does not.
+    evidence:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_owed_erasure_is_never_discarded}
+  - id: DOCUMENTS-DEC-41
+    subject: A discard is final and keeps the item's history
+    decision: >-
+      A discarded verification job or hook delivery moves to expired under
+      its next generation and is never claimed, replayed, or discarded again;
+      its row and attempt count stay listed. A discarded verification leaves
+      its version pending and suspended for good, including across a change
+      of verifier binding; the custodian may still remove the document, and
+      a new upload is the way to have it verified.
+    evidence:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discarded_verification_never_releases_its_version}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discarded_hook_delivery_is_never_sent_again_and_keeps_its_attempts}
+  - id: DOCUMENTS-DEC-42
+    subject: Every hook delivery is captured for operator replay
+    decision: >-
+      Deliveries are captured with operator replay allowed, so a dead letter
+      keeps its payload until the hook payload retention ends and an
+      operator may replay or discard it. Like a pending delivery, such a dead
+      letter pins its destination binding: a runtime whose configuration no
+      longer holds that binding refuses to start until the operator discards
+      it or its payload retention ends.
+    evidence:
+      - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains}
+      - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_posture_transition_updates_hook_response_policy_with_the_database_fence_intact}
+  - id: DOCUMENTS-DEC-43
+    subject: An operator action's reason is journaled as a keyed reference
+    decision: >-
+      The journal request entry of an operator action carries a keyed
+      reference to the reason, never its text, as an activation's change
+      reference is kept. The reason is free text an operator types and may
+      name a person; the operator keeps the text in its own change record
+      and the reference proves which text was given.
+    evidence:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_returns_each_family_to_pending_under_the_next_generation_and_it_completes}
+      - {path: crates/registry-documents/src/audit.rs, name: a_reason_reference_is_stable_and_hides_the_text}
+  - id: DOCUMENTS-DEC-44
+    subject: A repeated operator command answers the item as it stands
+    decision: >-
+      A command repeated under its idempotency key with the same body
+      re-runs authorization, changes nothing, and answers the item as it
+      stands now, as a repeated grant issue does. Each request writes its own
+      journal pair; a repeat's response records the outcome repeated, so the
+      change itself is journaled once.
+    evidence:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_repeated_command_answers_its_first_outcome_and_another_body_under_its_key_is_refused}
