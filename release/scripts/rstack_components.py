@@ -15,6 +15,9 @@ SCHEMA_VERSION = "registry-stack.components.v1"
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 SESSION_COMPONENT_FIRST_RELEASE = (0, 55, 0)
+OPTIONAL_BINARY_FIRST_RELEASE = {
+    "evidence-oid4vp": (0, 56, 1),
+}
 
 # Binary names are the publication roster's exact asset stems. A product only
 # becomes installable where all baseline binaries have been published.
@@ -146,11 +149,16 @@ def build_component_manifest(version: str, payloads: list[dict[str, Any]]) -> di
         launcher[platform] = binaries[platform]["rstack"]
 
     classified = {"rstack", *DISTRIBUTION_ONLY_BINARIES}
-    standalone_session = tuple(map(int, version.split("."))) < SESSION_COMPONENT_FIRST_RELEASE
+    parsed_version = tuple(map(int, version.split(".")))
+    standalone_session = parsed_version < SESSION_COMPONENT_FIRST_RELEASE
     components: dict[str, dict[str, Any]] = {}
     for name, spec in PRODUCTS.items():
         baseline = spec["baseline"]
-        optional = spec["optional"]
+        optional = tuple(
+            binary
+            for binary in spec["optional"]
+            if parsed_version >= OPTIONAL_BINARY_FIRST_RELEASE.get(binary, (0, 0, 0))
+        )
         group = set(baseline) | set(optional)
         classified.update(group)
         if name == "session" and standalone_session:
