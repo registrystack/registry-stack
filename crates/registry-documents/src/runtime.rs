@@ -1720,7 +1720,7 @@ mod tests {
             )
             .replace("identity:\n", "")
             .replace(
-                "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]",
+                "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]",
                 "allowedClients: unrestricted",
             );
         std::fs::write(&path, text).unwrap();

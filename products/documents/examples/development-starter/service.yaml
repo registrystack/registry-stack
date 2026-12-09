@@ -18,3 +18,7 @@ roles:
     actorKind: human
     accessProfiles:
       documents: [reader]
+  operations:
+    actorKind: human
+    accessProfiles:
+      documents: [operations]

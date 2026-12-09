@@ -50,11 +50,12 @@ const PLACEHOLDER_CLIENT: &str = "journey-app";
 const PLACEHOLDER_SCOPE: &str = "records:get";
 /// The clients the starter's other access profiles name. The allowed list
 /// keeps them so every profile of the package resolves a client.
-const STARTER_CLIENTS: [&str; 4] = [
+const STARTER_CLIENTS: [&str; 5] = [
     "civil-registry-app",
     "citizen-portal",
     "partner-portal",
     "partner-service",
+    "operations-console",
 ];
 const STARTER_PROJECT: &str =
     include_str!("../../../../products/documents/examples/starter/documents.yaml");

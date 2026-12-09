@@ -98,6 +98,21 @@ pub const GRANT_PATH: &str = "/v1/document-grants/{grantId}";
 pub const DOCUMENT_ERASURE_PATH: &str = "/v1/documents/{documentId}/erasure";
 /// The route that lists the policies the caller may place documents under.
 pub const POLICIES_PATH: &str = "/v1/document-policies";
+/// The route that lists the content verification jobs of the policies the
+/// caller operates.
+pub const OPERATOR_VERIFICATION_JOBS_PATH: &str = "/v1/operator/verification-jobs";
+/// The route that reads the content verification job of one version.
+pub const OPERATOR_VERIFICATION_JOB_PATH: &str = "/v1/operator/verification-jobs/{versionId}";
+/// The route that lists the erasure jobs of the policies the caller
+/// operates.
+pub const OPERATOR_ERASURE_JOBS_PATH: &str = "/v1/operator/erasure-jobs";
+/// The route that reads the erasure job of one version.
+pub const OPERATOR_ERASURE_JOB_PATH: &str = "/v1/operator/erasure-jobs/{versionId}";
+/// The route that lists the hook deliveries of the policies the caller
+/// operates.
+pub const OPERATOR_HOOK_DELIVERIES_PATH: &str = "/v1/operator/hook-deliveries";
+/// The route that reads one hook delivery.
+pub const OPERATOR_HOOK_DELIVERY_PATH: &str = "/v1/operator/hook-deliveries/{eventId}/{deliveryId}";
 
 /// The header a creating request names its idempotency key in.
 pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
@@ -192,6 +207,27 @@ mod tests {
         assert_eq!(GRANT_PATH, "/v1/document-grants/{grantId}");
         assert_eq!(DOCUMENT_ERASURE_PATH, "/v1/documents/{documentId}/erasure");
         assert_eq!(POLICIES_PATH, "/v1/document-policies");
+        assert_eq!(
+            OPERATOR_VERIFICATION_JOBS_PATH,
+            "/v1/operator/verification-jobs"
+        );
+        assert_eq!(
+            OPERATOR_VERIFICATION_JOB_PATH,
+            "/v1/operator/verification-jobs/{versionId}"
+        );
+        assert_eq!(OPERATOR_ERASURE_JOBS_PATH, "/v1/operator/erasure-jobs");
+        assert_eq!(
+            OPERATOR_ERASURE_JOB_PATH,
+            "/v1/operator/erasure-jobs/{versionId}"
+        );
+        assert_eq!(
+            OPERATOR_HOOK_DELIVERIES_PATH,
+            "/v1/operator/hook-deliveries"
+        );
+        assert_eq!(
+            OPERATOR_HOOK_DELIVERY_PATH,
+            "/v1/operator/hook-deliveries/{eventId}/{deliveryId}"
+        );
         assert_eq!(IDEMPOTENCY_KEY_HEADER, "idempotency-key");
         assert_eq!(MAXIMUM_IDEMPOTENCY_KEY_BYTES, 128);
     }

@@ -23,8 +23,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use registry_documents_core::{
-    type_uri, Caller, IssueGrantRequest, ProblemCode, ReserveDocumentRequest, HEALTH_PATH,
-    READY_PATH,
+    type_uri, Caller, IssueGrantRequest, ProblemCode, ReserveDocumentRequest, WorkState,
+    HEALTH_PATH, READY_PATH,
 };
 use registry_platform_authcommon::{
     parse_bearer_token, DeclaredScope, FailedCheck, RefusalClass, RefusalNote,
@@ -34,6 +34,7 @@ use registry_platform_httpsec::{
     FrameworkRejection, ProblemBody, TraceContext,
 };
 
+use registry_platform_yaml::LocalId;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -56,6 +57,8 @@ pub const HTTP_PROBLEMS: &[ProblemCode] = ProblemCode::ALL;
 pub use registry_documents_core::{
     DOCUMENTS_PATH, DOCUMENT_CONTENT_PATH, DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH,
     DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
+    OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
+    OPERATOR_HOOK_DELIVERY_PATH, OPERATOR_VERIFICATION_JOBS_PATH, OPERATOR_VERIFICATION_JOB_PATH,
     POLICIES_PATH, UPLOAD_CONTENT_PATH,
 };
 
@@ -344,6 +347,12 @@ pub fn router(routes: DocumentRoutes) -> Router {
         .route(GRANT_PATH, delete(revoke_grant))
         .route(DOCUMENT_ERASURE_PATH, post(request_erasure))
         .route(POLICIES_PATH, get(policies))
+        .route(OPERATOR_VERIFICATION_JOBS_PATH, get(verification_jobs))
+        .route(OPERATOR_VERIFICATION_JOB_PATH, get(verification_job))
+        .route(OPERATOR_ERASURE_JOBS_PATH, get(erasure_jobs))
+        .route(OPERATOR_ERASURE_JOB_PATH, get(erasure_job))
+        .route(OPERATOR_HOOK_DELIVERIES_PATH, get(hook_deliveries))
+        .route(OPERATOR_HOOK_DELIVERY_PATH, get(hook_delivery))
         .with_state(routes.clone())
         .merge(probes);
     let unlimited = Router::new()
@@ -477,6 +486,27 @@ fn page(uri: &Uri) -> Result<PageRequest, ProblemCode> {
     let Query(query) =
         Query::<PageQuery>::try_from_uri(uri).map_err(|_| ProblemCode::RequestInvalid)?;
     PageRequest::parse(query.cursor.as_deref(), query.limit.as_deref())
+}
+
+/// The query of an operator list route: a page, an optional state to
+/// filter on, and nothing else.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkQuery {
+    cursor: Option<String>,
+    limit: Option<String>,
+    state: Option<String>,
+}
+
+fn work_page(uri: &Uri) -> Result<(PageRequest, Option<WorkState>), ProblemCode> {
+    let Query(query) =
+        Query::<WorkQuery>::try_from_uri(uri).map_err(|_| ProblemCode::RequestInvalid)?;
+    let state = query
+        .state
+        .map(|text| WorkState::from_str_exact(&text).ok_or(ProblemCode::RequestInvalid))
+        .transpose()?;
+    let page = PageRequest::parse(query.cursor.as_deref(), query.limit.as_deref())?;
+    Ok((page, state))
 }
 
 async fn reserve(State(routes): State<DocumentRoutes>, request: Request) -> Response {
@@ -683,6 +713,122 @@ async fn request_erasure(
             let view = routes
                 .service
                 .request_erasure(&caller, identifier(&document_id)?)
+                .await?;
+            Ok(Json(view).into_response())
+        }
+        .await,
+    )
+}
+
+async fn verification_jobs(
+    State(routes): State<DocumentRoutes>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    answer(
+        async {
+            let caller = routes.caller(&headers).await?;
+            let scope = routes.service.operator_scope(&caller)?;
+            let (page, state) = work_page(&uri)?;
+            let listed = routes
+                .service
+                .verification_jobs(&scope, state, &page)
+                .await?;
+            Ok(Json(listed).into_response())
+        }
+        .await,
+    )
+}
+
+async fn verification_job(
+    State(routes): State<DocumentRoutes>,
+    headers: HeaderMap,
+    Path(version_id): Path<String>,
+) -> Response {
+    answer(
+        async {
+            let caller = routes.caller(&headers).await?;
+            let scope = routes.service.operator_scope(&caller)?;
+            let view = routes
+                .service
+                .verification_job(&scope, identifier(&version_id)?)
+                .await?;
+            Ok(Json(view).into_response())
+        }
+        .await,
+    )
+}
+
+async fn erasure_jobs(
+    State(routes): State<DocumentRoutes>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    answer(
+        async {
+            let caller = routes.caller(&headers).await?;
+            let scope = routes.service.operator_scope(&caller)?;
+            let (page, state) = work_page(&uri)?;
+            let listed = routes.service.erasure_jobs(&scope, state, &page).await?;
+            Ok(Json(listed).into_response())
+        }
+        .await,
+    )
+}
+
+async fn erasure_job(
+    State(routes): State<DocumentRoutes>,
+    headers: HeaderMap,
+    Path(version_id): Path<String>,
+) -> Response {
+    answer(
+        async {
+            let caller = routes.caller(&headers).await?;
+            let scope = routes.service.operator_scope(&caller)?;
+            let view = routes
+                .service
+                .erasure_job(&scope, identifier(&version_id)?)
+                .await?;
+            Ok(Json(view).into_response())
+        }
+        .await,
+    )
+}
+
+async fn hook_deliveries(
+    State(routes): State<DocumentRoutes>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    answer(
+        async {
+            let caller = routes.caller(&headers).await?;
+            let scope = routes.service.operator_scope(&caller)?;
+            let (page, state) = work_page(&uri)?;
+            let listed = routes.service.hook_deliveries(&scope, state, &page).await?;
+            Ok(Json(listed).into_response())
+        }
+        .await,
+    )
+}
+
+async fn hook_delivery(
+    State(routes): State<DocumentRoutes>,
+    headers: HeaderMap,
+    Path((event_id, delivery_id)): Path<(String, String)>,
+) -> Response {
+    answer(
+        async {
+            let caller = routes.caller(&headers).await?;
+            let scope = routes.service.operator_scope(&caller)?;
+            let event_id = identifier(&event_id)?;
+            // A delivery id is a hook id; one outside that grammar names
+            // nothing, like a malformed path id.
+            let delivery_id = LocalId::new(delivery_id)
+                .map_err(|_| ServiceError::concealed(FailedCheck::Visibility))?;
+            let view = routes
+                .service
+                .hook_delivery(&scope, event_id, delivery_id)
                 .await?;
             Ok(Json(view).into_response())
         }

@@ -57,7 +57,7 @@ pub const JOB_TABLE: &str = "documents_verification_jobs";
 pub const DISABLED_BINDING: &str = "disabled";
 
 /// The domain the job part is derived under.
-const JOB_DOMAIN: &[u8] = b"documents-content-verification-v1";
+pub(crate) const JOB_DOMAIN: &[u8] = b"documents-content-verification-v1";
 /// The binding domain of the HTTP verifier.
 const HTTP_BINDING_DOMAIN: &str = "documents-content-verification-http-v1";
 
@@ -95,6 +95,23 @@ pub fn verification_policy() -> JobPolicy {
     }
 }
 
+/// The SQL condition that the job `j` is the one under its version `v`'s
+/// current verifier binding, with the job domain bound as `domain`. It
+/// derives the part exactly as [`job_part`] does: the SHA-256 of the
+/// domain, then each part prefixed with its length as an eight-byte
+/// big-endian integer.
+pub(crate) fn current_part_condition(domain: &str) -> String {
+    format!(
+        "v.verification_binding_digest IS NOT NULL
+         AND j.part = 'sha256:' || encode(sha256(
+                 {domain}::bytea
+                 || int8send(16) || uuid_send(j.version_id)
+                 || int8send(octet_length(v.verification_binding_digest))
+                 || convert_to(v.verification_binding_digest, 'UTF8')
+             ), 'hex')"
+    )
+}
+
 /// The job table the verification jobs live in, under `schema`.
 pub fn job_table(schema: &str) -> Result<JobTable, ConfigError> {
     JobTable::new(schema, JOB_TABLE, "version_id", "part")
@@ -109,9 +126,7 @@ pub use crate::replay::{
 ///
 /// A job under a binding the version no longer carries is not the one a
 /// replay reaches; the startup sweep gave the version another. The query
-/// drops it before the limit by deriving each version's current part in
-/// SQL exactly as [`job_part`] does: the SHA-256 of the domain, then each
-/// part prefixed with its length as an eight-byte big-endian integer.
+/// drops it before the limit through [`current_part_condition`].
 pub async fn dead_letters(
     store: &PostgresStore,
     limit: u16,
@@ -120,20 +135,17 @@ pub async fn dead_letters(
     let client = store.client().await?;
     let rows = client
         .query(
-            "SELECT j.version_id, j.generation, j.attempt,
-                    to_char(j.dead_lettered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
-               FROM documents_verification_jobs j
-               JOIN documents_versions v ON v.version_id = j.version_id
-              WHERE j.state = 'dead-lettered'
-                AND v.verification_binding_digest IS NOT NULL
-                AND j.part = 'sha256:' || encode(sha256(
-                        $2::bytea
-                        || int8send(16) || uuid_send(j.version_id)
-                        || int8send(octet_length(v.verification_binding_digest))
-                        || convert_to(v.verification_binding_digest, 'UTF8')
-                    ), 'hex')
-              ORDER BY j.dead_lettered_at, j.version_id
-              LIMIT $1",
+            &format!(
+                "SELECT j.version_id, j.generation, j.attempt,
+                        to_char(j.dead_lettered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+                   FROM documents_verification_jobs j
+                   JOIN documents_versions v ON v.version_id = j.version_id
+                  WHERE j.state = 'dead-lettered'
+                    AND {current}
+                  ORDER BY j.dead_lettered_at, j.version_id
+                  LIMIT $1",
+                current = current_part_condition("$2"),
+            ),
             &[&limit, &JOB_DOMAIN],
         )
         .await?;

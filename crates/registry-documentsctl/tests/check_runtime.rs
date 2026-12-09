@@ -54,7 +54,7 @@ fn deferred_hook_transport_preserves_runtime_checks() {
     );
 
     let invalid = runtime.replace(
-        "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]",
+        "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]",
         "allowedClients: unrestricted",
     );
     assert_ne!(invalid, runtime);

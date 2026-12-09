@@ -52,7 +52,7 @@ authentication:
         # The OAuth clients this issuer admits: a list, or `from-package` for
         # the clients the access profiles in documents.yaml name. The list is
         # never empty, and `unrestricted` is refused.
-        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]
+        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]
         # The caller kind of every token from this issuer, or of each named
         # client's tokens, when the issuer does not emit one. Write one of
         # the two. A token that names another kind is refused. Every access

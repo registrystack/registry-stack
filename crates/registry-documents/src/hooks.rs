@@ -331,6 +331,26 @@ impl DocumentEvent {
     }
 }
 
+/// The outbox `entity_id` of an event about one document version.
+pub(crate) const VERSION_ENTITY: &str = "document-version";
+/// The outbox `entity_id` of an event about one document grant.
+pub(crate) const GRANT_ENTITY: &str = "document-grant";
+
+/// A lowercase hyphenated UUID, as the record references spell one.
+const UUID_PATTERN: &str = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
+/// A PostgreSQL pattern whose one group is the version id of the record
+/// reference [`DocumentEvent::subject`] writes for a version event.
+pub(crate) fn version_reference_pattern() -> String {
+    format!("^{DOCUMENTS_PATH}/{UUID_PATTERN}/versions/({UUID_PATTERN})$")
+}
+
+/// A PostgreSQL pattern whose one group is the grant id of the record
+/// reference [`DocumentEvent::subject`] writes for a grant event.
+pub(crate) fn grant_reference_pattern() -> String {
+    format!("^{GRANTS_PATH}/({UUID_PATTERN})$")
+}
+
 /// One observer declaration and the document policies it is scoped to.
 /// The shared declaration has no place for the scope, so it travels beside
 /// it.
@@ -665,9 +685,9 @@ impl ActivatedHooks {
             self.schema
         );
         let entity_id = match hook.trigger {
-            HookTrigger::DocumentGrantChanged => "document-grant",
+            HookTrigger::DocumentGrantChanged => GRANT_ENTITY,
             HookTrigger::DocumentVersionReady | HookTrigger::DocumentVersionRejected => {
-                "document-version"
+                VERSION_ENTITY
             }
         };
         let subject_reference = subject.reference().to_owned();

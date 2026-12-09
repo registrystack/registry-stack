@@ -946,6 +946,44 @@ mod tests {
     }
 
     #[test]
+    fn an_operator_resolves_to_its_profile_and_has_no_standing_on_any_document() {
+        let operator = caller(
+            "operations-console",
+            "operator-1",
+            "documents:operate",
+            ActorKind::Human,
+        );
+        assert_eq!(operator.profile_id.as_str(), "operations");
+        assert_eq!(operator.role, ActsAs::Operator);
+        assert_eq!(operator.institution, None);
+        for id in ["citizen-delivery", "institutional-custody", "named-share"] {
+            let policy = policy(id);
+            assert_eq!(
+                place_custody(&policy, &operator, ask("operator-1")),
+                Err(ProblemCode::CustodyNotPermitted),
+                "{id}"
+            );
+            let own = Custody {
+                issuer: ISSUER.to_owned(),
+                subject: "operator-1".to_owned(),
+                kind: ActorKind::Human,
+                represented_principal: None,
+            };
+            let reserver = Reserver {
+                issuer: ISSUER,
+                subject: "operator-1",
+                kind: ActorKind::Human,
+            };
+            assert_eq!(
+                standing(&policy, &own, reserver, &operator),
+                Standing::default(),
+                "{id}"
+            );
+            assert!(!is_recipient(&policy, &operator), "{id}");
+        }
+    }
+
+    #[test]
     fn only_recipient_profiles_may_hold_a_grant() {
         let policy = policy("citizen-delivery");
         assert!(is_recipient(&policy, &reader("reader-1")));

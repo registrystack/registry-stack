@@ -42,7 +42,7 @@ authentication:
         audience: urn:example:documents
         scopeClaim: scope
         # Required; `unrestricted` is a startup refusal.
-        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]
+        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]
         # Signing keys come from the issuer's discovery document by default. A
         # static key set suits a host that cannot reach the issuer, or a local
         # test issuer: it is read once at startup and never rotates, so replace

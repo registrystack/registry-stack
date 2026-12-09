@@ -81,6 +81,11 @@
           "const": "recipient",
           "description": "Reads exactly the document version a document grant names.",
           "type": "string"
+        },
+        {
+          "const": "operator",
+          "description": "Lists and reads the verification, erasure, and hook delivery work of\nthe policies that name it in `operatorProfiles`; never a document's\ncontent, and never a custodian, grantor, or recipient.",
+          "type": "string"
         }
       ]
     },
@@ -141,8 +146,24 @@
         "mandatoryRestrictions": {
           "$ref": "#/$defs/MandatoryRestrictions"
         },
+        "operatorProfiles": {
+          "description": "Operator profiles that may list and read this policy's verification\njobs, erasure jobs, and hook deliveries. Empty grants nobody.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "recipientProfiles": {
           "description": "Profiles a document grant may name as its recipient.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "recoveryProfiles": {
+          "description": "Operator profiles that may replay or discard that work. Each is also\none of the `operatorProfiles`. Empty grants nobody.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -170,6 +191,8 @@
         "representedPrincipalGrants",
         "custodian",
         "recipientProfiles",
+        "operatorProfiles",
+        "recoveryProfiles",
         "mandatoryRestrictions"
       ],
       "type": "object"

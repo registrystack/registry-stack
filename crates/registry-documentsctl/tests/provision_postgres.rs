@@ -88,7 +88,7 @@ authentication:
         issuer: https://identity.example.test/realms/registry
         audience: urn:example:documents
         scopeClaim: scope
-        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]
+        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]
 audit:
   destination: file
   path: {audit}
@@ -176,7 +176,7 @@ async fn provision_then_apply_then_serve_with_split_roles() {
     // The runtime verifies tokens against a static key set, so it starts
     // without reaching the issuer.
     const ALLOWED_CLIENTS: &str =
-        "        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]\n";
+        "        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]\n";
     assert!(document.contains("  transport: loopback-plaintext\n"));
     assert!(document.contains(ALLOWED_CLIENTS));
     std::fs::write(

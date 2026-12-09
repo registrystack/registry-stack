@@ -154,6 +154,17 @@ impl DocumentsProject {
                 }
             }
         }
+        for (id, profile) in &self.access_profiles {
+            if profile.acts_as == ActsAs::Operator && profile.institution.is_some() {
+                findings.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "documents.project.operator-institution",
+                    &format!("/accessProfiles/{id}/institution"),
+                    "an operator profile acts for no institution",
+                    "Remove institution from the operator profile: an operator reserves no document, so no issuing institution is recorded for it.",
+                ));
+            }
+        }
         for id in self.profiles_without_own_scope() {
             findings.push(document.diagnostic_at_value(
                 Severity::Error,
@@ -177,6 +188,16 @@ impl DocumentsProject {
                     &policy.recipient_profiles,
                     RECIPIENT_ROLES,
                 ),
+                (
+                    "operatorProfiles",
+                    &policy.operator_profiles,
+                    OPERATOR_ROLES,
+                ),
+                (
+                    "recoveryProfiles",
+                    &policy.recovery_profiles,
+                    OPERATOR_ROLES,
+                ),
             ];
             for (member, list, roles) in lists {
                 for (index, profile) in list.iter().enumerate() {
@@ -185,6 +206,17 @@ impl DocumentsProject {
                     {
                         findings.push(finding);
                     }
+                }
+            }
+            for (index, profile) in policy.recovery_profiles.iter().enumerate() {
+                if !policy.operator_profiles.contains(profile) {
+                    findings.push(document.diagnostic_at_value(
+                        Severity::Error,
+                        "documents.project.recovery-profile-not-operator",
+                        &format!("{base}/recoveryProfiles/{index}"),
+                        "this recovery profile is not one of the policy's operator profiles",
+                        "List the profile in operatorProfiles too: an operator recovers only the work it may read.",
+                    ));
                 }
             }
             let pointer = format!("{base}/representedPrincipalProfile");
@@ -291,7 +323,7 @@ impl DocumentsProject {
                     "documents.project.profile-role-mismatch",
                     pointer,
                     "this names an access profile whose role this member does not admit",
-                    "Custody profiles have the custodian or represented-principal role, granting profiles the custodian role, the represented principal profile the represented-principal role, and recipient profiles the recipient role.",
+                    "Custody profiles have the custodian or represented-principal role, granting profiles the custodian role, the represented principal profile the represented-principal role, recipient profiles the recipient role, and operator and recovery profiles the operator role.",
                 ))
             }
             Some(_) => None,
@@ -307,6 +339,8 @@ const GRANTING_ROLES: &[ActsAs] = &[ActsAs::Custodian];
 const REPRESENTED_PRINCIPAL_ROLES: &[ActsAs] = &[ActsAs::RepresentedPrincipal];
 /// The roles a policy's recipient profiles may have.
 const RECIPIENT_ROLES: &[ActsAs] = &[ActsAs::Recipient];
+/// The roles a policy's operator and recovery profiles may have.
+const OPERATOR_ROLES: &[ActsAs] = &[ActsAs::Operator];
 
 /// One declared caller profile.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -454,6 +488,10 @@ pub enum ActsAs {
     RepresentedPrincipal,
     /// Reads exactly the document version a document grant names.
     Recipient,
+    /// Lists and reads the verification, erasure, and hook delivery work of
+    /// the policies that name it in `operatorProfiles`; never a document's
+    /// content, and never a custodian, grantor, or recipient.
+    Operator,
 }
 
 /// One document policy: who may hold, grant, and receive a document held
@@ -479,6 +517,12 @@ pub struct DocumentPolicy {
     pub custodian: CustodianRule,
     /// Profiles a document grant may name as its recipient.
     pub recipient_profiles: UniqueList<LocalId>,
+    /// Operator profiles that may list and read this policy's verification
+    /// jobs, erasure jobs, and hook deliveries. Empty grants nobody.
+    pub operator_profiles: UniqueList<LocalId>,
+    /// Operator profiles that may replay or discard that work. Each is also
+    /// one of the `operatorProfiles`. Empty grants nobody.
+    pub recovery_profiles: UniqueList<LocalId>,
     pub mandatory_restrictions: MandatoryRestrictions,
 }
 
@@ -764,7 +808,7 @@ mod tests {
             .unwrap_or_else(|report| panic!("the starter project is refused: {report:?}"));
         let project = decoded.value;
         assert_eq!(project.project.id.as_str(), "civil-registry-documents");
-        assert_eq!(project.access_profiles.len(), 4);
+        assert_eq!(project.access_profiles.len(), 5);
         assert_eq!(project.document_policies.len(), 3);
         assert_eq!(project.hooks.len(), 3);
         assert_eq!(
@@ -1274,6 +1318,172 @@ mod tests {
                 )]
             );
         }
+    }
+
+    /// The starter's `citizen-delivery` operator lines, rewritten to `with`.
+    fn citizen_delivery_operators(with: &str) -> String {
+        let written = "    operatorProfiles: [operations]\n    recoveryProfiles: [operations]\n";
+        assert!(STARTER.contains(written));
+        let text = STARTER.replacen(written, with, 1);
+        assert_ne!(text, STARTER);
+        text
+    }
+
+    #[test]
+    fn every_starter_policy_names_its_operator_and_recovery_profiles() {
+        let project = DocumentsProject::decode("documents.yaml", STARTER.as_bytes())
+            .expect("the starter reads")
+            .value;
+        let operations = LocalId::new("operations").unwrap();
+        assert_eq!(
+            project.access_profiles[&operations].acts_as,
+            ActsAs::Operator
+        );
+        assert_eq!(project.access_profiles[&operations].institution, None);
+        for (id, policy) in &project.document_policies {
+            assert_eq!(
+                &policy.operator_profiles[..],
+                std::slice::from_ref(&operations),
+                "{id}"
+            );
+            assert_eq!(
+                &policy.recovery_profiles[..],
+                std::slice::from_ref(&operations),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_operator_and_recovery_lists_grant_nobody_and_are_admitted() {
+        let text =
+            citizen_delivery_operators("    operatorProfiles: []\n    recoveryProfiles: []\n");
+        let project = DocumentsProject::decode("documents.yaml", text.as_bytes())
+            .expect("empty operator lists are admitted")
+            .value;
+        let policy = &project.document_policies[&LocalId::new("citizen-delivery").unwrap()];
+        assert!(policy.operator_profiles.is_empty());
+        assert!(policy.recovery_profiles.is_empty());
+    }
+
+    #[test]
+    fn a_policy_without_operator_or_recovery_profiles_is_refused() {
+        for kept in [
+            "    operatorProfiles: [operations]\n",
+            "    recoveryProfiles: [operations]\n",
+        ] {
+            let paths: Vec<String> = refusals(&citizen_delivery_operators(kept))
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect();
+            assert_eq!(paths, ["/documentPolicies/citizen-delivery"], "{kept}");
+        }
+    }
+
+    #[test]
+    fn an_operator_list_naming_an_undeclared_or_non_operator_profile_is_refused() {
+        for (written, code, path) in [
+            (
+                "    operatorProfiles: [auditor]\n    recoveryProfiles: []\n",
+                "documents.project.unknown-profile",
+                "/documentPolicies/citizen-delivery/operatorProfiles/0",
+            ),
+            (
+                "    operatorProfiles: [reader]\n    recoveryProfiles: []\n",
+                "documents.project.profile-role-mismatch",
+                "/documentPolicies/citizen-delivery/operatorProfiles/0",
+            ),
+            (
+                "    operatorProfiles: [operations, custodian-app]\n    recoveryProfiles: [operations]\n",
+                "documents.project.profile-role-mismatch",
+                "/documentPolicies/citizen-delivery/operatorProfiles/1",
+            ),
+        ] {
+            assert_eq!(
+                refusals(&citizen_delivery_operators(written)),
+                [(code.to_owned(), path.to_owned())],
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_recovery_profile_outside_the_operator_profiles_is_refused() {
+        let text = citizen_delivery_operators(
+            "    operatorProfiles: []\n    recoveryProfiles: [operations]\n",
+        );
+        assert_eq!(
+            refusals(&text),
+            [(
+                "documents.project.recovery-profile-not-operator".to_owned(),
+                "/documentPolicies/citizen-delivery/recoveryProfiles/0".to_owned()
+            )]
+        );
+        let text = citizen_delivery_operators(
+            "    operatorProfiles: [operations]\n    recoveryProfiles: [citizen]\n",
+        );
+        let codes: Vec<String> = refusals(&text).into_iter().map(|(code, _)| code).collect();
+        assert_eq!(
+            codes,
+            [
+                "documents.project.profile-role-mismatch",
+                "documents.project.recovery-profile-not-operator"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_operator_profile_in_a_custody_granting_recipient_or_represented_slot_is_refused() {
+        for (written, replaced, path) in [
+            (
+                "    recipientProfiles: [reader]\n    # Operator",
+                "    recipientProfiles: [reader, operations]\n    # Operator",
+                "/documentPolicies/citizen-delivery/recipientProfiles/1",
+            ),
+            (
+                "    custodyProfiles: [custodian-app, citizen]\n",
+                "    custodyProfiles: [custodian-app, operations]\n",
+                "/documentPolicies/named-share/custodyProfiles/1",
+            ),
+            (
+                "    grantingProfiles: [custodian-app]\n    # The person the document concerns",
+                "    grantingProfiles: [operations]\n    # The person the document concerns",
+                "/documentPolicies/institutional-custody/grantingProfiles/0",
+            ),
+            (
+                "    representedPrincipalProfile: citizen\n    # Whether",
+                "    representedPrincipalProfile: operations\n    # Whether",
+                "/documentPolicies/citizen-delivery/representedPrincipalProfile",
+            ),
+        ] {
+            let text = STARTER.replacen(written, replaced, 1);
+            assert_ne!(text, STARTER, "{path}");
+            assert_eq!(
+                refusals(&text),
+                [(
+                    "documents.project.profile-role-mismatch".to_owned(),
+                    path.to_owned()
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn an_operator_profile_naming_an_institution_is_refused() {
+        let written = "    # operator: reads the stuck work of the policies that list it, never content.\n    actsAs: operator\n";
+        assert!(STARTER.contains(written));
+        let text = STARTER.replacen(
+            written,
+            &format!("{written}    institution: civil-registry\n"),
+            1,
+        );
+        assert_eq!(
+            refusals(&text),
+            [(
+                "documents.project.operator-institution".to_owned(),
+                "/accessProfiles/operations/institution".to_owned()
+            )]
+        );
     }
 
     #[test]

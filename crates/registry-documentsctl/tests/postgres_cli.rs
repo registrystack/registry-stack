@@ -102,7 +102,7 @@ authentication:
         issuer: https://identity.example.test/realms/registry
         audience: urn:example:documents
         scopeClaim: scope
-        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]
+        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]
 audit:
   destination: file
   path: {audit}

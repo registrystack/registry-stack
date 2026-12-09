@@ -307,6 +307,85 @@
         ],
         "type": "object"
       },
+      "ErasureJobPage": {
+        "additionalProperties": false,
+        "description": "One page of erasure jobs, in version reservation order.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ErasureJobView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "description": "The cursor of the next page; absent on the last page.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ErasureJobView": {
+        "additionalProperties": false,
+        "description": "One erasure job as an operator reads it: the verification job's fields\nand when the version's erasure fell due.",
+        "properties": {
+          "attempt": {
+            "description": "Attempts used in this generation.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deadLetteredAt": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "dueAt": {
+            "description": "When the version's cleanup grace ended and its erasure fell due.",
+            "type": "string"
+          },
+          "failureClass": {
+            "$ref": "#/components/schemas/JobFailureClass",
+            "description": "Present while the job is dead-lettered."
+          },
+          "generation": {
+            "description": "Advanced by every replay; an action names the generation it acts on.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "nextAttemptAt": {
+            "description": "When the next attempt is due, while the job is pending.",
+            "type": "string"
+          },
+          "policyId": {
+            "$ref": "#/components/schemas/LocalId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WorkState"
+          },
+          "updatedAt": {
+            "description": "When the job last changed state, RFC 3339.",
+            "type": "string"
+          },
+          "versionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "versionId",
+          "documentId",
+          "policyId",
+          "state",
+          "generation",
+          "attempt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "ExternalId": {
         "description": "An identifier another system issues, written exactly as its issuer gives it.",
         "maxLength": 512,
@@ -340,6 +419,101 @@
         ],
         "type": "object"
       },
+      "HookDeliveryPage": {
+        "additionalProperties": false,
+        "description": "One page of hook deliveries, in capture order.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HookDeliveryView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "description": "The cursor of the next page; absent on the last page.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "HookDeliveryView": {
+        "additionalProperties": false,
+        "description": "One hook delivery as an operator reads it: which hook, trigger, and\ndestination, under which policy, and where it stands. Never the payload,\na URL, a document, version, or grant id, or anything the event projects.",
+        "properties": {
+          "attempt": {
+            "description": "Attempts used in this generation.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "createdAt": {
+            "description": "When the event was captured, RFC 3339.",
+            "type": "string"
+          },
+          "deadLetteredAt": {
+            "type": "string"
+          },
+          "deliveryId": {
+            "description": "The delivery's key beside the event id.",
+            "type": "string"
+          },
+          "destinationId": {
+            "description": "The destination id the runtime configuration binds under\n`destinations.hooks`; never its URL.",
+            "type": "string"
+          },
+          "eventId": {
+            "type": "string"
+          },
+          "failureClass": {
+            "description": "The closed reason the delivery was dead-lettered for, while it is\ndead-lettered and a reason was recorded.",
+            "type": "string"
+          },
+          "generation": {
+            "description": "Advanced by every replay; an action names the generation it acts on.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hookId": {
+            "description": "The hook in `documents.yaml` the event was captured for.",
+            "type": "string"
+          },
+          "nextAttemptAt": {
+            "description": "When the next attempt is due, while the delivery is pending.",
+            "type": "string"
+          },
+          "policyId": {
+            "$ref": "#/components/schemas/LocalId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WorkState"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "When the delivery last changed state, RFC 3339.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "eventId",
+          "deliveryId",
+          "hookId",
+          "trigger",
+          "destinationId",
+          "policyId",
+          "state",
+          "generation",
+          "attempt",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
       "IssueGrantRequest": {
         "additionalProperties": false,
         "description": "The body of `POST /v1/documents/{documentId}/grants`: name one recipient\nfor one exact version.",
@@ -364,6 +538,14 @@
           "grantee"
         ],
         "type": "object"
+      },
+      "JobFailureClass": {
+        "description": "Why a dead-lettered job stopped. The job tables keep no failure code, so\nthe class is read from the attempt count: a job that used every attempt\nits policy allows exhausted them, and one that stopped earlier was ended\nby a permanent failure.",
+        "enum": [
+          "attempts-exhausted",
+          "failed-permanently"
+        ],
+        "type": "string"
       },
       "LocalId": {
         "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
@@ -581,6 +763,94 @@
           "mediaType"
         ],
         "type": "object"
+      },
+      "VerificationJobPage": {
+        "additionalProperties": false,
+        "description": "One page of verification jobs, in version reservation order.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationJobView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "description": "The cursor of the next page; absent on the last page.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "VerificationJobView": {
+        "additionalProperties": false,
+        "description": "One content verification job, the one under its version's current\nverifier binding, as an operator reads it: identifiers, state, and\ntimes. Never content, a label, a custodian, a grant, or a digest.",
+        "properties": {
+          "attempt": {
+            "description": "Attempts used in this generation.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "deadLetteredAt": {
+            "type": "string"
+          },
+          "documentId": {
+            "type": "string"
+          },
+          "failureClass": {
+            "$ref": "#/components/schemas/JobFailureClass",
+            "description": "Present while the job is dead-lettered."
+          },
+          "generation": {
+            "description": "Advanced by every replay; an action names the generation it acts on.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "nextAttemptAt": {
+            "description": "When the next attempt is due, while the job is pending.",
+            "type": "string"
+          },
+          "policyId": {
+            "$ref": "#/components/schemas/LocalId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WorkState"
+          },
+          "updatedAt": {
+            "description": "When the job last changed state, RFC 3339.",
+            "type": "string"
+          },
+          "versionId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "versionId",
+          "documentId",
+          "policyId",
+          "state",
+          "generation",
+          "attempt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "WorkState": {
+        "description": "Where one piece of dispatched work stands: a verification job, an\nerasure job, or a hook delivery, as its dispatch table stores it. A hook\ndelivery is never `unknown` or `cancelled`.",
+        "enum": [
+          "pending",
+          "leased",
+          "delivered",
+          "dead-lettered",
+          "expired",
+          "unknown",
+          "cancelled"
+        ],
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -2781,6 +3051,1197 @@
           }
         ],
         "summary": "Download one releasable document version, as the custodian or a grant holder."
+      }
+    },
+    "/v1/operator/erasure-jobs": {
+      "get": {
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "operationId": "listErasureJobs",
+        "parameters": [
+          {
+            "description": "The opaque cursor a previous page returned as `nextCursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Items per page.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only items in this state; every state when omitted.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "enum": [
+                "pending",
+                "leased",
+                "delivered",
+                "dead-lettered",
+                "expired",
+                "unknown",
+                "cancelled"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasureJobPage"
+                }
+              }
+            },
+            "description": "The operation succeeded."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The bearer challenge.",
+                "required": true,
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "profile.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: profile.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "resource.not-found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: resource.not-found."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "required": true,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List the erasure jobs of the policies the caller operates."
+      }
+    },
+    "/v1/operator/erasure-jobs/{versionId}": {
+      "get": {
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "operationId": "readErasureJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "versionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasureJobView"
+                }
+              }
+            },
+            "description": "The operation succeeded."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The bearer challenge.",
+                "required": true,
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "profile.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: profile.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "resource.not-found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: resource.not-found."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "required": true,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Read one version's erasure job."
+      }
+    },
+    "/v1/operator/hook-deliveries": {
+      "get": {
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "operationId": "listHookDeliveries",
+        "parameters": [
+          {
+            "description": "The opaque cursor a previous page returned as `nextCursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Items per page.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only items in this state; every state when omitted.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "enum": [
+                "pending",
+                "leased",
+                "delivered",
+                "dead-lettered",
+                "expired",
+                "unknown",
+                "cancelled"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookDeliveryPage"
+                }
+              }
+            },
+            "description": "The operation succeeded."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The bearer challenge.",
+                "required": true,
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "profile.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: profile.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "resource.not-found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: resource.not-found."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "required": true,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List the hook deliveries of the policies the caller operates."
+      }
+    },
+    "/v1/operator/hook-deliveries/{eventId}/{deliveryId}": {
+      "get": {
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "operationId": "readHookDelivery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "deliveryId",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookDeliveryView"
+                }
+              }
+            },
+            "description": "The operation succeeded."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The bearer challenge.",
+                "required": true,
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "profile.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: profile.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "resource.not-found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: resource.not-found."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "required": true,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Read one hook delivery."
+      }
+    },
+    "/v1/operator/verification-jobs": {
+      "get": {
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "operationId": "listVerificationJobs",
+        "parameters": [
+          {
+            "description": "The opaque cursor a previous page returned as `nextCursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Items per page.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only items in this state; every state when omitted.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "enum": [
+                "pending",
+                "leased",
+                "delivered",
+                "dead-lettered",
+                "expired",
+                "unknown",
+                "cancelled"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationJobPage"
+                }
+              }
+            },
+            "description": "The operation succeeded."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The bearer challenge.",
+                "required": true,
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "profile.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: profile.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "resource.not-found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: resource.not-found."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "required": true,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List the content verification jobs of the policies the caller operates."
+      }
+    },
+    "/v1/operator/verification-jobs/{versionId}": {
+      "get": {
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "operationId": "readVerificationJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "versionId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationJobView"
+                }
+              }
+            },
+            "description": "The operation succeeded."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "The bearer challenge.",
+                "required": true,
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "profile.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: profile.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "resource.not-found"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: resource.not-found."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "required": true,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Read one version's content verification job, under its current verifier binding."
       }
     },
     "/v1/uploads/{uploadId}/content": {

@@ -6746,7 +6746,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "a6a9376ed04286fa8798dc5b48f7a86351080e069d6efa9ea9858984aac88b2c"
+        "sha256": "ad0d7b85313548ca033a858d8367631696b2123ae000799efda4d141e7684d67"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-grant-changed.schema.json",
@@ -6764,7 +6764,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "a6a9376ed04286fa8798dc5b48f7a86351080e069d6efa9ea9858984aac88b2c"
+        "sha256": "ad0d7b85313548ca033a858d8367631696b2123ae000799efda4d141e7684d67"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-ready.schema.json",
@@ -6782,7 +6782,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "a6a9376ed04286fa8798dc5b48f7a86351080e069d6efa9ea9858984aac88b2c"
+        "sha256": "ad0d7b85313548ca033a858d8367631696b2123ae000799efda4d141e7684d67"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-rejected.schema.json",
@@ -6800,11 +6800,11 @@
       "description": "Registry Document Store project JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "a6a9376ed04286fa8798dc5b48f7a86351080e069d6efa9ea9858984aac88b2c"
+        "sha256": "ad0d7b85313548ca033a858d8367631696b2123ae000799efda4d141e7684d67"
       },
       "artifact": {
         "path": "products/documents/generated/project/project.schema.json",
-        "sha256": "2e63a41bad5eeaba48694f601aaa40378fde6e25d8c181f7690227c5d7ad7d93",
+        "sha256": "a264391862013e293a9936cab7ca2829fc7814b629bc6f543845a60483455427",
         "mediaType": "application/schema+json"
       }
     },
@@ -6818,7 +6818,7 @@
       "description": "Registry Document Store runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "a6a9376ed04286fa8798dc5b48f7a86351080e069d6efa9ea9858984aac88b2c"
+        "sha256": "ad0d7b85313548ca033a858d8367631696b2123ae000799efda4d141e7684d67"
       },
       "artifact": {
         "path": "products/documents/generated/runtime/runtime.schema.json",

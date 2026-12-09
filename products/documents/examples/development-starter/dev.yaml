@@ -24,4 +24,8 @@ people:
     subject: starter-partner
     client: partner-portal
     roles: [reader]
+  operations:
+    subject: starter-operations
+    client: operations-console
+    roles: [operations]
 journeyFile: dev-journeys.yaml
