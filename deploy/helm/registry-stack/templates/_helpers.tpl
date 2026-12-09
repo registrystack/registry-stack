@@ -87,6 +87,11 @@ the component is not served in this release.
 {{- fail (printf "%s targets casework, which this release does not serve." .owner) -}}
 {{- end -}}
 {{- dict "host" (printf "%s%s" (include "registry-stack.caseworkName" $root) $suffix) "port" $root.Values.casework.service.port "podPort" 8100 "component" "casework" | toJson -}}
+{{- else if eq .target "coordinator" -}}
+{{- if not (and $root.Values.coordinator.enabled $root.Values.coordinator.serve) -}}
+{{- fail (printf "%s targets coordinator, which this release does not serve." .owner) -}}
+{{- end -}}
+{{- dict "host" (printf "%s%s" (include "registry-stack.coordinatorName" $root) $suffix) "port" $root.Values.coordinator.service.port "podPort" 8108 "component" "coordinator" | toJson -}}
 {{- else if or (eq .target "pages") (eq .target "functions") -}}
 {{- if not (and $root.Values.application.enabled $root.Values.application.serve) -}}
 {{- fail (printf "%s targets %s, which needs the application host served in this release." .owner .target) -}}

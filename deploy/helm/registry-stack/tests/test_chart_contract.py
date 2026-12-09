@@ -1500,6 +1500,37 @@ class OneHostTest(ChartTest):
         self.assertEqual([(p["name"], p["containerPort"]) for p in relay["ports"]],
                          [("http", 8080), ("health", 8081)])
 
+    def test_coordinator_route_uses_loopback_and_scoped_network_policy(self):
+        # Helm replaces a list passed with --set, so supply the whole list.
+        upstreams = [
+            {"cluster": "registry", "listenPort": 8100, "target": "breg"},
+            {"cluster": "pages", "listenPort": 8200, "target": "pages"},
+            {"cluster": "functions", "listenPort": 8300, "target": "functions"},
+            {"cluster": "workflows", "listenPort": 8510, "target": "coordinator"},
+        ]
+        args = [
+            "--set", "coordinator.ingress.enabled=false",
+            "--set-json", "session.upstreams=" + json.dumps(upstreams),
+        ]
+        values = (FIXTURE, WORKFLOW, ONE_HOST)
+        docs = render(args, values=values)
+        coordinator = "pilot-registry-stack-coordinator"
+        session = named(docs, "Deployment", self.SESSION)
+        routes = relay_routes(relay_config(container(session, "relay")))
+        self.assertEqual(routes[("127.0.0.1", 8510)], (coordinator + self.SVC, 8108))
+        self.assertNotIn(("0.0.0.0", 8510), routes)
+        ingress = named(docs, "NetworkPolicy", coordinator)["spec"]["ingress"]
+        self.assertIn({"podSelector": self.selector("session")}, ingress[0]["from"])
+        self.assertEqual(rule_port_numbers(ingress[0]), {8108})
+        egress = named(docs, "NetworkPolicy", self.SESSION)["spec"]["egress"]
+        self.assertIn({
+            "to": [{"podSelector": self.selector("coordinator")}],
+            "ports": [{"protocol": "TCP", "port": 8108}],
+        }, egress)
+        refused = helm_template(args + ["--set", "coordinator.serve=false"], values=values)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("targets coordinator, which this release does not serve", refused.stderr)
+
     def test_session_health_reaches_only_the_health_routes(self):
         session = named(self.docs, "Deployment", self.SESSION)
         config = relay_config(container(session, "relay"))
