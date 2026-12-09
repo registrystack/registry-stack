@@ -25,8 +25,8 @@
 //! repeated under its key answers the item as it stands and changes
 //! nothing, and another body under the key is refused. A replay that
 //! committed when its key could not be recorded leaves the key free, so a
-//! repeat then answers `operator.generation-mismatch`, which means the
-//! first attempt took effect. The key records a
+//! repeat then answers `operator.generation-mismatch`, as it does when
+//! another operator acted in between. The key records a
 //! digest of the body with the reason replaced by its keyed reference, so
 //! neither the journal nor the key keeps the reason, which may name a
 //! person, other than as that reference.

@@ -6822,7 +6822,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "3840eb934a5c64562d6a7b01ea4323edaebd8fdb67896b1b843435233fa3e32e"
+        "sha256": "69b8fb99baf181c32222d5aaeaba6234fe8bc831084d1fda05a7ff8826d56a6d"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-grant-changed.schema.json",
@@ -6840,7 +6840,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "3840eb934a5c64562d6a7b01ea4323edaebd8fdb67896b1b843435233fa3e32e"
+        "sha256": "69b8fb99baf181c32222d5aaeaba6234fe8bc831084d1fda05a7ff8826d56a6d"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-ready.schema.json",
@@ -6858,7 +6858,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "3840eb934a5c64562d6a7b01ea4323edaebd8fdb67896b1b843435233fa3e32e"
+        "sha256": "69b8fb99baf181c32222d5aaeaba6234fe8bc831084d1fda05a7ff8826d56a6d"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-rejected.schema.json",
@@ -6876,7 +6876,7 @@
       "description": "Registry Document Store project JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "3840eb934a5c64562d6a7b01ea4323edaebd8fdb67896b1b843435233fa3e32e"
+        "sha256": "69b8fb99baf181c32222d5aaeaba6234fe8bc831084d1fda05a7ff8826d56a6d"
       },
       "artifact": {
         "path": "products/documents/generated/project/project.schema.json",
@@ -6894,7 +6894,7 @@
       "description": "Registry Document Store runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "3840eb934a5c64562d6a7b01ea4323edaebd8fdb67896b1b843435233fa3e32e"
+        "sha256": "69b8fb99baf181c32222d5aaeaba6234fe8bc831084d1fda05a7ff8826d56a6d"
       },
       "artifact": {
         "path": "products/documents/generated/runtime/runtime.schema.json",
@@ -7524,7 +7524,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "6ed297208cad2233f0fa63454482e77a081b13f8429bc42c15701d251edeed39"
+        "sha256": "e99564e85262ed9387f7dfd78da5014bde392a433ecaae7757380dca88708a01"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
