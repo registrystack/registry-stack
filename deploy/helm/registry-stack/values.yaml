@@ -613,7 +613,8 @@ application:
     # The bundle digest `rstack dev export-preview` printed, 64 hex characters.
     expectedDigest: ""
     mountPath: /run/bundle
-  # Must match the non-root user of the host image (node in node:24).
+  # Set the workload UID and GID to match mounted bundle permissions.
+  # The reference image itself defaults to UID and GID 65532.
   securityContext:
     runAsUser: 1000
     runAsGroup: 1000

@@ -48,6 +48,13 @@ os.replace(sys.argv[-2], sys.argv[-1])
 
 
 class NightlyTest(unittest.TestCase):
+    def test_numbered_functions_host_does_not_change_frozen_nightly_images(self):
+        for version in ("0.56.1", "0.57.0"):
+            with self.subTest(version=version):
+                tag = f"v{version}-nightly.20261201.{SHA}"
+                self.assertIn("functions-host", release_candidate._candidate_image_names(version))
+                self.assertEqual(nightly.current_roster(version, tag)["images"], nightly.image_names(version))
+
     def test_numbered_session_does_not_change_frozen_nightly_inventory(self):
         version = "0.51.0"
         tag = f"v{version}-nightly.20261201.{SHA}"
