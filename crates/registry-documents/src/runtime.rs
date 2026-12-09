@@ -204,6 +204,8 @@ struct Cleanup {
     audit: DocumentsAudit,
     erasure: Erasure,
     orphan_age: Duration,
+    hook_schema: String,
+    hook_horizon: Duration,
     dispatcher: Dispatcher<ErasureStore>,
     transport: Arc<ErasureTransport>,
     metrics: Arc<Metrics>,
@@ -217,6 +219,8 @@ impl Cleanup {
             &self.audit,
             self.erasure,
             self.orphan_age,
+            &self.hook_schema,
+            self.hook_horizon,
         )
         .await
     }
@@ -259,6 +263,7 @@ impl Cleanup {
                         armed_erasures = pass.armed_erasures,
                         erased_orphans = pass.erased_orphans,
                         failed_orphans = pass.failed_orphans,
+                        pruned_hook_deliveries = pass.pruned_hook_deliveries,
                         "a cleanup pass finished"
                     );
                 }
@@ -418,6 +423,7 @@ async fn prepare_with(
         audit.clone(),
     ))
     .map_err(|error| RuntimeError::Dispatch(error.to_string()))?;
+    let hook_schema = schema.clone();
     let dispatcher = dispatcher(VerificationStore::new(
         store.clone(),
         schema,
@@ -434,6 +440,8 @@ async fn prepare_with(
         audit: audit.clone(),
         erasure: config.cleanup.erasure,
         orphan_age: deadline.for_length(ceiling) + ORPHAN_MARGIN,
+        hook_schema,
+        hook_horizon: hook_metadata_horizon(&config.retention),
         dispatcher: erasure_dispatcher,
         transport: Arc::new(ErasureTransport::new(store.clone(), Arc::clone(&storage))),
         metrics: Arc::clone(&metrics),
@@ -805,6 +813,16 @@ fn activate_hooks(
         ),
         peer_policy,
     )?)
+}
+
+/// How long terminal hook delivery metadata is kept: at least the receipt
+/// horizon and the hook payload replay window.
+fn hook_metadata_horizon(retention: &crate::config::RetentionConfig) -> Duration {
+    let days = retention
+        .receipt_retention_days
+        .get()
+        .max(retention.hook_payload_retention_days.get());
+    Duration::from_secs(u64::from(days) * 24 * 60 * 60)
 }
 
 /// The logical database id the runtime document names. A document without

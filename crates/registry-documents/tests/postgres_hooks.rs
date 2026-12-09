@@ -13,6 +13,7 @@ mod support;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use registry_documents::erasure::CleanupError;
 use registry_documents::runtime::{
     prepare_with_posture, prepare_with_verifier, Prepared, RuntimeError,
 };
@@ -1371,4 +1372,268 @@ async fn a_split_runtime_role_captures_and_delivers_under_its_own_grants() {
         prepared.deliver_hooks_once().await.unwrap(),
         DeliveryOutcome::Delivered
     );
+}
+
+/// The `(state, event)` of every retained delivery, ordered by event.
+async fn retained_deliveries(deployment: &Deployment) -> Vec<(String, String)> {
+    let rows = deployment
+        .admin
+        .query(
+            &format!(
+                "SELECT state.state, state.event_id::text
+                   FROM {schema}.registry_webhook_delivery_state AS state
+                   JOIN {schema}.registry_webhook_deliveries AS delivery
+                     USING (event_id, compiled_delivery_id)
+                   JOIN {schema}.registry_outbox AS outbox USING (event_id)
+                  ORDER BY state.event_id",
+                schema = deployment.schema
+            ),
+            &[],
+        )
+        .await
+        .expect("read the retained deliveries");
+    rows.iter().map(|row| (row.get(0), row.get(1))).collect()
+}
+
+async fn latest_event(deployment: &Deployment) -> String {
+    deployment
+        .scalar("SELECT event_id::text FROM registry_outbox ORDER BY created_at DESC LIMIT 1")
+        .await
+}
+
+#[tokio::test]
+async fn the_cleanup_pass_prunes_terminal_hook_metadata_only_past_the_retention_horizon() {
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/document-events"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&receiver)
+        .await;
+    let mut deployment = deployment(STARTER_PROJECT).await;
+    deployment.bind_hooks(&format!("{}/document-events", receiver.uri()));
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+
+    // Two delivered events: one aged past the horizon, one inside it.
+    upload(&api, 21).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::Delivered
+    );
+    let aged = latest_event(&deployment).await;
+    upload(&api, 22).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::Delivered
+    );
+    let recent = latest_event(&deployment).await;
+
+    // A dead letter that still holds its payload, so it stays replayable.
+    receiver.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/document-events"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&receiver)
+        .await;
+    upload(&api, 23).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::RetryScheduled
+    );
+    deployment
+        .execute(
+            "UPDATE registry_webhook_delivery_state SET next_attempt_at = now()
+              WHERE state = 'pending'",
+        )
+        .await;
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::DeadLettered
+    );
+    let replayable = latest_event(&deployment).await;
+
+    // A pending delivery, never attempted.
+    upload(&api, 24).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    let pending = latest_event(&deployment).await;
+
+    // The starter deployment keeps receipts and hook payloads for seven
+    // days, so the metadata horizon is seven days. Every delivery but the
+    // recent one is aged past it.
+    deployment
+        .execute(&format!(
+            "UPDATE registry_webhook_delivery_state
+                SET updated_at = now() - interval '8 days',
+                    delivered_at = CASE WHEN delivered_at IS NULL THEN NULL
+                                        ELSE now() - interval '8 days' END,
+                    dead_lettered_at = CASE WHEN dead_lettered_at IS NULL THEN NULL
+                                            ELSE now() - interval '8 days' END
+              WHERE event_id <> '{recent}'"
+        ))
+        .await;
+    deployment
+        .execute(&format!(
+            "UPDATE registry_webhook_delivery_state
+                SET updated_at = now() - interval '6 days',
+                    delivered_at = now() - interval '6 days'
+              WHERE event_id = '{recent}'"
+        ))
+        .await;
+
+    let pass = prepared.cleanup_pass().await.expect("a cleanup pass");
+    assert_eq!(pass.pruned_hook_deliveries, 1);
+    let mut expected = vec![
+        ("delivered".to_owned(), recent),
+        ("dead-lettered".to_owned(), replayable),
+        ("pending".to_owned(), pending),
+    ];
+    expected.sort_by(|left, right| left.1.cmp(&right.1));
+    assert_eq!(retained_deliveries(&deployment).await, expected);
+    let outbox: i64 = deployment
+        .scalar(&format!(
+            "SELECT count(*) FROM registry_outbox WHERE event_id = '{aged}'"
+        ))
+        .await;
+    assert_eq!(outbox, 0, "the pruned delivery's event leaves the outbox");
+
+    // A second pass finds nothing more to prune.
+    assert_eq!(
+        prepared
+            .cleanup_pass()
+            .await
+            .expect("a cleanup pass")
+            .pruned_hook_deliveries,
+        0
+    );
+}
+
+/// Start `deployment` against a receiver that accepts every delivery,
+/// deliver one ready event, and return it with the runtime that sent it.
+async fn one_delivered_event(deployment: &mut Deployment) -> (Prepared, Api, MockServer, String) {
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/document-events"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&receiver)
+        .await;
+    deployment.bind_hooks(&format!("{}/document-events", receiver.uri()));
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(deployment, &verifier).await;
+    upload(&api, 31).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    assert_eq!(
+        prepared.deliver_hooks_once().await.unwrap(),
+        DeliveryOutcome::Delivered
+    );
+    let event = latest_event(deployment).await;
+    (prepared, api, receiver, event)
+}
+
+/// Age the delivered event's metadata to `days` days old.
+async fn age_delivery(deployment: &Deployment, event: &str, days: u32) {
+    deployment
+        .execute(&format!(
+            "UPDATE registry_webhook_delivery_state
+                SET updated_at = now() - interval '{days} days',
+                    delivered_at = now() - interval '{days} days'
+              WHERE event_id = '{event}'"
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn the_hook_metadata_horizon_is_the_longer_of_the_two_retention_values() {
+    for (receipts, payloads) in [(1, 3), (3, 1)] {
+        let mut deployment = deployment(STARTER_PROJECT).await;
+        deployment.configure(&format!(
+            "retention:\n  receiptRetentionDays: {receipts}\n  hookPayloadRetentionDays: {payloads}\n"
+        ));
+        let (prepared, _api, _receiver, event) = one_delivered_event(&mut deployment).await;
+
+        // Two days old: past the shorter value, inside the longer one.
+        age_delivery(&deployment, &event, 2).await;
+        let pass = prepared.cleanup_pass().await.expect("a cleanup pass");
+        assert_eq!(
+            pass.pruned_hook_deliveries, 0,
+            "receipts {receipts} days, payloads {payloads} days"
+        );
+        assert_eq!(
+            retained_deliveries(&deployment).await,
+            [("delivered".to_owned(), event.clone())]
+        );
+
+        // Four days old: past both.
+        age_delivery(&deployment, &event, 4).await;
+        let pass = prepared.cleanup_pass().await.expect("a cleanup pass");
+        assert_eq!(pass.pruned_hook_deliveries, 1);
+        assert!(retained_deliveries(&deployment).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn hook_metadata_is_pruned_while_erasure_is_paused() {
+    let mut deployment = deployment(STARTER_PROJECT).await;
+    deployment.set_erasure("paused");
+    let (prepared, _api, _receiver, event) = one_delivered_event(&mut deployment).await;
+    age_delivery(&deployment, &event, 8).await;
+
+    let pass = prepared.cleanup_pass().await.expect("a cleanup pass");
+    assert_eq!(pass.pruned_hook_deliveries, 1);
+    assert!(retained_deliveries(&deployment).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_hook_prune_still_arms_a_due_erasure_in_the_same_pass() {
+    let deployment = deployment(STARTER_PROJECT).await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, version) = upload(&api, 32).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    assert_eq!(api.erase(CITIZEN, &document).await.status, 200);
+    deployment
+        .execute(&format!(
+            "UPDATE documents_versions
+                SET erasure_requested_at = erasure_requested_at - interval '2 days',
+                    erasure_due_at = now() - interval '1 second'
+              WHERE version_id = '{version}'"
+        ))
+        .await;
+
+    // With the delivery state table out of reach every prune fails.
+    deployment
+        .execute(
+            "ALTER TABLE registry_webhook_delivery_state
+               RENAME TO documents_test_hidden_delivery_state",
+        )
+        .await;
+    let error = prepared
+        .cleanup_pass()
+        .await
+        .expect_err("the failed prune fails the pass");
+    assert!(
+        matches!(error, CleanupError::HookRetention(_)),
+        "the pass reports the prune: {error}"
+    );
+    let armed: i64 = deployment
+        .scalar(&format!(
+            "SELECT count(*) FROM documents_erasure_jobs WHERE version_id = '{version}'"
+        ))
+        .await;
+    assert_eq!(
+        armed, 1,
+        "the due erasure is armed despite the failed prune"
+    );
+
+    // Once the table is back the next pass prunes again and arms nothing twice.
+    deployment
+        .execute(
+            "ALTER TABLE documents_test_hidden_delivery_state
+               RENAME TO registry_webhook_delivery_state",
+        )
+        .await;
+    let pass = prepared.cleanup_pass().await.expect("a cleanup pass");
+    assert_eq!(pass.armed_erasures, 0);
 }

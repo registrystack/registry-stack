@@ -769,7 +769,11 @@ document's current state through the API, because it may have changed since the 
 - `409 operator.not-dead-lettered`: only a dead-lettered item can be replayed or discarded. Read
   the item for its state.
 - `409 operator.not-recoverable`: the document's removal was requested or its erasure began, or
-  the hook delivery no longer holds its payload. Leave the item.
+  the hook delivery no longer holds its payload. Leave the item. A hook delivery whose payload
+  retention ended stays listed as dead-lettered until the cleanup pass prunes it, one metadata
+  horizon after it was dead-lettered, and then leaves the list and the `documents_hook_deliveries`
+  gauge. The horizon is the longer of `retention.receiptRetentionDays` and
+  `retention.hookPayloadRetentionDays`.
 - `409 operator.erasure-discard-refused`: replay the erasure job, or pause erasure.
 - `409 idempotency.key-reused`: the key was sent with another body. Use a new key for a new
   action.

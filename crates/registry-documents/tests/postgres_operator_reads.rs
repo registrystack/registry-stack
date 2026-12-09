@@ -9,7 +9,9 @@
 //! policy, an unknown item, and a malformed id all answer the same
 //! `resource.not-found`. Every view is closed: identifiers, states, counts,
 //! and times, never content or anything about the person a document
-//! concerns.
+//! concerns. A dead-lettered hook delivery whose payload retention ended has
+//! its payload erased by the delivery pass and can no longer be replayed or
+//! discarded.
 //!
 //! Every test runs in its own schema inside the database named by
 //! `DOCUMENTS_TEST_DATABASE_URL`; without it every test fails on the spot.
@@ -666,4 +668,156 @@ async fn every_operator_view_carries_exactly_its_closed_field_set() {
     // A read changes nothing and, like every metadata read, writes no audit
     // entry.
     assert_eq!(deployment.audit_entries().len(), journal);
+}
+
+/// The exposition the metrics router answers for one scrape.
+async fn scrape(prepared: &registry_documents::runtime::Prepared) -> String {
+    use tower::ServiceExt as _;
+    let response = prepared
+        .metrics_app()
+        .expect("a metrics listener is configured")
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/metrics")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn a_dead_lettered_delivery_whose_payload_retention_ended_stays_unrecoverable_until_pruned() {
+    let mut deployment = deployment().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    deployment.configure(&format!("metricsListener:\n  bind: 127.0.0.1:{port}\n"));
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, _) = uploaded(&api, POLICY_A, 70).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    fail_hook_deliveries(&deployment, &prepared, 2).await;
+    let (event, delivery) = hook_delivery(&deployment, "document-version.ready", &document).await;
+    let item = format!("{HOOK_DELIVERIES}/{event}/{delivery}");
+    let dead_lettered = format!("{HOOK_DELIVERIES}?state=dead-lettered");
+    let gauge = r#"documents_hook_deliveries{state="dead-lettered"} 1"#;
+    let (listed, _) = every_page(&api, OPERATOR, &dead_lettered, 10).await;
+    assert_eq!(ids(&listed, "eventId"), [event.to_string()]);
+    let exposition = scrape(&prepared).await;
+    assert!(exposition.lines().any(|line| line == gauge), "{exposition}");
+
+    // The payload's retention ends while the delivery waits for an
+    // operator.
+    deployment
+        .execute(&format!(
+            "UPDATE registry_outbox
+                SET payload_expires_at = now() - interval '1 second'
+              WHERE event_id = '{event}'"
+        ))
+        .await;
+
+    // The pass the served delivery worker runs on every poll stamps the
+    // delivery's expiry and erases the payload; nothing is sent.
+    assert_eq!(
+        prepared
+            .deliver_hooks_once()
+            .await
+            .expect("a delivery pass"),
+        registry_platform_hooks::delivery::DeliveryOutcome::Idle
+    );
+    let stamped: bool = deployment
+        .scalar(&format!(
+            "SELECT expired_at IS NOT NULL FROM registry_webhook_delivery_state
+              WHERE event_id = '{event}'"
+        ))
+        .await;
+    assert!(stamped, "the expiry pass stamps the delivery");
+    let erased: bool = deployment
+        .scalar(&format!(
+            "SELECT payload IS NULL FROM registry_outbox WHERE event_id = '{event}'"
+        ))
+        .await;
+    assert!(erased, "the expiry pass erases the payload");
+
+    // The shared expiry moves only a pending delivery to expired: this one
+    // keeps its dead-lettered state, so the list and the gauge still show
+    // it, and with its payload gone neither action can run.
+    let (listed, _) = every_page(&api, OPERATOR, &dead_lettered, 10).await;
+    assert_eq!(ids(&listed, "eventId"), [event.to_string()]);
+    assert_eq!(listed[0]["attempt"], 2);
+    let exposition = scrape(&prepared).await;
+    assert!(exposition.lines().any(|line| line == gauge), "{exposition}");
+    for action in ["replay", "discard"] {
+        api.send_json(
+            OPERATOR,
+            axum::http::Method::POST,
+            &format!("{item}/{action}"),
+            Some(&Uuid::new_v4().to_string()),
+            &serde_json::json!({"expectedGeneration": 1, "reason": "the payload expired"}),
+        )
+        .await
+        .assert_problem(ProblemCode::OperatorNotRecoverable);
+    }
+    let state: String = deployment
+        .scalar(&format!(
+            "SELECT state FROM registry_webhook_delivery_state WHERE event_id = '{event}'"
+        ))
+        .await;
+    assert_eq!(state, "dead-lettered");
+
+    // With its payload gone it no longer pins its destination binding: the
+    // runtime starts after the destination changes, before any pruning.
+    drop((prepared, api));
+    deployment.bind_hooks("https://moved.example.test/document-events");
+    let (prepared, api) = start(&deployment, &verifier).await;
+
+    // A cleanup pass inside the metadata horizon keeps the delivery.
+    assert_eq!(
+        prepared
+            .cleanup_pass()
+            .await
+            .expect("a cleanup pass")
+            .pruned_hook_deliveries,
+        0
+    );
+    let (listed, _) = every_page(&api, OPERATOR, &dead_lettered, 10).await;
+    assert_eq!(ids(&listed, "eventId"), [event.to_string()]);
+
+    // One horizon after it was dead-lettered, the cleanup pass prunes its
+    // metadata: it leaves the list, the item read, and the gauge.
+    deployment
+        .execute(&format!(
+            "UPDATE registry_webhook_delivery_state
+                SET dead_lettered_at = now() - interval '8 days'
+              WHERE event_id = '{event}'"
+        ))
+        .await;
+    assert_eq!(
+        prepared
+            .cleanup_pass()
+            .await
+            .expect("a cleanup pass")
+            .pruned_hook_deliveries,
+        1
+    );
+    let (listed, _) = every_page(&api, OPERATOR, &dead_lettered, 10).await;
+    assert!(listed.is_empty(), "{listed:?}");
+    api.get(OPERATOR, &item)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    let exposition = scrape(&prepared).await;
+    assert!(
+        exposition
+            .lines()
+            .any(|line| line == r#"documents_hook_deliveries{state="dead-lettered"} 0"#),
+        "{exposition}"
+    );
 }
