@@ -732,8 +732,8 @@ class Installation:
                 file=sys.stderr,
             )
 
-    def require_ordinary_coordinator_stop(self, recorded):
-        if not self.coordinator_database_id and recorded.get("coordinator", {}).get("enabled"):
+    def require_no_ordinary_coordinator(self, values):
+        if not self.coordinator_database_id and values.get("coordinator", {}).get("enabled"):
             raise OperationError(
                 "Coordinator requires its reviewed bundle for operator mutations. "
                 "Use the reviewed bundle or the ordinary chart and Coordinator procedure."
@@ -749,7 +749,7 @@ class Installation:
             recorded = self.require_reviewed_revision(releases)
         else:
             recorded = self.values(all_values=False) or {}
-            self.require_ordinary_coordinator_stop(recorded)
+            self.require_no_ordinary_coordinator(recorded)
         stopped = release_values(recorded, serve=False)
         if self.coordinator_database_id:
             stopped = without_coordinator(stopped)
@@ -1115,10 +1115,11 @@ class Installation:
                 )
 
     def upgrade(self):
+        self.require_no_ordinary_coordinator(self.target)
         if not self.releases():
             raise OperationError("Helm has no existing release to upgrade.")
         live_values = self.values()
-        self.require_ordinary_coordinator_stop(live_values)
+        self.require_no_ordinary_coordinator(live_values)
         self.check_serving_render()
         deployed = live_values["breg"]
         current = deployed["package"]["expectedDigest"]
@@ -1189,6 +1190,7 @@ class Installation:
         return status
 
     def apply(self):
+        self.require_no_ordinary_coordinator(self.target)
         if self.args.action == "upgrade":
             # Use the same chart bytes for the plan, activation and Helm apply.
             with tempfile.TemporaryDirectory(prefix="registry-stack-chart-") as directory:
@@ -1211,7 +1213,9 @@ class Installation:
             if getattr(self.args, "bundle_review", None) is not None:
                 recorded = self.require_reviewed_revision(existing)
             else:
-                require_install_retry(self.target, self.values(all_values=False))
+                recorded = self.values(all_values=False)
+                self.require_no_ordinary_coordinator(recorded or {})
+                require_install_retry(self.target, recorded)
         digest = self.target["breg"]["package"]["expectedDigest"]
         plan, _ = self.job("plan", digest)
         if getattr(self.args, "bundle_review", None) is not None and plan.get("databaseId") != self.args.database_id:
@@ -1270,15 +1274,19 @@ class Installation:
         return status
 
     def adopt(self):
+        self.require_no_ordinary_coordinator(self.target)
         receipt = self.read_receipt()
         self.require_no_upgrade_record()
         self.check_serving_render()
+        live_values = self.values() if self.releases() else None
+        if live_values is not None:
+            self.require_no_ordinary_coordinator(live_values)
         report, digest = self.job("claim-status")
         claim = report.get("instanceClaim")
         if not isinstance(claim, dict) or not claim.get("claim") or type(claim.get("matches")) is not bool:
             raise OperationError("The target did not show a restored logical copy with a prior instance claim.")
-        if self.releases() and (
-            not claim["matches"] or self.values()["breg"]["package"]["expectedDigest"] != digest
+        if live_values is not None and (
+            not claim["matches"] or live_values["breg"]["package"]["expectedDigest"] != digest
         ):
             raise OperationError("Use a clean target Helm release for a logical restore.")
         # The status report reads the activation record without the instance claim, so it answers for a copy
