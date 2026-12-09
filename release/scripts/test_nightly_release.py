@@ -69,6 +69,29 @@ class NightlyTest(unittest.TestCase):
         )
         self.assertEqual(before["payloads"], expected)
 
+    def test_numbered_evidence_oid4vp_does_not_change_frozen_nightly_inventory(self):
+        for version in ("0.56.1", "0.57.0"):
+            with self.subTest(version=version):
+                tag = f"v{version}-nightly.20261209.{SHA}"
+                roster = nightly.current_roster(version, tag)
+                self.assertEqual(roster["images"], nightly.image_names(version))
+                self.assertNotIn("evidence-oid4vp", roster["images"])
+                inventory = release_candidate._release_payload_inventory(
+                    version, nightly=True
+                )
+                expected = sorted(
+                    name.replace(f"v{version}", tag)
+                    for name, kind in inventory.items()
+                    if kind in {"binary", "notice"}
+                )
+                self.assertEqual(roster["payloads"], expected)
+                self.assertFalse(
+                    any(
+                        name.startswith("evidence-oid4vp-")
+                        for name in roster["payloads"]
+                    )
+                )
+
     def test_current_platform_roster_preserves_historical_manifest_meaning(self):
         tag = f"v0.44.0-nightly.20261023.{SHA}"
         roster = nightly.current_roster("0.44.0", tag)
