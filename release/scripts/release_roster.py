@@ -128,6 +128,8 @@ COORDINATOR_BINARY_FIRST_RELEASE: tuple[int, int, int] = (0, 44, 0)
 
 ADAPTER_FIRST_RELEASE: tuple[int, int, int] | None = (0, 46, 0)
 
+FUNCTIONS_HOST_IMAGE_FIRST_RELEASE = (0, 57, 0)
+
 ADAPTER_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 LANGUAGE_SERVER_FIRST_RELEASE: tuple[int, int, int] | None = (0, 46, 1)

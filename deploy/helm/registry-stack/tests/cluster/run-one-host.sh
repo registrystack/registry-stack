@@ -346,8 +346,23 @@ EOF
 native_image breg bregctl
 native_image registry-session
 native_image casework caseworkctl
-docker build --quiet --tag "one-host-host-$suffix" "$recipe" >/dev/null
+docker build --quiet --build-arg FUNCTIONS_HOST_VERSION=0.57.0 \
+  --tag "one-host-host-$suffix" "$recipe" >/dev/null
 built_images+=("one-host-host-$suffix")
+test "$(docker run --rm --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges "one-host-host-$suffix" --version)" = "functions-host 0.57.0"
+docker run --rm --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --entrypoint /usr/local/bin/node "one-host-host-$suffix" --input-type=module -e '
+    import assert from "node:assert/strict"
+    import { existsSync } from "node:fs"
+    assert.equal(process.getuid(), 65532)
+    assert.equal(process.getgid(), 65532)
+    for (const path of ["/bin/sh", "/bin/bash", "/sbin/apk", "/usr/local/bin/npm", "/usr/local/bin/yarn"]) {
+      assert.equal(existsSync(path), false, path)
+    }
+    await import("srvx")
+    await import("undici")
+  '
 host_digest=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$REGISTRY_FUNCTIONS_BUNDLE,target=/run/bundle,readonly" \
   "one-host-host-$suffix" --digest /run/bundle)
 [[ "$host_digest" == "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" ]] || refuse 'The host bundle digest differs from the preview export.'

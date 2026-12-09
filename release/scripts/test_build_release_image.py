@@ -140,6 +140,17 @@ class BuildReleaseImageTest(unittest.TestCase):
                 self.assertIn("RELEASE_IMAGE_PLATFORM must be", result.stderr)
                 self.assertEqual("", self.log.read_text(encoding="utf-8"))
 
+    def test_functions_host_builds_the_reference_source(self) -> None:
+        result = self.run_script("functions-host")
+        self.assertEqual(0, result.returncode, result.stderr)
+        reference = ROOT / "deploy/examples/business-registration"
+        expected = self.expected_build_call("functions-host", "linux/amd64").replace(
+            str(ROOT / "release/docker/Dockerfile.functions-host"),
+            str(reference / "Dockerfile"),
+        )
+        expected = expected.replace("--metadata-file", "--build-arg FUNCTIONS_HOST_VERSION=1.2.3 --metadata-file")
+        self.assertEqual([expected.removesuffix(".") + str(reference)], self.build_calls())
+
     def test_adapter_is_a_recognised_image(self) -> None:
         result = self.run_script("adapter")
         self.assertEqual(0, result.returncode, result.stderr)

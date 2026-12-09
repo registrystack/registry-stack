@@ -1,35 +1,29 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-const wrapper = fileURLToPath(new URL('../function-node.sh', import.meta.url))
+const preload = fileURLToPath(new URL('../egress-fetch.mjs', import.meta.url))
 
-test('PF-8 refuses a bracketed IPv6 products door and preserves valid proxy exemptions', (t) => {
-  const scratch = mkdtempSync(join(tmpdir(), 'function-node-'))
-  t.after(() => rmSync(scratch, { recursive: true }))
-  writeFileSync(join(scratch, 'node'), '#!/usr/bin/env bash\nset -euo pipefail\nprintf "node: %s\\n" "$NO_PROXY"\n', {
-    mode: 0o700,
+function run(address, proxy = 'http://egress:3128') {
+  return spawnSync(process.execPath, [
+    '--import', preload, '-e',
+    'console.log(JSON.stringify([process.env.HTTP_PROXY, process.env.NO_PROXY, process.env.http_proxy]))',
+  ], {
+    env: {
+      ...process.env,
+      http_proxy: 'http://ignored.example.test:3128',
+      REGISTRY_FUNCTIONS_EGRESS_PROXY: proxy,
+      REGISTRY_FUNCTIONS_PRODUCTS_URL: address,
+    },
+    encoding: 'utf8',
   })
+}
 
-  function run(address) {
-    return spawnSync('bash', [wrapper], {
-      env: {
-        ...process.env,
-        PATH: scratch + delimiter + process.env.PATH,
-        REGISTRY_FUNCTIONS_EGRESS_PROXY: 'http://egress:3128',
-        REGISTRY_FUNCTIONS_PRODUCTS_URL: address,
-      },
-      encoding: 'utf8',
-    })
-  }
-
+test('PF-8 refuses a bracketed IPv6 products door and preserves valid proxy exemptions', () => {
   for (const address of ['[::1]', '[::1]:8130']) {
     const result = run(address)
-    assert.equal(result.status, 1)
+    assert.notEqual(result.status, 0)
     assert.equal(result.stdout, '')
     assert.match(result.stderr, /use a name or an IPv4 address/)
   }
@@ -40,8 +34,17 @@ test('PF-8 refuses a bracketed IPv6 products door and preserves valid proxy exem
     ['unix:/run/door.sock', ''],
   ]) {
     const result = run(address)
-    assert.equal(result.status, 0)
+    assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stderr, '')
-    assert.equal(result.stdout, `node: ${exemption}\n`)
+    assert.deepEqual(JSON.parse(result.stdout), ['http://egress:3128', exemption, null])
   }
+})
+
+test('the preload accepts a host with no proxy and refuses a proxy with a path', () => {
+  const local = run('127.0.0.1:8130', '')
+  assert.equal(local.status, 0, local.stderr)
+  assert.equal(JSON.parse(local.stdout)[2], 'http://ignored.example.test:3128')
+  const invalid = run('127.0.0.1:8130', 'http://egress:3128/path')
+  assert.notEqual(invalid.status, 0)
+  assert.match(invalid.stderr, /HTTP or HTTPS origin/)
 })

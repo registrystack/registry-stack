@@ -771,7 +771,7 @@ class CandidateHostSmokeTest(TestCase):
         # The staged host includes the recipe's proxy bootstrap and locked dependencies.
         # Every function it serves comes from the exported bundle.
         self.assertIn('export REFERENCE_HOST="$scratch/host"', driver)
-        self.assertIn('cp "$recipe/"{package.json,package-lock.json,host.mjs,static-types.json,function-node.sh,egress-fetch.mjs} '
+        self.assertIn('cp "$recipe/"{package.json,package-lock.json,host.mjs,static-types.json,egress-fetch.mjs} '
                       '"$REFERENCE_HOST/"', driver)
         self.assertNotIn('"$rstack" dev start', driver)
         self.assertNotIn("host-client", driver)
