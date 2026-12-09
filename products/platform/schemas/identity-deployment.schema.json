@@ -197,6 +197,52 @@
       },
       "type": "object"
     },
+    "ExternalExchangeGrant": {
+      "additionalProperties": false,
+      "description": "The reviewed authority for one external exchange client, issuer and resource.",
+      "properties": {
+        "audience": {
+          "$ref": "#/$defs/ResourceUri"
+        },
+        "clientId": {
+          "$ref": "#/$defs/ExternalId",
+          "maxLength": 128,
+          "not": {
+            "enum": [
+              "*",
+              "unrestricted"
+            ]
+          }
+        },
+        "externalIssuer": {
+          "$ref": "#/$defs/Url",
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^?#]+$"
+        },
+        "scopes": {
+          "items": {
+            "maxLength": 128,
+            "pattern": "^[!#-)+-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "subjectBinding": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Operator-approved local subject binding reference."
+        }
+      },
+      "required": [
+        "clientId",
+        "externalIssuer",
+        "audience",
+        "scopes",
+        "subjectBinding"
+      ],
+      "type": "object"
+    },
     "ExternalId": {
       "description": "An identifier another system issues, written exactly as its issuer gives it.",
       "maxLength": 512,
@@ -238,6 +284,12 @@
         "name"
       ],
       "type": "object"
+    },
+    "ResourceUri": {
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:(?!//[^/?#]*@)(?:[A-Za-z0-9._~:/?\\[\\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*$",
+      "type": "string"
     },
     "SecretReference": {
       "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
@@ -472,6 +524,15 @@
       },
       "maxItems": 256,
       "type": "array"
+    },
+    "externalExchangeGrants": {
+      "description": "Reviewed grants for Session's external exchange clients.",
+      "items": {
+        "$ref": "#/$defs/ExternalExchangeGrant"
+      },
+      "maxItems": 256,
+      "type": "array",
+      "uniqueItems": true
     },
     "kind": {
       "const": "PlatformIdentityDeployment",

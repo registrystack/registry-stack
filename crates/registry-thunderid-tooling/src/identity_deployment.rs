@@ -14,9 +14,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use registry_platform_config::session_functions::ResourceUri;
 use registry_platform_yaml::{
-    ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec, LocalId, Reader,
-    RemovedKey, SecretProvider, SecretReference, Severity,
+    ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect, ExternalId, FormatSpec,
+    LocalId, Reader, RemovedKey, SecretProvider, SecretReference, Severity, Url,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,9 @@ pub const KIND: &str = "PlatformIdentityDeployment";
 pub const MAXIMUM_PRINCIPALS: usize = 256;
 /// The most roles one principal holds.
 pub const MAXIMUM_ROLES: usize = 16;
+
+pub(crate) const MAXIMUM_EXTERNAL_EXCHANGE_GRANTS: usize = MAXIMUM_PRINCIPALS;
+pub(crate) const MAXIMUM_EXTERNAL_EXCHANGE_SCOPES: usize = 16;
 
 const ROLE_REPLACEMENT: &str =
     "Assign role IDs with `roles` and define those roles in `service.yaml`.";
@@ -289,6 +293,30 @@ pub struct UserType {
     pub attributes: Vec<String>,
 }
 
+/// The reviewed authority for one external exchange client, issuer and resource.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExternalExchangeGrant {
+    pub client_id: ExternalId,
+    pub external_issuer: Url,
+    pub audience: ResourceUri,
+    #[serde(deserialize_with = "set")]
+    pub scopes: Vec<String>,
+    /// Operator-approved local subject binding reference.
+    pub subject_binding: LocalId,
+}
+
+impl ExternalExchangeGrant {
+    pub(crate) fn target(&self) -> (&str, &str, &str) {
+        (
+            self.client_id.as_str(),
+            self.external_issuer.as_str(),
+            self.audience.as_str(),
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -309,6 +337,9 @@ pub struct IdentityDeployment {
     /// (an absolute URI). Omitted: every product keeps its own audience.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person_audience: Option<String>,
+    /// Reviewed grants for Session's external exchange clients.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_exchange_grants: Vec<ExternalExchangeGrant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<User>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -516,11 +547,68 @@ fn check_application<'a>(
     }
 }
 
+fn check_external_exchange_grants(
+    grants: &[ExternalExchangeGrant],
+    mut error: impl FnMut(&str, &str, &str, &str),
+) {
+    if grants.len() > MAXIMUM_EXTERNAL_EXCHANGE_GRANTS {
+        error(
+            "/externalExchangeGrants",
+            "identity.deployment.too-many-exchange-grants",
+            "an identity deployment allows at most 256 external exchange grants",
+            "Remove excess grants.",
+        );
+    }
+    let mut targets = BTreeSet::new();
+    for (index, grant) in grants.iter().enumerate() {
+        let path = format!("/externalExchangeGrants/{index}");
+        if !valid_client_id(grant.client_id.as_str()) {
+            error(
+                &format!("{path}/clientId"),
+                "identity.deployment.invalid-exchange-client",
+                "the exchange client identifier is invalid",
+                "Use the dedicated Session productTokens.clientId.",
+            );
+        }
+        if !crate::identity_facts::https_url(grant.external_issuer.as_str()) {
+            error(
+                &format!("{path}/externalIssuer"),
+                "identity.deployment.invalid-external-issuer",
+                "the external issuer must be an HTTPS URL without a query or fragment",
+                "Use the exact issuer URL from the Session identityProvider.id.",
+            );
+        }
+        if grant.scopes.is_empty()
+            || grant.scopes.len() > MAXIMUM_EXTERNAL_EXCHANGE_SCOPES
+            || grant
+                .scopes
+                .iter()
+                .any(|scope| !crate::identity_facts::valid_scope(scope))
+        {
+            error(
+                &format!("{path}/scopes"),
+                "identity.deployment.invalid-exchange-grant-scopes",
+                "an external exchange grant requires 1 to 16 exact product scope tokens",
+                "List the approved scope tokens without wildcards.",
+            );
+        }
+        if !targets.insert(grant.target()) {
+            error(
+                &path,
+                "identity.deployment.duplicate-exchange-grant",
+                "the exchange client, issuer and audience already have a grant",
+                "Keep one reviewed grant for this client, issuer and audience.",
+            );
+        }
+    }
+}
+
 fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     let mut error = |pointer: &str, code: &str, message: &str, action: &str| {
         found.push(document.diagnostic_at_value(Severity::Error, code, pointer, message, action));
     };
+    check_external_exchange_grants(&deployment.external_exchange_grants, &mut error);
     let unit = &deployment.organization_unit;
     if let Some(origin) = &deployment.public_origin {
         if !crate::function_caller::is_origin(origin.as_str())

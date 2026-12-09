@@ -69,7 +69,19 @@ session:
 "#;
 
 fn run_session_projection(runtime: &str) -> Result<Generated, ToolingError> {
+    run_session_projection_with_grants(runtime, None)
+}
+
+fn run_session_projection_with_grants(
+    runtime: &str,
+    grants: Option<Value>,
+) -> Result<Generated, ToolingError> {
     let mut case = case();
+    if let Some(grants) = grants {
+        let mut deployment = parse(&case.deployment);
+        deployment["externalExchangeGrants"] = grants;
+        case.deployment = deployment.to_string();
+    }
     case.jwks.insert(
         "keys/citizen-product-exchange.jwks.json".to_owned(),
         fixture("keys/case-portal.jwks.json").into_bytes(),
@@ -139,11 +151,139 @@ fn external_session_identity_applies_the_product_scope_rule_to_every_audience() 
         assert!(matches!(
             run_session_projection(&nonempty),
             Err(ToolingError::IdentityRefused {
-                code: "identity.session.exchange-scopes",
+                code: "identity.session.exchange-grant-mismatch",
                 ..
             })
         ));
     }
+}
+
+fn reviewed_exchange_grant() -> Value {
+    json!({
+        "clientId": "citizen-product-exchange",
+        "externalIssuer": "https://upstream.example/issuer",
+        "audience": "urn:breg:source",
+        "scopes": ["records:get", "records:search"],
+        "subjectBinding": "resident-link"
+    })
+}
+
+fn scoped_exchange_runtime() -> String {
+    SESSION_EXCHANGE_RUNTIME.replace(
+        "      scopes: []",
+        "      scopes:\n        urn:breg:example: []\n        urn:casework:review: []\n        urn:breg:source: [records:search, records:get]",
+    )
+}
+
+#[test]
+fn external_session_identity_requires_exact_reviewed_grant_agreement() {
+    let runtime = scoped_exchange_runtime();
+    for (field, value) in [
+        ("clientId", json!("other-exchange")),
+        ("externalIssuer", json!("https://other.example/issuer")),
+        ("audience", json!("urn:casework:review")),
+        ("scopes", json!(["records:get"])),
+        ("scopes", json!(["records:get", "records:search", "records:patch"])),
+    ] {
+        let mut grant = reviewed_exchange_grant();
+        grant[field] = value;
+        assert!(matches!(
+            run_session_projection_with_grants(&runtime, Some(json!([grant]))),
+            Err(ToolingError::IdentityRefused {
+                code: "identity.session.exchange-grant-mismatch",
+                ..
+            })
+        ), "{field}");
+    }
+    assert!(matches!(
+        run_session_projection_with_grants(&runtime, Some(json!([reviewed_exchange_grant()]))),
+        Err(ToolingError::IdentityRefused {
+            code: "identity.session.exchange-scopes",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn external_session_identity_checks_each_audience_for_a_shared_scope_list() {
+    let runtime = SESSION_EXCHANGE_RUNTIME.replace(
+        "scopes: []",
+        "scopes: [records:get, records:search]",
+    );
+    let mut grants: Vec<_> = ["urn:breg:example", "urn:casework:review", "urn:breg:source"]
+        .into_iter()
+        .map(|audience| {
+            let mut grant = reviewed_exchange_grant();
+            grant["audience"] = json!(audience);
+            grant
+        })
+        .collect();
+    for code in ["identity.session.exchange-scopes", "identity.session.exchange-grant-mismatch"] {
+        assert!(matches!(
+            run_session_projection_with_grants(&runtime, Some(json!(grants))),
+            Err(ToolingError::IdentityRefused { code: actual, .. }) if actual == code
+        ));
+        grants.pop().unwrap();
+    }
+}
+
+#[test]
+fn external_session_identity_refuses_incomplete_scope_maps() {
+    let runtime = scoped_exchange_runtime();
+    for replacement in ["", "        urn:unknown: []\n"] {
+        let malformed = runtime.replace("        urn:breg:example: []\n", replacement);
+        assert!(matches!(
+            run_session_projection_with_grants(&malformed, Some(json!([reviewed_exchange_grant()]))),
+            Err(ToolingError::IdentityRefused {
+                code: "identity.session.exchange-scope-audiences",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn external_session_identity_refuses_invalid_or_duplicate_grants() {
+    let runtime = scoped_exchange_runtime();
+    for (field, value) in [
+        ("clientId", json!("*")),
+        ("externalIssuer", json!("http://upstream.example/issuer")),
+        ("audience", json!("relative")),
+        ("scopes", json!([])),
+        ("scopes", json!(["records:get", "records:get"])),
+        ("scopes", json!(["invalid scope"])),
+        ("subjectBinding", Value::Null),
+    ] {
+        let mut grant = reviewed_exchange_grant();
+        grant[field] = value;
+        assert!(matches!(
+            run_session_projection_with_grants(&runtime, Some(json!([grant]))),
+            Err(ToolingError::FileRefused { .. })
+        ), "{field}");
+    }
+    let grant = reviewed_exchange_grant();
+    for scopes in [json!(["records:get", "records:search"]), json!(["records:get"])] {
+        let mut other = grant.clone();
+        other["scopes"] = scopes;
+        assert!(matches!(
+            run_session_projection_with_grants(&runtime, Some(json!([grant, other]))),
+            Err(ToolingError::FileRefused { .. })
+        ));
+    }
+}
+
+#[test]
+fn external_session_identity_refuses_an_unused_grant() {
+    assert!(matches!(
+        run_session_projection_with_grants(
+            SESSION_EXCHANGE_RUNTIME,
+            Some(json!([reviewed_exchange_grant()])),
+        ),
+        Err(ToolingError::IdentityRefused {
+            code: "identity.session.unused-exchange-grant",
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -176,6 +316,29 @@ session:
         let runtime = SESSION_EXCHANGE_RUNTIME.replace(from, to);
         assert_ne!(runtime, SESSION_EXCHANGE_RUNTIME);
         assert!(matches!(run_session_projection(&runtime), Err(ToolingError::IdentityRefused { .. })));
+    }
+}
+
+#[test]
+fn external_session_identity_refuses_exchange_clients_reserved_for_browser_or_functions() {
+    let browser_collision = SESSION_EXCHANGE_RUNTIME
+        .replace("clientId: staff-portal", "clientId: native-portal")
+        .replace("clientId: citizen-product-exchange", "clientId: staff-portal");
+    let functions_collision = SESSION_EXCHANGE_RUNTIME.replace(
+        "session:\n  absoluteLifetimeSeconds: 900",
+        r#"functions:
+  serviceIdentities:
+    - role: registry-reader
+      clientId: citizen-product-exchange
+      signingKeyRef: secret:file/function-client.jwk
+session:
+  absoluteLifetimeSeconds: 900"#,
+    );
+    for runtime in [browser_collision, functions_collision] {
+        assert!(matches!(
+            run_session_projection(&runtime),
+            Err(ToolingError::IdentityRefused { code: "identity.session.client-collision", .. })
+        ));
     }
 }
 
@@ -228,6 +391,20 @@ fn the_host_keeps_the_exchange_key_in_owner_only_session_custody() {
     }
     let public = "keys/citizen-product-exchange.jwks.json";
     assert_eq!(fs::read(initial.join(public)).unwrap(), fs::read(next.join(public)).unwrap());
+
+    let mut deployment = parse(&fs::read_to_string(&deployment_path).unwrap());
+    deployment["externalExchangeGrants"] = json!([reviewed_exchange_grant()]);
+    fs::write(&deployment_path, deployment.to_string()).unwrap();
+    fs::write(&runtime, scoped_exchange_runtime()).unwrap();
+    let refused = root.join("refused");
+    assert!(matches!(
+        generate_on_host_with_session_runtime(
+            &deployment_path, &facts, &refused, None,
+            FunctionKeyOptions { previous: None, change: None }, Some(&runtime)
+        ),
+        Err(ToolingError::IdentityRefused { code: "identity.session.exchange-scopes", .. })
+    ));
+    assert!(!refused.exists());
 }
 
 impl Case {
