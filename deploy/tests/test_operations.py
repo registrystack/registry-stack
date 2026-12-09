@@ -420,9 +420,9 @@ class CoordinatorLifecycleTest(unittest.TestCase):
         active = {"activationId": "initial", "databaseId": "workflows-db",
                   "packageDigest": OTHER_DIGEST, "roleMode": "split", "posture": "production"}
 
-        def job(kind, digest, *, product="breg"):
+        def job(kind, digest, overrides=None, *, product="breg"):
             if product == "breg":
-                report, observed = breg_job(kind, digest)
+                report, observed = breg_job(kind, digest, overrides)
                 return {**report, "databaseId": "registry-test-db"}, observed
             if kind == "plan":
                 return {"ok": True, "command": kind, "databaseId": "workflows-db",
@@ -476,6 +476,39 @@ class CoordinatorLifecycleTest(unittest.TestCase):
             installation.apply()
         installation.job.assert_not_called()
         self.assertEqual(attempts, [])
+
+    def ordinary_installation(self, *, deployed=None):
+        installation, attempts = self.coordinator_installation(deployed=deployed)
+        installation.args.bundle_review = None
+        installation.args.coordinator_database_id = None
+        return installation, attempts
+
+    def assert_coordinator_target_refused(self, operation, installation, attempts):
+        with self.assertRaisesRegex(OperationError, "Coordinator.*reviewed bundle"):
+            operation()
+        installation.job.assert_not_called()
+        self.assertEqual(attempts, [])
+
+    def test_ordinary_install_refuses_coordinator_target_before_staging(self):
+        installation, attempts = self.ordinary_installation()
+        self.assert_coordinator_target_refused(installation.apply, installation, attempts)
+        installation.stage_bundle_configmaps.assert_not_called()
+
+    def test_ordinary_upgrade_refuses_coordinator_added_only_in_target(self):
+        installation, attempts = self.ordinary_installation(deployed=copy.deepcopy(self.target))
+        installation.chart = installation.args.values
+        installation.upgrade_record = Mock(return_value=None)
+        installation.verify_backup = Mock(return_value={})
+        self.assert_coordinator_target_refused(installation.upgrade, installation, attempts)
+
+    def test_ordinary_adopt_refuses_coordinator_target_before_claiming(self):
+        installation, attempts = self.ordinary_installation()
+        installation.read_receipt = Mock(return_value={})
+        installation.job = Mock(return_value=({"instanceClaim": {"claim": "prior", "matches": False}}, DIGEST))
+        installation.verify_ready = Mock(return_value=self.status)
+        with patch("stack_operator.verify_restored_database"):
+            self.assert_coordinator_target_refused(installation.adopt, installation, attempts)
+        installation.read_receipt.assert_not_called()
 
     def test_ordinary_mutations_refuse_managed_coordinator_before_writes(self):
         for operation in ("stop", "upgrade"):
@@ -2136,7 +2169,7 @@ class CommandLineTest(unittest.TestCase):
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "helm template serving", "job claim-status", "helm list", "job status",
+            "lease acquire", "helm template serving", "helm list", "job claim-status", "job status",
             "job claim-adopt", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
@@ -2151,7 +2184,7 @@ class CommandLineTest(unittest.TestCase):
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "helm template serving", "job claim-status", "helm list", "helm get values", "job status", "job status", "job doctor",
+            "lease acquire", "helm template serving", "helm list", "helm get values", "job claim-status", "job status", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
         self.assertEqual(json.loads(stdout)["activationId"], "restored-activation")
