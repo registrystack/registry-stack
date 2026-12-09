@@ -18,7 +18,7 @@ class HostImageContext(unittest.TestCase):
         ignore = (EXAMPLE / ".dockerignore").read_text().splitlines()
         dockerfile = (EXAMPLE / "Dockerfile").read_text().splitlines()
         for line in dockerfile:
-            if line.startswith("COPY "):
+            if line.startswith("COPY ") and not line.startswith("COPY --from="):
                 for source in line.split()[1:-1]:
                     with self.subTest(source=source):
                         self.assertIn("!" + source, ignore)
