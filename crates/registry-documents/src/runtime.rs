@@ -951,6 +951,16 @@ impl Prepared {
         self
     }
 
+    /// This runtime with its document routes writing to the same journal,
+    /// which refuses every entry whose record `refused` matches, so a suite
+    /// can fail one entry an action writes and read every other.
+    #[cfg(feature = "postgres-test")]
+    #[must_use]
+    pub fn refusing_audit_entries(self, refused: fn(&serde_json::Value) -> bool) -> Self {
+        let audit = self.cleanup.audit.clone().refusing(refused);
+        self.with_audit(audit)
+    }
+
     /// This runtime serving under the posture `declared`, so a suite can see
     /// the answers of a posture it was not started under. Both the posture
     /// metadata, authenticator and outbound hook policy move together.
@@ -1037,6 +1047,7 @@ impl Prepared {
         self.hook_delivery
             .replay(event_id, compiled_delivery_id, generation)
             .await
+            .map_err(|_| registry_platform_hooks::delivery::DeliveryError::Unavailable)
     }
 
     /// One drain of the content verification worker per call, stopping

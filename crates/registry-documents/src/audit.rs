@@ -51,7 +51,15 @@ pub enum ActorReferenceError {
 pub struct DocumentsAudit {
     writer: AuditWriter,
     keys: AuditKeyHasher,
+    /// The entries a suite makes the destination refuse, and the writer
+    /// that refuses them, so it can fail one entry and accept the rest.
+    #[cfg(feature = "postgres-test")]
+    refused: Option<(RefusedEntry, AuditWriter)>,
 }
+
+/// Whether a suite's journal refuses an entry with this record.
+#[cfg(feature = "postgres-test")]
+type RefusedEntry = fn(&Value) -> bool;
 
 impl std::fmt::Debug for DocumentsAudit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -65,7 +73,44 @@ impl std::fmt::Debug for DocumentsAudit {
 impl DocumentsAudit {
     #[must_use]
     pub fn new(writer: AuditWriter, keys: AuditKeyHasher) -> Self {
-        Self { writer, keys }
+        Self {
+            writer,
+            keys,
+            #[cfg(feature = "postgres-test")]
+            refused: None,
+        }
+    }
+
+    /// This journal refusing, as a failed destination would, every entry
+    /// whose record `refused` matches, and writing every other entry as
+    /// before.
+    #[cfg(feature = "postgres-test")]
+    #[must_use]
+    pub fn refusing(mut self, refused: RefusedEntry) -> Self {
+        struct Refusing;
+        impl std::io::Write for Refusing {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("the audit destination refuses"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("the audit destination refuses"))
+            }
+        }
+        let refusing = AuditWriter::from_line_sink_without_posture(Box::new(Refusing));
+        self.refused = Some((refused, refusing));
+        self
+    }
+
+    /// The writer that takes an entry with `record`.
+    #[cfg_attr(not(feature = "postgres-test"), allow(unused_variables))]
+    fn writer_for(&self, record: &Value) -> &AuditWriter {
+        #[cfg(feature = "postgres-test")]
+        if let Some((refused, refusing)) = &self.refused {
+            if refused(record) {
+                return refusing;
+            }
+        }
+        &self.writer
     }
 
     /// Write the request entry of one audited invocation under a fresh
@@ -88,7 +133,7 @@ impl DocumentsAudit {
 
     /// Write one request entry under `correlation`.
     pub async fn request(&self, correlation: &str, record: Value) -> Result<(), AuditUnavailable> {
-        self.writer
+        self.writer_for(&record)
             .append(AuditEntry::request(
                 DOCUMENTS_AUDIT_SCHEMA,
                 correlation.to_owned(),
@@ -106,12 +151,12 @@ impl DocumentsAudit {
     /// Write one entry another component built whole, such as a hook
     /// delivery attempt's entry from the shared delivery worker.
     pub async fn append(&self, entry: AuditEntry) -> Result<(), AuditUnavailable> {
-        self.writer.append(entry).await
+        self.writer_for(entry.record()).append(entry).await
     }
 
     /// Write one response entry under `correlation`.
     pub async fn response(&self, correlation: &str, record: Value) -> Result<(), AuditUnavailable> {
-        self.writer
+        self.writer_for(&record)
             .append(AuditEntry::response(
                 DOCUMENTS_AUDIT_SCHEMA,
                 correlation.to_owned(),

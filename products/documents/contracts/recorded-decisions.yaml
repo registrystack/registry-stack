@@ -616,15 +616,26 @@ decisions:
       operator.generation-mismatch, as it does when another operator acted
       in between, so the operator reads the item before acting again.
       The response entry records what committed, not what the caller was
-      answered: a change that committed before its key or the read after it
+      answered: a change that committed before its key, its dispatcher's or
+      the shared hook delivery's own audit response, or the read after it
       failed is journaled with its own outcome, its generation, and the
-      problem the caller was answered with, never as refused, and a
-      verification discard whose commit outcome is unknown is journaled
-      unfinished.
+      problem the caller was answered with, never as refused, and its key is
+      recorded when the action's transaction still commits, so a repeat
+      answers the item as it stands. A change whose commit the database did
+      not confirm is journaled unfinished and records no key. For a
+      verification discard whose commit reported an error, only the job
+      expired at the next generation is read as discarded and only a
+      rollback the database reported as refused.
     evidence:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_repeated_command_answers_its_first_outcome_and_another_body_under_its_key_is_refused}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_that_committed_before_its_key_failed_is_journaled_as_replayed}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_whose_read_back_fails_after_the_commit_is_journaled_as_discarded}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_verification_replay_whose_dispatcher_response_failed_is_journaled_as_replayed}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_erasure_replay_whose_dispatcher_response_failed_is_journaled_as_replayed}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_hook_replay_whose_delivery_response_failed_is_journaled_as_replayed}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_hook_discard_whose_delivery_response_failed_is_journaled_as_discarded}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_the_server_rolled_back_at_its_commit_is_journaled_as_refused}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_whose_connection_ended_at_its_commit_is_journaled_as_unfinished}
   - id: DOCUMENTS-DEC-45
     subject: The queue gauges count what the operator list routes show
     decision: >-
@@ -650,8 +661,11 @@ decisions:
       digit, which the codes incident and other require. The wire and
       journal members are reasonCode and operatorReference, the names BReg,
       Casework, and Messaging use, and a meaning other products share keeps
-      the platform spelling (incident, other, receiver-recovered). Neither
-      member can carry a sentence about a person, so the journal request and
+      the platform spelling (incident, other, receiver-recovered). The code
+      is chosen from the list, and the reference is a bounded token with no
+      whitespace, which refuses prose but not an identifier: it can still
+      hold one that names a person (DOCUMENTS-RES-23), so operators name a
+      ticket or change with it, never a person. The journal request and
       response entries record both in clear for an auditor to read, and the
       operator's own tracker holds any description. A body with the
       free-text reason member is refused as any unknown member is. The

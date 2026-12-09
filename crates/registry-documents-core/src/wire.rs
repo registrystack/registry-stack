@@ -452,8 +452,8 @@ pub struct HookDeliveryPage {
 }
 
 /// Why an operator replays or discards an item, from a closed list. The
-/// journal records the code in clear, so the list holds no free text that
-/// could describe a person. A meaning other products share uses the platform
+/// journal records the code in clear. The operator chooses it and writes no
+/// text of its own. A meaning other products share uses the platform
 /// spelling from [`reason_code`].
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -551,7 +551,8 @@ pub struct OperatorActionRequest {
     pub reason_code: OperatorReasonCode,
     /// The identifier of the operator's change or incident record in an
     /// external tracker. Required with the `incident` and `other` reason
-    /// codes. The journal records it in clear.
+    /// codes. The journal records it in clear, so it names a ticket or a
+    /// change, never a person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_reference: Option<OperatorReference>,
 }

@@ -1090,7 +1090,9 @@ invariants:
       journal request entry, naming the operator's keyed actor reference, the
       action, the family, the item, the expected generation, the reason code
       from its closed list, and the operator reference when one is given, is
-      written before anything else of the action runs. The request names the generation the operator read; the change
+      written before anything else of the action runs. The operator
+      reference is a bounded token with no whitespace, which refuses prose
+      but not an identifier (DOCUMENTS-RES-23). The request names the generation the operator read; the change
       runs through the dispatcher's or the shared hook delivery's
       generation-checked replay or discard, or for a verification discard an
       update that locks the row and changes it only at that generation, so
@@ -1100,10 +1102,15 @@ invariants:
       change commits, with a body digest over the generation, the reason
       code, and the operator reference. The response entry records what
       committed, not the answer's read of the item: a change that committed
-      before its key or the read after it failed is journaled with its own
-      outcome and the problem the caller was answered with, and a
-      verification discard whose commit outcome is unknown is journaled
-      unfinished.
+      before its key, the dispatcher's or the shared hook delivery's own
+      audit response, or the read after it failed is journaled with its own
+      outcome, its generation, and the problem the caller was answered with,
+      and its key is recorded unless recording it failed. A
+      change whose commit the database did not confirm is journaled
+      unfinished. After a verification discard's commit error, only the job
+      expired at the next generation shows it committed and only a rollback
+      the database reported shows it did not. Any other read is unfinished.
+      Only an action that changed nothing is journaled refused.
     refusal: >-
       Answer 404 resource.not-found byte for byte as for an unknown item,
       403 profile.not-authorized to an operator without recovery authority,
@@ -1291,7 +1298,9 @@ invariants:
     enforcementPoint: >-
       The verification discard route, under DOCUMENTS-SEC-58 and
       DOCUMENTS-SEC-59. The discard locks the version row and changes the
-      job only when it is dead-lettered at the named generation.
+      job only when it is dead-lettered at the named generation. A version's
+      job generations only grow across verifier bindings, so a generation
+      read under an earlier binding never matches the job that replaced it.
     refusal: >-
       Answer 409 operator.generation-mismatch naming currentGeneration, or
       409 operator.not-dead-lettered, with the job unchanged; 403

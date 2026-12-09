@@ -15,7 +15,7 @@
 //! the transition.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -32,10 +32,11 @@ use registry_platform_config::{
 use registry_platform_dispatch::postgres::PooledClient;
 use registry_platform_hooks::delivery::{
     activate_url_hook_destinations, hook_audit_entry, insert_delivery, verify_active_package,
-    ActivatedUrlHookDestinations, DeliveryAuditRecord, DeliveryCapture, DeliveryConfig,
-    DeliveryConnection, DeliveryError, DeliveryOperationalEvent, DeliveryOutcome, DeliverySeams,
-    DeliveryService, DeliveryWorker, HookHandlerBinding, NoLocalHandler, ProposalApplication,
-    ProposalOutcome, ProposalReceiptRecovery, SharedUrlDestination, UrlHookActivationError,
+    ActivatedUrlHookDestinations, DeliveryAuditOutcome, DeliveryAuditRecord, DeliveryCapture,
+    DeliveryConfig, DeliveryConnection, DeliveryError, DeliveryOperationalEvent, DeliveryOutcome,
+    DeliverySeams, DeliveryService, DeliveryWorker, HookHandlerBinding, NoLocalHandler,
+    ProposalApplication, ProposalOutcome, ProposalReceiptRecovery, SharedUrlDestination,
+    UrlHookActivationError,
 };
 use registry_platform_hooks::{
     exponential_retry_delays_ms, validate_hooks, BoundedText, Causation, EnvelopeLimits,
@@ -728,13 +729,16 @@ impl ActivatedHooks {
         store: PostgresStore,
         audit: DocumentsAudit,
     ) -> HookDeliveryService {
+        let trace = AuditTrace::default();
         let seams = DocumentsDeliverySeams {
             store,
             audit,
             destinations: Arc::clone(&self.destinations),
             identity: self.identity.clone(),
+            trace: trace.clone(),
         };
         HookDeliveryService {
+            trace,
             inner: DeliveryService::new(
                 seams,
                 DeliveryConfig {
@@ -863,6 +867,39 @@ struct DocumentsDeliverySeams {
     audit: DocumentsAudit,
     destinations: Arc<ActivatedUrlHookDestinations>,
     identity: HookRuntimeIdentity,
+    trace: AuditTrace,
+}
+
+/// The outcome of the last delivery audit entry a delivery service was
+/// asked to write, written or not, so an operator replay or discard the
+/// shared service did not finish is reported by what it left behind.
+#[derive(Clone, Debug, Default)]
+struct AuditTrace(Arc<Mutex<Option<DeliveryAuditOutcome>>>);
+
+impl AuditTrace {
+    fn record(&self, outcome: Option<DeliveryAuditOutcome>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = outcome;
+    }
+
+    fn last(&self) -> Option<DeliveryAuditOutcome> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A hook replay or discard the shared delivery service did not finish.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HookActionFailure {
+    /// It changed nothing, and the shared service gave this value-free
+    /// refusal.
+    #[error(transparent)]
+    Refused(DeliveryError),
+    /// Its change committed, but the shared service's audit response was
+    /// not written: the change stands.
+    #[error("the delivery changed, but its audit response was not written")]
+    Unaudited,
+    /// The database did not confirm whether its change committed.
+    #[error("the database did not confirm whether the delivery changed")]
+    OutcomeUnknown,
 }
 
 #[async_trait::async_trait]
@@ -936,6 +973,7 @@ impl DeliverySeams for DocumentsDeliverySeams {
     /// worker records an attempt's start before its request can leave the
     /// process, and a terminal disposition only after it commits.
     async fn record_audit(&self, record: DeliveryAuditRecord<'_>) -> Result<(), DeliveryError> {
+        self.trace.record(Some(record.outcome));
         let mut fields = Map::new();
         fields.insert("hookEventId".to_owned(), json!(record.event_id));
         fields.insert(
@@ -993,6 +1031,7 @@ fn proposal_refusal() -> ProposalOutcome {
 #[derive(Clone)]
 pub struct HookDeliveryService {
     inner: DeliveryService<DocumentsDeliverySeams>,
+    trace: AuditTrace,
 }
 
 impl HookDeliveryService {
@@ -1002,29 +1041,52 @@ impl HookDeliveryService {
 
     /// Return one dead-lettered delivery to pending under the next
     /// generation, through the shared generation-checked replay, and
-    /// return that generation. Every refusal is value-free.
+    /// return that generation. Every refusal is value-free. One service
+    /// runs one replay or discard at a time, so a failure is told apart by
+    /// the last audit entry this action asked it to write.
     pub(crate) async fn replay(
         &self,
         event_id: Uuid,
         compiled_delivery_id: &str,
         generation: i64,
-    ) -> Result<i64, DeliveryError> {
+    ) -> Result<i64, HookActionFailure> {
+        self.trace.record(None);
         self.inner
             .replay(event_id, compiled_delivery_id, generation)
             .await
+            .map_err(|error| self.failure(error))
     }
 
     /// End one delivery for good, through the shared generation-checked
     /// discard: it is never sent again, and its row and attempt count stay.
+    /// A failure is told apart as for [`Self::replay`].
     pub(crate) async fn discard(
         &self,
         event_id: Uuid,
         compiled_delivery_id: &str,
         generation: i64,
-    ) -> Result<i64, DeliveryError> {
+    ) -> Result<i64, HookActionFailure> {
+        self.trace.record(None);
         self.inner
             .discard(event_id, compiled_delivery_id, generation)
             .await
+            .map_err(|error| self.failure(error))
+    }
+
+    /// What a replay or discard that returned `error` left behind, by the
+    /// last audit entry it asked to write: a committed outcome whose entry
+    /// failed is a change that stands, an unfinished outcome is unknown, and
+    /// anything else changed nothing.
+    fn failure(&self, error: DeliveryError) -> HookActionFailure {
+        match self.trace.last() {
+            Some(
+                DeliveryAuditOutcome::ReplayCommitted | DeliveryAuditOutcome::DiscardCommitted,
+            ) => HookActionFailure::Unaudited,
+            Some(
+                DeliveryAuditOutcome::ReplayUnfinished | DeliveryAuditOutcome::DiscardUnfinished,
+            ) => HookActionFailure::OutcomeUnknown,
+            _ => HookActionFailure::Refused(error),
+        }
     }
 
     pub async fn verify_retained_bindings(&self) -> Result<(), DeliveryError> {

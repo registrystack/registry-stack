@@ -999,6 +999,29 @@ async fn settle(deployment: &Deployment, settled: impl Fn(i64) -> bool) {
     .expect("the concurrent work reaches the expected wait");
 }
 
+/// The runtime document of a second instance of `deployment`, which writes
+/// its own journal, as each instance does.
+fn rebound_runtime(deployment: &Deployment) -> std::path::PathBuf {
+    let runtime = deployment.directory.path().join("runtime-rebound.yaml");
+    let audit = deployment.audit_path().display().to_string();
+    let contents = std::fs::read_to_string(&deployment.runtime).unwrap();
+    assert!(contents.contains(&audit));
+    std::fs::write(
+        &runtime,
+        contents.replace(
+            &audit,
+            &deployment
+                .directory
+                .path()
+                .join("audit-rebound.ndjson")
+                .display()
+                .to_string(),
+        ),
+    )
+    .unwrap();
+    runtime
+}
+
 /// A discard of a dead-lettered verification and another instance's
 /// startup under a new verifier binding run concurrently over one version.
 /// The admin session holds the version's row until both wait behind it or
@@ -1028,25 +1051,8 @@ async fn discard_beside_a_rebinding_start(
             "BEGIN; SELECT 1 FROM documents_versions WHERE version_id = '{version}' FOR UPDATE"
         ))
         .await;
-    // The second instance writes its own journal, as each instance does.
     let rebound = FakeVerifier::new("binding-b", APPROVE);
-    let runtime = deployment.directory.path().join("runtime-rebound.yaml");
-    let audit = deployment.audit_path().display().to_string();
-    let contents = std::fs::read_to_string(&deployment.runtime).unwrap();
-    assert!(contents.contains(&audit));
-    std::fs::write(
-        &runtime,
-        contents.replace(
-            &audit,
-            &deployment
-                .directory
-                .path()
-                .join("audit-rebound.ndjson")
-                .display()
-                .to_string(),
-        ),
-    )
-    .unwrap();
+    let runtime = rebound_runtime(&deployment);
     let starting = || {
         let (runtime, rebound) = (runtime.clone(), rebound.clone());
         tokio::spawn(async move {
@@ -1144,12 +1150,14 @@ async fn a_discard_after_a_rebinding_sweep_read_the_job_is_refused_and_ends_noth
         discard_beside_a_rebinding_start(false, 15).await;
     // The sweep moved the version to the new binding first, so the job the
     // operator read is no longer the version's current job: the discard is
-    // refused and never reported as done.
-    answer.assert_problem(ProblemCode::OperatorNotDeadLettered);
+    // refused at the new job's generation and never reported as done.
+    answer.assert_problem(ProblemCode::OperatorGenerationMismatch);
+    assert_eq!(answer.json()["currentGeneration"], 2);
     let jobs = verification_jobs_of(&deployment, &version).await;
     assert_eq!(jobs.len(), 2, "{jobs:?}");
     assert!(jobs.contains(&("dead-lettered".to_owned(), 1)), "{jobs:?}");
-    assert!(jobs.contains(&("pending".to_owned(), 1)), "{jobs:?}");
+    // The new binding's job continues the version's generations.
+    assert!(jobs.contains(&("pending".to_owned(), 2)), "{jobs:?}");
     let outcomes: Vec<Value> = entries_of(&deployment, OPERATOR_ACTION_EVENT)
         .into_iter()
         .filter(|entry| entry["phase"] == "response")
@@ -1378,4 +1386,239 @@ async fn a_discarded_verification_job_is_never_armed_again() {
         ("expired".to_owned(), 2)
     );
     assert_eq!(prepared.verify_due().await, 0);
+}
+
+/// Whether `record` is the response entry a job dispatcher or the shared
+/// hook delivery writes once an operator's replay or discard committed.
+fn committed_response(record: &Value) -> bool {
+    matches!(
+        record["outcome"].as_str(),
+        Some("replay-committed" | "discard-committed")
+    ) || (record["transition"] == "replayed" && record["outcome"] == "committed")
+}
+
+/// `prepared` with a journal that refuses only the response entry the
+/// inner replay or discard writes once its change committed.
+fn refusing_committed_responses(
+    prepared: registry_documents::runtime::Prepared,
+) -> (registry_documents::runtime::Prepared, Api) {
+    let prepared = prepared.refusing_audit_entries(committed_response);
+    let api = Api::new(&prepared);
+    (prepared, api)
+}
+
+/// Act on `item` once its inner change commits with no audit response, and
+/// prove the action is journaled as `outcome` at generation 2, by whom and
+/// why, the caller is answered unavailable, and the key is recorded: a
+/// repeat under it answers the item as it stands.
+async fn assert_committed_without_its_inner_response(
+    deployment: &Deployment,
+    api: &Api,
+    item: &str,
+    action: &str,
+    outcome: &str,
+) {
+    let key = format!("{action}-unaudited");
+    act(api, OPERATOR, item, action, &key, &body(1))
+        .await
+        .assert_problem(ProblemCode::ServiceUnavailable);
+    let response = response_of_last_action(deployment);
+    assert_eq!(response["record"]["outcome"], outcome, "{response}");
+    assert_eq!(response["record"]["generation"], 2, "{response}");
+    assert_eq!(
+        response["record"]["code"], "service.unavailable",
+        "{response}"
+    );
+    assert_eq!(response["record"]["reasonCode"], REASON_CODE, "{response}");
+    assert_eq!(
+        response["record"]["operatorReference"], OPERATOR_REFERENCE,
+        "{response}"
+    );
+    let request = entries_of(deployment, OPERATOR_ACTION_EVENT)
+        .into_iter()
+        .rev()
+        .find(|entry| entry["phase"] == "request")
+        .unwrap();
+    assert!(request["record"]["actor"].is_string(), "{request}");
+    let repeated = ok(&act(api, OPERATOR, item, action, &key, &body(1)).await);
+    assert_eq!(repeated["generation"], 2, "{repeated}");
+}
+
+#[tokio::test]
+async fn a_verification_replay_whose_dispatcher_response_failed_is_journaled_as_replayed() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 21).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let (_prepared, api) = refusing_committed_responses(prepared);
+
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    assert_committed_without_its_inner_response(&deployment, &api, &item, "replay", "replayed")
+        .await;
+    assert_eq!(
+        verification_job(&deployment, &version).await,
+        ("pending".to_owned(), 2)
+    );
+}
+
+#[tokio::test]
+async fn an_erasure_replay_whose_dispatcher_response_failed_is_journaled_as_replayed() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, version) = uploaded(&api, POLICY_B, 22).await;
+    dead_lettered_erasure(&deployment, &api, APP, &document, 1).await;
+    let (_prepared, api) = refusing_committed_responses(prepared);
+
+    let item = format!("{ERASURE_JOBS}/{version}");
+    assert_committed_without_its_inner_response(&deployment, &api, &item, "replay", "replayed")
+        .await;
+    assert_eq!(
+        erasure_job(&deployment, &version).await,
+        ("pending".to_owned(), 2)
+    );
+}
+
+#[tokio::test]
+async fn a_hook_replay_whose_delivery_response_failed_is_journaled_as_replayed() {
+    let mut deployment = deployment().await;
+    let receiver = receiver(2).await;
+    deployment.bind_hooks(&format!("{}/document-events", receiver.uri()));
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, _, event, item) = dead_lettered_delivery(&deployment, &prepared, &api, 23).await;
+    let (_prepared, api) = refusing_committed_responses(prepared);
+
+    assert_committed_without_its_inner_response(&deployment, &api, &item, "replay", "replayed")
+        .await;
+    assert_eq!(
+        delivery_row(&deployment, event).await,
+        ("pending".to_owned(), 2, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_hook_discard_whose_delivery_response_failed_is_journaled_as_discarded() {
+    let mut deployment = deployment().await;
+    let receiver = receiver(2).await;
+    deployment.bind_hooks(&format!("{}/document-events", receiver.uri()));
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, _, event, item) = dead_lettered_delivery(&deployment, &prepared, &api, 24).await;
+    let (_prepared, api) = refusing_committed_responses(prepared);
+
+    assert_committed_without_its_inner_response(&deployment, &api, &item, "discard", "discarded")
+        .await;
+    assert_eq!(
+        delivery_row(&deployment, event).await,
+        ("expired".to_owned(), 2, 2)
+    );
+}
+
+/// Fail the commit of a verification discard through a deferred trigger
+/// that runs `statement` when the discard commits.
+async fn fail_discard_commits(deployment: &Deployment, statement: &str) {
+    deployment
+        .execute(&format!(
+            "CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN {statement}; RETURN NULL; END $$;
+             CREATE CONSTRAINT TRIGGER fail_commit AFTER UPDATE ON documents_verification_jobs
+                DEFERRABLE INITIALLY DEFERRED
+                FOR EACH ROW WHEN (NEW.state = 'expired') EXECUTE FUNCTION fail_commit();"
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn a_discard_the_server_rolled_back_at_its_commit_is_journaled_as_refused() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 25).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    fail_discard_commits(&deployment, "RAISE EXCEPTION 'injected commit failure'").await;
+
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    act_at(&api, OPERATOR, &item, "discard", 1)
+        .await
+        .assert_problem(ProblemCode::ServiceUnavailable);
+    assert_eq!(
+        verification_job(&deployment, &version).await,
+        ("dead-lettered".to_owned(), 1)
+    );
+    let response = response_of_last_action(&deployment);
+    assert_eq!(response["record"]["outcome"], "refused", "{response}");
+}
+
+#[tokio::test]
+async fn a_discard_whose_connection_ended_at_its_commit_is_journaled_as_unfinished() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 26).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    // The session ends while it commits, so the caller cannot tell from the
+    // answer whether the discard committed. The read after it finds the job
+    // still dead-lettered, which a commit made visible later would change.
+    fail_discard_commits(
+        &deployment,
+        "PERFORM pg_terminate_backend(pg_backend_pid())",
+    )
+    .await;
+
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    act_at(&api, OPERATOR, &item, "discard", 1)
+        .await
+        .assert_problem(ProblemCode::ServiceUnavailable);
+    assert_eq!(
+        verification_job(&deployment, &version).await,
+        ("dead-lettered".to_owned(), 1)
+    );
+    let response = response_of_last_action(&deployment);
+    assert_eq!(response["record"]["outcome"], "unfinished", "{response}");
+    assert!(response["record"].get("generation").is_none(), "{response}");
+    assert_eq!(response["record"]["reasonCode"], REASON_CODE, "{response}");
+}
+
+#[tokio::test]
+async fn a_stale_discard_is_refused_against_the_job_of_a_new_binding() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 27).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    assert_eq!(ok(&api.get(OPERATOR, &item).await)["generation"], 1);
+    drop((prepared, api));
+
+    // Another instance starts under a new verifier binding, and the job it
+    // gives the version dead-letters too.
+    let rebound = FakeVerifier::new("binding-b", UNAVAILABLE);
+    let prepared = prepare_with_verifier(
+        &rebound_runtime(&deployment),
+        rebound,
+        support::TEST_POSTURE,
+    )
+    .await
+    .expect("the rebound runtime prepares");
+    let api = Api::new(&prepared);
+    deployment
+        .execute(&format!(
+            "UPDATE documents_verification_jobs
+                SET attempt = {}, next_attempt_at = now()
+              WHERE version_id = '{version}' AND state = 'pending'",
+            registry_documents::verification::MAXIMUM_ATTEMPTS - 1
+        ))
+        .await;
+    assert_eq!(prepared.verify_due().await, 1);
+    let current = ok(&api.get(OPERATOR, &item).await);
+    assert_eq!(current["state"], "dead-lettered");
+    assert_eq!(current["generation"], 2);
+
+    // A discard decided on the first job's failure never ends the second.
+    let stale = act_at(&api, OPERATOR, &item, "discard", 1).await;
+    stale.assert_problem(ProblemCode::OperatorGenerationMismatch);
+    assert_eq!(stale.json()["currentGeneration"], 2);
+    assert_eq!(ok(&api.get(OPERATOR, &item).await), current);
 }

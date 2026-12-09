@@ -223,16 +223,24 @@ Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-59` hold the enforcement points and te
   reason code, and the operator reference when one is given.
   When it cannot be written, the action answers `503 service.unavailable` and changes nothing.
 - Invariant: the action takes no free text.
-  The reason code comes from a closed list, and an operator reference is 1 to 64 ASCII letters,
-  digits, and `.` `_` `:` `/` `#` `-`, with no space, so neither can carry a sentence about a
-  person.
+  The reason code comes from a closed list, and an operator reference is a bounded token of 1 to
+  64 ASCII letters, digits, and `.` `_` `:` `/` `#` `-`, with no whitespace.
+  That refuses prose, but not an identifier, so a reference can still name a person
+  (DOCUMENTS-RES-23).
   The codes `incident` and `other` require an operator reference.
   The journal records both in clear, so an auditor reads why each action was taken.
   A refused operator reference is never repeated in the answer or the journal.
 - Invariant: the response entry records what committed, not the answer.
-  A change that committed before its idempotency key or the read after it failed is journaled with
-  its own outcome, its generation, and the problem the caller was answered with, never as refused.
-  A verification discard whose commit outcome is unknown is journaled `unfinished`.
+  A change that committed before its idempotency key, the job dispatcher's or hook delivery's own
+  audit response, or the read after it failed is journaled with its own outcome, its generation,
+  and the problem the caller was answered with, never as refused.
+  Its key is recorded unless recording it failed, so a repeat answers the item as it stands.
+  A change whose commit the database did not confirm is journaled `unfinished`.
+  After a verification discard's commit error, only the job expired at the next generation counts
+  as discarded, and only a rollback the database reported counts as refused.
+- Invariant: a version's verification job generations only grow, including across verifier
+  bindings, so an action at a generation read under an earlier binding is refused against the job
+  that replaced it.
 - Threat: a discard is used to release an unverified version, abandon an owed erasure, or stop a
   delivery that is then sent anyway.
 - Invariant: a discarded verification job never releases its version, including under a later
@@ -253,6 +261,13 @@ Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-59` hold the enforcement points and te
     a_discarded_verification_never_releases_its_version, an_owed_erasure_is_never_discarded,
     a_replay_that_committed_before_its_key_failed_is_journaled_as_replayed,
     a_discard_whose_read_back_fails_after_the_commit_is_journaled_as_discarded,
+    a_verification_replay_whose_dispatcher_response_failed_is_journaled_as_replayed,
+    an_erasure_replay_whose_dispatcher_response_failed_is_journaled_as_replayed,
+    a_hook_replay_whose_delivery_response_failed_is_journaled_as_replayed,
+    a_hook_discard_whose_delivery_response_failed_is_journaled_as_discarded,
+    a_discard_the_server_rolled_back_at_its_commit_is_journaled_as_refused,
+    a_discard_whose_connection_ended_at_its_commit_is_journaled_as_unfinished,
+    a_stale_discard_is_refused_against_the_job_of_a_new_binding,
     a_discarded_verification_job_is_never_armed_again;
     crates/registry-documents-core/src/wire.rs, OperatorReasonCode;
     crates/registry-platform-audit/src/operator_reason.rs, OperatorReference and OperatorReason;
@@ -297,8 +312,9 @@ The guarantees hold only when you meet these obligations.
 14. List in `recoveryProfiles` only the operators who must replay or discard.
     A profile in `operatorProfiles` alone reads stuck work and cannot change it.
 15. Give each operator action the reason code that fits, and an operator reference from your own
-    tracker. Keep any description in the tracker's record, never in the reference: the journal
-    records the code and the reference in clear.
+    tracker that names a ticket or a change, never a person. Keep any description in the tracker's
+    record, never in the reference: the journal records the code and the reference in clear
+    (DOCUMENTS-RES-23).
 16. Tell the owning system when you discard a verification job, so it can upload the document
     again (DOCUMENTS-RES-22).
 
@@ -629,6 +645,22 @@ The window needs write access to the parent directory and loses no content.
 {/* Evidence: crates/registry-documents/src/verification.rs, discard;
     crates/registry-documents/tests/postgres_operator_actions.rs,
     a_discarded_verification_never_releases_its_version. */}
+
+### DOCUMENTS-RES-23: an operator reference can hold a person's identifier
+
+- Condition: an operator gives an identifier of a person, such as a national number, a phone
+  number, or a name joined with `.` or `_`, as the operator reference of an action.
+- Consequence: the grammar admits it, because it refuses only whitespace, other punctuation, and
+  more than 64 characters.
+  The journal records it in clear in the action's request and response entries and in the job
+  dispatcher's replay entries, and the journal has no erasure path.
+- Mitigation: the operator reference names a ticket or a change in the operator's own tracker,
+  never a person (operator obligation 15). Review the references the journal records.
+- Related: DOCUMENTS-SEC-58.
+
+{/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OperatorReference and
+    OPERATOR_REFERENCE_PATTERN; products/documents/contracts/recorded-decisions.yaml,
+    DOCUMENTS-DEC-46. */}
 
 ## Report a vulnerability
 
