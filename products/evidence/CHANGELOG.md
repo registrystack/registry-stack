@@ -6,7 +6,8 @@
   Linux arm64, and macOS arm64) and container image
   (`ghcr.io/registrystack/evidence-oid4vp`), and the reference Helm chart
   (`deploy/helm/registry-stack`) adds an opt-in `evidenceOid4vp` workload
-  (`enabled: false` by default).
+  (`enabled: false` by default). From v0.56.1, an `rstack` Evidence install
+  also places the `evidence-oid4vp` binary.
 
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of an `evidencectl` store provisioning file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
