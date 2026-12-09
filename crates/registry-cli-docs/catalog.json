@@ -14308,6 +14308,15 @@
           "arguments": [],
           "options": [
             {
+              "display": "--initial-only",
+              "description": "Refuse if the database already has an activation, including one committed after planning",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--remove-workflow <WORKFLOW>",
               "description": "Active workflow to retire because its package is no longer listed; refused while it has runs that are not terminal",
               "always_required": false,
@@ -14358,7 +14367,16 @@
               "environment": null
             }
           ],
-          "constraints": [],
+          "constraints": [
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--initial-only",
+                "--remove-workflow <WORKFLOW>"
+              ]
+            }
+          ],
           "subcommands": []
         },
         {

@@ -1531,6 +1531,19 @@ class OneHostTest(ChartTest):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("targets coordinator, which this release does not serve", refused.stderr)
 
+    def test_coordinator_initial_job_uses_guard_and_separate_migration_inputs(self):
+        docs = render(
+            ["--set", "coordinator.serve=false",
+             *operation("coordinator", "review-apply-initial", "apply-initial")],
+            "templates/coordinator-operation-job.yaml",
+            values=(FIXTURE, WORKFLOW),
+        )
+        job = of_kind(docs, "Job")[0]
+        self.assertEqual(container(job, "coordinatorctl")["args"][-2:], ["apply", "--initial-only"])
+        volumes = pod_spec(job)["volumes"]
+        self.assertIn("coordinator-migration-inputs",
+                      [v.get("secret", {}).get("secretName") for v in volumes])
+
     def test_session_health_reaches_only_the_health_routes(self):
         session = named(self.docs, "Deployment", self.SESSION)
         config = relay_config(container(session, "relay"))

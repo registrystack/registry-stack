@@ -246,6 +246,32 @@ If BReg still holds a maintenance target, keep traffic closed. Run the product's
 
 To abandon an upgrade before any database change, match the ready ledger activation to the predecessor in the upgrade record. Verify that Helm is still on the predecessor and no Job or Helm operation is running or uncertain. With other operator activity stopped, remove only that release's upgrade ConfigMap and use the previous verified package and values. A Helm revision only restores Kubernetes objects. For an incompatible committed database change, recover the paired application, database, authority and audit state from the chosen snapshot. Account for writes made after that point.
 
+### Include Coordinator in a reviewed service bundle
+
+Declare Coordinator in the service project and provide its reviewed
+`runtime.yaml` to `deploy/helm_service_bundle.py --coordinator-runtime`.
+Stage the exact pinned workflow packages on the read-only Coordinator claim
+and provision its separate database roles before install. The generator
+records the workflow set digest from the runtime's package pins. Set
+`coordinator.runtimeConfig.configMapName` to a new name for the immutable
+runtime ConfigMap. Keep credentials in the existing runtime and migration
+Secrets. If the browser needs the workflow API, declare the Session module
+with a dedicated Coordinator audience and include its loopback relay target.
+
+Use a Coordinator image that supports `coordinatorctl apply --initial-only`.
+The operator checks the reviewed database and workflow set before it
+activates a fresh deployment. An activation that has already committed can
+only be reopened after verification. The operator checks
+`deployment-status`, then waits for Coordinator readiness before it opens
+the public front. Use authenticated `coordinatorctl doctor` for diagnostics.
+
+`stop` closes the front first and waits for Coordinator Pods and
+ReplicaSets to go away before removing the products Coordinator calls.
+If that wait fails, the dependencies stay up. Diagnose the terminating
+workload and retry with the same bundle. Keep the durable state and package
+inputs when reopening. Use the ordinary product procedure for workflow
+replacements and database restores.
+
 ### Upgrade participating products
 
 Use the target release's verified image digests and matching tools and

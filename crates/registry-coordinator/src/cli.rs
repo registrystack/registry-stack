@@ -238,6 +238,9 @@ enum Command {
     Provision(registry_platform_provision::cli::ProvisionArgs),
     /// Apply every listed workflow's package and least-privileged runtime grants using migration credentials.
     Apply {
+        #[arg(long, conflicts_with = "remove_workflow")]
+        /// Refuse if the database already has an activation, including one committed after planning.
+        initial_only: bool,
         #[arg(long = "remove-workflow", value_name = "WORKFLOW")]
         /// Active workflow to retire because its package is no longer listed; refused while it has runs that are not terminal.
         remove_workflow: Vec<String>,
@@ -983,13 +986,18 @@ async fn execute(
         Command::Package { project, output } => {
             Ok(json!({"packageDigest":deployment::package(project,output)?,"root":output}))
         }
-        Command::Plan { remove_workflow } | Command::Apply { remove_workflow } => {
+        Command::Plan { remove_workflow } | Command::Apply { remove_workflow, .. } => {
             let apply = matches!(cli.command, Command::Apply { .. });
             let r = runtime(cli, declared)?;
             let workflows = deployment::load_workflows(deployment::config(&r)?)?;
             let store = deployment::open_ctl(&r, apply).await?;
             if apply {
-                serde_json::to_value(deployment::apply(&store, &r, &workflows, remove_workflow).await?)
+                let result = if matches!(cli.command, Command::Apply { initial_only: true, .. }) {
+                    deployment::apply_initial(&store, &r, &workflows).await?
+                } else {
+                    deployment::apply(&store, &r, &workflows, remove_workflow).await?
+                };
+                serde_json::to_value(result)
                     .map_err(|_| CoordinatorError::new("output-unavailable", "cannot encode activation"))
             } else {
                 deployment::plan(&store, &r, &workflows, remove_workflow).await
