@@ -401,6 +401,29 @@ fn install_deployment_constraints(schema: &mut Value) {
             json!({"maxItems": deployment::MAXIMUM_PRINCIPALS}),
         );
     }
+    install_bounds(
+        schema,
+        "/properties/externalExchangeGrants",
+        json!({"maxItems": deployment::MAXIMUM_EXTERNAL_EXCHANGE_GRANTS, "uniqueItems": true}),
+    );
+    install_bounds(
+        schema,
+        "/$defs/ExternalExchangeGrant/properties/clientId",
+        json!({"maxLength": registry_platform_config::identity_facts::MAXIMUM_NAME_BYTES,
+               "not": {"enum": ["*", "unrestricted"]}}),
+    );
+    install_bounds(
+        schema,
+        "/$defs/ExternalExchangeGrant/properties/externalIssuer",
+        json!({"pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^?#]+$"}),
+    );
+    install_bounds(
+        schema,
+        "/$defs/ExternalExchangeGrant/properties/scopes",
+        json!({"minItems": 1, "maxItems": deployment::MAXIMUM_EXTERNAL_EXCHANGE_SCOPES,
+               "uniqueItems": true, "items": {"type": "string", "pattern": SCOPE_PATTERN,
+               "maxLength": registry_platform_config::identity_facts::MAXIMUM_NAME_BYTES}}),
+    );
     install_claim_names(schema, "/$defs/Client/properties/claims");
     install_claim_names(schema, "/$defs/User/properties/claims");
     for definition in ["Client", "BrowserApp", "SessionApp", "User"] {
@@ -816,6 +839,47 @@ mod tests {
             accepted,
             &format!("{pointer} {value}"),
         );
+    }
+
+    #[test]
+    fn external_exchange_grant_schema_and_reader_agree_on_member_constraints() {
+        let grant = json!({
+            "clientId": "resident-product-exchange",
+            "externalIssuer": "https://identity.example/issuer",
+            "audience": "urn:breg:records",
+            "scopes": ["records:get", "records:search"],
+            "subjectBinding": "resident-link"
+        });
+        let mut document = identity_example("identity-deployment.yaml");
+        document["externalExchangeGrants"] = json!([grant]);
+        let judge = |document: &Value, accepted, case| {
+            identity_judged_alike(
+                IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+                reads_deployment,
+                document,
+                accepted,
+                case,
+            );
+        };
+        judge(&document, true, "reviewed grant");
+        for (field, value) in [
+            ("clientId", json!("*")),
+            (
+                "externalIssuer",
+                json!("https://identity.example/issuer#fragment"),
+            ),
+            ("externalIssuer", json!("http://identity.example/issuer")),
+            ("audience", json!("person")),
+            ("scopes", json!([])),
+            ("scopes", json!(["records:*"])),
+            ("scopes", json!(["records:get", "records:get"])),
+            ("subjectBinding", json!("one binding")),
+            ("unknown", json!(true)),
+        ] {
+            let mut invalid = document.clone();
+            invalid["externalExchangeGrants"][0][field] = value;
+            judge(&invalid, false, field);
+        }
     }
 
     fn deployment_judged(pointer: &str, value: Value, accepted: bool) {

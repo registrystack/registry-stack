@@ -114,6 +114,7 @@ pub(super) struct Exchange {
     pub(super) client_id: ExternalId,
     pub(super) signing_key_ref: SecretReference,
     audiences: BTreeSet<String>,
+    scopes: ProductTokenScopes,
     lifetime_seconds: u32,
 }
 
@@ -242,13 +243,6 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
                 at,
             ));
         }
-        if tokens.scopes.requests_scopes() {
-            return Err(invalid(
-                "identity.session.exchange-scopes",
-                "ThunderID 1.0.3 requires every productTokens.scopes list to be empty",
-                at,
-            ));
-        }
         let mut audiences = BTreeSet::new();
         for module in &runtime.modules {
             if module
@@ -292,6 +286,14 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
                 at,
             ));
         }
+        let admitted: Vec<_> = audiences.iter().map(String::as_str).collect();
+        if !tokens.scopes.audience_mismatches(&admitted).is_empty() {
+            return Err(invalid(
+                "identity.session.exchange-scope-audiences",
+                "productTokens.scopes must list every reachable audience and only those audiences",
+                at,
+            ));
+        }
         let lifetime_seconds = runtime.session.absolute_lifetime_seconds.unwrap_or(28_800);
         if !(300..=86_400).contains(&lifetime_seconds) {
             return Err(invalid(
@@ -308,6 +310,7 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
             client_id: tokens.client_id.clone(),
             signing_key_ref: tokens.signing_key_ref.clone(),
             audiences,
+            scopes: tokens.scopes.clone(),
             lifetime_seconds: lifetime_seconds.min(3600),
         });
     }
@@ -316,6 +319,66 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
 }
 
 impl Projection {
+    fn check_grants(&self, deployment: &IdentityDeployment) -> Result<(), ToolingError> {
+        let mut grants: BTreeMap<_, _> = deployment
+            .external_exchange_grants
+            .iter()
+            .enumerate()
+            .map(|(index, grant)| (grant.target(), (index, grant)))
+            .collect();
+        for exchange in &self.exchanges {
+            for audience in &exchange.audiences {
+                let scopes = exchange
+                    .scopes
+                    .for_audience(audience)
+                    .expect("projection checks scope map coverage");
+                if scopes.is_empty() {
+                    continue;
+                }
+                let target = (
+                    exchange.client_id.as_str(),
+                    exchange.provider_id.as_str(),
+                    audience.as_str(),
+                );
+                let matched = grants.remove(&target).is_some_and(|(_, grant)| {
+                    grant.scopes.len() == scopes.len()
+                        && scopes.iter().all(|scope| {
+                            grant
+                                .scopes
+                                .iter()
+                                .any(|approved| approved == scope.as_str())
+                        })
+                });
+                if !matched {
+                    return Err(invalid(
+                        "identity.session.exchange-grant-mismatch",
+                        "match the requested scopes to a reviewed externalExchangeGrants entry for the exchange client, external issuer and audience",
+                        &format!("{}/productTokens/scopes", exchange.kind),
+                    ));
+                }
+            }
+        }
+        if let Some((index, _)) = grants.values().min_by_key(|(index, _)| *index) {
+            return Err(ToolingError::IdentityRefused {
+                code: "identity.session.unused-exchange-grant",
+                message: "remove the external exchange grant without a matching Session request",
+                location: format!("identity deployment /externalExchangeGrants/{index}"),
+            });
+        }
+        if let Some(exchange) = self
+            .exchanges
+            .iter()
+            .find(|exchange| exchange.scopes.requests_scopes())
+        {
+            return Err(invalid(
+                "identity.session.exchange-scopes",
+                "set productTokens.scopes to empty for unscoped generation, or use issuer generation with explicit grant enforcement",
+                &format!("{}/productTokens/scopes", exchange.kind),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn bind_keys(
         &self,
         deployment: &IdentityDeployment,
@@ -338,6 +401,7 @@ impl Projection {
                 ));
             }
         }
+        self.check_grants(deployment)?;
         bindings
             .exchange_keys
             .extend(self.exchanges.iter().map(|exchange| {

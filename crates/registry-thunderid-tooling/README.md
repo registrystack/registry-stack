@@ -300,15 +300,14 @@ resolves no secret.
   to register Session's external identity providers and product-token exchange
   clients. Provide literal values for the issuer, provider, client and audience
   fields used for generation. Each provider connection trusts the exact
-  sign-in client ID at that provider. ThunderID also accepts its own issuer
-  identifier as an external token's audience, so reserve that identifier
+  sign-in client ID at that provider. Reserve the local issuer identifier
   across every client at each external provider. Session's exchange clients
   use only the token exchange grant with `private_key_jwt`. The generator
   registers the audiences reached by each kind as resource servers, including
-  Casework source audiences, without granting product permissions. Set
-  `productTokens.scopes: []` for the pinned ThunderID 1.0.3. If you use an
-  audience map, set every audience's scope list to `[]`. Token lifetimes use
-  the configured Session absolute lifetime, capped at 3600 seconds.
+  Casework source audiences. Use `productTokens.scopes: []` for an unscoped
+  request. If you use an audience map, include a scope list for each reachable
+  audience. Token lifetimes use the configured Session absolute lifetime,
+  capped at 3600 seconds.
 - Point Session's file secret provider to the hosted bundle's
   `secrets/session` directory or mount that directory at the configured root.
   The host generates each exchange signing key at its configured
@@ -359,6 +358,53 @@ The facts and deployment formats have generated JSON Schemas in
 `identity-deployment.schema.json`), written by the same
 `tooling-schemas` example with `--features schema`. Their examples are
 in `products/platform/examples/identity`.
+
+### Reviewed grants for external exchange
+
+An external subject receives product scopes only under an explicit grant for
+the dedicated exchange client, exact external issuer, audience and exact
+scope set. The registry owner reviews the action authorized by the scope set
+and chooses the local subject binding. The identity operator records the
+reviewed declaration in `PlatformIdentityDeployment`:
+
+```yaml
+externalExchangeGrants:
+  - clientId: resident-product-exchange
+    externalIssuer: https://identity.example/issuer
+    audience: urn:breg:records
+    scopes: [records:get, records:search]
+    subjectBinding: resident-link
+```
+
+Use the Session `productTokens.clientId`, the exact HTTPS
+`identityProvider.id`, and the absolute resource URI. Use the resolved
+`personAudience` URI for modules that name `person`. Scope order is
+irrelevant. Each entry has one nonempty list of distinct scope tokens and a
+local identifier naming the approved subject binding. Keep one entry per
+client, issuer and audience. Review each audience separately, including
+Casework source audiences, even when Session uses one shared scope list.
+Remove entries for requests the deployment no longer makes.
+
+Generation compares Session's requests with the reviewed declarations.
+A grant declaration records the review input. Issuer enforcement of the
+client, issuer, audience, scopes and eligible subject is required before
+scoped issuance. Product access profiles still authorize the operation and
+enforce record ownership.
+
+#### Pending issuance acceptance tests
+
+Run these against the issuer and product together when an issuer with
+grant enforcement is available:
+
+- An eligible subject receives exactly the approved audience and scope set
+  and can perform the approved product action.
+- A wrong client, external issuer, audience, or subject binding is refused.
+- A missing grant, a subset, or a request with an extra scope is refused
+  as a whole.
+- The scoped token cannot read or modify another person's record and has no
+  effect after expiration.
+- An empty request on a client without a grant continues to work, and audit
+  outcomes record decisions with credentials and subject values redacted.
 
 ## Front gateway
 
