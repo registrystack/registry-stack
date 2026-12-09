@@ -5,7 +5,7 @@ import importlib.util
 import json
 import tempfile
 from pathlib import Path
-from unittest import TestCase, main
+from unittest import TestCase, main, mock
 
 
 SCRIPT = Path(__file__).with_name("release_units.py")
@@ -35,6 +35,7 @@ class ReleaseUnitsTest(TestCase):
                 "clients",
                 "coordinator",
                 "discovery",
+                "documents",
                 "evidence-oid4vci",
                 "evidence-oid4vp",
                 "language-server",
@@ -192,6 +193,19 @@ class ReleaseUnitsTest(TestCase):
         ):
             with self.subTest(name=name):
                 self.assertEqual("adapter", registry.artifact_owner(name))
+        with mock.patch.object(candidate.release_roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)):
+            first = candidate._release_payload_inventory("0.57.0")
+        documents = [name for name in first if name.startswith("documents")]
+        self.assertEqual(8, len(documents))
+        for name in first:
+            with self.subTest(name=name):
+                self.assertIn(
+                    registry.artifact_owner(name),
+                    set(registry.names) | {"distribution"},
+                )
+        for name in documents:
+            with self.subTest(name=name):
+                self.assertEqual("documents", registry.artifact_owner(name))
         self.assertEqual("clients", registry.artifact_owner("registrystack-client-0.45.0.tgz"))
         self.assertEqual("clients", registry.artifact_owner("registrystack-client-0.49.0.tgz"))
         self.assertEqual("clients", registry.artifact_owner("registrystack-client-node-0.49.0.tgz"))

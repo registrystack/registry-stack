@@ -394,6 +394,15 @@ images and exact digests published for a release.
    builds each image once and binds its digest and security evidence. Promote
    those exact digests and run `verify-public`.
 
+The Document Store image, `documents` with `documentsctl` beside the runtime,
+is authored and held while `DOCUMENTS_IMAGE_FIRST_RELEASE` is `None`. To
+release it, complete the same five steps for `documents` on a branch where that
+constant names the intended release. On the same branch, add the image and its
+operator tool to `IMAGE_NAMES` and `OPERATOR_TOOLS` in
+`release/scripts/collect-rehearsal-advisory-evidence.py`, and add the image to
+the allowlist in `release/VERIFY.md`. The image never joins ahead of the
+binaries, and nightlies never carry it.
+
 ### Mirror the pinned BuildKit image
 
 CI builders and release image recipes pin the BuildKit executor image by

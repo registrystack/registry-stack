@@ -82,6 +82,12 @@ PRODUCTS = {
         "optional": (),
         "runtime": "adapter",
     },
+    "documents": {
+        "entrypoint": "documentsctl",
+        "baseline": ("documentsctl", "documents"),
+        "optional": (),
+        "runtime": "documents",
+    },
     "session": {
         "entrypoint": "registry-session",
         "baseline": ("registry-session",),

@@ -3541,7 +3541,7 @@ class RegistryReleaseTest(TestCase):
             )
         self.assertNotIn("THIRD_PARTY_NOTICES", release_dockerfiles["discovery"])
         self.assertIn(
-            "discovery | evidence | evidence-oid4vci | evidence-oid4vp | registry-render | breg | breg-mcp | breg-review | casework | scheduling | messaging | coordinator | adapter | registry-session)",
+            "discovery | evidence | evidence-oid4vci | evidence-oid4vp | registry-render | breg | breg-mcp | breg-review | casework | scheduling | messaging | coordinator | adapter | documents | registry-session)",
             image_recipe,
         )
         self.assertNotIn("registry-relay)", image_recipe)
@@ -4011,6 +4011,8 @@ class RegistryReleaseTest(TestCase):
                 inventory.update({"coordinator": version, "coordinatorctl": version})
             if module.release_roster.adapter_in_release(version_tuple):
                 inventory.update({"adapter": version, "adapterctl": version})
+            if module.release_roster.documents_in_release(version_tuple):
+                inventory.update({"documents": version, "documentsctl": version})
             if module.release_roster.rstack_in_release(version_tuple):
                 inventory.update({"rstack": version, "rstack-installer": version})
             if module.release_roster.language_server_in_release(version_tuple):
@@ -4079,6 +4081,35 @@ class RegistryReleaseTest(TestCase):
         self.assertIn('"messagingctl-${tag}-linux-amd64"', recipe)
         self.assertIn("image_bin_binaries+=(messaging)", recipe)
 
+    def test_document_store_release_surface_begins_at_its_first_release(self) -> None:
+        module = load_registry_release()
+        roster = load_release_roster()
+        documents = {"documents", "documentsctl", "documents-installer"}
+
+        def missing(version: str) -> set[str]:
+            errors = module.artifact_inventory_errors(version, {})
+            self.assertEqual(1, len(errors))
+            details = errors[0].split("missing ", 1)[1]
+            return set(details.split("; ", 1)[0].split(", "))
+
+        with mock.patch.object(roster, "DOCUMENTS_FIRST_RELEASE", None):
+            held = {version: missing(version) for version in ("0.56.0", "0.57.0")}
+        self.assertEqual(set(), documents & held["0.57.0"])
+        with mock.patch.object(roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)):
+            # An earlier release keeps its expected inventory unchanged.
+            self.assertEqual(held["0.56.0"], missing("0.56.0"))
+            expected = missing("0.57.0")
+            self.assertEqual(held["0.57.0"] | documents, expected)
+            complete = {name: "0.57.0" for name in expected}
+            self.assertEqual([], module.artifact_inventory_errors("0.57.0", complete))
+            for name in sorted(documents):
+                with self.subTest(missing=name):
+                    incomplete = dict(complete)
+                    del incomplete[name]
+                    self.assertNotEqual(
+                        [], module.artifact_inventory_errors("0.57.0", incomplete)
+                    )
+
     def test_adapter_release_surface_begins_at_v0_46_0(self) -> None:
         module = load_registry_release()
         adapter = {"adapter", "adapterctl", "adapter-installer"}
@@ -4139,6 +4170,8 @@ class RegistryReleaseTest(TestCase):
                 inventory.update({"coordinator": version, "coordinatorctl": version})
             if roster.adapter_in_release(version_tuple):
                 inventory.update({"adapter": version, "adapterctl": version})
+            if roster.documents_in_release(version_tuple):
+                inventory.update({"documents": version, "documentsctl": version})
             if roster.rstack_in_release(version_tuple):
                 inventory.update({"rstack": version, "rstack-installer": version})
             if roster.language_server_in_release(version_tuple):
@@ -4312,6 +4345,8 @@ class RegistryReleaseTest(TestCase):
                         current.update({"coordinator": version, "coordinatorctl": version})
                     if module.release_roster.adapter_in_release(version_tuple):
                         current.update({"adapter": version, "adapterctl": version})
+                    if module.release_roster.documents_in_release(version_tuple):
+                        current.update({"documents": version, "documentsctl": version})
                     if module.release_roster.rstack_in_release(version_tuple):
                         current.update({"rstack": version, "rstack-installer": version})
                     if module.release_roster.language_server_in_release(version_tuple):
@@ -6504,6 +6539,9 @@ def write_manifest(
     if load_release_roster().adapter_in_release(version_tuple):
         artifacts["adapter"] = version
         artifacts["adapterctl"] = version
+    if load_release_roster().documents_in_release(version_tuple):
+        artifacts["documents"] = version
+        artifacts["documentsctl"] = version
     if load_release_roster().rstack_in_release(version_tuple):
         artifacts["rstack"] = version
         artifacts["rstack-installer"] = version

@@ -201,6 +201,8 @@ jobs:
               "coordinatorctl": "coordinatorctl",
               "adapter": "adapter",
               "adapterctl": "adapterctl",
+              "documents": "documents",
+              "documentsctl": "documentsctl",
           }
           # Historical repeatability still compares the immutable Relay bytes,
           # while current manifests cannot reintroduce them.

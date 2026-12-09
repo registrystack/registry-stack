@@ -590,6 +590,25 @@ jobs:
               --profile products/adapter/profiles/breg-records/profile.yaml \
               --pack products/adapter/packs/dhis2-tracker/pack.yaml >/dev/null
           fi
+          documents_in_release="$(python3 release/scripts/release_roster.py \
+            documents-in-release "${{ needs.validate.outputs.version }}")"
+          if [[ "${documents_in_release}" == true ]]; then
+            for documents_binary in documents documentsctl; do
+              test "$("dist/bin/${documents_binary}-${{ needs.validate.outputs.tag }}-linux-amd64" --version)" = \
+                "${documents_binary} ${{ needs.validate.outputs.version }}"
+            done
+            "dist/bin/documentsctl-${{ needs.validate.outputs.tag }}-linux-amd64" check \
+              --project products/documents/examples/starter \
+              --runtime-config products/documents/examples/starter/runtime.example.yaml >/dev/null
+            documents_image_in_release="$(python3 release/scripts/release_roster.py \
+              documents-image-in-release "${{ needs.validate.outputs.version }}")"
+            if [[ "${documents_image_in_release}" == true ]]; then
+              for documents_binary in documents documentsctl; do
+                test "$("dist/image-bin/${documents_binary}" --version)" = \
+                  "${documents_binary} ${{ needs.validate.outputs.version }}"
+              done
+            fi
+          fi
 
           render_in_release="$(python3 release/scripts/release_roster.py \
             render-in-release "${{ needs.validate.outputs.version }}")"
@@ -2600,6 +2619,11 @@ jobs:
           if jq -e '.components.components | has("session")' candidate/release-candidate-manifest.json >/dev/null; then
             components+=(session)
           fi
+          documents_component=false
+          if jq -e '.components.components | has("documents")' candidate/release-candidate-manifest.json >/dev/null; then
+            documents_component=true
+            components+=(documents)
+          fi
           # The permit-review preview also needs Casework and the Coordinator.
           # A release that ships them must install and pass it; the preview
           # smoke skips it only for a release without the Coordinator. The
@@ -2636,6 +2660,12 @@ jobs:
                 >/dev/null
               test "$("${rstack[@]}" "${component}" --version)" = "${component}ctl ${version}"
             done
+          fi
+          if [[ "${documents_component}" == true ]]; then
+            "${rstack[@]}" components list --format json \
+              | jq -e '.components | any(.name == "documents" and .installed == true)' \
+              >/dev/null
+            test "$("${rstack[@]}" documents --version)" = "documentsctl ${version}"
           fi
 
       - name: Install Node for the installed service preview smoke

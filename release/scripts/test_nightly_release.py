@@ -123,6 +123,60 @@ class NightlyTest(unittest.TestCase):
         before = nightly.current_roster("0.45.0", tag.replace("0.46.0", "0.45.0"))
         self.assertEqual(nightly.V2_2_ROSTER_PROFILE, before["profile"])
 
+    def test_document_store_joins_new_frozen_nightly_profiles_with_its_first_release(self):
+        tag = f"v0.57.0-nightly.20261209.{SHA}"
+        previous_tag = tag.replace("0.57.0", "0.56.0")
+        roster = nightly.release_roster
+        with (
+            patch.object(roster, "DOCUMENTS_FIRST_RELEASE", None),
+            patch.object(roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", None),
+        ):
+            held = nightly.current_roster("0.57.0", tag)
+            held_before = nightly.current_roster("0.56.0", previous_tag)
+        self.assertEqual(nightly.V2_6_ROSTER_PROFILE, held["profile"])
+        added = sorted(
+            f"{binary}-{tag}-{platform}"
+            for binary in ("documents", "documentsctl")
+            for platform in ("linux-amd64", "linux-arm64", "macos-arm64.tar.gz")
+        )
+        # A held image never reaches a nightly, even when the numbered
+        # release would carry it.
+        with (
+            patch.object(roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)),
+            patch.object(roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", (0, 57, 0)),
+        ):
+            # An earlier base version keeps its frozen profile.
+            self.assertEqual(held_before, nightly.current_roster("0.56.0", previous_tag))
+            current = nightly.current_roster("0.57.0", tag)
+            self.assertEqual(nightly.V2_8_ROSTER_PROFILE, current["profile"])
+            self.assertEqual(sorted([*held["installers"], "documents"]), current["installers"])
+            self.assertEqual(held["images"], current["images"])
+            self.assertEqual(sorted([*held["payloads"], *added]), current["payloads"])
+            self.assertIn("documents", release_candidate._candidate_image_names("0.57.0"))
+            self.assertNotIn("documents", nightly.image_names("0.57.0"))
+            inventory = release_candidate._release_payload_inventory("0.57.0", nightly=True)
+            self.assertEqual(
+                added,
+                sorted(
+                    name.replace("v0.57.0", tag)
+                    for name, kind in inventory.items()
+                    if kind == "binary" and name.startswith("documents")
+                ),
+            )
+            self.assertEqual(current, nightly.validate_v2_roster(current, tag))
+            with (
+                patch.object(roster, "COORDINATOR_FIRST_RELEASE", (0, 52, 0)),
+                patch.object(roster, "COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE", (0, 52, 0)),
+            ):
+                reviewed = nightly.current_roster("0.57.0", tag)
+            self.assertEqual(nightly.V2_9_ROSTER_PROFILE, reviewed["profile"])
+            self.assertIn("coordinator", reviewed["images"])
+            self.assertEqual(current["payloads"], reviewed["payloads"])
+            self.assertEqual(current["installers"], reviewed["installers"])
+        # A recorded v2.8 manifest keeps its meaning once the gate moves.
+        with patch.object(roster, "DOCUMENTS_FIRST_RELEASE", None):
+            self.assertEqual(current, nightly.validate_v2_roster(current, tag))
+
     def test_language_server_joins_a_new_frozen_nightly_profile(self):
         tag = f"v0.46.1-nightly.20261112.{SHA}"
         roster = nightly.current_roster("0.46.1", tag)

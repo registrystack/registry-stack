@@ -19,6 +19,12 @@ def payloads(version: str) -> list[dict[str, object]]:
     ]
 
 
+def payloads_at_first_release() -> list[dict[str, object]]:
+    """Return the v0.57.0 payload records with the Document Store released."""
+    with mock.patch.object(release_candidate.release_roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)):
+        return payloads("0.57.0")
+
+
 def component_name_enum(node: object) -> list[str]:
     """Return the enum that closes the candidate's rstack component names."""
     if isinstance(node, dict):
@@ -168,6 +174,47 @@ class ComponentManifestTests(unittest.TestCase):
                     f"evidence-oid4vp-v0.56.1-{platform}{suffix}",
                     [asset["name"] for asset in supported["assets"]],
                 )
+
+    def test_document_store_is_installable_from_its_first_release(self) -> None:
+        roster = release_candidate.release_roster
+        with mock.patch.object(roster, "DOCUMENTS_FIRST_RELEASE", None):
+            held = {
+                version: rstack_components.build_component_manifest(version, payloads(version))
+                for version in ("0.56.0", "0.57.0")
+            }
+        self.assertNotIn("documents", held["0.57.0"]["components"])
+        with mock.patch.object(roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)):
+            # An earlier release keeps its component model unchanged.
+            self.assertEqual(
+                held["0.56.0"],
+                rstack_components.build_component_manifest("0.56.0", payloads("0.56.0")),
+            )
+            document = rstack_components.build_component_manifest("0.57.0", payloads("0.57.0"))
+        self.assertEqual(
+            set(held["0.57.0"]["components"]) | {"documents"}, set(document["components"])
+        )
+        documents = document["components"]["documents"]
+        self.assertEqual("documentsctl", documents["entrypoint"])
+        self.assertEqual(set(rstack_components.PLATFORMS), set(documents["platforms"]))
+        for platform, supported in documents["platforms"].items():
+            with self.subTest(platform=platform):
+                suffix = ".tar.gz" if platform == "macos-arm64" else ""
+                self.assertEqual(
+                    [
+                        f"documentsctl-v0.57.0-{platform}{suffix}",
+                        f"documents-v0.57.0-{platform}{suffix}",
+                    ],
+                    [asset["name"] for asset in supported["assets"]],
+                )
+                self.assertEqual({"tooling": True, "runtime": True}, supported["capabilities"])
+        # A partial Document Store roster fails closed.
+        without_runtime = [
+            payload
+            for payload in payloads_at_first_release()
+            if payload["name"] != "documents-v0.57.0-linux-arm64"
+        ]
+        with self.assertRaisesRegex(ValueError, "incomplete documents baseline on linux-arm64"):
+            rstack_components.build_component_manifest("0.57.0", without_runtime)
 
     def test_rstack_validator_exempts_the_same_distribution_only_binaries(self) -> None:
         model = (

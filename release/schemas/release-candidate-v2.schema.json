@@ -311,7 +311,7 @@
         "components": {
           "type": "object",
           "propertyNames": {
-            "enum": ["breg", "casework", "discovery", "evidence", "manifest", "messaging", "render", "scheduling", "coordinator", "adapter", "session"]
+            "enum": ["breg", "casework", "discovery", "evidence", "manifest", "messaging", "render", "scheduling", "coordinator", "adapter", "documents", "session"]
           },
           "additionalProperties": { "$ref": "#/$defs/component" }
         }

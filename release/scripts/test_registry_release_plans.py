@@ -173,6 +173,8 @@ def manifest(version: str, release_id: str, source_ref: str, status: str) -> dic
         inventory += ("coordinator", "coordinatorctl")
     if REGISTRY_RELEASE.release_roster.adapter_in_release(version_tuple):
         inventory += ("adapter", "adapterctl")
+    if REGISTRY_RELEASE.release_roster.documents_in_release(version_tuple):
+        inventory += ("documents", "documentsctl")
     if REGISTRY_RELEASE.release_roster.rstack_in_release(version_tuple):
         inventory += ("rstack", "rstack-installer")
     if REGISTRY_RELEASE.release_roster.language_server_in_release(version_tuple):

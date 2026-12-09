@@ -301,6 +301,8 @@ def artifact_inventory_errors(version: str, artifacts: dict[Any, Any]) -> list[s
             expected_inventory.add("evidence-oid4vp")
         if release_roster.adapter_in_release(parsed_version):
             expected_inventory.update({"adapter", "adapterctl"})
+        if release_roster.documents_in_release(parsed_version):
+            expected_inventory.update({"documents", "documentsctl"})
         if release_roster.rstack_in_release(parsed_version):
             expected_inventory.update({"rstack", "rstack-installer"})
         if release_roster.language_server_in_release(parsed_version):

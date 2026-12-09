@@ -586,6 +586,76 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         self.assertIn("cp target/release/adapter dist/image-bin/adapter", staging)
         self.assertIn("cp target/release/adapterctl dist/image-bin/adapterctl", staging)
 
+    def test_document_store_joins_the_core_shard_from_its_first_release(self) -> None:
+        roster = MODULE.release_roster
+        nightly_tag = f"v0.57.0-nightly.20261209.{SOURCE_SHA}"
+        binaries = ["documents-v0.57.0-linux-amd64", "documentsctl-v0.57.0-linux-amd64"]
+        with (
+            mock.patch.object(roster, "DOCUMENTS_FIRST_RELEASE", None),
+            mock.patch.object(roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", None),
+        ):
+            held = {version: MODULE.rosters(version) for version in ("0.56.0", "0.57.0")}
+            held_nightly = MODULE.rosters("0.57.0", nightly_tag)
+        with (
+            mock.patch.object(roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)),
+            mock.patch.object(roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", None),
+        ):
+            # An earlier release keeps its shard rosters unchanged.
+            self.assertEqual(held["0.56.0"], MODULE.rosters("0.56.0"))
+            shards, images = MODULE.rosters("0.57.0")
+            self.assertEqual(binaries, shards["core"][-2:])
+            self.assertEqual(held["0.57.0"][0]["core"], shards["core"][:-2])
+            # The image stays held, so no image consumes the binaries.
+            self.assertEqual(held["0.57.0"][1], images)
+            nightly_shards, nightly_images = MODULE.rosters("0.57.0", nightly_tag)
+            self.assertEqual(
+                [name.replace("v0.57.0", nightly_tag) for name in binaries],
+                nightly_shards["core"][-2:],
+            )
+            self.assertEqual(held_nightly[1], nightly_images)
+            with mock.patch.object(roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", (0, 57, 0)):
+                _, images = MODULE.rosters("0.57.0")
+                self.assertEqual(
+                    held["0.57.0"][1]
+                    + [("documents", binaries[0]), ("documentsctl", binaries[1])],
+                    images,
+                )
+                # A nightly never carries the Document Store image.
+                self.assertEqual(held_nightly[1], MODULE.rosters("0.57.0", nightly_tag)[1])
+
+    def test_core_recipe_builds_each_document_store_binary_in_its_own_invocation(
+        self,
+    ) -> None:
+        recipe = (ROOT / "release/scripts/build-release-binaries.sh").read_text(
+            encoding="utf-8"
+        )
+        gate = recipe.split("include_documents_image=0\n", 1)[1].split("\nfi\n", 1)[0]
+        self.assertIn("documents-image-in-release", gate)
+        self.assertIn('[[ -z "${nightly_tag}" && "${documents_image_in_release}" == true ]]', gate)
+        block = recipe.split('    if [[ "${include_documents}" -eq 1 ]]; then\n', 1)[1]
+        block = block.split("\n    fi\n", 1)[0]
+        invocations = [
+            " ".join(part.split()).replace("\\ ", "")
+            for part in block.split("cargo build")[1:]
+        ]
+        self.assertEqual(2, len(invocations))
+        self.assertTrue(
+            invocations[0].startswith("--release --locked -p registry-documents --bin documents cp ")
+        )
+        self.assertTrue(
+            invocations[1].startswith(
+                "--release --locked -p registry-documentsctl --bin documentsctl cp "
+            )
+        )
+        staging = block.split('if [[ "${include_documents_image}" -eq 1 ]]; then', 1)[1]
+        self.assertIn("cp target/release/documents dist/image-bin/documents", staging)
+        self.assertIn("cp target/release/documentsctl dist/image-bin/documentsctl", staging)
+        assets = recipe.split('  if [[ "${include_documents}" -eq 1 ]]; then\n    bin_assets+=(', 1)[1]
+        assets = assets.split("\n  fi\n", 1)[0]
+        self.assertIn('"documents-${tag}-linux-amd64"', assets)
+        self.assertIn('"documentsctl-${tag}-linux-amd64"', assets)
+        self.assertIn("image_bin_binaries+=(documents documentsctl)", assets)
+
     def test_no_shard_carries_the_document_store_while_it_is_held_out(self) -> None:
         # The Document Store is held out by DOCUMENTS_FIRST_RELEASE and has no
         # release packaging yet, so no shard roster or image may name it.

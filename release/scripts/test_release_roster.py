@@ -133,6 +133,90 @@ class ReleaseRosterTest(TestCase):
             self.assertFalse(release_roster.documents_in_release((0, 43, 99)))
             self.assertTrue(release_roster.documents_in_release((0, 44, 0)))
 
+    def test_document_store_binaries_and_installer_join_from_its_first_release(
+        self,
+    ) -> None:
+        builds = (
+            ("registry-documents", "documents"),
+            ("registry-documentsctl", "documentsctl"),
+        )
+        before, first = (0, 56, 0), (0, 57, 0)
+
+        def surface(version: tuple[int, int, int]) -> tuple:
+            return (
+                release_roster.additional_platform_builds(version),
+                release_roster.additional_platform_builds(version, nightly=True),
+                release_roster.additional_installers(version),
+            )
+
+        with mock.patch.object(release_roster, "DOCUMENTS_FIRST_RELEASE", None):
+            held = {version: surface(version) for version in (before, first)}
+            for build in builds:
+                self.assertNotIn(build, held[first][0])
+            self.assertNotIn("documents", held[first][2])
+        with mock.patch.object(release_roster, "DOCUMENTS_FIRST_RELEASE", first):
+            # An earlier release keeps its roster unchanged.
+            self.assertEqual(held[before], surface(before))
+            self.assertFalse(release_roster.documents_in_release((0, 56, 99)))
+            self.assertTrue(release_roster.documents_in_release(first))
+            builds_at_first, nightly_builds, installers = surface(first)
+            self.assertEqual(builds, builds_at_first[-2:])
+            self.assertEqual(held[first][0], builds_at_first[:-2])
+            # Nightlies from the same base version carry the binaries.
+            self.assertEqual(builds, nightly_builds[-2:])
+            self.assertEqual(
+                ("registry-documents", "DOCUMENTS", ("documents", "documentsctl")),
+                installers["documents"],
+            )
+            self.assertEqual(
+                set(held[first][2]) | {"documents"}, set(installers)
+            )
+
+    def test_document_store_image_is_held_and_never_ahead_of_its_binaries(
+        self,
+    ) -> None:
+        self.assertIsNone(release_roster.DOCUMENTS_IMAGE_FIRST_RELEASE)
+        with mock.patch.object(release_roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)):
+            for version in ((0, 57, 0), (1, 0, 0)):
+                self.assertFalse(release_roster.documents_image_in_release(version))
+            with mock.patch.object(
+                release_roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", (0, 58, 0)
+            ):
+                self.assertTrue(release_roster.documents_in_release((0, 57, 0)))
+                self.assertFalse(release_roster.documents_image_in_release((0, 57, 0)))
+                self.assertTrue(release_roster.documents_image_in_release((0, 58, 0)))
+        with (
+            mock.patch.object(release_roster, "DOCUMENTS_FIRST_RELEASE", None),
+            mock.patch.object(release_roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", (0, 57, 0)),
+        ):
+            self.assertFalse(release_roster.documents_image_in_release((0, 57, 0)))
+
+    def test_document_store_commands_print_the_roster_answer(self) -> None:
+        def answer(arguments: list[str]) -> str:
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                self.assertEqual(0, release_roster.main(arguments))
+            return stdout.getvalue()
+
+        with (
+            mock.patch.object(release_roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)),
+            mock.patch.object(release_roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", None),
+        ):
+            self.assertEqual("false\n", answer(["documents-in-release", "0.56.0"]))
+            self.assertEqual("true\n", answer(["documents-in-release", "v0.57.0"]))
+            self.assertEqual("false\n", answer(["documents-image-in-release", "0.57.0"]))
+            lines = answer(["additional-platform-builds", "0.57.0", "--nightly"]).splitlines()
+            self.assertIn("registry-documents documents", lines)
+            self.assertIn("registry-documentsctl documentsctl", lines)
+            self.assertNotIn(
+                "registry-documents documents",
+                answer(["additional-platform-builds", "0.56.0"]).splitlines(),
+            )
+            with mock.patch.object(
+                release_roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", (0, 57, 0)
+            ):
+                self.assertEqual("true\n", answer(["documents-image-in-release", "0.57.0"]))
+
     def test_session_service_joins_the_numbered_v0_51_0_release(self) -> None:
         binary = ("registry-session", "registry-session")
         self.assertEqual((0, 51, 0), release_roster.SESSION_FIRST_RELEASE)

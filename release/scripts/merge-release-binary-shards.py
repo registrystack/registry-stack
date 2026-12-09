@@ -155,6 +155,13 @@ def rosters(
                 f"adapterctl-{tag}-linux-amd64",
             ]
         )
+    if release_roster.documents_in_release(parsed):
+        common.extend(
+            [
+                f"documents-{tag}-linux-amd64",
+                f"documentsctl-{tag}-linux-amd64",
+            ]
+        )
     core.extend(common)
     historical_images = ["evidence", "mint"]
     if release_roster.relay_in_release(parsed):
@@ -184,6 +191,10 @@ def rosters(
             image_bins.append((binary, f"{binary}-{tag}-linux-amd64"))
     if release_roster.adapter_image_in_release(parsed):
         for binary in ("adapter", "adapterctl"):
+            image_bins.append((binary, f"{binary}-{tag}-linux-amd64"))
+    # Nightlies never carry the Document Store image.
+    if nightly_tag is None and release_roster.documents_image_in_release(parsed):
+        for binary in ("documents", "documentsctl"):
             image_bins.append((binary, f"{binary}-{tag}-linux-amd64"))
     return {
         "core": core,

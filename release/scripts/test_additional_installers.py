@@ -1,5 +1,6 @@
 """Additional installers retain the reviewed template and immutable release pin."""
 
+import io
 import os
 from pathlib import Path
 import re
@@ -7,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -183,6 +186,70 @@ class AdditionalInstallersTest(unittest.TestCase):
             self.assertIn('default_version="v0.46.0"', pinned)
             self.assertIn("binaries=(adapter adapterctl)", pinned)
             self.assertIn("ADAPTER_INSTALL_DIR", pinned)
+
+    def _package_in_process(self, output: Path, version: str) -> None:
+        argv = [
+            "additional_installers.py",
+            "--package",
+            str(output),
+            "--version",
+            version,
+            "--tag",
+            f"v{version}",
+        ]
+        with mock.patch.object(sys, "argv", argv):
+            additional_installers.main()
+
+    def test_document_store_installer_joins_from_its_first_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            held, before, current = root / "held", root / "before", root / "current"
+            with mock.patch.object(release_roster, "DOCUMENTS_FIRST_RELEASE", None):
+                self._package_in_process(held, "0.57.0")
+            with mock.patch.object(release_roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)):
+                self._package_in_process(before, "0.56.0")
+                self._package_in_process(current, "0.57.0")
+            self.assertFalse(any(path.name.startswith("documents") for path in held.iterdir()))
+            self.assertFalse(any(path.name.startswith("documents") for path in before.iterdir()))
+            self.assertEqual(
+                {path.name for path in held.iterdir()}
+                | {"documents-v0.57.0-install.sh", "documents-install.sh"},
+                {path.name for path in current.iterdir()},
+            )
+            pinned = (current / "documents-v0.57.0-install.sh").read_text()
+            self.assertEqual(pinned, (current / "documents-install.sh").read_text())
+            self.assertIn('default_version="v0.57.0"', pinned)
+            self.assertIn("binaries=(documents documentsctl)", pinned)
+            self.assertIn('product_name="Registry Document Store"', pinned)
+            self.assertIn("DOCUMENTS_INSTALL_DIR", pinned)
+
+    def test_document_store_installer_installs_both_binaries(self):
+        tag = "v0.57.0"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bundle = root / "bundle"
+            scratch = root / "scratch"
+            scratch.mkdir()
+            with mock.patch.object(release_roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)):
+                self._package_in_process(bundle, "0.57.0")
+            for binary in ("documents", "documentsctl"):
+                payload = bundle / f"{binary}-{tag}-linux-amd64"
+                payload.write_text(f"#!/bin/sh\nprintf '%s\\n' '{binary} 0.57.0'\n")
+                payload.chmod(0o755)
+            environment = self._linux_environment(root)
+            with (
+                mock.patch.dict(os.environ, {"PATH": environment["PATH"]}),
+                redirect_stdout(io.StringIO()) as stdout,
+            ):
+                additional_installers.smoke_numbered_installers(
+                    bundle,
+                    scratch,
+                    "0.57.0",
+                    tag,
+                    {"documents": release_roster.ADDITIONAL_INSTALLERS["documents"]},
+                )
+            self.assertIn("Smoked 1 numbered additional installers", stdout.getvalue())
+            self.assertEqual([], list(scratch.iterdir()))
 
     def test_stack_carry_forward_excludes_discovery_installers(self):
         with tempfile.TemporaryDirectory() as temporary:

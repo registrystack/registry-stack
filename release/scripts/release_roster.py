@@ -67,9 +67,13 @@ Linux amd64 and macOS arm64.
 
 ``DOCUMENTS_FIRST_RELEASE`` is the single place that decides which release
 first ships the Registry Document Store binaries, ``documents`` and
-``documentsctl``, and any image or security evidence of theirs. No release
-script builds, stages, or publishes them yet, so the product stays held until
-it is releasable.
+``documentsctl``, on every supported platform, with their installer pair and
+``rstack`` component. Nightlies carry them from the same base version. While it
+is ``None`` the product is held out of every release.
+``DOCUMENTS_IMAGE_FIRST_RELEASE`` independently decides when the Document Store
+image and its image-specific security evidence join, never ahead of the
+binaries. The image stays held until its package identities are bootstrapped
+and its advisory baseline is reviewed, and nightlies never carry it.
 
 ``SESSION_FIRST_RELEASE`` decides which numbered release first includes the
 ``registry-session`` binary in the native platform builds, from v0.51.0. It is
@@ -125,6 +129,8 @@ COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 52, 0)
 COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = None
+# Held until the image's package identities and advisory baseline exist.
+DOCUMENTS_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 SESSION_FIRST_RELEASE: tuple[int, int, int] | None = (0, 51, 0)
 SESSION_IMAGE_FIRST_RELEASE: tuple[int, int, int] = (0, 52, 0)
@@ -156,6 +162,8 @@ ADDITIONAL_PLATFORM_BUILDS = (
     ("registry-adapter", "adapter"),
     ("registry-adapterctl", "adapterctl"),
     ("registry-evidence-oid4vp", "evidence-oid4vp"),
+    ("registry-documents", "documents"),
+    ("registry-documentsctl", "documentsctl"),
 )
 
 ADDITIONAL_INSTALLERS = {
@@ -167,6 +175,7 @@ ADDITIONAL_INSTALLERS = {
     "registry-manifest": ("registry-manifest-cli", "REGISTRY_MANIFEST", ("registry-manifest",)),
     "coordinator": ("registry-coordinator", "COORDINATOR", ("coordinator", "coordinatorctl")),
     "adapter": ("registry-adapter", "ADAPTER", ("adapter", "adapterctl")),
+    "documents": ("registry-documents", "DOCUMENTS", ("documents", "documentsctl")),
 }
 
 
@@ -185,6 +194,8 @@ def additional_platform_builds(version: tuple[int, int, int], *, nightly: bool =
         "registry-adapter": adapter_in_release(version),
         "registry-adapterctl": adapter_in_release(version),
         "registry-evidence-oid4vp": not nightly and evidence_oid4vp_in_release(version),
+        "registry-documents": documents_in_release(version),
+        "registry-documentsctl": documents_in_release(version),
     }
     return tuple((crate, binary) for crate, binary in ADDITIONAL_PLATFORM_BUILDS if enabled.get(crate, True))
 
@@ -197,7 +208,8 @@ def additional_installers(version: tuple[int, int, int]):
                "messaging": messaging_in_release(version),
                "registry-render": render_in_release(version),
                "coordinator": coordinator_binaries_in_release(version),
-               "adapter": adapter_in_release(version)}
+               "adapter": adapter_in_release(version),
+               "documents": documents_in_release(version)}
     return {name: spec for name, spec in ADDITIONAL_INSTALLERS.items() if enabled.get(name, True)}
 
 PYTHON_311_ABI_FIRST_RELEASE: tuple[int, int, int] = (0, 41, 0)
@@ -320,6 +332,21 @@ def documents_in_release(version: tuple[int, int, int]) -> bool:
     """
     first_release = DOCUMENTS_FIRST_RELEASE
     return first_release is not None and tuple(version) >= first_release
+
+
+def documents_image_in_release(version: tuple[int, int, int]) -> bool:
+    """Return whether the release at ``version`` ships the Document Store image.
+
+    Binary distribution does not waive the independent image evidence gate,
+    and the image never ships ahead of the binaries it packages. The constants
+    are read at call time so tests can patch them.
+    """
+    first_release = DOCUMENTS_IMAGE_FIRST_RELEASE
+    return (
+        documents_in_release(version)
+        and first_release is not None
+        and tuple(version) >= first_release
+    )
 
 
 def session_in_release(version: tuple[int, int, int]) -> bool:
@@ -513,6 +540,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     documents.add_argument("version", type=version_argument, help="release version as X.Y.Z")
     documents.set_defaults(in_release=documents_in_release)
+    documents_image = commands.add_parser(
+        "documents-image-in-release",
+        help="print true when the release version ships the Document Store image, else false",
+    )
+    documents_image.add_argument("version", type=version_argument, help="release version as X.Y.Z")
+    documents_image.set_defaults(in_release=documents_image_in_release)
     session_image = commands.add_parser("session-image-in-release")
     session_image.add_argument("version", type=version_argument)
     session_image.set_defaults(in_release=session_image_in_release)

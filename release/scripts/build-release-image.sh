@@ -28,7 +28,7 @@ case "${name}" in
     functions_source="deploy/examples/business-registration"
     dockerfile="${repo_root}/${functions_source}/Dockerfile"
     ;;
-  discovery | evidence | evidence-oid4vci | evidence-oid4vp | registry-render | breg | breg-mcp | breg-review | casework | scheduling | messaging | coordinator | adapter | registry-session)
+  discovery | evidence | evidence-oid4vci | evidence-oid4vp | registry-render | breg | breg-mcp | breg-review | casework | scheduling | messaging | coordinator | adapter | documents | registry-session)
     dockerfile="${repo_root}/release/docker/Dockerfile.${name}"
     ;;
   *)
