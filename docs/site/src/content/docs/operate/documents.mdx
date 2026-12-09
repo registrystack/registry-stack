@@ -748,9 +748,9 @@ but it admits any identifier: name a ticket or a change with it, never a person.
 belongs in the record. The body takes
 no free text: a `reason` member, an unknown code, or a reference outside that shape is refused with
 `422 request.unprocessable`, and the answer does not repeat the value. The reason code and the
-operator reference are the same members BReg, Casework, and Messaging use for an operator's
-reason, and `incident`, `other`, and `receiver-recovered` mean the same in each product that offers
-them.
+operator reference are the shared Registry Stack operator reason. The Document Store is the first
+product to use it. Other products take the same members and spellings as they adopt it, and
+`incident`, `other`, and `receiver-recovered` then mean the same in each product that offers them.
 
 The audit journal records each action as `documents.operator-action`, before anything changes. The
 entry names your keyed reference, the action, the item, the generation, the reason code, and the

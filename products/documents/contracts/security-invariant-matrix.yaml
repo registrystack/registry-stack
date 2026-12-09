@@ -1105,11 +1105,15 @@ invariants:
       before its key, the dispatcher's or the shared hook delivery's own
       audit response, or the read after it failed is journaled with its own
       outcome, its generation, and the problem the caller was answered with,
-      and its key is recorded unless recording it failed. A
+      and its key is recorded unless recording it failed. The action runs
+      as its own task, so a caller that goes away does not stop it between a
+      committed change and its response entry and key. A
       change whose commit the database did not confirm is journaled
-      unfinished. After a verification discard's commit error, only the job
-      expired at the next generation shows it committed and only a rollback
-      the database reported shows it did not. Any other read is unfinished.
+      unfinished. After the commit error of any replay or discard, only a
+      rollback the database reported at error severity shows it did not
+      commit, and only a discarded job or delivery expired at the next
+      generation shows a discard did. Any other read is unfinished, because
+      a commit whose session ended may become visible after the read.
       Only an action that changed nothing is journaled refused.
     refusal: >-
       Answer 404 resource.not-found byte for byte as for an unknown item,

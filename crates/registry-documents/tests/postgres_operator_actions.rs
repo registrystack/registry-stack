@@ -1273,6 +1273,66 @@ async fn a_replay_that_committed_before_its_key_failed_is_journaled_as_replayed(
 }
 
 #[tokio::test]
+async fn a_replay_whose_caller_went_away_after_it_committed_still_finishes_its_journal_and_key() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 31).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    // Hold the key's insert back, so the action waits after its change
+    // committed and before its key and response are written.
+    deployment
+        .admin
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {}.documents_idempotency IN EXCLUSIVE MODE",
+            deployment.schema
+        ))
+        .await
+        .unwrap();
+    let responses = || {
+        entries_of(&deployment, OPERATOR_ACTION_EVENT)
+            .into_iter()
+            .filter(|entry| entry["phase"] == "response")
+            .count()
+    };
+    let before = responses();
+
+    let caller = {
+        let api = api.clone();
+        let item = item.clone();
+        tokio::spawn(
+            async move { act(&api, OPERATOR, &item, "replay", "caller-gone", &body(1)).await },
+        )
+    };
+    let mut committed = false;
+    for _ in 0..500 {
+        if verification_job(&deployment, &version).await.1 == 2 {
+            committed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(committed, "the replay committed");
+    caller.abort();
+    assert!(caller.await.is_err(), "the caller went away");
+    deployment.admin.batch_execute("COMMIT").await.unwrap();
+
+    for _ in 0..500 {
+        if responses() > before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let response = response_of_last_action(&deployment);
+    assert_eq!(response["record"]["outcome"], "replayed", "{response}");
+    assert_eq!(response["record"]["generation"], 2, "{response}");
+    // The key was recorded, so a repeat answers the replay it made.
+    let repeated = ok(&act(&api, OPERATOR, &item, "replay", "caller-gone", &body(1)).await);
+    assert_eq!(repeated["generation"], 2, "{repeated}");
+}
+
+#[tokio::test]
 async fn a_discard_whose_key_failed_changes_nothing_and_is_journaled_as_refused() {
     let deployment = deployment().await;
     let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
@@ -1516,19 +1576,34 @@ async fn a_hook_discard_whose_delivery_response_failed_is_journaled_as_discarded
     );
 }
 
-/// Fail the commit of a verification discard through a deferred trigger
-/// that runs `statement` when the discard commits.
-async fn fail_discard_commits(deployment: &Deployment, statement: &str) {
+/// Fail the commit of every update of `table` that matches `when` through
+/// a deferred trigger that runs `statement` when the update commits.
+async fn fail_commits(deployment: &Deployment, table: &str, when: &str, statement: &str) {
     deployment
         .execute(&format!(
             "CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$
              BEGIN {statement}; RETURN NULL; END $$;
-             CREATE CONSTRAINT TRIGGER fail_commit AFTER UPDATE ON documents_verification_jobs
+             CREATE CONSTRAINT TRIGGER fail_commit AFTER UPDATE ON {table}
                 DEFERRABLE INITIALLY DEFERRED
-                FOR EACH ROW WHEN (NEW.state = 'expired') EXECUTE FUNCTION fail_commit();"
+                FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION fail_commit();"
         ))
         .await;
 }
+
+/// Fail the commit of a verification discard through a deferred trigger
+/// that runs `statement` when the discard commits.
+async fn fail_discard_commits(deployment: &Deployment, statement: &str) {
+    fail_commits(
+        deployment,
+        "documents_verification_jobs",
+        "NEW.state = 'expired'",
+        statement,
+    )
+    .await;
+}
+
+/// Ends the session that runs it, so its commit is never confirmed.
+const END_SESSION: &str = "PERFORM pg_terminate_backend(pg_backend_pid())";
 
 #[tokio::test]
 async fn a_discard_the_server_rolled_back_at_its_commit_is_journaled_as_refused() {
@@ -1561,11 +1636,7 @@ async fn a_discard_whose_connection_ended_at_its_commit_is_journaled_as_unfinish
     // The session ends while it commits, so the caller cannot tell from the
     // answer whether the discard committed. The read after it finds the job
     // still dead-lettered, which a commit made visible later would change.
-    fail_discard_commits(
-        &deployment,
-        "PERFORM pg_terminate_backend(pg_backend_pid())",
-    )
-    .await;
+    fail_discard_commits(&deployment, END_SESSION).await;
 
     let item = format!("{VERIFICATION_JOBS}/{version}");
     act_at(&api, OPERATOR, &item, "discard", 1)
@@ -1579,6 +1650,91 @@ async fn a_discard_whose_connection_ended_at_its_commit_is_journaled_as_unfinish
     assert_eq!(response["record"]["outcome"], "unfinished", "{response}");
     assert!(response["record"].get("generation").is_none(), "{response}");
     assert_eq!(response["record"]["reasonCode"], REASON_CODE, "{response}");
+}
+
+#[tokio::test]
+async fn a_replay_the_server_rolled_back_at_its_commit_is_journaled_as_refused() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 28).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    fail_commits(
+        &deployment,
+        "documents_verification_jobs",
+        "NEW.generation > OLD.generation",
+        "RAISE EXCEPTION 'injected commit failure'",
+    )
+    .await;
+
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    act_at(&api, OPERATOR, &item, "replay", 1)
+        .await
+        .assert_problem(ProblemCode::ServiceUnavailable);
+    assert_eq!(
+        verification_job(&deployment, &version).await,
+        ("dead-lettered".to_owned(), 1)
+    );
+    let response = response_of_last_action(&deployment);
+    assert_eq!(response["record"]["outcome"], "refused", "{response}");
+}
+
+#[tokio::test]
+async fn a_replay_whose_session_ended_at_its_commit_is_journaled_as_unfinished() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 29).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    // The read after the failed commit finds the job still dead-lettered,
+    // which a commit made visible later would change.
+    fail_commits(
+        &deployment,
+        "documents_verification_jobs",
+        "NEW.generation > OLD.generation",
+        END_SESSION,
+    )
+    .await;
+
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    act_at(&api, OPERATOR, &item, "replay", 1)
+        .await
+        .assert_problem(ProblemCode::ServiceUnavailable);
+    assert_eq!(
+        verification_job(&deployment, &version).await,
+        ("dead-lettered".to_owned(), 1)
+    );
+    let response = response_of_last_action(&deployment);
+    assert_eq!(response["record"]["outcome"], "unfinished", "{response}");
+    assert!(response["record"].get("generation").is_none(), "{response}");
+}
+
+#[tokio::test]
+async fn a_hook_discard_whose_session_ended_at_its_commit_is_journaled_as_unfinished() {
+    let mut deployment = deployment().await;
+    let receiver = receiver(2).await;
+    deployment.bind_hooks(&format!("{}/document-events", receiver.uri()));
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, _, event, item) = dead_lettered_delivery(&deployment, &prepared, &api, 30).await;
+    fail_commits(
+        &deployment,
+        "registry_webhook_delivery_state",
+        "NEW.state = 'expired'",
+        END_SESSION,
+    )
+    .await;
+
+    act_at(&api, OPERATOR, &item, "discard", 1)
+        .await
+        .assert_problem(ProblemCode::ServiceUnavailable);
+    assert_eq!(
+        delivery_row(&deployment, event).await,
+        ("dead-lettered".to_owned(), 1, 2)
+    );
+    let response = response_of_last_action(&deployment);
+    assert_eq!(response["record"]["outcome"], "unfinished", "{response}");
+    assert!(response["record"].get("generation").is_none(), "{response}");
 }
 
 #[tokio::test]
