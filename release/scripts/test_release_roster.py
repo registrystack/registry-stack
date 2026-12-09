@@ -125,10 +125,12 @@ class ReleaseRosterTest(TestCase):
                     release_roster.coordinator_nightly_image_in_release((0, 52, 1))
                 )
 
-    def test_document_store_is_held_out_of_every_release(self) -> None:
-        self.assertIsNone(release_roster.DOCUMENTS_FIRST_RELEASE)
-        for version in ((0, 43, 0), (0, 44, 0), (1, 0, 0)):
+    def test_document_store_joins_the_stack_train_from_v0_57_0(self) -> None:
+        self.assertEqual((0, 57, 0), release_roster.DOCUMENTS_FIRST_RELEASE)
+        for version in ((0, 44, 0), (0, 56, 0), (0, 56, 99)):
             self.assertFalse(release_roster.documents_in_release(version))
+        for version in ((0, 57, 0), (1, 0, 0)):
+            self.assertTrue(release_roster.documents_in_release(version))
         with mock.patch.object(release_roster, "DOCUMENTS_FIRST_RELEASE", (0, 44, 0)):
             self.assertFalse(release_roster.documents_in_release((0, 43, 99)))
             self.assertTrue(release_roster.documents_in_release((0, 44, 0)))

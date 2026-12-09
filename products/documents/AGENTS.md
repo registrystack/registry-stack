@@ -11,7 +11,9 @@ names. It owns its custody records, document grants, stored bytes, content
 verification state, and audit journal. Why a document exists, who it concerns,
 and whether a recipient is entitled to it stay with the owning system.
 
-The product is held out of releases. Every document route is served behind
+The product is in Beta: its binaries and installer ship from v0.57.0 under
+`DOCUMENTS_FIRST_RELEASE`, and its image stays held while
+`DOCUMENTS_IMAGE_FIRST_RELEASE` is unset. Every document route is served behind
 OAuth access-token verification through `registry-platform-oidc`, and the
 PostgreSQL suites prove each one with real signed tokens. Do not add or
 widen a document route without the authorization, verification, and audit

@@ -164,6 +164,22 @@ fn manifest_help_rewrites_the_command_without_rewriting_product_prose() {
 }
 
 #[test]
+fn documents_help_is_offline_and_names_the_operator_tool_actions() {
+    let output = run(&["help", "documents", "--format", "json"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["command"]["invocation"], "rstack documents");
+    let subcommands: Vec<&str> = report["command"]["subcommands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| command["name"].as_str().unwrap())
+        .collect();
+    assert!(subcommands.contains(&"check"), "{subcommands:?}");
+    assert!(subcommands.contains(&"apply"), "{subcommands:?}");
+}
+
+#[test]
 fn adapter_help_is_offline_and_names_the_author_tool_actions() {
     let output = run(&["help", "adapter", "--format", "json"]);
     assert!(output.status.success(), "{output:?}");
@@ -309,6 +325,7 @@ fn piped_output_keeps_the_human_default() {
     assert!(output.contains("coordinator: availability unknown, version unavailable, path none"));
     assert!(output.contains("adapter: availability unknown, version unavailable, path none"));
     assert!(output.contains("session: availability unknown, version unavailable, path none"));
+    assert!(output.contains("documents: availability unknown, version unavailable, path none"));
 }
 
 #[test]
@@ -325,10 +342,13 @@ fn unselected_component_inventory_has_stable_detail_fields() {
     assert!(output.status.success(), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let components = report["components"].as_array().unwrap();
-    assert_eq!(components.len(), 11);
+    assert_eq!(components.len(), 12);
     assert!(components
         .iter()
         .any(|component| component["name"] == "session"));
+    assert!(components
+        .iter()
+        .any(|component| component["name"] == "documents"));
     assert!(components.iter().all(|component| {
         component["version"].is_null()
             && component["path"].is_null()

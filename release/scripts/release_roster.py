@@ -68,8 +68,8 @@ Linux amd64 and macOS arm64.
 ``DOCUMENTS_FIRST_RELEASE`` is the single place that decides which release
 first ships the Registry Document Store binaries, ``documents`` and
 ``documentsctl``, on every supported platform, with their installer pair and
-``rstack`` component. Nightlies carry them from the same base version. While it
-is ``None`` the product is held out of every release.
+``rstack`` component, from v0.57.0. Nightlies carry them from the same base
+version.
 ``DOCUMENTS_IMAGE_FIRST_RELEASE`` independently decides when the Document Store
 image and its image-specific security evidence join, never ahead of the
 binaries. The image stays held until its package identities are bootstrapped
@@ -128,7 +128,7 @@ COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 52, 0)
 # Held until the Coordinator release advisory baseline is reviewed.
 COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 
-DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = None
+DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = (0, 57, 0)
 # Held until the image's package identities and advisory baseline exist.
 DOCUMENTS_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 

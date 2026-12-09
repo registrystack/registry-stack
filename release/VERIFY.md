@@ -290,9 +290,9 @@ Registry Adapter binaries join in `v0.46.0`, as set by
 `ADAPTER_IMAGE_FIRST_RELEASE` is unset.
 The Registry Document Store runtime `documents` and operator tool
 `documentsctl` join the payload on all three platforms, with their installer
-pair and `rstack` component, from the release `DOCUMENTS_FIRST_RELEASE` names.
-No release carries them while `DOCUMENTS_FIRST_RELEASE` is `None`. Its image is
-authored and remains held while `DOCUMENTS_IMAGE_FIRST_RELEASE` is unset.
+pair and `rstack` component, from `v0.57.0` under `DOCUMENTS_FIRST_RELEASE`.
+Its image is authored and remains held while
+`DOCUMENTS_IMAGE_FIRST_RELEASE` is unset.
 `SESSION_FIRST_RELEASE` controls the `registry-session` binary for numbered
 Linux amd64, Linux arm64 and macOS arm64 payloads from `v0.51.0`. It is a
 standalone asset outside the `rstack` component inventory. The Session image,
@@ -408,8 +408,9 @@ From `v0.46.0`, the Adapter runtime `adapter` and author tool `adapterctl`
 join that payload on all three platforms with their installer pair, under
 `ADAPTER_FIRST_RELEASE`. The ingestion-job host `adapter-job` is not
 released; build it from the release source.
-No release payload carries the Document Store runtime `documents` or operator tool
-`documentsctl`; build them from the release source.
+From `v0.57.0`, the Document Store runtime `documents` and operator tool
+`documentsctl` join that payload on all three platforms with their installer
+pair, under `DOCUMENTS_FIRST_RELEASE`. Earlier releases require a source build.
 
 ## Verify client registries
 

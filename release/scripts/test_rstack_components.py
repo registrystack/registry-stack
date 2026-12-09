@@ -230,6 +230,20 @@ class ComponentManifestTests(unittest.TestCase):
             set(re.findall(r'"([^"]+)"', declaration.group(1))),
         )
 
+    def test_rstack_knows_every_installable_product(self) -> None:
+        cli = (
+            Path(__file__).resolve().parents[2] / "crates/registry-rstack/src/cli.rs"
+        ).read_text(encoding="utf-8")
+        declaration = re.search(
+            r"const PRODUCTS: \[&str; \d+\] = \[([^\]]*)\];",
+            cli,
+        )
+        self.assertIsNotNone(declaration, "rstack declares no product list")
+        self.assertEqual(
+            set(rstack_components.PRODUCTS) - {"session"},
+            set(re.findall(r'"([^"]+)"', declaration.group(1))),
+        )
+
     def test_candidate_schemas_admit_every_component_name(self) -> None:
         schemas = Path(__file__).resolve().parent.parent / "schemas"
         for schema_name in ("release-candidate-v2.schema.json", "release-candidate-v3.schema.json"):

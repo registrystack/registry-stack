@@ -1612,13 +1612,13 @@ class ReleaseCandidateTest(TestCase):
             ):
                 self.module.check_image_onboarding(ROOT, "0.57.0")
 
-    def test_no_version_ships_the_document_store_while_it_is_held_out(
+    def test_document_store_binaries_ship_from_v0_57_0_without_an_image(
         self,
     ) -> None:
-        # The Document Store is held out by DOCUMENTS_FIRST_RELEASE and has no
-        # release packaging yet, so no candidate roster may name it.
-        self.assertIsNone(self.module.release_roster.DOCUMENTS_FIRST_RELEASE)
-        for version in ("0.44.0", "1.0.0"):
+        # DOCUMENTS_FIRST_RELEASE adds the binaries and installer pair; the
+        # image stays held while DOCUMENTS_IMAGE_FIRST_RELEASE is unset.
+        self.assertEqual((0, 57, 0), self.module.release_roster.DOCUMENTS_FIRST_RELEASE)
+        for version, released in (("0.44.0", False), ("0.56.0", False), ("0.57.0", True), ("1.0.0", True)):
             with self.subTest(version=version):
                 self.assertFalse(
                     any(
@@ -1626,12 +1626,22 @@ class ReleaseCandidateTest(TestCase):
                         for name in self.module._candidate_image_names(version)
                     )
                 )
-                self.assertFalse(
-                    any(
-                        name.startswith("documents")
-                        for name in self.module._release_payload_inventory(version)
-                    )
+                documents = {
+                    name
+                    for name in self.module._release_payload_inventory(version)
+                    if name.startswith("documents")
+                }
+                expected = (
+                    {
+                        f"{binary}-v{version}-{platform}"
+                        for binary in ("documents", "documentsctl")
+                        for platform in ("linux-amd64", "linux-arm64", "macos-arm64.tar.gz")
+                    }
+                    | {f"documents-v{version}-install.sh", "documents-install.sh"}
+                    if released
+                    else set()
                 )
+                self.assertEqual(expected, documents)
                 self.assertFalse(
                     any(
                         name.startswith("documents")

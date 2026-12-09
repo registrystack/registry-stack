@@ -33,7 +33,7 @@ mod public_functions;
 #[path = "session_functions.rs"]
 mod session_functions;
 
-const PRODUCTS: [&str; 10] = [
+const PRODUCTS: [&str; 11] = [
     "breg",
     "casework",
     "discovery",
@@ -44,6 +44,7 @@ const PRODUCTS: [&str; 10] = [
     "scheduling",
     "coordinator",
     "adapter",
+    "documents",
 ];
 
 fn component_names() -> impl Iterator<Item = &'static str> {
@@ -1801,6 +1802,7 @@ fn product_help(product: &str, format: ReportFormat, path: &[String]) -> Result<
         "scheduling" => "schedulingctl",
         "coordinator" => "coordinatorctl",
         "adapter" => "adapterctl",
+        "documents" => "documentsctl",
         _ => return Err(format!("unknown component {product}").into()),
     };
     let catalog: Value = serde_json::from_str(include_str!("../../registry-cli-docs/catalog.json"))

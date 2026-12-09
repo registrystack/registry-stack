@@ -4239,12 +4239,13 @@ class RegistryReleaseTest(TestCase):
                         ),
                     )
 
-        # The Document Store is held out by DOCUMENTS_FIRST_RELEASE and has no
-        # release packaging yet, so an inventory naming it is refused.
-        self.assertIsNone(module.release_roster.DOCUMENTS_FIRST_RELEASE)
-        for version in ("0.44.0", "1.0.0"):
+        # The Document Store binaries and installer join from
+        # DOCUMENTS_FIRST_RELEASE; an earlier inventory naming them is refused.
+        self.assertEqual((0, 57, 0), module.release_roster.DOCUMENTS_FIRST_RELEASE)
+        for version in ("0.44.0", "0.56.0"):
             with self.subTest(version=version, product="documents"):
                 held = released(version)
+                self.assertNotIn("documents", held)
                 self.assertEqual([], module.artifact_inventory_errors(version, held))
                 self.assertNotEqual(
                     [],
@@ -4253,6 +4254,17 @@ class RegistryReleaseTest(TestCase):
                         held | {"documents": version, "documentsctl": version},
                     ),
                 )
+        for version in ("0.57.0", "1.0.0"):
+            with self.subTest(version=version, product="documents"):
+                shipped = released(version)
+                self.assertEqual(version, shipped["documents-installer"])
+                self.assertEqual([], module.artifact_inventory_errors(version, shipped))
+                for name in ("documents", "documentsctl", "documents-installer"):
+                    incomplete = dict(shipped)
+                    del incomplete[name]
+                    self.assertNotEqual(
+                        [], module.artifact_inventory_errors(version, incomplete)
+                    )
 
         recipe = (ROOT / "release/scripts/build-release-binaries.sh").read_text(
             encoding="utf-8"

@@ -136,7 +136,7 @@ pub(crate) const PRODUCTS: [ProductSpec; 14] = [
         name: "documents",
         binary: "documentsctl",
         variable: "RSTACK_DOCUMENTSCTL_BIN",
-        install_component: None,
+        install_component: Some("documents"),
         role: None,
         config_flag: "--runtime-config",
         takes_project: true,

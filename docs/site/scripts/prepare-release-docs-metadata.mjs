@@ -161,7 +161,8 @@ export async function prepareReleaseDocsMetadata({
   const products = {};
   const sourceRef = manifest.stack.source_ref ?? docsetId;
   // An unshipped product with archived documentation keeps the latest docset's
-  // unreleased label. The held Document Store remains development-only.
+  // unreleased label. A Document Store docset before its first release stays
+  // development-only.
   // An external entry of kind image-pin is an image pin, not a docset product.
   const externalProducts = Object.entries(manifest.external)
     .filter(([, external]) => external?.kind !== 'image-pin');

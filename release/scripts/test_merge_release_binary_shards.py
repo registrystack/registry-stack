@@ -656,19 +656,19 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         self.assertIn('"documentsctl-${tag}-linux-amd64"', assets)
         self.assertIn("image_bin_binaries+=(documents documentsctl)", assets)
 
-    def test_no_shard_carries_the_document_store_while_it_is_held_out(self) -> None:
-        # The Document Store is held out by DOCUMENTS_FIRST_RELEASE and has no
-        # release packaging yet, so no shard roster or image may name it.
-        self.assertIsNone(MODULE.release_roster.DOCUMENTS_FIRST_RELEASE)
-        for version in ("0.44.0", "1.0.0"):
+    def test_core_shard_carries_the_document_store_from_v0_57_0(self) -> None:
+        # The binaries join the core shard from DOCUMENTS_FIRST_RELEASE; the
+        # image stays held, so no image consumes them.
+        self.assertEqual((0, 57, 0), MODULE.release_roster.DOCUMENTS_FIRST_RELEASE)
+        for version, released in (("0.44.0", False), ("0.56.0", False), ("0.57.0", True), ("1.0.0", True)):
             with self.subTest(version=version):
                 rosters, images = MODULE.rosters(version)
-                self.assertFalse(
-                    any(
-                        name.startswith("documents")
-                        for names in rosters.values()
-                        for name in names
-                    )
+                names = [name for names in rosters.values() for name in names]
+                self.assertEqual(
+                    [f"documents-v{version}-linux-amd64", f"documentsctl-v{version}-linux-amd64"]
+                    if released
+                    else [],
+                    [name for name in names if name.startswith("documents")],
                 )
                 self.assertFalse(
                     any(name.startswith("documents") for name, _ in images)
