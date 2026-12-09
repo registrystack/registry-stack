@@ -24,6 +24,8 @@ entries:
   - id: DOCUMENTS-SEC-04
     tests:
       - {path: crates/registry-documents/src/config.rs, name: disabled_content_verification_requires_declared_development}
+      - {path: crates/registry-documents/tests/postgres_content_verifier.rs, name: a_production_runtime_releases_the_version_the_pinned_verifier_approves}
+      - {path: crates/registry-documents/tests/postgres_content_verifier.rs, name: a_production_runtime_never_releases_the_version_the_pinned_verifier_rejects}
   - id: DOCUMENTS-SEC-05
     tests:
       - {path: crates/registry-documents/src/config.rs, name: unrestricted_clients_are_refused}
@@ -103,6 +105,7 @@ entries:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: the_database_refuses_a_releasable_version_under_a_stale_or_mismatched_verdict}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_verdict_that_records_nothing_under_the_current_binding_is_retried}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: the_database_refuses_a_releasable_version_with_a_null_verdict_column}
+      - {path: crates/registry-documents/tests/postgres_content_verifier.rs, name: a_production_runtime_never_releases_the_version_the_pinned_verifier_rejects}
   - id: DOCUMENTS-SEC-18
     tests:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_verifier_binding_change_at_restart_suspends_and_verifies_again}
@@ -121,6 +124,7 @@ entries:
     tests:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: custody_is_placed_only_by_a_custody_profile_and_a_human_only_into_its_own}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_person_omitting_the_custodian_holds_the_document_and_a_service_may_not_omit_it}
+      - {path: crates/registry-documents/tests/postgres_journey.rs, name: a_rendered_document_reaches_a_named_recipient_and_outlives_its_share}
   - id: DOCUMENTS-SEC-22
     tests:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: the_issuing_institution_comes_from_the_profile_and_a_differing_body_is_refused}
@@ -147,6 +151,7 @@ entries:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: grant_authority_and_unknown_ids_answer_without_disclosing_a_document}
       - {path: crates/registry-documents-core/src/access.rs, name: the_owner_matches_the_reserver_s_kind_as_well_as_its_subject}
       - {path: crates/registry-documents-core/src/access.rs, name: the_reserving_system_sees_a_delivered_document_but_may_neither_grant_nor_read_it}
+      - {path: crates/registry-documents/tests/postgres_journey.rs, name: a_rendered_document_reaches_a_named_recipient_and_outlives_its_share}
   - id: DOCUMENTS-SEC-27
     tests:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_version_approved_under_another_binding_is_released_to_nobody}

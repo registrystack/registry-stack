@@ -1301,6 +1301,10 @@ class GateInventoryTest(unittest.TestCase):
                 "cargo test --locked -p registry-documents --features postgres-test --test postgres_hooks",
                 "Document Store hooks PostgreSQL suite",
             ),
+            (
+                "cargo test --locked -p registry-documents --features postgres-test --test postgres_content_verifier --test postgres_metrics --test refusal_golden --test refusal_key_source --test staff_scope_guard",
+                "Document Store verifier, metrics and refusal PostgreSQL suites",
+            ),
         ):
             with self.subTest(gate=gate):
                 text = self.workflow.replace(snippet, "true # disabled", 1)

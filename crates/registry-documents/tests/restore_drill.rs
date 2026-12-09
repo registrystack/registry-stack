@@ -18,7 +18,6 @@
 
 mod support;
 
-use std::process::Command;
 use std::str::FromStr;
 
 use axum::body::Body;
@@ -26,47 +25,11 @@ use chrono::{DateTime, Utc};
 use registry_documents::runtime::{prepare_with_verifier, Prepared};
 use registry_documents_core::ProblemCode;
 use support::{
-    database_url, pdf, reservation, Api, Deployment, FakeVerifier, APP, APPROVE, CITIZEN,
-    DATABASE_STORAGE, DISABLED_VERIFIER, READER,
+    database_url, libpq, pdf, reservation, succeed, Api, Deployment, FakeVerifier, APP, APPROVE,
+    CITIZEN, DATABASE_STORAGE, DISABLED_VERIFIER, READER,
 };
 
 const PDF: &str = "application/pdf";
-
-/// A libpq command for `program` connected to the test database through
-/// its environment.
-fn libpq(program: &str) -> Command {
-    let config = tokio_postgres::Config::from_str(&database_url())
-        .expect("DOCUMENTS_TEST_DATABASE_URL is a PostgreSQL connection string");
-    let mut command = Command::new(program);
-    command.env_remove("PGPASSFILE");
-    if let Some(tokio_postgres::config::Host::Tcp(host)) = config.get_hosts().first() {
-        command.env("PGHOST", host);
-    }
-    if let Some(port) = config.get_ports().first() {
-        command.env("PGPORT", port.to_string());
-    }
-    if let Some(user) = config.get_user() {
-        command.env("PGUSER", user);
-    }
-    if let Some(password) = config.get_password() {
-        command.env("PGPASSWORD", String::from_utf8_lossy(password).as_ref());
-    }
-    if let Some(database) = config.get_dbname() {
-        command.env("PGDATABASE", database);
-    }
-    command
-}
-
-fn succeed(command: &mut Command, what: &str) {
-    let output = command
-        .output()
-        .unwrap_or_else(|error| panic!("{what} starts: {error}"));
-    assert!(
-        output.status.success(),
-        "{what} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
 
 async fn start(deployment: &Deployment) -> (Prepared, Api) {
     let verifier = FakeVerifier::new("restore-drill", APPROVE);

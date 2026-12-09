@@ -494,6 +494,7 @@ decisions:
     evidence:
       - {path: crates/registry-documents/src/config.rs, name: disabled_content_verification_requires_declared_development}
       - {path: crates/registry-documents/src/config.rs, name: explicit_private_signed_hook_loads_in_both_postures}
+      - {path: crates/registry-documents/tests/postgres_content_verifier.rs, name: a_production_runtime_releases_the_version_the_pinned_verifier_approves}
   - id: DOCUMENTS-DEC-35
     subject: Only the custodian lists a document's grants
     decision: >-

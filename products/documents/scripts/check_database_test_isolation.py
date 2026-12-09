@@ -13,9 +13,11 @@ from pathlib import Path
 
 DATABASE_SUITES = {
     "registry-documents": {
+        "postgres_content_verifier",
         "postgres_documents",
         "postgres_hooks",
         "postgres_journey",
+        "postgres_metrics",
         "postgres_operator",
         "postgres_operator_actions",
         "postgres_operator_reads",
@@ -23,6 +25,7 @@ DATABASE_SUITES = {
         "postgres_startup",
         "refusal_golden",
         "refusal_key_source",
+        "staff_scope_guard",
     },
     "registry-documentsctl": {"postgres_cli"},
 }
