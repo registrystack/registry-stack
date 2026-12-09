@@ -1,6 +1,10 @@
 {
   "version": 4,
   "service": "functions-host",
+  "bootstrap_evidence": {
+    "run_id": 48295958070,
+    "request_id": "functions-host-minimal-ba1954ab2bf6ebc4"
+  },
   "runtime": {
     "image": "scratch",
     "layer_ids": [],

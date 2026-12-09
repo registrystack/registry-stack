@@ -2022,11 +2022,11 @@ class ReleaseCandidateTest(TestCase):
             ),
         )
 
-    def test_functions_host_is_selected_from_v0570(self) -> None:
-        for version in ("0.56.0", "0.56.1", "0.56.9"):
+    def test_functions_host_is_selected_from_v0561(self) -> None:
+        for version in ("0.55.9", "0.56.0"):
             with self.subTest(version=version):
                 self.assertNotIn("functions-host", self.module._candidate_image_names(version))
-        for version in ("0.57.0", "0.57.1", "1.0.0"):
+        for version in ("0.56.1", "0.56.2", "0.57.0", "1.0.0"):
             with self.subTest(version=version):
                 self.assertIn("functions-host", self.module._candidate_image_names(version))
 
@@ -2039,7 +2039,7 @@ class ReleaseCandidateTest(TestCase):
             shutil.copy2(ROOT / "deploy/examples/business-registration" / name, host / name)
         with roster_patch.object(self.module, "_candidate_image_names", return_value={"functions-host"}):
             with self.assertRaisesRegex(self.module.CandidateError, "egress-fetch.mjs is missing"):
-                self.module.check_image_onboarding(root, "0.57.0")
+                self.module.check_image_onboarding(root, "0.56.1")
 
     def test_image_onboarding_rejects_a_noncanonical_version(self) -> None:
         with self.assertRaisesRegex(

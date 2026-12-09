@@ -1556,6 +1556,10 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
             ROOT / "release/security/functions-host-advisory-baseline.json"
         )
         self.assertEqual(baseline["service"], "functions-host")
+        self.assertEqual(baseline["bootstrap_evidence"], {
+            "run_id": 48295958070,
+            "request_id": "functions-host-minimal-ba1954ab2bf6ebc4",
+        })
         self.assertEqual(baseline["exceptions"], [])
         runtime = baseline["runtime"]
         self.assertEqual(runtime["image"], "scratch")
