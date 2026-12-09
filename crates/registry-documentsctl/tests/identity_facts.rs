@@ -29,10 +29,10 @@ fn starter(root: &Path) -> (PathBuf, PathBuf) {
 }
 
 const MAIN_CLIENTS: &str =
-    "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]";
+    "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]";
 
-/// The starter runtime with a second issuer entry that admits two of the
-/// four package clients, and the first entry the other two.
+/// The starter runtime with a second issuer entry that admits three of the
+/// package clients, and the first entry the other two.
 fn two_issuers(runtime: &Path) {
     let text = std::fs::read_to_string(runtime).unwrap();
     assert!(text.contains(MAIN_CLIENTS));
@@ -40,7 +40,7 @@ fn two_issuers(runtime: &Path) {
         .replace(MAIN_CLIENTS, "allowedClients: [civil-registry-app, citizen-portal]")
         .replace(
             "    issuers:\n      main:\n",
-            "    issuers:\n      partner:\n        issuer: https://partner.example.test\n        audience: urn:example:documents-partner\n        allowedClients: [case-portal, partner-portal]\n      main:\n",
+            "    issuers:\n      partner:\n        issuer: https://partner.example.test\n        audience: urn:example:documents-partner\n        allowedClients: [case-portal, partner-portal, operations-console]\n      main:\n",
         );
     std::fs::write(runtime, text).unwrap();
 }
@@ -408,7 +408,7 @@ fn only_the_selected_issuers_assertion_issuers_block_identity_facts() {
     let (project, runtime) = starter(temporary.path());
     two_issuers(&runtime);
     let text = std::fs::read_to_string(&runtime).unwrap();
-    let clients = "        allowedClients: [case-portal, partner-portal]\n";
+    let clients = "        allowedClients: [case-portal, partner-portal, operations-console]\n";
     assert!(text.contains(clients));
     std::fs::write(
         &runtime,

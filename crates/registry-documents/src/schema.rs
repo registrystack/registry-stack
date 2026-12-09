@@ -34,11 +34,13 @@ use serde_json::{json, Map, Value};
 use crate::config::RuntimeConfig;
 use crate::http::{
     DOCUMENTS_PATH, DOCUMENT_CONTENT_PATH, DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH,
-    DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, MAXIMUM_IDEMPOTENCY_KEY_BYTES, POLICIES_PATH,
-    UPLOAD_CONTENT_PATH,
+    DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
+    OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
+    OPERATOR_HOOK_DELIVERY_PATH, OPERATOR_VERIFICATION_JOBS_PATH, OPERATOR_VERIFICATION_JOB_PATH,
+    POLICIES_PATH, UPLOAD_CONTENT_PATH,
 };
 use crate::service::MAXIMUM_CURSOR_BYTES;
-use registry_documents_core::{DEFAULT_PAGE_SIZE, MAXIMUM_PAGE_SIZE};
+use registry_documents_core::{WorkState, DEFAULT_PAGE_SIZE, MAXIMUM_PAGE_SIZE};
 
 /// File name of the generated OpenAPI document.
 pub const OPENAPI_FILE: &str = "registry-documents.openapi.json";
@@ -68,6 +70,8 @@ pub struct Operation {
     pub idempotent: bool,
     /// Whether the operation pages by `cursor` and `limit`.
     pub paged: bool,
+    /// Whether the operation filters by the work `state` query value.
+    pub filtered: bool,
     pub request: Payload,
     pub success: u16,
     pub response: Payload,
@@ -169,6 +173,16 @@ const LIST_GRANTS_PROBLEMS: [ProblemCode; 6] = join(
     [ProblemCode::RequestInvalid, ProblemCode::ResourceNotFound],
     [],
 );
+/// An operator list answers a caller that operates no policy as a missing
+/// resource, and a malformed query as invalid.
+const OPERATOR_LIST_PROBLEMS: [ProblemCode; 6] = LIST_GRANTS_PROBLEMS;
+
+/// What every operator route's description says about whom it answers.
+const OPERATOR_SCOPE: &str = "Answers only a caller whose access profile a document policy lists \
+     in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. \
+     Any other caller, an item under another policy, and an unknown item all answer \
+     `resource.not-found`. The view carries identifiers, states, counts, and times; never \
+     content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.";
 
 /// Every operation the public listener serves. Every other route answers
 /// `request.not-found`.
@@ -182,6 +196,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: false,
         idempotent: false,
         paged: false,
+        filtered: false,
         request: Payload::Empty,
         success: 200,
         response: Payload::Empty,
@@ -200,6 +215,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: false,
         idempotent: false,
         paged: false,
+        filtered: false,
         request: Payload::Empty,
         success: 200,
         response: Payload::Json("Readiness"),
@@ -217,6 +233,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: true,
         paged: false,
+        filtered: false,
         request: Payload::Json("ReserveDocumentRequest"),
         success: 201,
         response: Payload::Json("ReservationView"),
@@ -231,6 +248,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: false,
         paged: true,
+        filtered: false,
         request: Payload::Empty,
         success: 200,
         response: Payload::Json("DocumentPage"),
@@ -245,6 +263,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: false,
         paged: false,
+        filtered: false,
         request: Payload::Empty,
         success: 200,
         response: Payload::Json("DocumentView"),
@@ -259,6 +278,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: false,
         paged: false,
+        filtered: false,
         request: Payload::Empty,
         success: 200,
         response: Payload::Content,
@@ -273,6 +293,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: false,
         paged: false,
+        filtered: false,
         request: Payload::Content,
         success: 200,
         response: Payload::Json("DocumentView"),
@@ -287,6 +308,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: true,
         paged: false,
+        filtered: false,
         request: Payload::Json("IssueGrantRequest"),
         success: 201,
         response: Payload::Json("DocumentGrantView"),
@@ -301,6 +323,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: false,
         paged: true,
+        filtered: false,
         request: Payload::Empty,
         success: 200,
         response: Payload::Json("DocumentGrantPage"),
@@ -315,6 +338,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: false,
         paged: true,
+        filtered: false,
         request: Payload::Empty,
         success: 200,
         response: Payload::Json("DocumentGrantPage"),
@@ -329,6 +353,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: false,
         paged: false,
+        filtered: false,
         request: Payload::Empty,
         success: 200,
         response: Payload::Json("DocumentGrantView"),
@@ -348,6 +373,7 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: false,
         paged: false,
+        filtered: false,
         request: Payload::Empty,
         success: 200,
         response: Payload::Json("DocumentView"),
@@ -362,10 +388,101 @@ pub const OPERATIONS: &[Operation] = &[
         authenticated: true,
         idempotent: false,
         paged: false,
+        filtered: false,
         request: Payload::Empty,
         success: 200,
         response: Payload::Json("DocumentPolicyList"),
         problems: &CALLER,
+    },
+    Operation {
+        method: "get",
+        path: OPERATOR_VERIFICATION_JOBS_PATH,
+        operation_id: "listVerificationJobs",
+        summary: "List the content verification jobs of the policies the caller operates.",
+        description: Some(OPERATOR_SCOPE),
+        authenticated: true,
+        idempotent: false,
+        paged: true,
+        filtered: true,
+        request: Payload::Empty,
+        success: 200,
+        response: Payload::Json("VerificationJobPage"),
+        problems: &OPERATOR_LIST_PROBLEMS,
+    },
+    Operation {
+        method: "get",
+        path: OPERATOR_VERIFICATION_JOB_PATH,
+        operation_id: "readVerificationJob",
+        summary: "Read one version's content verification job, under its current verifier binding.",
+        description: Some(OPERATOR_SCOPE),
+        authenticated: true,
+        idempotent: false,
+        paged: false,
+        filtered: false,
+        request: Payload::Empty,
+        success: 200,
+        response: Payload::Json("VerificationJobView"),
+        problems: &READ_PROBLEMS,
+    },
+    Operation {
+        method: "get",
+        path: OPERATOR_ERASURE_JOBS_PATH,
+        operation_id: "listErasureJobs",
+        summary: "List the erasure jobs of the policies the caller operates.",
+        description: Some(OPERATOR_SCOPE),
+        authenticated: true,
+        idempotent: false,
+        paged: true,
+        filtered: true,
+        request: Payload::Empty,
+        success: 200,
+        response: Payload::Json("ErasureJobPage"),
+        problems: &OPERATOR_LIST_PROBLEMS,
+    },
+    Operation {
+        method: "get",
+        path: OPERATOR_ERASURE_JOB_PATH,
+        operation_id: "readErasureJob",
+        summary: "Read one version's erasure job.",
+        description: Some(OPERATOR_SCOPE),
+        authenticated: true,
+        idempotent: false,
+        paged: false,
+        filtered: false,
+        request: Payload::Empty,
+        success: 200,
+        response: Payload::Json("ErasureJobView"),
+        problems: &READ_PROBLEMS,
+    },
+    Operation {
+        method: "get",
+        path: OPERATOR_HOOK_DELIVERIES_PATH,
+        operation_id: "listHookDeliveries",
+        summary: "List the hook deliveries of the policies the caller operates.",
+        description: Some(OPERATOR_SCOPE),
+        authenticated: true,
+        idempotent: false,
+        paged: true,
+        filtered: true,
+        request: Payload::Empty,
+        success: 200,
+        response: Payload::Json("HookDeliveryPage"),
+        problems: &OPERATOR_LIST_PROBLEMS,
+    },
+    Operation {
+        method: "get",
+        path: OPERATOR_HOOK_DELIVERY_PATH,
+        operation_id: "readHookDelivery",
+        summary: "Read one hook delivery.",
+        description: Some(OPERATOR_SCOPE),
+        authenticated: true,
+        idempotent: false,
+        paged: false,
+        filtered: false,
+        request: Payload::Empty,
+        success: 200,
+        response: Payload::Json("HookDeliveryView"),
+        problems: &READ_PROBLEMS,
     },
 ];
 
@@ -374,7 +491,8 @@ pub const OPERATIONS: &[Operation] = &[
 fn component_schemas() -> Result<Map<String, Value>, serde_json::Error> {
     use registry_documents_core::{
         DocumentGrantPage, DocumentGrantView, DocumentPage, DocumentPolicyList, DocumentView,
-        IssueGrantRequest, ReservationView, ReserveDocumentRequest,
+        ErasureJobPage, ErasureJobView, HookDeliveryPage, HookDeliveryView, IssueGrantRequest,
+        ReservationView, ReserveDocumentRequest, VerificationJobPage, VerificationJobView,
     };
     let derived = [
         (
@@ -400,6 +518,18 @@ fn component_schemas() -> Result<Map<String, Value>, serde_json::Error> {
             "DocumentPolicyList",
             schemars::schema_for!(DocumentPolicyList),
         ),
+        (
+            "VerificationJobView",
+            schemars::schema_for!(VerificationJobView),
+        ),
+        (
+            "VerificationJobPage",
+            schemars::schema_for!(VerificationJobPage),
+        ),
+        ("ErasureJobView", schemars::schema_for!(ErasureJobView)),
+        ("ErasureJobPage", schemars::schema_for!(ErasureJobPage)),
+        ("HookDeliveryView", schemars::schema_for!(HookDeliveryView)),
+        ("HookDeliveryPage", schemars::schema_for!(HookDeliveryPage)),
     ];
     let mut components = Map::new();
     for (name, schema) in derived {
@@ -455,11 +585,16 @@ fn parameters(operation: &Operation) -> Vec<Value> {
         .split('/')
         .filter_map(|segment| segment.strip_prefix('{')?.strip_suffix('}'))
         .map(|name| {
+            let schema = if name == "deliveryId" {
+                json!({"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"})
+            } else {
+                json!({"type": "string", "format": "uuid"})
+            };
             json!({
                 "name": name,
                 "in": "path",
                 "required": true,
-                "schema": {"type": "string", "format": "uuid"}
+                "schema": schema
             })
         })
         .collect();
@@ -482,6 +617,16 @@ fn parameters(operation: &Operation) -> Vec<Value> {
                 "maximum": MAXIMUM_PAGE_SIZE,
                 "default": DEFAULT_PAGE_SIZE
             }
+        }));
+    }
+    if operation.filtered {
+        let states: Vec<&str> = WorkState::ALL.iter().map(|state| state.as_str()).collect();
+        parameters.push(json!({
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "Only items in this state; every state when omitted.",
+            "schema": {"type": "string", "enum": states}
         }));
     }
     if operation.idempotent {
@@ -1092,6 +1237,51 @@ mod tests {
     }
 
     #[test]
+    fn operator_lists_state_their_filter_and_every_operator_route_its_scope() {
+        let openapi = schema(&openapi_documents().unwrap(), OPENAPI_FILE);
+        let states: Vec<Value> = WorkState::ALL
+            .iter()
+            .map(|state| json!(state.as_str()))
+            .collect();
+        for path in [
+            OPERATOR_VERIFICATION_JOBS_PATH,
+            OPERATOR_ERASURE_JOBS_PATH,
+            OPERATOR_HOOK_DELIVERIES_PATH,
+        ] {
+            let operation = &openapi["paths"][path]["get"];
+            let state = operation["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|parameter| parameter["name"] == "state")
+                .unwrap_or_else(|| panic!("{path} names no state filter"));
+            assert_eq!(state["schema"]["enum"], Value::Array(states.clone()));
+            assert!(operation["responses"].get("404").is_some(), "{path}");
+        }
+        for path in [
+            OPERATOR_VERIFICATION_JOBS_PATH,
+            OPERATOR_VERIFICATION_JOB_PATH,
+            OPERATOR_ERASURE_JOBS_PATH,
+            OPERATOR_ERASURE_JOB_PATH,
+            OPERATOR_HOOK_DELIVERIES_PATH,
+            OPERATOR_HOOK_DELIVERY_PATH,
+        ] {
+            let description = openapi["paths"][path]["get"]["description"]
+                .as_str()
+                .unwrap();
+            assert!(description.contains("operatorProfiles"), "{path}");
+            assert!(description.contains("resource.not-found"), "{path}");
+        }
+        let delivery = openapi["paths"][OPERATOR_HOOK_DELIVERY_PATH]["get"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|parameter| parameter["name"] == "deliveryId")
+            .unwrap();
+        assert!(delivery["schema"].get("format").is_none());
+    }
+
+    #[test]
     fn openapi_describes_exactly_the_routes_the_listener_serves() {
         let source = include_str!("http.rs");
         // The inline test module builds its own routers. Scan both sides of it
@@ -1121,6 +1311,12 @@ mod tests {
                 DOCUMENT_ERASURE_PATH => "DOCUMENT_ERASURE_PATH",
                 POLICIES_PATH => "POLICIES_PATH",
                 UPLOAD_CONTENT_PATH => "UPLOAD_CONTENT_PATH",
+                OPERATOR_VERIFICATION_JOBS_PATH => "OPERATOR_VERIFICATION_JOBS_PATH",
+                OPERATOR_VERIFICATION_JOB_PATH => "OPERATOR_VERIFICATION_JOB_PATH",
+                OPERATOR_ERASURE_JOBS_PATH => "OPERATOR_ERASURE_JOBS_PATH",
+                OPERATOR_ERASURE_JOB_PATH => "OPERATOR_ERASURE_JOB_PATH",
+                OPERATOR_HOOK_DELIVERIES_PATH => "OPERATOR_HOOK_DELIVERIES_PATH",
+                OPERATOR_HOOK_DELIVERY_PATH => "OPERATOR_HOOK_DELIVERY_PATH",
                 other => panic!("{other} is not a served path"),
             })
             .collect();

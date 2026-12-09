@@ -261,6 +261,193 @@ pub struct DocumentPolicyList {
     pub items: Vec<DocumentPolicyView>,
 }
 
+/// Where one piece of dispatched work stands: a verification job, an
+/// erasure job, or a hook delivery, as its dispatch table stores it. A hook
+/// delivery is never `unknown` or `cancelled`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkState {
+    Pending,
+    Leased,
+    Delivered,
+    DeadLettered,
+    Expired,
+    Unknown,
+    Cancelled,
+}
+
+impl WorkState {
+    /// Every state, in declaration order.
+    pub const ALL: [Self; 7] = [
+        Self::Pending,
+        Self::Leased,
+        Self::Delivered,
+        Self::DeadLettered,
+        Self::Expired,
+        Self::Unknown,
+        Self::Cancelled,
+    ];
+
+    /// The spelling the wire and the dispatch tables use.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Leased => "leased",
+            Self::Delivered => "delivered",
+            Self::DeadLettered => "dead-lettered",
+            Self::Expired => "expired",
+            Self::Unknown => "unknown",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// The state `text` spells exactly, if any.
+    #[must_use]
+    pub fn from_str_exact(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.as_str() == text)
+    }
+}
+
+/// Why a dead-lettered job stopped. The job tables keep no failure code, so
+/// the class is read from the attempt count: a job that used every attempt
+/// its policy allows exhausted them, and one that stopped earlier was ended
+/// by a permanent failure.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum JobFailureClass {
+    AttemptsExhausted,
+    FailedPermanently,
+}
+
+/// One content verification job, the one under its version's current
+/// verifier binding, as an operator reads it: identifiers, state, and
+/// times. Never content, a label, a custodian, a grant, or a digest.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerificationJobView {
+    pub version_id: String,
+    pub document_id: String,
+    pub policy_id: LocalId,
+    pub state: WorkState,
+    /// Advanced by every replay; an action names the generation it acts on.
+    pub generation: u64,
+    /// Attempts used in this generation.
+    pub attempt: u32,
+    /// Present while the job is dead-lettered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_class: Option<JobFailureClass>,
+    /// When the job last changed state, RFC 3339.
+    pub updated_at: String,
+    /// When the next attempt is due, while the job is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_attempt_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_lettered_at: Option<String>,
+}
+
+/// One page of verification jobs, in version reservation order.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerificationJobPage {
+    pub items: Vec<VerificationJobView>,
+    /// The cursor of the next page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// One erasure job as an operator reads it: the verification job's fields
+/// and when the version's erasure fell due.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ErasureJobView {
+    pub version_id: String,
+    pub document_id: String,
+    pub policy_id: LocalId,
+    pub state: WorkState,
+    /// Advanced by every replay; an action names the generation it acts on.
+    pub generation: u64,
+    /// Attempts used in this generation.
+    pub attempt: u32,
+    /// Present while the job is dead-lettered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_class: Option<JobFailureClass>,
+    /// When the job last changed state, RFC 3339.
+    pub updated_at: String,
+    /// When the next attempt is due, while the job is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_attempt_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_lettered_at: Option<String>,
+    /// When the version's cleanup grace ended and its erasure fell due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<String>,
+}
+
+/// One page of erasure jobs, in version reservation order.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ErasureJobPage {
+    pub items: Vec<ErasureJobView>,
+    /// The cursor of the next page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// One hook delivery as an operator reads it: which hook, trigger, and
+/// destination, under which policy, and where it stands. Never the payload,
+/// a URL, a document, version, or grant id, or anything the event projects.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HookDeliveryView {
+    pub event_id: String,
+    /// The delivery's key beside the event id.
+    pub delivery_id: String,
+    /// The hook in `documents.yaml` the event was captured for.
+    pub hook_id: String,
+    pub trigger: String,
+    /// The destination id the runtime configuration binds under
+    /// `destinations.hooks`; never its URL.
+    pub destination_id: String,
+    pub policy_id: LocalId,
+    pub state: WorkState,
+    /// Advanced by every replay; an action names the generation it acts on.
+    pub generation: u64,
+    /// Attempts used in this generation.
+    pub attempt: u32,
+    /// The closed reason the delivery was dead-lettered for, while it is
+    /// dead-lettered and a reason was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_class: Option<String>,
+    /// When the event was captured, RFC 3339.
+    pub created_at: String,
+    /// When the delivery last changed state, RFC 3339.
+    pub updated_at: String,
+    /// When the next attempt is due, while the delivery is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_attempt_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_lettered_at: Option<String>,
+}
+
+/// One page of hook deliveries, in capture order.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HookDeliveryPage {
+    pub items: Vec<HookDeliveryView>,
+    /// The cursor of the next page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
 /// The problem document every refusal answers with, as a client reads it.
 /// Field names match the Registry Stack problem envelope.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -397,6 +584,51 @@ mod tests {
             json!({"versionId": "v", "grantee": {"subject": "r", "kind": "human"}, "renewable": true}),
         ] {
             assert!(serde_json::from_value::<IssueGrantRequest>(refused).is_err());
+        }
+    }
+
+    #[test]
+    fn work_states_are_spelled_as_the_dispatch_tables_store_them() {
+        for state in WorkState::ALL {
+            assert_eq!(serde_json::to_value(state).unwrap(), state.as_str());
+            assert_eq!(WorkState::from_str_exact(state.as_str()), Some(state));
+        }
+        assert_eq!(WorkState::DeadLettered.as_str(), "dead-lettered");
+        assert_eq!(WorkState::from_str_exact("dead_lettered"), None);
+        assert_eq!(WorkState::from_str_exact("Pending"), None);
+        assert_eq!(
+            serde_json::to_value(JobFailureClass::AttemptsExhausted).unwrap(),
+            "attempts-exhausted"
+        );
+    }
+
+    #[test]
+    fn operator_views_are_closed() {
+        let job = json!({
+            "versionId": "v", "documentId": "d", "policyId": "citizen-delivery",
+            "state": "dead-lettered", "generation": 2, "attempt": 231,
+            "failureClass": "attempts-exhausted", "updatedAt": "t", "deadLetteredAt": "t",
+        });
+        serde_json::from_value::<VerificationJobView>(job.clone()).unwrap();
+        serde_json::from_value::<ErasureJobView>(job.clone()).unwrap();
+        for extra in ["label", "custodian", "digest"] {
+            let mut widened = job.clone();
+            widened[extra] = json!("x");
+            assert!(serde_json::from_value::<VerificationJobView>(widened.clone()).is_err());
+            assert!(serde_json::from_value::<ErasureJobView>(widened).is_err());
+        }
+        let delivery = json!({
+            "eventId": "e", "deliveryId": "document-version-ready",
+            "hookId": "document-version-ready", "trigger": "document-version.ready",
+            "destinationId": "owning-system-events", "policyId": "citizen-delivery",
+            "state": "dead-lettered", "generation": 1, "attempt": 2,
+            "failureClass": "transport-failed", "createdAt": "t", "updatedAt": "t",
+        });
+        serde_json::from_value::<HookDeliveryView>(delivery.clone()).unwrap();
+        for extra in ["payload", "url", "documentId"] {
+            let mut widened = delivery.clone();
+            widened[extra] = json!("x");
+            assert!(serde_json::from_value::<HookDeliveryView>(widened).is_err());
         }
     }
 

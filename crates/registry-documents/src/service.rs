@@ -53,6 +53,9 @@ use crate::verification::job_part;
 
 mod erasure;
 mod grants;
+mod operator;
+
+pub use operator::OperatorScope;
 
 /// The idempotency operation a reservation is keyed under.
 const RESERVE_OPERATION: &str = "document.reserve";

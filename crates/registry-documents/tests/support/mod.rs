@@ -134,7 +134,7 @@ impl Deployment {
             extra: String::new(),
             hooks_url: UNREACHABLE_HOOKS_URL.to_owned(),
             allowed_clients:
-                "[civil-registry-app, citizen-portal, case-portal, partner-portal, partner-service]"
+                "[civil-registry-app, citizen-portal, case-portal, partner-portal, partner-service, operations-console]"
                     .to_owned(),
             jwks_source: "type: static\n          documentRef: secret:file/jwks.json".to_owned(),
         };

@@ -1038,3 +1038,36 @@ invariants:
     negativeTest:
       path: crates/registry-documents-core/src/project.rs
       name: scopes_held_across_several_other_profiles_still_cover_a_profile
+  - id: DOCUMENTS-SEC-57
+    state: enforced
+    threat: >-
+      An operator token, or a stolen one, reads the work queues to map who
+      holds which documents: it lists jobs and deliveries of policies its
+      profile does not operate, learns from a page's length or a status code
+      that another policy's item exists, or reads content, a label, a
+      custodian, a grant recipient, a digest, a payload, or a URL from a job
+      or delivery view. A project gives an operator profile custody, grant,
+      or release authority, or lets a recovery profile act on work it may not
+      read.
+    enforcementPoint: >-
+      Project check and the operator read routes. The project reader admits
+      actsAs operator only in a policy's operatorProfiles and
+      recoveryProfiles, refuses a recovery profile that is not also an
+      operator profile, and refuses an institution on an operator profile.
+      Each /v1/operator route resolves the caller's policies from its access
+      profile alone and filters every query on them in SQL before the page is
+      cut; a hook delivery belongs to the policy of the document its event's
+      record reference names, through the version or the grant. A caller that
+      operates no policy, an item under another policy, an unknown item, and
+      a malformed id answer the same resource.not-found. The views are closed
+      to identifiers, states, counts, and times.
+    refusal: >-
+      Refuse the project at the member with
+      documents.project.profile-role-mismatch,
+      documents.project.recovery-profile-not-operator, or
+      documents.project.operator-institution. Answer 404 resource.not-found,
+      byte for byte as for an unknown item, and never list another policy's
+      item.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_reads.rs
+      name: an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page

@@ -1914,7 +1914,7 @@ pub(crate) mod tests {
     #[test]
     fn unrestricted_clients_are_refused() {
         let text = STARTER_RUNTIME.replace(
-            "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]",
+            "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]",
             "allowedClients: unrestricted",
         );
         assert_ne!(text, STARTER_RUNTIME);
@@ -1925,7 +1925,7 @@ pub(crate) mod tests {
     }
 
     const STARTER_CLIENTS: &str =
-        "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]";
+        "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]";
 
     fn from_package_runtime() -> String {
         let text = STARTER_RUNTIME.replace(STARTER_CLIENTS, "allowedClients: from-package");
@@ -1984,7 +1984,7 @@ pub(crate) mod tests {
     fn explicit_list_missing_a_package_client_is_refused() {
         let text = STARTER_RUNTIME.replace(
             STARTER_CLIENTS,
-            "allowedClients: [civil-registry-app, citizen-portal, case-portal]",
+            "allowedClients: [civil-registry-app, citizen-portal, case-portal, operations-console]",
         );
         let config = parse(&text).expect("a list is a valid file on its own");
         assert_eq!(
@@ -1997,7 +1997,7 @@ pub(crate) mod tests {
     fn an_explicit_list_with_a_client_the_package_does_not_name_is_accepted() {
         let text = STARTER_RUNTIME.replace(
             STARTER_CLIENTS,
-            "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, extra-app]",
+            "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console, extra-app]",
         );
         let config = parse(&text).unwrap();
         assert_eq!(
@@ -2044,8 +2044,8 @@ pub(crate) mod tests {
     #[test]
     fn assertion_issuer_client_outside_an_explicit_list_is_refused() {
         let text = STARTER_RUNTIME.replace(
-            "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]\n",
-            "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]\n        assertionIssuers:\n          unknown-client: [https://assertions.example.test]\n",
+            "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]\n",
+            "allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal, operations-console]\n        assertionIssuers:\n          unknown-client: [https://assertions.example.test]\n",
         );
         assert_ne!(text, STARTER_RUNTIME);
         let config = parse(&text).unwrap();
@@ -2081,6 +2081,7 @@ pub(crate) mod tests {
                 "case-portal",
                 "citizen-portal",
                 "civil-registry-app",
+                "operations-console",
                 "partner-portal",
                 "second-app"
             ]
@@ -2290,12 +2291,12 @@ pub(crate) mod tests {
     }
 
     /// The starter runtime with a second entry `partner` that admits two of
-    /// the four package clients, and `main` the other two.
+    /// the package clients, and `main` the others.
     fn two_entry_runtime() -> String {
         STARTER_RUNTIME
             .replace(
                 STARTER_CLIENTS,
-                "allowedClients: [civil-registry-app, citizen-portal]",
+                "allowedClients: [civil-registry-app, citizen-portal, operations-console]",
             )
             .replace(
                 "    issuers:\n      main:\n",
@@ -2322,11 +2323,13 @@ pub(crate) mod tests {
         let kinds = "        clientActorKinds:\n          reporting-job: service\n        assertionIssuers:\n          reporting-job: [https://authority.example.test]\n";
         let with_kinds = |list: &str| {
             two_entry_runtime().replace(
-                "allowedClients: [civil-registry-app, citizen-portal]\n",
+                "allowedClients: [civil-registry-app, citizen-portal, operations-console]\n",
                 &format!("allowedClients: {list}\n{kinds}"),
             )
         };
-        let reported = offline_findings(&with_kinds("[civil-registry-app, citizen-portal]"));
+        let reported = offline_findings(&with_kinds(
+            "[civil-registry-app, citizen-portal, operations-console]",
+        ));
         for code in [
             ACTOR_KIND_FOR_UNADMITTED_CLIENT_CODE,
             ASSERTION_ISSUER_CLIENT_NOT_ALLOWED_CODE,
@@ -2389,7 +2392,7 @@ pub(crate) mod tests {
         };
         let one = STARTER_RUNTIME.replace(
             STARTER_CLIENTS,
-            "allowedClients: [civil-registry-app, citizen-portal, case-portal]",
+            "allowedClients: [civil-registry-app, citizen-portal, case-portal, operations-console]",
         );
         assert_eq!(
             pointer_of(&one),

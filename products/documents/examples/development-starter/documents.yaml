@@ -44,6 +44,13 @@ accessProfiles:
     actorKind: human
     # recipient: reads exactly the document version a document grant names.
     actsAs: recipient
+  operations:
+    principalClaim: sub
+    requiredScopes: [documents:operate]
+    requesterClients: [operations-console]
+    actorKind: human
+    # operator: reads the stuck work of the policies that list it, never content.
+    actsAs: operator
 
 documentPolicies:
   citizen-delivery:
@@ -65,6 +72,11 @@ documentPolicies:
     custodian: represented-principal
     # Profiles a document grant may name as its recipient (named persons only).
     recipientProfiles: [reader]
+    # Operator profiles that may list and read this policy's verification,
+    # erasure and hook delivery work, and those that may also replay or
+    # discard it. Empty lists grant nobody.
+    operatorProfiles: [operations]
+    recoveryProfiles: [operations]
     mandatoryRestrictions:
       maximumDocumentBytes: 16777216
       # Bytes one custodian may hold under this policy, reserved or stored.
@@ -88,6 +100,8 @@ documentPolicies:
     representedPrincipalGrants: refused
     custodian: institution
     recipientProfiles: [staff]
+    operatorProfiles: [operations]
+    recoveryProfiles: [operations]
     mandatoryRestrictions:
       maximumDocumentBytes: 16777216
       maximumCustodianBytes: 107374182400
@@ -104,6 +118,8 @@ documentPolicies:
     representedPrincipalGrants: permitted
     custodian: represented-principal
     recipientProfiles: [reader, staff]
+    operatorProfiles: [operations]
+    recoveryProfiles: [operations]
     mandatoryRestrictions:
       maximumDocumentBytes: 10485760
       maximumCustodianBytes: 268435456

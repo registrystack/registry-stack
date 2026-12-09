@@ -530,3 +530,22 @@ decisions:
       - {path: crates/registry-documents/src/http.rs, name: a_path_id_that_is_not_an_id_names_nothing}
       - {path: crates/registry-documents/tests/refusal_golden.rs, name: every_refusal_answers_the_bytes_the_golden_file_holds}
       - {path: crates/registry-documents/tests/refusal_golden.rs, name: every_refusal_is_counted_and_logged_under_the_check_it_failed}
+  - id: DOCUMENTS-DEC-38
+    subject: Operator reads write no audit entry
+    decision: >-
+      Listing or reading a verification job, an erasure job, or a hook
+      delivery under /v1/operator changes nothing and writes no audit entry,
+      like every other metadata read. The journal records content releases and
+      changes.
+    evidence:
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: every_operator_view_carries_exactly_its_closed_field_set}
+  - id: DOCUMENTS-DEC-39
+    subject: A dead-lettered job's failureClass is read from its attempts, not a stored code
+    decision: >-
+      The verification and erasure job tables keep no failure code. A
+      dead-lettered job that used every attempt its policy allows answers
+      failureClass attempts-exhausted; one that stopped earlier was ended by a
+      permanent failure and answers failed-permanently. A hook delivery
+      answers the closed dead-letter reason the delivery table records.
+    evidence:
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: each_family_lists_dead_lettered_work_with_its_generation_and_failure_class}
