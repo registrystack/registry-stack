@@ -363,6 +363,13 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
                 self.assertIn(f"{name}-candidate", self.module.CANDIDATE_PACKAGES)
                 self.module.assert_candidate_package(f"{name}-candidate")
 
+    def test_functions_host_cleanup_selects_only_the_candidate_package(self) -> None:
+        self.assertIn("functions-host", self.module.PUBLIC_PACKAGES)
+        self.assertIn("functions-host-candidate", self.module.CANDIDATE_PACKAGES)
+        self.module.assert_candidate_package("functions-host-candidate")
+        with self.assertRaisesRegex(self.module.CleanupError, "public package"):
+            self.module.assert_candidate_package("functions-host")
+
     def test_malformed_or_future_timestamp_fails_without_deleting(self) -> None:
         for timestamp in ("not-a-date", "2026-07-25T12:00:01Z"):
             with self.subTest(timestamp=timestamp):

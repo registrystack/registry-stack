@@ -7,7 +7,6 @@ if [[ ! -r "$node_modules/pg/package.json" ]]; then
   printf 'Install the reference host npm dependencies before running this test.\n' >&2
   exit 1
 fi
-read -r _ node_image <"$recipe/Dockerfile"
 name="function-connections-$(openssl rand -hex 5)"
 scratch=$(mktemp -d)
 containers=()
@@ -50,6 +49,7 @@ tcp_image=$(jq -er '.services["connection-ledger"].image' <<<"$model")
 tcp_ip=$(jq -er '.services["connection-ledger"].networks["function-egress"].ipv4_address' <<<"$model")
 pg_image=$(jq -er '.services.postgres.image' <<<"$model")
 proxy_image=$(jq -er '.services.egress.image' <<<"$model")
+node_image=$(jq -er '.services["issuer-ready"].image' <<<"$model")
 
 docker network create --internal --subnet 172.30.51.0/28 \
   --opt com.docker.network.bridge.gateway_mode_ipv4=isolated "$name-front" >/dev/null
