@@ -54,6 +54,10 @@
 {{- printf "%s-evidence-%s" (include "registry-stack.fullname" .) .Values.evidence.operation.name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
+{{- define "registry-stack.evidenceOid4vpName" -}}
+{{- printf "%s-evidence-oid4vp" (include "registry-stack.fullname" . | trunc 47 | trimSuffix "-") }}
+{{- end }}
+
 {{- define "registry-stack.sessionName" -}}
 {{- printf "%s-session" (include "registry-stack.fullname" . | trunc 55 | trimSuffix "-") }}
 {{- end }}

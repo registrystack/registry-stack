@@ -542,6 +542,41 @@
         "tolerations": {"type": "array", "items": {"type": "object"}},
         "affinity": {"type": "object"}
       }
+    },
+    "evidenceOid4vp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "serve": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/digestImageWithPolicy"},
+        "runtimeConfig": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "configMapName": {"$ref": "#/definitions/dnsName"},
+            "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
+          }
+        },
+        "runtimeSecrets": {"$ref": "#/definitions/secretReference"},
+        "caBundleKey": {"$ref": "#/definitions/optionalSecretKey"},
+        "audit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingClaim": {"$ref": "#/definitions/dnsName"},
+            "mountPath": {"const": "/var/lib/registry-evidence-oid4vp"}
+          }
+        },
+        "service": {"allOf": [{"$ref": "#/definitions/service"}, {"properties": {"type": {"const": "ClusterIP"}}}]},
+        "ingress": {"$ref": "#/definitions/evidenceOid4vpIngress"},
+        "resources": {"$ref": "#/definitions/resources"},
+        "networkPolicy": {"$ref": "#/definitions/evidenceOid4vpNetworkPolicy"},
+        "hostAliases": {"$ref": "#/definitions/hostAliases"},
+        "nodeSelector": {"$ref": "#/definitions/stringMap"},
+        "tolerations": {"type": "array", "items": {"type": "object"}},
+        "affinity": {"type": "object"}
+      }
     }
   },
   "required": ["global", "staging", "breg", "appKit", "casework", "evidence"],
@@ -663,6 +698,19 @@
     {
       "if": {"properties": {"evidence": {"properties": {"operation": {"properties": {"enabled": {"const": true}, "kind": {"const": "authority-history"}}}}}}},
       "then": {"properties": {"evidence": {"$ref": "#/definitions/requiredEvidenceHistory"}}}
+    },
+    {
+      "if": {"properties": {"evidenceOid4vp": {"properties": {"serve": {"const": true}}}}},
+      "then": {"properties": {"evidenceOid4vp": {"properties": {"enabled": {"const": true}}}}}
+    },
+    {
+      "if": {"properties": {"evidenceOid4vp": {"properties": {"enabled": {"const": true}}}}},
+      "then": {
+        "properties": {
+          "staging": {"$ref": "#/definitions/requiredStaging"},
+          "evidenceOid4vp": {"$ref": "#/definitions/requiredEvidenceOid4vp"}
+        }
+      }
     },
     {
       "if": {"properties": {"session": {"properties": {"serve": {"const": true}}}}},
@@ -1018,6 +1066,15 @@
       "type": "object",
       "properties": {"authority": {"required": ["existingClaim", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}}}}
     },
+    "requiredEvidenceOid4vp": {
+      "type": "object",
+      "properties": {
+        "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
+        "runtimeConfig": {"required": ["configMapName", "key"], "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}},
+        "runtimeSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
+        "audit": {"required": ["existingClaim", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}}}
+      }
+    },
     "fileConfigMapReference": {
       "type": "object",
       "additionalProperties": false,
@@ -1209,6 +1266,40 @@
         "dns": {"$ref": "#/definitions/dnsPolicy"},
         "dependencyEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "transitEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
+      }
+    },
+    "evidenceOid4vpIngress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "className": {"type": "string"},
+        "annotations": {"$ref": "#/definitions/stringMap"},
+        "host": {"type": "string"},
+        "exposeDidDocument": {"type": "boolean"},
+        "exposeJwks": {"type": "boolean"},
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"secretName": {"$ref": "#/definitions/dnsName"}}
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"enabled": {"const": true}}},
+          "then": {"required": ["host", "tls"], "properties": {"host": {"type": "string", "minLength": 1}, "tls": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}}}}
+        }
+      ]
+    },
+    "evidenceOid4vpNetworkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "ingress": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}},
+        "serviceCallers": {"type": "array", "items": {"$ref": "#/definitions/networkPeer"}},
+        "dns": {"$ref": "#/definitions/dnsPolicy"},
+        "dependencyEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
       }
     }
   }
