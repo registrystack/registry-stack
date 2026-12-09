@@ -401,8 +401,13 @@ roles:
 
     const hotCode = source.replace('records: items.length', 'records: items.length, codeReloaded: true')
     assert.notEqual(hotCode, source)
-    await writeFile(entry, hotCode)
-    const hot = await published(limited, 3)
+    // The built page reloads itself when it sees a new function generation. Wait
+    // for that reload before calling from the page, so the call cannot race it.
+    const [, hot] = await Promise.all([
+      page.waitForEvent('load'),
+      writeFile(entry, hotCode).then(() => published(limited, 3)),
+    ])
+    assert.equal(await page.locator(`script[src="/_rstack/reload.js?generation=${hot}"]`).count(), 1)
     assert.equal((await call()).body.codeReloaded, true)
     assert.equal((await requestJson(context, origin, '/session/me')).status, 200)
 
