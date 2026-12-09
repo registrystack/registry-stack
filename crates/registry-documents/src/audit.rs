@@ -31,9 +31,11 @@ pub const ERASURE_EVENT: &str = "documents.erasure";
 pub const UPLOAD_EXPIRY_EVENT: &str = "documents.upload-expiry";
 pub const ORPHAN_ERASURE_EVENT: &str = "documents.orphan-erasure";
 pub const HOOK_DELIVERY_EVENT: &str = "documents.hook-delivery";
+pub const OPERATOR_ACTION_EVENT: &str = "documents.operator-action";
 
 const ACTOR_REFERENCE_CLASS: &str = "documents-actor-v1";
 const ACTIVATION_REFERENCE_CLASS: &str = "documents-activation-reference-v1";
+const OPERATOR_REASON_CLASS: &str = "documents-operator-reason-v1";
 
 /// The actor reference could not be computed.
 #[derive(Debug, Error)]
@@ -152,6 +154,14 @@ impl DocumentsAudit {
             reference,
         )
     }
+
+    /// The keyed reference of the reason an operator gave for an action:
+    /// the journal carries the reference, never the text, and the same text
+    /// always gives the same reference under one audit key.
+    pub fn reason_reference(&self, reason: &str) -> Result<String, AuditReferenceHashError> {
+        self.keys
+            .audit_reference_hash(OPERATOR_REASON_CLASS, "", reason)
+    }
 }
 
 #[cfg(test)]
@@ -207,6 +217,16 @@ mod tests {
                 .actor_reference(issuer, "shared-subject", ActorKind::Service)
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn a_reason_reference_is_stable_and_hides_the_text() {
+        let audit = audit();
+        let reason = "the verifier answers again";
+        let first = audit.reason_reference(reason).unwrap();
+        assert_eq!(first, audit.reason_reference(reason).unwrap());
+        assert_ne!(first, audit.reason_reference("another reason").unwrap());
+        assert!(!first.contains("verifier"));
     }
 
     #[test]

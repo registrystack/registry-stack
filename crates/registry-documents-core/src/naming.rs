@@ -113,6 +113,23 @@ pub const OPERATOR_ERASURE_JOB_PATH: &str = "/v1/operator/erasure-jobs/{versionI
 pub const OPERATOR_HOOK_DELIVERIES_PATH: &str = "/v1/operator/hook-deliveries";
 /// The route that reads one hook delivery.
 pub const OPERATOR_HOOK_DELIVERY_PATH: &str = "/v1/operator/hook-deliveries/{eventId}/{deliveryId}";
+/// The route that returns one dead-lettered verification job to pending.
+pub const OPERATOR_VERIFICATION_JOB_REPLAY_PATH: &str =
+    "/v1/operator/verification-jobs/{versionId}/replay";
+/// The route that ends one dead-lettered verification job for good.
+pub const OPERATOR_VERIFICATION_JOB_DISCARD_PATH: &str =
+    "/v1/operator/verification-jobs/{versionId}/discard";
+/// The route that returns one dead-lettered erasure job to pending.
+pub const OPERATOR_ERASURE_JOB_REPLAY_PATH: &str = "/v1/operator/erasure-jobs/{versionId}/replay";
+/// The route that refuses to end an erasure job: an owed erasure is never
+/// abandoned.
+pub const OPERATOR_ERASURE_JOB_DISCARD_PATH: &str = "/v1/operator/erasure-jobs/{versionId}/discard";
+/// The route that returns one dead-lettered hook delivery to pending.
+pub const OPERATOR_HOOK_DELIVERY_REPLAY_PATH: &str =
+    "/v1/operator/hook-deliveries/{eventId}/{deliveryId}/replay";
+/// The route that ends one dead-lettered hook delivery for good.
+pub const OPERATOR_HOOK_DELIVERY_DISCARD_PATH: &str =
+    "/v1/operator/hook-deliveries/{eventId}/{deliveryId}/discard";
 
 /// The header a creating request names its idempotency key in.
 pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
@@ -227,6 +244,30 @@ mod tests {
         assert_eq!(
             OPERATOR_HOOK_DELIVERY_PATH,
             "/v1/operator/hook-deliveries/{eventId}/{deliveryId}"
+        );
+        assert_eq!(
+            OPERATOR_VERIFICATION_JOB_REPLAY_PATH,
+            "/v1/operator/verification-jobs/{versionId}/replay"
+        );
+        assert_eq!(
+            OPERATOR_VERIFICATION_JOB_DISCARD_PATH,
+            "/v1/operator/verification-jobs/{versionId}/discard"
+        );
+        assert_eq!(
+            OPERATOR_ERASURE_JOB_REPLAY_PATH,
+            "/v1/operator/erasure-jobs/{versionId}/replay"
+        );
+        assert_eq!(
+            OPERATOR_ERASURE_JOB_DISCARD_PATH,
+            "/v1/operator/erasure-jobs/{versionId}/discard"
+        );
+        assert_eq!(
+            OPERATOR_HOOK_DELIVERY_REPLAY_PATH,
+            "/v1/operator/hook-deliveries/{eventId}/{deliveryId}/replay"
+        );
+        assert_eq!(
+            OPERATOR_HOOK_DELIVERY_DISCARD_PATH,
+            "/v1/operator/hook-deliveries/{eventId}/{deliveryId}/discard"
         );
         assert_eq!(IDEMPOTENCY_KEY_HEADER, "idempotency-key");
         assert_eq!(MAXIMUM_IDEMPOTENCY_KEY_BYTES, 128);

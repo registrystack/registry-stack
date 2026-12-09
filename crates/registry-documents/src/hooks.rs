@@ -655,7 +655,9 @@ impl ActivatedHooks {
                     .map_err(|_| HookCaptureError::InvalidCapture)?,
                     deployed_maximum_attempts: i16::from(destination.maximum_attempts()),
                     dead_letter: "required",
-                    operator_replay: false,
+                    // A dead letter keeps its payload until the retention
+                    // ends, so an operator may replay or discard it.
+                    operator_replay: true,
                 },
             )
             .await
@@ -998,8 +1000,10 @@ impl HookDeliveryService {
         self.inner.deliver_once().await
     }
 
-    #[cfg(feature = "postgres-test")]
-    pub(crate) async fn replay_for_test(
+    /// Return one dead-lettered delivery to pending under the next
+    /// generation, through the shared generation-checked replay, and
+    /// return that generation. Every refusal is value-free.
+    pub(crate) async fn replay(
         &self,
         event_id: Uuid,
         compiled_delivery_id: &str,
@@ -1007,6 +1011,19 @@ impl HookDeliveryService {
     ) -> Result<i64, DeliveryError> {
         self.inner
             .replay(event_id, compiled_delivery_id, generation)
+            .await
+    }
+
+    /// End one delivery for good, through the shared generation-checked
+    /// discard: it is never sent again, and its row and attempt count stay.
+    pub(crate) async fn discard(
+        &self,
+        event_id: Uuid,
+        compiled_delivery_id: &str,
+        generation: i64,
+    ) -> Result<i64, DeliveryError> {
+        self.inner
+            .discard(event_id, compiled_delivery_id, generation)
             .await
     }
 

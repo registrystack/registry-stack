@@ -448,6 +448,48 @@ pub struct HookDeliveryPage {
     pub next_cursor: Option<String>,
 }
 
+/// The most characters an operator action's reason may hold.
+pub const MAXIMUM_OPERATOR_REASON_CHARS: usize = 500;
+
+/// The body of an operator replay or discard: the generation the operator
+/// read the item at, and why it acts. The action is refused unless the item
+/// is still at that generation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorActionRequest {
+    /// The item's generation, as the operator read it.
+    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
+    pub expected_generation: u64,
+    /// Why the operator acts: 1 to 500 characters, none of them a control
+    /// character. The journal records a keyed reference to it, never the
+    /// text.
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 500)))]
+    pub reason: String,
+}
+
+impl OperatorActionRequest {
+    /// Refuse a generation below one, and a reason that is empty, longer
+    /// than [`MAXIMUM_OPERATOR_REASON_CHARS`], or carries a control
+    /// character.
+    ///
+    /// # Errors
+    ///
+    /// [`ProblemCode::RequestUnprocessable`] for any value outside those
+    /// bounds.
+    pub fn check(&self) -> Result<(), ProblemCode> {
+        let length = self.reason.chars().count();
+        if self.expected_generation == 0
+            || length == 0
+            || length > MAXIMUM_OPERATOR_REASON_CHARS
+            || self.reason.chars().any(char::is_control)
+        {
+            return Err(ProblemCode::RequestUnprocessable);
+        }
+        Ok(())
+    }
+}
+
 /// The problem document every refusal answers with, as a client reads it.
 /// Field names match the Registry Stack problem envelope.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -460,6 +502,9 @@ pub struct ProblemDocument {
     pub detail: String,
     pub code: String,
     pub trace_id: String,
+    /// The item's generation, on `operator.generation-mismatch` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_generation: Option<u64>,
 }
 
 impl ProblemDocument {
@@ -585,6 +630,70 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<IssueGrantRequest>(refused).is_err());
         }
+    }
+
+    #[test]
+    fn an_operator_action_names_a_generation_and_a_bounded_printable_reason() {
+        let request: OperatorActionRequest = serde_json::from_value(json!({
+            "expectedGeneration": 2,
+            "reason": "the verifier answers again",
+        }))
+        .unwrap();
+        assert_eq!(request.expected_generation, 2);
+        assert_eq!(request.check(), Ok(()));
+        let longest = OperatorActionRequest {
+            expected_generation: 1,
+            reason: "é".repeat(MAXIMUM_OPERATOR_REASON_CHARS),
+        };
+        assert_eq!(longest.check(), Ok(()));
+        for refused in [
+            json!({"expectedGeneration": 1}),
+            json!({"reason": "r"}),
+            json!({"expectedGeneration": -1, "reason": "r"}),
+            json!({"expectedGeneration": "1", "reason": "r"}),
+            json!({"expectedGeneration": 1, "reason": "r", "force": true}),
+        ] {
+            assert!(serde_json::from_value::<OperatorActionRequest>(refused).is_err());
+        }
+        let too_long = "r".repeat(MAXIMUM_OPERATOR_REASON_CHARS + 1);
+        for (expected_generation, reason) in [
+            (0, "r"),
+            (1, ""),
+            (1, too_long.as_str()),
+            (1, "a line\nbreak"),
+            (1, "a\ttab"),
+            (1, "a \u{7f} delete"),
+            (1, "a \u{85} next line"),
+        ] {
+            let request = OperatorActionRequest {
+                expected_generation,
+                reason: reason.to_owned(),
+            };
+            assert_eq!(
+                request.check(),
+                Err(ProblemCode::RequestUnprocessable),
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_generation_mismatch_names_the_current_generation() {
+        let mut value = rendered(ProblemCode::OperatorGenerationMismatch);
+        value["currentGeneration"] = json!(3);
+        let document: ProblemDocument = serde_json::from_value(value).unwrap();
+        assert_eq!(document.current_generation, Some(3));
+        assert_eq!(
+            document.problem(),
+            Some(ProblemCode::OperatorGenerationMismatch)
+        );
+        let plain: ProblemDocument =
+            serde_json::from_value(rendered(ProblemCode::RequestInvalid)).unwrap();
+        assert_eq!(plain.current_generation, None);
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("currentGeneration")
+            .is_none());
     }
 
     #[test]

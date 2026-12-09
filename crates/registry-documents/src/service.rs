@@ -54,8 +54,10 @@ use crate::verification::job_part;
 mod erasure;
 mod grants;
 mod operator;
+mod recovery;
 
 pub use operator::OperatorScope;
+pub use recovery::{OperatorAction, WorkItem, WorkView};
 
 /// The idempotency operation a reservation is keyed under.
 const RESERVE_OPERATION: &str = "document.reserve";
@@ -265,6 +267,10 @@ impl RefusalCode {
             | ProblemCode::DocumentTooLarge
             | ProblemCode::IdempotencyExpired
             | ProblemCode::IdempotencyKeyReused
+            | ProblemCode::OperatorErasureDiscardRefused
+            | ProblemCode::OperatorGenerationMismatch
+            | ProblemCode::OperatorNotDeadLettered
+            | ProblemCode::OperatorNotRecoverable
             | ProblemCode::RequestBodyTooLarge
             | ProblemCode::RequestInvalid
             | ProblemCode::RequestMethodNotAllowed
@@ -320,6 +326,9 @@ pub enum ServiceError {
     /// answered `service.unavailable`, and the operator's record names the
     /// check.
     KeySourceUnavailable,
+    /// The item an operator acts on is no longer at the generation the
+    /// request names. The answer names the current one.
+    GenerationMismatch { current: u64 },
 }
 
 impl ServiceError {
@@ -367,6 +376,7 @@ impl ServiceError {
             Self::Problem(problem) => problem.problem(),
             Self::Refused { code, .. } => code.problem(),
             Self::KeySourceUnavailable => ProblemCode::ServiceUnavailable,
+            Self::GenerationMismatch { .. } => ProblemCode::OperatorGenerationMismatch,
         }
     }
 
@@ -375,7 +385,7 @@ impl ServiceError {
     #[deny(clippy::wildcard_enum_match_arm, unreachable_patterns)]
     pub const fn failed_check(&self) -> Option<FailedCheck> {
         match self {
-            Self::Problem(_) => None,
+            Self::Problem(_) | Self::GenerationMismatch { .. } => None,
             Self::Refused { check, .. } => Some(*check),
             Self::KeySourceUnavailable => Some(FailedCheck::KeySourceUnavailable),
         }

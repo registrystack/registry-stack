@@ -20,6 +20,8 @@ use registry_documents::package::{package_limits, PACKAGE_COMMAND, PROJECT_FILE}
 use registry_platform_config::write_package;
 use uuid::Uuid;
 
+pub mod operator;
+
 pub const STARTER_PROJECT: &str =
     include_str!("../../../../products/documents/examples/starter/documents.yaml");
 

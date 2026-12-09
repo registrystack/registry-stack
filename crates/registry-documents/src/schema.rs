@@ -35,9 +35,12 @@ use crate::config::RuntimeConfig;
 use crate::http::{
     DOCUMENTS_PATH, DOCUMENT_CONTENT_PATH, DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH,
     DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
-    OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
-    OPERATOR_HOOK_DELIVERY_PATH, OPERATOR_VERIFICATION_JOBS_PATH, OPERATOR_VERIFICATION_JOB_PATH,
-    POLICIES_PATH, UPLOAD_CONTENT_PATH,
+    OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_DISCARD_PATH, OPERATOR_ERASURE_JOB_PATH,
+    OPERATOR_ERASURE_JOB_REPLAY_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
+    OPERATOR_HOOK_DELIVERY_DISCARD_PATH, OPERATOR_HOOK_DELIVERY_PATH,
+    OPERATOR_HOOK_DELIVERY_REPLAY_PATH, OPERATOR_VERIFICATION_JOBS_PATH,
+    OPERATOR_VERIFICATION_JOB_DISCARD_PATH, OPERATOR_VERIFICATION_JOB_PATH,
+    OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, UPLOAD_CONTENT_PATH,
 };
 use crate::service::MAXIMUM_CURSOR_BYTES;
 use registry_documents_core::{WorkState, DEFAULT_PAGE_SIZE, MAXIMUM_PAGE_SIZE};
@@ -176,6 +179,47 @@ const LIST_GRANTS_PROBLEMS: [ProblemCode; 6] = join(
 /// An operator list answers a caller that operates no policy as a missing
 /// resource, and a malformed query as invalid.
 const OPERATOR_LIST_PROBLEMS: [ProblemCode; 6] = LIST_GRANTS_PROBLEMS;
+
+/// Every problem an operator action on a job can answer.
+const JOB_ACTION_PROBLEMS: [ProblemCode; 13] = join(
+    CALLER,
+    JSON_BODY,
+    [
+        ProblemCode::IdempotencyExpired,
+        ProblemCode::IdempotencyKeyReused,
+        ProblemCode::OperatorGenerationMismatch,
+        ProblemCode::OperatorNotDeadLettered,
+        ProblemCode::ResourceNotFound,
+    ],
+);
+/// An action that can also find the item no longer recoverable: a
+/// verification of content being removed, or a hook delivery whose payload
+/// is gone.
+const RECOVERABLE_ACTION_PROBLEMS: [ProblemCode; 14] = join(
+    JOB_ACTION_PROBLEMS,
+    [ProblemCode::OperatorNotRecoverable],
+    [],
+);
+/// An erasure discard is refused once the caller may act on the job.
+const ERASURE_DISCARD_PROBLEMS: [ProblemCode; 10] = join(
+    CALLER,
+    JSON_BODY,
+    [
+        ProblemCode::OperatorErasureDiscardRefused,
+        ProblemCode::ResourceNotFound,
+    ],
+);
+
+/// What every operator action's description says about whom it answers and
+/// how it is checked.
+const OPERATOR_ACTION: &str = "Answers only a caller whose access profile the item's document \
+     policy lists in `recoveryProfiles`. An operator that may read the item but not recover it \
+     is refused with `profile.not-authorized`; any other caller, an item under another policy, \
+     and an unknown item answer `resource.not-found`. The body names the generation the operator \
+     read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. \
+     The action is journaled before it changes anything and refused with `service.unavailable` \
+     when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body \
+     answers the item as it stands and changes nothing.";
 
 /// What every operator route's description says about whom it answers.
 const OPERATOR_SCOPE: &str = "Answers only a caller whose access profile a document policy lists \
@@ -484,6 +528,96 @@ pub const OPERATIONS: &[Operation] = &[
         response: Payload::Json("HookDeliveryView"),
         problems: &READ_PROBLEMS,
     },
+    Operation {
+        method: "post",
+        path: OPERATOR_VERIFICATION_JOB_REPLAY_PATH,
+        operation_id: "replayVerificationJob",
+        summary: "Return a dead-lettered verification job to pending under its next generation.",
+        description: Some(OPERATOR_ACTION),
+        authenticated: true,
+        idempotent: true,
+        paged: false,
+        filtered: false,
+        request: Payload::Json("OperatorActionRequest"),
+        success: 200,
+        response: Payload::Json("VerificationJobView"),
+        problems: &RECOVERABLE_ACTION_PROBLEMS,
+    },
+    Operation {
+        method: "post",
+        path: OPERATOR_VERIFICATION_JOB_DISCARD_PATH,
+        operation_id: "discardVerificationJob",
+        summary: "End a dead-lettered verification job for good; its version is never released.",
+        description: Some(OPERATOR_ACTION),
+        authenticated: true,
+        idempotent: true,
+        paged: false,
+        filtered: false,
+        request: Payload::Json("OperatorActionRequest"),
+        success: 200,
+        response: Payload::Json("VerificationJobView"),
+        problems: &JOB_ACTION_PROBLEMS,
+    },
+    Operation {
+        method: "post",
+        path: OPERATOR_ERASURE_JOB_REPLAY_PATH,
+        operation_id: "replayErasureJob",
+        summary: "Return a dead-lettered erasure job to pending under its next generation.",
+        description: Some(OPERATOR_ACTION),
+        authenticated: true,
+        idempotent: true,
+        paged: false,
+        filtered: false,
+        request: Payload::Json("OperatorActionRequest"),
+        success: 200,
+        response: Payload::Json("ErasureJobView"),
+        problems: &JOB_ACTION_PROBLEMS,
+    },
+    Operation {
+        method: "post",
+        path: OPERATOR_ERASURE_JOB_DISCARD_PATH,
+        operation_id: "discardErasureJob",
+        summary: "Refused: an owed erasure is never discarded. Replay the job or pause erasure.",
+        description: Some(OPERATOR_ACTION),
+        authenticated: true,
+        idempotent: true,
+        paged: false,
+        filtered: false,
+        request: Payload::Json("OperatorActionRequest"),
+        success: 200,
+        response: Payload::Json("ErasureJobView"),
+        problems: &ERASURE_DISCARD_PROBLEMS,
+    },
+    Operation {
+        method: "post",
+        path: OPERATOR_HOOK_DELIVERY_REPLAY_PATH,
+        operation_id: "replayHookDelivery",
+        summary: "Return a dead-lettered hook delivery to pending under its next generation.",
+        description: Some(OPERATOR_ACTION),
+        authenticated: true,
+        idempotent: true,
+        paged: false,
+        filtered: false,
+        request: Payload::Json("OperatorActionRequest"),
+        success: 200,
+        response: Payload::Json("HookDeliveryView"),
+        problems: &RECOVERABLE_ACTION_PROBLEMS,
+    },
+    Operation {
+        method: "post",
+        path: OPERATOR_HOOK_DELIVERY_DISCARD_PATH,
+        operation_id: "discardHookDelivery",
+        summary: "End a dead-lettered hook delivery for good; it is never sent again.",
+        description: Some(OPERATOR_ACTION),
+        authenticated: true,
+        idempotent: true,
+        paged: false,
+        filtered: false,
+        request: Payload::Json("OperatorActionRequest"),
+        success: 200,
+        response: Payload::Json("HookDeliveryView"),
+        problems: &RECOVERABLE_ACTION_PROBLEMS,
+    },
 ];
 
 /// The JSON Schema of every body the operations name, keyed by component
@@ -492,7 +626,8 @@ fn component_schemas() -> Result<Map<String, Value>, serde_json::Error> {
     use registry_documents_core::{
         DocumentGrantPage, DocumentGrantView, DocumentPage, DocumentPolicyList, DocumentView,
         ErasureJobPage, ErasureJobView, HookDeliveryPage, HookDeliveryView, IssueGrantRequest,
-        ReservationView, ReserveDocumentRequest, VerificationJobPage, VerificationJobView,
+        OperatorActionRequest, ReservationView, ReserveDocumentRequest, VerificationJobPage,
+        VerificationJobView,
     };
     let derived = [
         (
@@ -530,6 +665,10 @@ fn component_schemas() -> Result<Map<String, Value>, serde_json::Error> {
         ("ErasureJobPage", schemars::schema_for!(ErasureJobPage)),
         ("HookDeliveryView", schemars::schema_for!(HookDeliveryView)),
         ("HookDeliveryPage", schemars::schema_for!(HookDeliveryPage)),
+        (
+            "OperatorActionRequest",
+            schemars::schema_for!(OperatorActionRequest),
+        ),
     ];
     let mut components = Map::new();
     for (name, schema) in derived {
@@ -801,6 +940,7 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
                 "detail": {"type": "string"},
                 "code": {"type": "string", "enum": codes},
                 "traceId": {"type": "string"},
+                "currentGeneration": {"type": "integer", "minimum": 1, "description": "The item's current generation, on operator.generation-mismatch alone."},
                 "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."}
             }
         }),
@@ -1282,6 +1422,72 @@ mod tests {
     }
 
     #[test]
+    fn operator_actions_take_a_key_and_a_closed_body_and_answer_their_conflicts() {
+        let openapi = schema(&openapi_documents().unwrap(), OPENAPI_FILE);
+        let codes = |operation: &Value, status: &str| -> Vec<String> {
+            operation["responses"][status]["content"]["application/problem+json"]["schema"]["allOf"]
+                [1]["properties"]["code"]["enum"]
+                .as_array()
+                .unwrap_or_else(|| panic!("no {status} answer"))
+                .iter()
+                .map(|code| code.as_str().unwrap().to_owned())
+                .collect()
+        };
+        for path in [
+            OPERATOR_VERIFICATION_JOB_REPLAY_PATH,
+            OPERATOR_VERIFICATION_JOB_DISCARD_PATH,
+            OPERATOR_ERASURE_JOB_REPLAY_PATH,
+            OPERATOR_ERASURE_JOB_DISCARD_PATH,
+            OPERATOR_HOOK_DELIVERY_REPLAY_PATH,
+            OPERATOR_HOOK_DELIVERY_DISCARD_PATH,
+        ] {
+            let operation = &openapi["paths"][path]["post"];
+            let description = operation["description"].as_str().unwrap();
+            assert!(description.contains("recoveryProfiles"), "{path}");
+            assert!(description.contains("resource.not-found"), "{path}");
+            assert!(operation["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|parameter| parameter["name"] == "Idempotency-Key"
+                    && parameter["required"] == true));
+            assert_eq!(
+                operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+                "#/components/schemas/OperatorActionRequest"
+            );
+            assert!(operation["responses"].get("200").is_some(), "{path}");
+            assert_eq!(codes(operation, "403"), ["profile.not-authorized"]);
+            assert_eq!(codes(operation, "404"), ["resource.not-found"]);
+            let conflicts = codes(operation, "409");
+            if path == OPERATOR_ERASURE_JOB_DISCARD_PATH {
+                assert_eq!(conflicts, ["operator.erasure-discard-refused"]);
+                continue;
+            }
+            for code in [
+                "idempotency.key-reused",
+                "operator.generation-mismatch",
+                "operator.not-dead-lettered",
+            ] {
+                assert!(
+                    conflicts.iter().any(|listed| listed == code),
+                    "{path} {code}"
+                );
+            }
+            assert!(!conflicts
+                .iter()
+                .any(|code| code == "operator.erasure-discard-refused"));
+        }
+        let request = &openapi["components"]["schemas"]["OperatorActionRequest"];
+        assert_eq!(request["additionalProperties"], false);
+        assert_eq!(request["properties"]["reason"]["maxLength"], 500);
+        assert_eq!(request["properties"]["expectedGeneration"]["minimum"], 1);
+        assert_eq!(
+            openapi["components"]["schemas"]["Problem"]["properties"]["currentGeneration"]["type"],
+            "integer"
+        );
+    }
+
+    #[test]
     fn openapi_describes_exactly_the_routes_the_listener_serves() {
         let source = include_str!("http.rs");
         // The inline test module builds its own routers. Scan both sides of it
@@ -1289,11 +1495,13 @@ mod tests {
         let (before_tests, tests_and_rest) =
             source.split_once("\n#[cfg(test)]\nmod tests {\n").unwrap();
         let (_, after_tests) = tests_and_rest.split_once("\n}\n").unwrap();
-        let served: std::collections::BTreeSet<&str> = before_tests
-            .lines()
-            .chain(after_tests.lines())
-            .filter_map(|line| line.trim().strip_prefix(".route("))
+        // A registration rustfmt wraps puts its path on the next line, so the
+        // path is the first argument after `.route(`, wherever it falls.
+        let served: std::collections::BTreeSet<&str> = [before_tests, after_tests]
+            .into_iter()
+            .flat_map(|part| part.split(".route(").skip(1))
             .filter_map(|rest| rest.split(',').next())
+            .map(str::trim)
             // The metrics listener is operator-private, not part of the API.
             .filter(|path| *path != "METRICS_PATH")
             .collect();
@@ -1317,6 +1525,12 @@ mod tests {
                 OPERATOR_ERASURE_JOB_PATH => "OPERATOR_ERASURE_JOB_PATH",
                 OPERATOR_HOOK_DELIVERIES_PATH => "OPERATOR_HOOK_DELIVERIES_PATH",
                 OPERATOR_HOOK_DELIVERY_PATH => "OPERATOR_HOOK_DELIVERY_PATH",
+                OPERATOR_VERIFICATION_JOB_REPLAY_PATH => "OPERATOR_VERIFICATION_JOB_REPLAY_PATH",
+                OPERATOR_VERIFICATION_JOB_DISCARD_PATH => "OPERATOR_VERIFICATION_JOB_DISCARD_PATH",
+                OPERATOR_ERASURE_JOB_REPLAY_PATH => "OPERATOR_ERASURE_JOB_REPLAY_PATH",
+                OPERATOR_ERASURE_JOB_DISCARD_PATH => "OPERATOR_ERASURE_JOB_DISCARD_PATH",
+                OPERATOR_HOOK_DELIVERY_REPLAY_PATH => "OPERATOR_HOOK_DELIVERY_REPLAY_PATH",
+                OPERATOR_HOOK_DELIVERY_DISCARD_PATH => "OPERATOR_HOOK_DELIVERY_DISCARD_PATH",
                 other => panic!("{other} is not a served path"),
             })
             .collect();

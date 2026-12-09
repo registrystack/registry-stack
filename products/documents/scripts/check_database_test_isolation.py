@@ -17,6 +17,7 @@ DATABASE_SUITES = {
         "postgres_hooks",
         "postgres_journey",
         "postgres_operator",
+        "postgres_operator_actions",
         "postgres_operator_reads",
         "postgres_s3",
         "postgres_startup",

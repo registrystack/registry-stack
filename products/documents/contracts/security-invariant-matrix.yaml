@@ -651,9 +651,11 @@ invariants:
       erased outside the operator's deliberate step, a replay races a newer
       one, or content whose removal was requested is verified again.
     enforcementPoint: >-
-      Replay exists only as documentsctl verification replay and
-      documentsctl erasure replay, over the runtime credential against an
-      activated database; no HTTP route reaches either. A replay names the
+      Replay exists as documentsctl verification replay and documentsctl
+      erasure replay, over the runtime credential against an activated
+      database, and as the operator action routes only for a profile the
+      document's policy lists in recoveryProfiles (DOCUMENTS-SEC-58); every
+      other HTTP caller is refused. A replay names the
       job's current generation, bumps it, returns the job to pending without
       approving, releasing, or erasing anything itself, and records the
       replay in the operator's companion audit journal. A verification
@@ -1071,3 +1073,67 @@ invariants:
     negativeTest:
       path: crates/registry-documents/tests/postgres_operator_reads.rs
       name: an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page
+  - id: DOCUMENTS-SEC-58
+    state: enforced
+    threat: >-
+      An operator token, or a stolen one, replays or discards work of a
+      policy it may only read or may not see; a stale or racing command acts
+      twice or on a newer generation; a retried command repeats its effect;
+      or an action changes a job or delivery with no journal entry naming the
+      operator, because the journal was down.
+    enforcementPoint: >-
+      The POST /v1/operator/{verification-jobs|erasure-jobs}/{versionId} and
+      /v1/operator/hook-deliveries/{eventId}/{deliveryId} replay and discard
+      routes. The caller's policies come from its access profile alone; an
+      item it cannot read answers like a missing one, and an item it reads
+      without its profile in the policy's recoveryProfiles is refused. The
+      journal request entry, naming the operator's keyed actor reference, the
+      action, the family, the item, the expected generation, and a keyed
+      reference to the reason, is written before anything else of the action
+      runs. The request names the generation the operator read; the change
+      runs through the dispatcher's or the shared hook delivery's
+      generation-checked replay or discard, or for a verification discard an
+      update that locks the row and changes it only at that generation, so
+      of two racing commands exactly one commits. The idempotency key is
+      scoped to the caller, the action, and the item and held under a
+      transaction lock for the whole action; it is recorded only after the
+      change commits.
+    refusal: >-
+      Answer 404 resource.not-found byte for byte as for an unknown item,
+      403 profile.not-authorized to an operator without recovery authority,
+      409 operator.generation-mismatch naming currentGeneration, 409
+      operator.not-dead-lettered, 409 idempotency.key-reused for another
+      body under a key, and 503 service.unavailable with nothing changed when
+      the journal request entry cannot be written. A repeat under its key
+      answers the item as it stands and changes nothing.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_actions.rs
+      name: an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing
+  - id: DOCUMENTS-SEC-59
+    state: enforced
+    threat: >-
+      An operator uses a discard to release a version whose verification
+      never passed, to abandon an erasure its custodian is owed, or to stop a
+      delivery that is then sent anyway; or replays the verification of
+      content whose removal was requested.
+    enforcementPoint: >-
+      A verification discard moves the dead-lettered job to expired under the
+      next generation and leaves the version pending and suspended; nothing
+      claims, replays, or re-arms an expired job, and the verifier binding
+      sweep skips a version whose current job was discarded, so a later
+      verifier cannot verify it. The custodian may still remove it. An
+      erasure discard is refused before its idempotency key is read and
+      changes nothing. A hook delivery discard runs through the shared
+      discard, which leaves the row expired with its attempt count and is
+      never claimed again. A verification replay keeps every refusal of the
+      documentsctl replay: removal requested, erasure pending or done.
+    refusal: >-
+      Answer 409 document-version.not-releasable to a download or grant of
+      the discarded version, 409 operator.erasure-discard-refused with the job
+      still dead-lettered, the version erasure-pending, and its bytes held,
+      409 operator.not-dead-lettered to a replay or discard of a discarded
+      item, and 409 operator.not-recoverable to a replay of a verification
+      whose content is being removed.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_actions.rs
+      name: a_discarded_verification_never_releases_its_version

@@ -345,7 +345,7 @@ returns it to pending under the next generation, to be verified like any
 other. A generation other than the current one is refused, and so is a
 version whose erasure is pending or done or whose document has a removal
 requested. The replay is written to the `documentsctl` companion audit
-journal. No HTTP route replays a job.
+journal.
 
 An operator reads the same work over HTTP. An access profile with
 `actsAs: operator` sees the verification jobs, erasure jobs, and hook
@@ -361,9 +361,25 @@ an item under another policy, and an unknown item all answer
 attempt counts, a failure class, and times, never content, a label, a
 custodian, a grant recipient, a digest, a payload, or a URL. The reads write
 no audit entry. `recoveryProfiles` names the operators that may replay or
-discard that work; no HTTP route acts on it yet, and each must also be one of
-the `operatorProfiles`. An operator
-profile may appear in no other policy list and names no `institution`.
+discard that work, and each must also be one of the `operatorProfiles`. An
+operator profile may appear in no other policy list and names no
+`institution`.
+
+A recovery operator acts on one dead-lettered item with
+`POST .../replay` or `POST .../discard` on its one-item path, an
+`Idempotency-Key` header, and the body
+`{"expectedGeneration": GENERATION, "reason": "..."}`. Replay returns it to
+pending under the next generation, with the same refusals as the
+`documentsctl` replay. Discard ends it for good, keeping its row and
+attempt count: a discarded verification job never releases its version,
+even under a later verifier, though its custodian may still remove the
+document, and a discarded hook delivery is never sent again. An erasure job
+is never discarded, because an owed erasure cannot be abandoned: replay it,
+or pause erasure. An operator that may read the item but not recover it is
+refused with `profile.not-authorized`, any other generation answers
+`operator.generation-mismatch` with the `currentGeneration`, and each action
+is written to the audit journal, with a keyed reference to the reason,
+before it changes anything.
 
 `documentsctl erasure status --runtime-config ABSOLUTE_FILE` reports whether
 erasure is active or paused and counts the versions awaiting their grace, the
@@ -464,9 +480,10 @@ work is gone. To move a hook to a new URL or key:
    `documentsctl package` and `documentsctl apply`, and restart. New events
    go to the new destination; deliveries already captured keep their old
    one.
-3. Remove the old entry only once its pending deliveries have drained,
-   delivered or dead-lettered, or expired at the end of
-   `retention.hookPayloadRetentionDays`.
+3. Remove the old entry only once its deliveries have drained: delivered,
+   discarded by an operator, or expired at the end of
+   `retention.hookPayloadRetentionDays`. A dead-lettered delivery still pins
+   its binding, because an operator may replay it.
 
 There is no command that abandons pending deliveries.
 
@@ -499,7 +516,8 @@ products/documents/scripts/check-contracts.sh
 DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-documents --features postgres-test \
   --test postgres_startup --test postgres_operator --test postgres_operator_reads \
-  --test postgres_documents --test postgres_s3 --test postgres_hooks
+  --test postgres_operator_actions --test postgres_documents --test postgres_s3 \
+  --test postgres_hooks
 DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-documentsctl --features postgres-test --test postgres_cli
 cargo build --locked -p registry-render

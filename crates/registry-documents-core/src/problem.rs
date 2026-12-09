@@ -33,6 +33,10 @@ pub const DOCUMENT_CONTENT_TYPE_NOT_ALLOWED_PROBLEM: &str = "document.content-ty
 pub const DOCUMENT_TOO_LARGE_PROBLEM: &str = "document.too-large";
 pub const IDEMPOTENCY_EXPIRED_PROBLEM: &str = "idempotency.expired";
 pub const IDEMPOTENCY_KEY_REUSED_PROBLEM: &str = "idempotency.key-reused";
+pub const OPERATOR_ERASURE_DISCARD_REFUSED_PROBLEM: &str = "operator.erasure-discard-refused";
+pub const OPERATOR_GENERATION_MISMATCH_PROBLEM: &str = "operator.generation-mismatch";
+pub const OPERATOR_NOT_DEAD_LETTERED_PROBLEM: &str = "operator.not-dead-lettered";
+pub const OPERATOR_NOT_RECOVERABLE_PROBLEM: &str = "operator.not-recoverable";
 pub const PROFILE_NOT_AUTHORIZED_PROBLEM: &str = "profile.not-authorized";
 pub const REQUEST_BODY_TOO_LARGE_PROBLEM: &str = "request.body-too-large";
 pub const REQUEST_INVALID_PROBLEM: &str = "request.invalid";
@@ -61,6 +65,10 @@ pub enum ProblemCode {
     DocumentTooLarge,
     IdempotencyExpired,
     IdempotencyKeyReused,
+    OperatorErasureDiscardRefused,
+    OperatorGenerationMismatch,
+    OperatorNotDeadLettered,
+    OperatorNotRecoverable,
     ProfileNotAuthorized,
     RequestBodyTooLarge,
     RequestInvalid,
@@ -90,6 +98,10 @@ impl ProblemCode {
         Self::DocumentTooLarge,
         Self::IdempotencyExpired,
         Self::IdempotencyKeyReused,
+        Self::OperatorErasureDiscardRefused,
+        Self::OperatorGenerationMismatch,
+        Self::OperatorNotDeadLettered,
+        Self::OperatorNotRecoverable,
         Self::ProfileNotAuthorized,
         Self::RequestBodyTooLarge,
         Self::RequestInvalid,
@@ -119,6 +131,10 @@ impl ProblemCode {
             Self::DocumentTooLarge => DOCUMENT_TOO_LARGE_PROBLEM,
             Self::IdempotencyExpired => IDEMPOTENCY_EXPIRED_PROBLEM,
             Self::IdempotencyKeyReused => IDEMPOTENCY_KEY_REUSED_PROBLEM,
+            Self::OperatorErasureDiscardRefused => OPERATOR_ERASURE_DISCARD_REFUSED_PROBLEM,
+            Self::OperatorGenerationMismatch => OPERATOR_GENERATION_MISMATCH_PROBLEM,
+            Self::OperatorNotDeadLettered => OPERATOR_NOT_DEAD_LETTERED_PROBLEM,
+            Self::OperatorNotRecoverable => OPERATOR_NOT_RECOVERABLE_PROBLEM,
             Self::ProfileNotAuthorized => PROFILE_NOT_AUTHORIZED_PROBLEM,
             Self::RequestBodyTooLarge => REQUEST_BODY_TOO_LARGE_PROBLEM,
             Self::RequestInvalid => REQUEST_INVALID_PROBLEM,
@@ -158,6 +174,10 @@ impl ProblemCode {
             Self::DocumentTooLarge => 422,
             Self::IdempotencyExpired => 410,
             Self::IdempotencyKeyReused => 409,
+            Self::OperatorErasureDiscardRefused => 409,
+            Self::OperatorGenerationMismatch => 409,
+            Self::OperatorNotDeadLettered => 409,
+            Self::OperatorNotRecoverable => 409,
             Self::ProfileNotAuthorized => 403,
             Self::RequestBodyTooLarge => 413,
             Self::RequestInvalid => 400,
@@ -189,6 +209,10 @@ impl ProblemCode {
             Self::DocumentTooLarge => "Document too large",
             Self::IdempotencyExpired => "Idempotency window expired",
             Self::IdempotencyKeyReused => "Idempotency key reused",
+            Self::OperatorErasureDiscardRefused => "Erasure discard refused",
+            Self::OperatorGenerationMismatch => "Generation mismatch",
+            Self::OperatorNotDeadLettered => "Not dead-lettered",
+            Self::OperatorNotRecoverable => "Not recoverable",
             Self::ProfileNotAuthorized => "Profile not authorized",
             Self::RequestBodyTooLarge => "Payload too large",
             Self::RequestInvalid => "Request invalid",
@@ -226,6 +250,10 @@ impl ProblemCode {
             Self::IdempotencyKeyReused => {
                 "This idempotency key was used for a different request."
             }
+            Self::OperatorErasureDiscardRefused => "An owed erasure is never abandoned, so an erasure job cannot be discarded. Replay the job once the storage answers, or pause erasure while it does not.",
+            Self::OperatorGenerationMismatch => "The item is no longer at the generation the request names. Read the item, then act on its currentGeneration if it still needs it.",
+            Self::OperatorNotDeadLettered => "Only a dead-lettered item can be replayed or discarded. Read the item for its state.",
+            Self::OperatorNotRecoverable => "This item can no longer be replayed or discarded: its document's removal was requested or its erasure has begun, or its hook delivery no longer holds its payload. Read the item for its state.",
             Self::ProfileNotAuthorized => "The caller's access profile does not permit this operation.",
             Self::RequestBodyTooLarge => "The request body exceeds the accepted size.",
             Self::RequestInvalid => "The request could not be read as a Document Store request.",
@@ -258,7 +286,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 24);
+        assert_eq!(ProblemCode::ALL.len(), 28);
         for code in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(code.code()), Some(*code));
         }
@@ -344,6 +372,24 @@ mod tests {
         ] {
             assert_eq!(code.http_status(), status, "{}", code.code());
         }
+    }
+
+    /// The operator action refusals are conflicts with the item's state: a
+    /// client re-reads the item and decides again.
+    #[test]
+    fn the_operator_action_refusals_are_conflicts() {
+        for code in [
+            ProblemCode::OperatorErasureDiscardRefused,
+            ProblemCode::OperatorGenerationMismatch,
+            ProblemCode::OperatorNotDeadLettered,
+            ProblemCode::OperatorNotRecoverable,
+        ] {
+            assert_eq!(code.http_status(), 409, "{}", code.code());
+            assert!(code.code().starts_with("operator."), "{}", code.code());
+        }
+        assert!(ProblemCode::OperatorErasureDiscardRefused
+            .detail()
+            .contains("Replay"));
     }
 
     /// The access refusals pin the statuses the sibling products answer
