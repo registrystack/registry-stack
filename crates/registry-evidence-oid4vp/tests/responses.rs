@@ -1406,3 +1406,227 @@ async fn a_reserved_session_survives_the_expiry_sweep() {
     assert_eq!(service.store().cleanup(), 0, "a reservation is not swept");
     assert_eq!(service.store().len(), 1);
 }
+
+fn sign_test_access_token(
+    key: &registry_platform_crypto::PrivateJwk,
+    kid: &str,
+    claims: &Value,
+) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let header = json!({"alg": "ES256", "typ": "at+jwt", "kid": kid});
+    let input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap()),
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap()),
+    );
+    let signature = registry_platform_crypto::sign(input.as_bytes(), key).expect("test key signs");
+    format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature))
+}
+
+#[tokio::test]
+async fn service_actor_opens_session_and_requires_sub_for_evidence_read() {
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("an ES256 key");
+    let kid = "service-key-1";
+    let mut public = serde_json::to_value(key.public()).expect("public JWK");
+    public["kid"] = json!(kid);
+    let jwks_doc = json!({"keys": [public]}).to_string();
+
+    let harness = Harness::new(&Options {
+        applicant_static_jwks: Some("{}"),
+        applicant_actor_kind: Some("service"),
+        applicant_allowed_clients: Some("[intake-service]"),
+        applicant_algorithms: Some("[ES256]"),
+        ..Options::default()
+    })
+    .await;
+    common::write_secret(
+        &harness
+            .config_path
+            .parent()
+            .expect("runtime directory")
+            .join("secrets"),
+        "applicant-jwks.json",
+        jwks_doc.as_bytes(),
+    );
+    let (server, service) = harness.server().await;
+    let issuer = harness.idp.issuer();
+    let now = common::now();
+
+    let make_token =
+        |client: &str, subject: Option<&str>, scope: &str, actor_kind: Option<&str>| {
+            let mut claims = json!({
+                "iss": issuer,
+                "aud": common::AUDIENCE,
+                "client_id": client,
+                "scope": scope,
+                "iat": now,
+                "exp": now + 300,
+            });
+            if let Some(sub) = subject {
+                claims["sub"] = json!(sub);
+            }
+            if let Some(kind) = actor_kind {
+                claims["registry_actor_kind"] = json!(kind);
+            }
+            sign_test_access_token(&key, kid, &claims)
+        };
+
+    // Unlisted client, missing required scope, or conflicting actor kind are refused with 403.
+    for (label, bad_token) in [
+        (
+            "unlisted client",
+            make_token(
+                "other-client",
+                Some("intake-fn"),
+                common::SESSION_SCOPE,
+                None,
+            ),
+        ),
+        (
+            "wrong scope",
+            make_token("intake-service", Some("intake-fn"), "other:scope", None),
+        ),
+        (
+            "conflicting actor kind",
+            make_token(
+                "intake-service",
+                Some("intake-fn"),
+                common::SESSION_SCOPE,
+                Some("human"),
+            ),
+        ),
+    ] {
+        let refused = server
+            .post("/v1/sessions")
+            .add_header("authorization", bearer(&bad_token))
+            .json(&json!({"policy": "national-id"}))
+            .await;
+        assert_eq!(
+            refused.status_code(),
+            StatusCode::FORBIDDEN,
+            "{label} must be refused with 403"
+        );
+    }
+
+    // A service actor carrying `sub` opens a session, sees its own status, and Evidence reads it
+    // only under that exact creating principal (a different principal gets 404).
+    let service_with_sub = make_token(
+        "intake-service",
+        Some("intake-fn"),
+        common::SESSION_SCOPE,
+        Some("service"),
+    );
+    let created = server
+        .post("/v1/sessions")
+        .add_header("authorization", bearer(&service_with_sub))
+        .json(&json!({"policy": "national-id"}))
+        .await;
+    created.assert_status(StatusCode::CREATED);
+    let created_body: Value = created.json();
+    let reference = created_body["reference"].as_str().unwrap().to_owned();
+    let request_id = created_body["requestUri"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let (nonce, state, enc_key) = service
+        .store()
+        .with_by_reference(&reference, |session| {
+            (
+                session.nonce.clone(),
+                session.state.clone(),
+                session.encryption_key.public_jwk(),
+            )
+        })
+        .expect("the service session is live");
+    let exchange = Exchange {
+        reference: reference.clone(),
+        request_id: request_id.clone(),
+        nonce,
+        state,
+        key: enc_key,
+    };
+    post_response(
+        &server,
+        &exchange.request_id,
+        &seal_to_session(&exchange, &national_id_payload(&exchange)),
+    )
+    .await
+    .assert_status_ok();
+
+    let status_resp = server
+        .get(&format!("/v1/sessions/{reference}"))
+        .add_header("authorization", bearer(&service_with_sub))
+        .await;
+    status_resp.assert_status_ok();
+    assert_eq!(status_resp.json::<Value>()["status"], json!("received"));
+
+    let evidence_token = harness.evidence_token();
+    read(&server, &evidence_token, &reference, &issuer, "resident-a")
+        .await
+        .assert_status_not_found();
+    let delivered = read(&server, &evidence_token, &reference, &issuer, "intake-fn").await;
+    delivered.assert_status_ok();
+    let delivered_body: Value = delivered.json();
+    assert_eq!(
+        delivered_body["context"]["createdBy"],
+        json!({"issuer": issuer, "subject": "intake-fn"})
+    );
+
+    // A sub-less client-credentials service token is accepted on POST /v1/sessions (201),
+    // but Evidence reads fail closed with 404 because no `sub` was recorded on the session.
+    let service_without_sub = make_token("intake-service", None, common::SESSION_SCOPE, None);
+    let created_no_sub = server
+        .post("/v1/sessions")
+        .add_header("authorization", bearer(&service_without_sub))
+        .json(&json!({"policy": "national-id"}))
+        .await;
+    created_no_sub.assert_status(StatusCode::CREATED);
+    let no_sub_body: Value = created_no_sub.json();
+    let no_sub_ref = no_sub_body["reference"].as_str().unwrap().to_owned();
+    let no_sub_req_id = no_sub_body["requestUri"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let (nonce, state, enc_key) = service
+        .store()
+        .with_by_reference(&no_sub_ref, |session| {
+            (
+                session.nonce.clone(),
+                session.state.clone(),
+                session.encryption_key.public_jwk(),
+            )
+        })
+        .expect("the sub-less session is live");
+    let no_sub_exchange = Exchange {
+        reference: no_sub_ref.clone(),
+        request_id: no_sub_req_id.clone(),
+        nonce,
+        state,
+        key: enc_key,
+    };
+    post_response(
+        &server,
+        &no_sub_exchange.request_id,
+        &seal_to_session(&no_sub_exchange, &national_id_payload(&no_sub_exchange)),
+    )
+    .await
+    .assert_status_ok();
+
+    read(
+        &server,
+        &evidence_token,
+        &no_sub_ref,
+        &issuer,
+        "intake-service",
+    )
+    .await
+    .assert_status_not_found();
+}

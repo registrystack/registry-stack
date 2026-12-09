@@ -763,7 +763,14 @@ ingress in front of those two paths; without that, one client can exhaust the
 budget for every wallet. Follow the same secret root and owner-only file rules
 as Evidence (`secretProviders.file.root`), restrict egress to DNS and the
 configured OIDC token issuer and JWKS hosts, and route audit entries to durable
-storage.
+storage. The verifier binds each session to the caller token principal
+(`issuer`, `subject`, `client`), not to a resident. A service actor configured
+under `applicantTokens.issuers` (`actorKind: service` or `clientActorKinds`)
+must present a token carrying `sub`, because a `sub`-less client-credentials
+token opens a session (`201`) that Evidence cannot read (`404`). When a shared
+service actor opens sessions on behalf of residents, the Evidence requirement
+must use `subjectLink: attribute-match` so disclosed credential claims are
+matched against the requested resident; `possession` alone binds no resident.
 
 Every source declares its acquisition posture, exactly equal to the posture in
 the digest-pinned Adapter route contract. Its requirement inherits that
