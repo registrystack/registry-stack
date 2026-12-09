@@ -1718,13 +1718,9 @@ fn issue_code(
         .into_response();
     if let Some(session_id) = session_id {
         if let Ok(cookie) = HeaderValue::from_str(&format!(
-            "{}={session_id}; HttpOnly; SameSite=Lax; Path=/{}",
+            "{}={session_id}; HttpOnly; SameSite=Lax; Path={}",
             state.cookie_name,
-            if state.input.public_origin.is_some() {
-                "; Secure"
-            } else {
-                ""
-            }
+            issuer_cookie_path(&state.input)
         )) {
             response.headers_mut().insert(header::SET_COOKIE, cookie);
         }
@@ -2426,17 +2422,21 @@ async fn logout(
     )
         .into_response();
     if let Ok(cookie) = HeaderValue::from_str(&format!(
-        "{}=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/{}",
+        "{}=; Max-Age=0; HttpOnly; SameSite=Lax; Path={}",
         state.cookie_name,
-        if state.input.public_origin.is_some() {
-            "; Secure"
-        } else {
-            ""
-        }
+        issuer_cookie_path(&state.input)
     )) {
         response.headers_mut().insert(header::SET_COOKIE, cookie);
     }
     response
+}
+
+fn issuer_cookie_path(input: &RunInput) -> String {
+    if input.public_origin.is_some() {
+        format!("{}; Secure", super::session_run::ISSUER_PREFIX)
+    } else {
+        "/".to_owned()
+    }
 }
 
 fn oauth_error(status: StatusCode, code: &'static str) -> Response {

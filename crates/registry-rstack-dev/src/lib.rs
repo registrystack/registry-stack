@@ -3483,6 +3483,7 @@ fn public_origin_requires_an_https_authority_only() {
         "https://user:password@preview.example.test",
         " https://preview.example.test",
         "https://preview.example.test:65536",
+        "https://preview.example.test:0",
         "https://preview.example.test:",
         "https://preview.example.test\\path",
     ] {
@@ -3526,6 +3527,9 @@ fn parse_public_origin(value: &str) -> Result<String> {
         return Err(invalid().into());
     }
     let url = url::Url::parse(value).map_err(|_| invalid())?;
+    if url.port() == Some(0) {
+        return Err(invalid().into());
+    }
     Ok(url.origin().ascii_serialization())
 }
 

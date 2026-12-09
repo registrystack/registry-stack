@@ -1957,10 +1957,9 @@ fn endpoint_findings(
         findings.push(Finding::new(
             "platform.session-runtime.development-origin-not-loopback",
             "/publicOrigin",
-            "publicOrigin is not http on 127.0.0.1, [::1] or localhost, which \
-             listener.tlsTermination development-loopback requires",
-            "Write the loopback origin the browser uses, or use loopback-plaintext behind a \
-             gateway that terminates TLS.",
+            "development-loopback requires a loopback HTTP origin or a namespaced HTTPS origin",
+            "Use the browser's loopback HTTP origin, or configure an HTTPS publicOrigin with \
+             cookieNamespace for a development preview behind a TLS proxy.",
         ));
     }
     // The service serves its routes at the root of the gateway's origin.
@@ -3639,6 +3638,17 @@ audit:
             assert!(cookie.ends_with("; HttpOnly; SameSite=Lax; Secure"));
             assert!(!cookie.contains("Domain="));
         }
+    }
+
+    #[test]
+    fn a_namespaced_development_preview_refuses_non_loopback_http() {
+        let text = development().replace("http://127.0.0.1:8120", "http://preview.example.test");
+        let text = format!("{text}\ncookieNamespace: \"00000000000040008000000000000123\"\n");
+        found(
+            &text,
+            &code("development-origin-not-loopback"),
+            "/publicOrigin",
+        );
     }
 
     #[test]

@@ -844,6 +844,11 @@ async fn public_gateway_journey(
         .unwrap();
     assert_eq!(selected.status(), StatusCode::SEE_OTHER);
     secure(&selected);
+    let issuer_path = format!("; Path={}; Secure", crate::session_run::ISSUER_PREFIX);
+    assert!(selected.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .ends_with(&issuer_path));
     let issuer_cookie = cookie(&selected, &cookie_name(RUN_ID));
     let callback = browser(Method::GET, &path_on_public_origin(&selected))
         .header(header::COOKIE, &**state)
@@ -922,6 +927,10 @@ async fn public_gateway_journey(
         .unwrap();
     assert_eq!(logout.status(), StatusCode::SEE_OTHER);
     secure(&logout);
+    assert!(logout.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .ends_with(&issuer_path));
     let landing = browser(Method::GET, &path_on_public_origin(&logout))
         .send()
         .await

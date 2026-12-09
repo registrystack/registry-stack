@@ -69,7 +69,7 @@ fn location(response: &Response, origin: &str, path: &str) -> Result<String> {
             && parsed.fragment().is_none(),
         "Session redirect left its fixed local authority"
     );
-    Ok(value.to_owned())
+    Ok(parsed.into())
 }
 
 fn cookie(response: &Response, name: &str) -> Option<Zeroizing<String>> {
@@ -509,6 +509,29 @@ mod tests {
         ] {
             assert!(transaction(refused).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn redirect_location_carries_the_canonical_origin_and_path() {
+        let response = Response::from(
+            axum::http::Response::builder()
+                .status(302)
+                .header(
+                    header::LOCATION,
+                    "https://PREVIEW.example.test:443/session/callback?code=fixture",
+                )
+                .body(reqwest::Body::default())
+                .unwrap(),
+        );
+        assert_eq!(
+            location(
+                &response,
+                "https://preview.example.test",
+                "/session/callback"
+            )
+            .unwrap(),
+            "https://preview.example.test/session/callback?code=fixture"
+        );
     }
 
     #[test]
