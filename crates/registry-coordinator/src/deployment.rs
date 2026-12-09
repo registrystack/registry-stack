@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Immutable package loading and explicit PostgreSQL activation.
 use crate::{
-    access::AccessConfig,
+    access::{AccessConfig, ActsAs, Authenticator, ProfileGrants},
     definition::{Definition, MAX_SNAPSHOT_BYTES},
     protected_state::StateKeys,
     runtime::RuntimeConfig,
@@ -13,9 +13,10 @@ use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter, FileD
 use registry_platform_config::{
     package::{write_package, PackageLimits},
     DatabaseConfig, DatabaseTransport, ListenerNetworkExposure, MetricsListenerConfig,
-    PackageConfig, Posture, PrivateListenerConfig, SecretProvidersConfig, SecretReference,
+    PackageConfig, Posture, PrivateListenerConfig, RuntimeFileCheck, SecretProvidersConfig,
+    SecretReference,
 };
-use registry_platform_yaml::{Diagnostic, Document, Source};
+use registry_platform_yaml::{Diagnostic, Document, LocalId, Related, Severity, Source};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,6 +26,47 @@ use std::{
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
+/// One served workflow's package pin and the access profiles allowed on it.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowDeploymentConfig {
+    /// The pinned package serving this workflow. Its workflow id must match the map key.
+    pub package: PackageConfig,
+    /// Access profiles with `actsAs: requester` allowed to start runs of this workflow,
+    /// discover its contract, and read or list their own runs. Write `[]` to grant nobody.
+    #[serde(deserialize_with = "unique_profile_ids")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::UniqueList<LocalId>", length(max = 64))
+    )]
+    pub starting_profiles: Vec<LocalId>,
+    /// Access profiles with `actsAs: operator` allowed to read, list, inspect, and
+    /// check runs of this workflow. Write `[]` to grant nobody.
+    #[serde(deserialize_with = "unique_profile_ids")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::UniqueList<LocalId>", length(max = 64))
+    )]
+    pub operator_profiles: Vec<LocalId>,
+    /// Access profiles with `actsAs: operator` allowed to retry, cancel, and reconcile
+    /// runs of this workflow. Must be a subset of this workflow's `operatorProfiles`.
+    /// Write `[]` to grant nobody.
+    #[serde(deserialize_with = "unique_profile_ids")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::UniqueList<LocalId>", length(max = 64))
+    )]
+    pub recovery_profiles: Vec<LocalId>,
+}
+
+fn unique_profile_ids<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<LocalId>, D::Error> {
+    registry_platform_yaml::UniqueList::<LocalId>::deserialize(d)
+        .map(registry_platform_yaml::UniqueList::into_vec)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -34,8 +76,33 @@ pub struct DeploymentConfig {
     pub database_id: String,
     #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^[a-z_][a-z0-9_]{0,62}$", "maxLength" = 63)))]
     pub runtime_role: String,
-    /// One pinned package per workflow; the workflow is the package's workflow id.
-    pub packages: Vec<PackageConfig>,
+    /// Access profiles with `actsAs: operator` allowed to call `doctor`. Write `[]` to grant nobody.
+    #[serde(deserialize_with = "unique_profile_ids")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::UniqueList<LocalId>", length(max = 64))
+    )]
+    pub operator_profiles: Vec<LocalId>,
+    /// Access profiles with `actsAs: operator` allowed to run deployment recovery
+    /// actions (`restore-hold`, `release-restore-hold`, `release-admission-hold`,
+    /// `complete-execution-recovery`, `retain`). Must be a subset of
+    /// `deployment.operatorProfiles`. Write `[]` to grant nobody.
+    #[serde(deserialize_with = "unique_profile_ids")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::UniqueList<LocalId>", length(max = 64))
+    )]
+    pub recovery_profiles: Vec<LocalId>,
+    /// Served workflows keyed by workflow id. Each entry pins one package and
+    /// names the access profiles allowed on that workflow.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "BTreeMap<LocalId, WorkflowDeploymentConfig>",
+            extend("minProperties" = 1, "maxProperties" = 16)
+        )
+    )]
+    pub workflows: BTreeMap<LocalId, WorkflowDeploymentConfig>,
     pub listener: PrivateListenerConfig,
     /// The operator-private socket `/metrics` is served on. When it is
     /// omitted, no metrics are served.
@@ -107,46 +174,359 @@ mod state_key_map {
 impl DeploymentConfig {
     pub fn validate(&self, secrets: &SecretProvidersConfig) -> Result<()> {
         self.authentication.validate(secrets)?;
+        let access_errors: Vec<_> = self
+            .access_diagnostics(None)
+            .into_iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .collect();
+        if !access_errors.is_empty() {
+            return Err(CoordinatorError::from_diagnostics(&access_errors));
+        }
         self.findings(secrets)
             .into_iter()
             .next()
             .map_or(Ok(()), Err)
     }
+
+    /// Build the per-profile grant view from the validated deployment and
+    /// workflow profile lists.
+    pub fn grants(&self) -> BTreeMap<LocalId, ProfileGrants> {
+        let mut grants: BTreeMap<LocalId, ProfileGrants> = self
+            .authentication
+            .access_profiles
+            .keys()
+            .map(|id| (id.clone(), ProfileGrants::default()))
+            .collect();
+        for id in &self.operator_profiles {
+            if let Some(entry) = grants.get_mut(id) {
+                entry.deployment_operator = true;
+            }
+        }
+        for id in &self.recovery_profiles {
+            if let Some(entry) = grants.get_mut(id) {
+                entry.deployment_recovery = true;
+            }
+        }
+        for (workflow_id, workflow) in &self.workflows {
+            for id in &workflow.starting_profiles {
+                if let Some(entry) = grants.get_mut(id) {
+                    entry
+                        .starting_workflows
+                        .push(workflow_id.as_str().to_owned());
+                }
+            }
+            for id in &workflow.operator_profiles {
+                if let Some(entry) = grants.get_mut(id) {
+                    entry
+                        .operator_workflows
+                        .push(workflow_id.as_str().to_owned());
+                }
+            }
+            for id in &workflow.recovery_profiles {
+                if let Some(entry) = grants.get_mut(id) {
+                    entry
+                        .recovery_workflows
+                        .push(workflow_id.as_str().to_owned());
+                }
+            }
+        }
+        grants
+    }
+
+    /// Build the verified caller authenticator with this deployment's resolved
+    /// per-workflow and deployment-wide profile grants.
+    pub async fn authenticator(
+        &self,
+        secrets: &SecretProvidersConfig,
+        development: Option<&registry_platform_config::DevelopmentWitness>,
+    ) -> Result<Authenticator> {
+        self.validate(secrets)?;
+        self.authentication
+            .authenticator_with_grants(secrets, development, self.grants())
+            .await
+    }
+
+    /// Accumulate every deployment-level and workflow-level access profile
+    /// diagnostic (unknown profile, role mismatch, recovery-not-operator,
+    /// workflow separator collision, and unused-profile warning) in one run.
+    pub(crate) fn access_diagnostics(
+        &self,
+        file: Option<&RuntimeFileCheck<RuntimeConfig>>,
+    ) -> Vec<Diagnostic> {
+        let mut raw: Vec<(Diagnostic, bool)> = Vec::new();
+        let mut referenced: BTreeSet<LocalId> = BTreeSet::new();
+        let mut any_list_deferred = false;
+
+        let workflow_ids: Vec<&LocalId> = self.workflows.keys().collect();
+        for (first, second) in registry_platform_yaml::lookalike_local_id_pairs(
+            workflow_ids.iter().map(|id| id.as_str()),
+        ) {
+            let first = workflow_ids[first];
+            let second = workflow_ids[second];
+            let mut diagnostic = Diagnostic::error(
+                "coordinator.deployment.workflow-id-collision",
+                format!("/deployment/workflows/{second}"),
+                format!(
+                    "local identifiers `{first}` and `{second}` differ only by `-` versus `_`"
+                ),
+                "Rename one workflow key so its identifier remains distinct after separator normalization.",
+            );
+            diagnostic.related.push(Related {
+                file: String::new(),
+                line: None,
+                column: None,
+                path: format!("/deployment/workflows/{first}"),
+                message: format!("the other workflow is `{first}`"),
+            });
+            raw.push((diagnostic, true));
+        }
+
+        let profiles = &self.authentication.access_profiles;
+        let check_list = |list: &[LocalId],
+                          pointer: &str,
+                          expected_role: ActsAs,
+                          operator_scope: Option<(&BTreeSet<&LocalId>, String)>,
+                          referenced: &mut BTreeSet<LocalId>,
+                          any_deferred: &mut bool,
+                          out: &mut Vec<(Diagnostic, bool)>| {
+            let role_word = match expected_role {
+                ActsAs::Requester => "requester",
+                ActsAs::Operator => "operator",
+            };
+            let operator_list_deferred = operator_scope
+                .as_ref()
+                .is_some_and(|(_, op_ptr)| file.is_some_and(|f| f.defers_within(op_ptr)));
+            for (index, id) in list.iter().enumerate() {
+                let item_path = format!("{pointer}/{index}");
+                if file.is_some_and(|f| f.defers(&item_path)) {
+                    *any_deferred = true;
+                    continue;
+                }
+                referenced.insert(id.clone());
+                let Some(profile) = profiles.get(id) else {
+                    out.push((
+                        Diagnostic::error(
+                            "coordinator.access.unknown-profile",
+                            item_path,
+                            format!(
+                                "access profile `{id}` is not declared under deployment.authentication.accessProfiles"
+                            ),
+                            "Name an access profile declared under deployment.authentication.accessProfiles, or declare this profile there.",
+                        ),
+                        false,
+                    ));
+                    continue;
+                };
+                if profile.acts_as != expected_role {
+                    let mut diagnostic = Diagnostic::error(
+                        "coordinator.access.profile-role-mismatch",
+                        item_path,
+                        format!(
+                            "access profile `{id}` does not have actsAs: {role_word}"
+                        ),
+                        format!(
+                            "List only profiles with actsAs: {role_word} here, or set actsAs: {role_word} on `{id}`."
+                        ),
+                    );
+                    diagnostic.related.push(Related {
+                        file: String::new(),
+                        line: None,
+                        column: None,
+                        path: format!("/deployment/authentication/accessProfiles/{id}/actsAs"),
+                        message: format!("profile `{id}` declares its role here"),
+                    });
+                    out.push((diagnostic, false));
+                    continue;
+                }
+                if let Some((operators, op_ptr)) = &operator_scope {
+                    if !operator_list_deferred && !operators.contains(id) {
+                        let mut diagnostic = Diagnostic::error(
+                            "coordinator.access.recovery-profile-not-operator",
+                            item_path,
+                            format!(
+                                "recovery profile `{id}` is not listed in the matching operatorProfiles"
+                            ),
+                            format!(
+                                "Add `{id}` to `{op_ptr}`, or remove it from recoveryProfiles."
+                            ),
+                        );
+                        diagnostic.related.push(Related {
+                            file: String::new(),
+                            line: None,
+                            column: None,
+                            path: op_ptr.clone(),
+                            message: "the matching operatorProfiles list".into(),
+                        });
+                        out.push((diagnostic, false));
+                    }
+                }
+            }
+        };
+
+        let dep_operators: BTreeSet<&LocalId> = self.operator_profiles.iter().collect();
+        check_list(
+            &self.operator_profiles,
+            "/deployment/operatorProfiles",
+            ActsAs::Operator,
+            None,
+            &mut referenced,
+            &mut any_list_deferred,
+            &mut raw,
+        );
+        check_list(
+            &self.recovery_profiles,
+            "/deployment/recoveryProfiles",
+            ActsAs::Operator,
+            Some((&dep_operators, "/deployment/operatorProfiles".to_owned())),
+            &mut referenced,
+            &mut any_list_deferred,
+            &mut raw,
+        );
+        for (workflow_id, workflow) in &self.workflows {
+            let wf_base = format!("/deployment/workflows/{workflow_id}");
+            let wf_operators: BTreeSet<&LocalId> = workflow.operator_profiles.iter().collect();
+            check_list(
+                &workflow.starting_profiles,
+                &format!("{wf_base}/startingProfiles"),
+                ActsAs::Requester,
+                None,
+                &mut referenced,
+                &mut any_list_deferred,
+                &mut raw,
+            );
+            check_list(
+                &workflow.operator_profiles,
+                &format!("{wf_base}/operatorProfiles"),
+                ActsAs::Operator,
+                None,
+                &mut referenced,
+                &mut any_list_deferred,
+                &mut raw,
+            );
+            check_list(
+                &workflow.recovery_profiles,
+                &format!("{wf_base}/recoveryProfiles"),
+                ActsAs::Operator,
+                Some((&wf_operators, format!("{wf_base}/operatorProfiles"))),
+                &mut referenced,
+                &mut any_list_deferred,
+                &mut raw,
+            );
+        }
+
+        if !any_list_deferred {
+            for id in profiles.keys() {
+                if !referenced.contains(id) {
+                    raw.push((
+                        Diagnostic::warning(
+                            "coordinator.access.unused-profile",
+                            format!("/deployment/authentication/accessProfiles/{id}"),
+                            format!("access profile `{id}` is not named by any deployment or workflow profile list"),
+                            "Name this profile in deployment.operatorProfiles, deployment.recoveryProfiles, or a workflow's startingProfiles, operatorProfiles or recoveryProfiles, or remove it.",
+                        ),
+                        true,
+                    ));
+                }
+            }
+        }
+
+        raw.into_iter()
+            .map(|(diagnostic, at_key)| {
+                let Some(file) = file else {
+                    return diagnostic;
+                };
+                let severity = diagnostic.severity;
+                let mut positioned = if at_key {
+                    file.error_at_key(
+                        crate::runtime::KIND,
+                        &diagnostic.code,
+                        &diagnostic.path,
+                        diagnostic.message,
+                        diagnostic.suggested_action,
+                    )
+                } else {
+                    file.error_at(
+                        crate::runtime::KIND,
+                        &diagnostic.code,
+                        &diagnostic.path,
+                        diagnostic.message,
+                        diagnostic.suggested_action,
+                    )
+                };
+                positioned.severity = severity;
+                for related in diagnostic.related {
+                    if at_key {
+                        file.add_related_key(&mut positioned, &related.path, related.message);
+                    } else {
+                        file.add_related_at(&mut positioned, &related.path, related.message);
+                    }
+                }
+                positioned
+            })
+            .collect()
+    }
+
     pub(crate) fn findings(&self, secrets: &SecretProvidersConfig) -> Vec<CoordinatorError> {
         let mut errors = Vec::new();
-        if self.packages.is_empty() || self.packages.len() > MAX_WORKFLOWS {
+        if self.workflows.is_empty() || self.workflows.len() > MAX_WORKFLOWS {
             errors.push(config_fail(
-                "deployment.packages",
-                "list one pinned package per workflow, at most sixteen",
+                "deployment.workflows",
+                "declare one to sixteen served workflows under deployment.workflows",
+            ));
+        }
+        if self.operator_profiles.len() > 64 {
+            errors.push(config_fail(
+                "deployment.operatorProfiles",
+                "list at most sixty-four operator access profiles",
+            ));
+        }
+        if self.recovery_profiles.len() > 64 {
+            errors.push(config_fail(
+                "deployment.recoveryProfiles",
+                "list at most sixty-four recovery access profiles",
             ));
         }
         let mut roots = BTreeSet::new();
         let mut digests = BTreeSet::new();
-        for (index, package) in self.packages.iter().enumerate() {
-            let field = format!("deployment.packages.{index}");
+        for (workflow_id, entry) in &self.workflows {
+            let field = format!("deployment.workflows.{workflow_id}");
+            let package = &entry.package;
+            let pkg_field = format!("{field}.package");
             if let Err(error) = package.check() {
                 let leaf = error.field().strip_prefix("package.").unwrap_or("root");
                 errors.push(config_fail(
-                    &format!("{field}.{leaf}"),
+                    &format!("{pkg_field}.{leaf}"),
                     "configure an absolute package root and pinned sha256 digest",
                 ));
             }
             match &package.expected_digest {
                 None => errors.push(config_fail(
-                    &format!("{field}.expectedDigest"),
+                    &format!("{pkg_field}.expectedDigest"),
                     "pin the immutable package digest",
                 )),
                 Some(digest) if !digests.insert(digest) => errors.push(config_fail(
-                    &format!("{field}.expectedDigest"),
+                    &format!("{pkg_field}.expectedDigest"),
                     "list each package once; one package serves one workflow",
                 )),
                 Some(_) => {}
             }
             if !roots.insert(&package.root) {
                 errors.push(config_fail(
-                    &format!("{field}.root"),
+                    &format!("{pkg_field}.root"),
                     "list each package directory once; one package serves one workflow",
                 ));
+            }
+            for (list_name, list) in [
+                ("startingProfiles", &entry.starting_profiles),
+                ("operatorProfiles", &entry.operator_profiles),
+                ("recoveryProfiles", &entry.recovery_profiles),
+            ] {
+                if list.len() > 64 {
+                    errors.push(config_fail(
+                        &format!("{field}.{list_name}"),
+                        "list at most sixty-four access profiles",
+                    ));
+                }
             }
         }
         if !self.listener.is_valid() {
@@ -372,33 +752,51 @@ fn set_digest<'a>(digests: impl IntoIterator<Item = &'a str>) -> String {
 /// The set digest of the configured pins, without reading the packages.
 pub fn workflows_digest(config: &DeploymentConfig) -> Result<String> {
     let digests = config
-        .packages
-        .iter()
-        .map(|package| package.expected_digest.as_deref())
+        .workflows
+        .values()
+        .map(|workflow| workflow.package.expected_digest.as_deref())
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| fail("pin every package digest in deployment.packages"))?;
+        .ok_or_else(|| fail("pin every package digest under deployment.workflows"))?;
     Ok(set_digest(digests))
 }
-/// Verify every pinned package and key it by its workflow id.
+/// Verify every pinned package and confirm its workflow id is a valid `LocalId`
+/// matching its `deployment.workflows` map key.
 pub fn load_workflows(config: &DeploymentConfig) -> Result<Workflows> {
-    if config.packages.is_empty() {
+    if config.workflows.is_empty() {
         return Err(config_fail(
-            "deployment.packages",
-            "list one pinned package per workflow, at most sixteen",
+            "deployment.workflows",
+            "declare one to sixteen served workflows under deployment.workflows",
         ));
     }
     let mut packages = BTreeMap::new();
-    for (index, pin) in config.packages.iter().enumerate() {
-        let field = crate::runtime::pointer(&format!("deployment.packages.{index}"));
-        let package = load_package(pin).map_err(|error| error.at("runtime.yaml", field.clone()))?;
+    for (key, entry) in &config.workflows {
+        let field = format!("/deployment/workflows/{key}/package");
+        let package = load_package(&entry.package)
+            .map_err(|error| error.at("runtime.yaml", field.clone()))?;
         let workflow = package.definition.workflow.id.clone();
-        if packages.contains_key(&workflow) {
-            return Err(config_fail(
-                &field,
+        if LocalId::new(workflow.as_str()).is_err() {
+            return Err(CoordinatorError::new(
+                "coordinator.workflow.package-mismatch",
                 format!(
-                    "list one package per workflow; an earlier package already serves workflow {workflow}"
+                    "package workflow id `{workflow}` is not a valid local identifier and cannot match deployment.workflows.{key}"
                 ),
-            ));
+            )
+            .at("runtime.yaml", field)
+            .suggest(format!(
+                "Change the workflow project's project.id to `{key}` (a lowercase letter followed by up to 63 lowercase letters, digits, hyphens or underscores), repackage it, and pin the new digest."
+            )));
+        }
+        if workflow != key.as_str() {
+            return Err(CoordinatorError::new(
+                "coordinator.workflow.package-mismatch",
+                format!(
+                    "package serves workflow `{workflow}`, which does not match deployment.workflows.{key}"
+                ),
+            )
+            .at("runtime.yaml", field)
+            .suggest(format!(
+                "Key this entry under deployment.workflows.{workflow}, or point deployment.workflows.{key}.package at the package for `{key}`."
+            )));
         }
         packages.insert(workflow, Arc::new(package));
     }
@@ -708,7 +1106,7 @@ fn extras(namespace: &str) -> Vec<String> {
     .collect()
 }
 async fn check_control_role(client: &impl tokio_postgres::GenericClient, role: &str) -> Result<()> {
-    let row=client.query_one("SELECT has_table_privilege($1,'control','SELECT'),has_table_privilege($1,'control','INSERT,DELETE,TRUNCATE') OR has_column_privilege($1,'control','id','UPDATE') OR has_column_privilege($1,'control','database_id','UPDATE') OR has_column_privilege($1,'control','schema_version','UPDATE') OR has_column_privilege($1,'control','active_flows_digest','UPDATE') OR has_column_privilege($1,'control','active_flows','UPDATE') OR has_column_privilege($1,'control','admission_key_commitment','UPDATE') OR has_column_privilege($1,'control','state_key_commitments','UPDATE'),has_column_privilege($1,'control','restore_hold','UPDATE') AND has_column_privilege($1,'control','admissions_hold','UPDATE') AND has_column_privilege($1,'control','restore_evidence_hash','UPDATE') AND has_column_privilege($1,'control','admission_recovery_hash','UPDATE')",&[&role]).await.map_err(|_|fail("restore the narrow runtime control grants"))?;
+    let row=client.query_one("SELECT has_table_privilege($1,'control','SELECT'),has_table_privilege($1,'control','INSERT,DELETE,TRUNCATE') OR has_column_privilege($1,'control','id','UPDATE') OR has_column_privilege($1,'control','database_id','UPDATE') OR has_column_privilege($1,'control','schema_version','UPDATE') OR has_column_privilege($1,'control','active_flows_digest','UPDATE') OR has_column_privilege($1,'control','active_flows','UPDATE') OR has_column_privilege($1,'control','admission_key_commitment','UPDATE') OR has_column_privilege($1,'control','state_key_commitments','UPDATE'),has_column_privilege($1,'control','restore_hold','UPDATE') AND has_column_privilege($1,'control','admissions_hold','UPDATE')",&[&role]).await.map_err(|_|fail("restore the narrow runtime control grants"))?;
     if !row.get::<_, bool>(0) || row.get::<_, bool>(1) || !row.get::<_, bool>(2) {
         return Err(fail("runtime may update recovery hold columns only; remove immutable control write authority"));
     }
@@ -893,7 +1291,7 @@ fn workflow_changes(
     for workflow in &remove {
         if workflows.get(workflow).is_some() {
             return Err(fail(&format!(
-                "workflow {workflow} is still listed in deployment.packages; drop its package from the list to remove it"
+                "workflow {workflow} is still listed in deployment.workflows; drop its entry to remove it"
             )));
         }
         if !active.contains_key(*workflow) {
@@ -923,10 +1321,10 @@ fn workflow_changes(
         if !remove.contains(workflow.as_str()) {
             return Err(CoordinatorError::new(
                 "deployment.workflow-unlisted",
-                "an active workflow is missing from deployment.packages",
+                "an active workflow is missing from deployment.workflows",
             )
             .suggest(format!(
-                "list workflow {workflow}'s package again, or pass --remove-workflow {workflow} to retire it once its runs are terminal"
+                "list workflow {workflow} under deployment.workflows again, or pass --remove-workflow {workflow} to retire it once its runs are terminal"
             )));
         }
         changes.push(WorkflowChange {
@@ -1127,7 +1525,7 @@ async fn apply_with_initial_guard(
     activation::grant_runtime_role(&tx, &l, &d.runtime_role, &extras(&runtime.namespace))
         .await
         .map_err(|_| fail("grant the configured runtime role"))?;
-    tx.batch_execute(&format!("REVOKE ALL ON control FROM PUBLIC; REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON control FROM {}; GRANT SELECT, UPDATE(restore_hold,admissions_hold,restore_evidence_hash,admission_recovery_hash) ON control TO {}",d.runtime_role,d.runtime_role)).await.map_err(|_|fail("grant only mutable recovery columns to the runtime role"))?;
+    tx.batch_execute(&format!("REVOKE ALL ON control FROM PUBLIC; REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON control FROM {}; GRANT SELECT, UPDATE(restore_hold,admissions_hold) ON control TO {}",d.runtime_role,d.runtime_role)).await.map_err(|_|fail("grant only mutable recovery columns to the runtime role"))?;
     check_control_role(&tx, &d.runtime_role).await?;
     let role =
         activation::observe_role(&tx, &l, Some(&d.runtime_role), &extras(&runtime.namespace))

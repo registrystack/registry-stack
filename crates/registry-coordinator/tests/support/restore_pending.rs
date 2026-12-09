@@ -76,7 +76,13 @@ async fn restored_pre_command_pending_work_requires_explicit_retry_or_cancel() {
             let identity = restored_lease_identity(&h, run).await;
             let operator = actor("operator", true);
             h.store
-                .set_restore_hold(&operator, "unleased-pending-restored")
+                .set_restore_hold(
+                    &operator,
+                    &attested_reason(
+                        CoordinatorReasonCode::DatabaseRestore,
+                        "unleased-pending-restored",
+                    ),
+                )
                 .await
                 .unwrap();
             for (complete, fenced) in [(false, true), (true, false)] {
@@ -84,7 +90,10 @@ async fn restored_pre_command_pending_work_requires_explicit_retry_or_cancel() {
                     h.store
                         .complete_execution_recovery(
                             &operator,
-                            "incomplete-history",
+                            &attested_reason(
+                                CoordinatorReasonCode::DatabaseRestore,
+                                "incomplete-history",
+                            ),
                             complete,
                             fenced
                         )
@@ -97,11 +106,25 @@ async fn restored_pre_command_pending_work_requires_explicit_retry_or_cancel() {
                 assert_eq!(restored_current_job(&h, run).await, original);
             }
             h.store
-                .complete_execution_recovery(&operator, "complete-history-fenced", true, true)
+                .complete_execution_recovery(
+                    &operator,
+                    &attested_reason(
+                        CoordinatorReasonCode::DatabaseRestore,
+                        "complete-history-fenced",
+                    ),
+                    true,
+                    true,
+                )
                 .await
                 .unwrap();
             h.store
-                .release_restore_hold(&operator, "complete-history-fenced")
+                .release_restore_hold(
+                    &operator,
+                    &attested_reason(
+                        CoordinatorReasonCode::DatabaseRestore,
+                        "complete-history-fenced",
+                    ),
+                )
                 .await
                 .unwrap();
             assert!(
@@ -126,7 +149,14 @@ async fn restored_pre_command_pending_work_requires_explicit_retry_or_cancel() {
             );
             if cancel {
                 h.store
-                    .cancel_owned(run, &operator, "withdraw-restored-step")
+                    .cancel_owned(
+                        run,
+                        &operator,
+                        &attested_reason(
+                            CoordinatorReasonCode::RequestWithdrawn,
+                            "withdraw-restored-step",
+                        ),
+                    )
                     .await
                     .unwrap();
                 assert!(!worker.tick().await.unwrap());
@@ -139,7 +169,15 @@ async fn restored_pre_command_pending_work_requires_explicit_retry_or_cancel() {
                 );
             } else {
                 h.store
-                    .retry_same_owned(run, "binding-a", &operator, "explicit-reviewed-retry")
+                    .retry_same_owned(
+                        run,
+                        "binding-a",
+                        &operator,
+                        &attested_reason(
+                            CoordinatorReasonCode::DatabaseRestore,
+                            "explicit-reviewed-retry",
+                        ),
+                    )
                     .await
                     .unwrap();
                 assert!(
@@ -172,15 +210,35 @@ async fn restored_future_pending_wait_keeps_its_original_schedule_through_recove
     let original_due = h.store.status(run).await.unwrap().next_due_at;
     let identity = restored_lease_identity(&h, run).await;
     h.store
-        .set_restore_hold(&operator, "future-wait-restored")
+        .set_restore_hold(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "future-wait-restored",
+            ),
+        )
         .await
         .unwrap();
     h.store
-        .complete_execution_recovery(&operator, "complete-history-fenced", true, true)
+        .complete_execution_recovery(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "complete-history-fenced",
+            ),
+            true,
+            true,
+        )
         .await
         .unwrap();
     h.store
-        .release_restore_hold(&operator, "complete-history-fenced")
+        .release_restore_hold(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "complete-history-fenced",
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -189,7 +247,15 @@ async fn restored_future_pending_wait_keeps_its_original_schedule_through_recove
     );
     assert_eq!(restored_lease_identity(&h, run).await, identity);
     h.store
-        .retry_same_owned(run, "binding-a", &operator, "explicit-reviewed-wait")
+        .retry_same_owned(
+            run,
+            "binding-a",
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "explicit-reviewed-wait",
+            ),
+        )
         .await
         .unwrap();
     let scheduled = h.store.status(run).await.unwrap();
@@ -222,15 +288,35 @@ async fn attested_recovery_preserves_prepared_pending_reads() {
     fake.requests.lock().unwrap().clear();
     let operator = actor("operator", true);
     h.store
-        .set_restore_hold(&operator, "prepared-read-restored")
+        .set_restore_hold(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "prepared-read-restored",
+            ),
+        )
         .await
         .unwrap();
     h.store
-        .complete_execution_recovery(&operator, "complete-history-fenced", true, true)
+        .complete_execution_recovery(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "complete-history-fenced",
+            ),
+            true,
+            true,
+        )
         .await
         .unwrap();
     h.store
-        .release_restore_hold(&operator, "complete-history-fenced")
+        .release_restore_hold(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "complete-history-fenced",
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(restored_current_job(&h, run).await, original);
@@ -244,15 +330,35 @@ async fn wait_replay_relational_failure_rolls_back_the_entire_reset() {
     let (h, run, fake) = pending_work("wait", Utc::now() + Duration::minutes(30)).await;
     let operator = actor("operator", true);
     h.store
-        .set_restore_hold(&operator, "future-wait-restored")
+        .set_restore_hold(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "future-wait-restored",
+            ),
+        )
         .await
         .unwrap();
     h.store
-        .complete_execution_recovery(&operator, "complete-history-fenced", true, true)
+        .complete_execution_recovery(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "complete-history-fenced",
+            ),
+            true,
+            true,
+        )
         .await
         .unwrap();
     h.store
-        .release_restore_hold(&operator, "complete-history-fenced")
+        .release_restore_hold(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "complete-history-fenced",
+            ),
+        )
         .await
         .unwrap();
     let held = restored_current_job(&h, run).await;
@@ -263,7 +369,15 @@ async fn wait_replay_relational_failure_rolls_back_the_entire_reset() {
     h.sql("CREATE FUNCTION {schema}.refuse_replay_schedule() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic replay schedule refusal'; END $$; CREATE TRIGGER refuse_replay_schedule BEFORE UPDATE OF next_attempt_at ON {schema}.jobs FOR EACH ROW WHEN (OLD.state='pending' AND NEW.state='pending' AND OLD.generation=NEW.generation) EXECUTE FUNCTION {schema}.refuse_replay_schedule()").await;
     assert!(h
         .store
-        .retry_same_owned(run, "binding-a", &operator, "explicit-reviewed-wait")
+        .retry_same_owned(
+            run,
+            "binding-a",
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "explicit-reviewed-wait",
+            ),
+        )
         .await
         .is_err());
     assert_eq!(restored_current_job(&h, run).await, held);
@@ -274,7 +388,15 @@ async fn wait_replay_relational_failure_rolls_back_the_entire_reset() {
         .unwrap());
     h.sql("DROP TRIGGER refuse_replay_schedule ON {schema}.jobs; DROP FUNCTION {schema}.refuse_replay_schedule()").await;
     h.store
-        .retry_same_owned(run, "binding-a", &operator, "explicit-reviewed-wait")
+        .retry_same_owned(
+            run,
+            "binding-a",
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "explicit-reviewed-wait",
+            ),
+        )
         .await
         .unwrap();
     assert!(!Worker::new(h.store.clone(), fake.clone())
@@ -293,15 +415,35 @@ async fn restored_pre_command_calls_and_waits_keep_the_original_deadline() {
         let identity = restored_lease_identity(&h, run).await;
         let operator = actor("operator", true);
         h.store
-            .set_restore_hold(&operator, "past-deadline-restored")
+            .set_restore_hold(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "past-deadline-restored",
+                ),
+            )
             .await
             .unwrap();
         h.store
-            .complete_execution_recovery(&operator, "complete-history-fenced", true, true)
+            .complete_execution_recovery(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "complete-history-fenced",
+                ),
+                true,
+                true,
+            )
             .await
             .unwrap();
         h.store
-            .release_restore_hold(&operator, "complete-history-fenced")
+            .release_restore_hold(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "complete-history-fenced",
+                ),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -311,7 +453,15 @@ async fn restored_pre_command_calls_and_waits_keep_the_original_deadline() {
         assert_eq!(restored_lease_identity(&h, run).await, identity);
         assert!(h
             .store
-            .retry_same_owned(run, "binding-a", &operator, "past-deadline-retry")
+            .retry_same_owned(
+                run,
+                "binding-a",
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "past-deadline-retry",
+                ),
+            )
             .await
             .is_err());
         assert!(!Worker::new(h.store.clone(), fake.clone())
@@ -319,7 +469,14 @@ async fn restored_pre_command_calls_and_waits_keep_the_original_deadline() {
             .await
             .unwrap());
         h.store
-            .cancel_owned(run, &operator, "past-original-deadline")
+            .cancel_owned(
+                run,
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::RequestWithdrawn,
+                    "past-original-deadline",
+                ),
+            )
             .await
             .unwrap();
         assert_eq!(

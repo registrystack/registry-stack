@@ -18,17 +18,19 @@
           "admissionHistoryComplete": {
             "type": "boolean"
           },
+          "operatorReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          },
           "priorDeploymentFenced": {
             "type": "boolean"
           },
-          "recoveryReference": {
-            "maxLength": 256,
-            "minLength": 1,
-            "type": "string"
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReasonCode"
           }
         },
         "required": [
-          "recoveryReference",
+          "reasonCode",
+          "operatorReference",
           "admissionHistoryComplete",
           "priorDeploymentFenced"
         ],
@@ -243,17 +245,19 @@
           "executionHistoryComplete": {
             "type": "boolean"
           },
+          "operatorReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          },
           "priorDeploymentFenced": {
             "type": "boolean"
           },
-          "recoveryReference": {
-            "maxLength": 256,
-            "minLength": 1,
-            "type": "string"
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReasonCode"
           }
         },
         "required": [
-          "recoveryReference",
+          "reasonCode",
+          "operatorReference",
           "executionHistoryComplete",
           "priorDeploymentFenced"
         ],
@@ -538,6 +542,13 @@
         ],
         "type": "object"
       },
+      "OperatorReference": {
+        "description": "The identifier of the operator's change or incident record in an external tracker: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Recorded in the audit journal in clear.",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$",
+        "type": "string"
+      },
       "Problem": {
         "additionalProperties": false,
         "properties": {
@@ -702,15 +713,65 @@
       },
       "Reason": {
         "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "reasonCode": {
+                  "const": "other"
+                }
+              },
+              "required": [
+                "reasonCode"
+              ]
+            },
+            "then": {
+              "required": [
+                "operatorReference"
+              ]
+            }
+          }
+        ],
         "properties": {
-          "reason": {
-            "maxLength": 256,
-            "minLength": 1,
-            "type": "string"
+          "operatorReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReasonCode"
           }
         },
         "required": [
-          "reason"
+          "reasonCode"
+        ],
+        "type": "object"
+      },
+      "ReasonCode": {
+        "description": "Closed operator reason code recorded in the audit journal in clear.",
+        "enum": [
+          "receiver-recovered",
+          "response-lost",
+          "settled-out-of-band",
+          "request-withdrawn",
+          "superseded",
+          "database-restore",
+          "incident",
+          "other"
+        ],
+        "type": "string"
+      },
+      "ReferencedReason": {
+        "additionalProperties": false,
+        "properties": {
+          "operatorReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReasonCode"
+          }
+        },
+        "required": [
+          "reasonCode",
+          "operatorReference"
         ],
         "type": "object"
       },
@@ -2316,7 +2377,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Reason"
+                "$ref": "#/components/schemas/ReferencedReason"
               }
             }
           },

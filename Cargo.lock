@@ -6759,6 +6759,7 @@ version = "0.57.0"
 dependencies = [
  "axum",
  "chrono",
+ "registry-platform-audit",
  "registry-platform-canonical-json",
  "registry-platform-httpsec",
  "registry-platform-httputil",

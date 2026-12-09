@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Coordinator authoring, activation and authenticated operation.
 use crate::{
-    definition::Definition, deployment, http, problem::ProblemCode, project,
-    runtime::RuntimeConfig, scenarios, CoordinatorError, Result,
+    definition::Definition,
+    deployment, http,
+    problem::ProblemCode,
+    project,
+    reason::{validate_reason, CoordinatorReason, CoordinatorReasonCode, OperatorReference},
+    runtime::RuntimeConfig,
+    scenarios, CoordinatorError, Result,
 };
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use registry_platform_config::{declared_with_production_alias, DeclaredPosture};
@@ -313,9 +318,12 @@ enum Command {
         #[arg(long)]
         /// Durable run UUID returned by admission.
         run: Uuid,
+        #[arg(long, value_enum)]
+        /// Closed operator reason code recorded in the audit journal in clear.
+        reason_code: CoordinatorReasonCode,
         #[arg(long)]
-        /// Bounded investigation identifier without personal data.
-        reason: String,
+        /// External change or incident identifier, such as INC-1482; required with --reason-code other.
+        operator_reference: Option<OperatorReference>,
         #[command(flatten)]
         service: Service,
     },
@@ -324,9 +332,12 @@ enum Command {
         #[arg(long)]
         /// Durable run UUID returned by admission.
         run: Uuid,
+        #[arg(long, value_enum)]
+        /// Closed operator reason code recorded in the audit journal in clear.
+        reason_code: CoordinatorReasonCode,
         #[arg(long)]
-        /// Bounded investigation identifier without personal data.
-        reason: String,
+        /// External change or incident identifier, such as INC-1482; required with --reason-code other.
+        operator_reference: Option<OperatorReference>,
         #[command(flatten)]
         service: Service,
     },
@@ -335,9 +346,12 @@ enum Command {
         #[arg(long)]
         /// Durable run UUID returned by admission.
         run: Uuid,
+        #[arg(long, value_enum)]
+        /// Closed operator reason code recorded in the audit journal in clear.
+        reason_code: CoordinatorReasonCode,
         #[arg(long)]
-        /// Bounded investigation identifier without personal data.
-        reason: String,
+        /// External change or incident identifier, such as INC-1482; required with --reason-code other.
+        operator_reference: Option<OperatorReference>,
         #[command(flatten)]
         service: Service,
     },
@@ -359,25 +373,34 @@ enum Command {
     },
     /// Stop dispatch before a restore or recovery investigation.
     RestoreHold {
+        #[arg(long, value_enum)]
+        /// Closed operator reason code recorded in the audit journal in clear.
+        reason_code: CoordinatorReasonCode,
         #[arg(long)]
-        /// Bounded investigation identifier without personal data.
-        reason: String,
+        /// External change or incident identifier, such as INC-1482; required with --reason-code other.
+        operator_reference: Option<OperatorReference>,
         #[command(flatten)]
         service: Service,
     },
     /// Release hold only after external fencing and authoritative reconciliation.
     ReleaseRestoreHold {
+        #[arg(long, value_enum)]
+        /// Closed operator reason code recorded in the audit journal in clear.
+        reason_code: CoordinatorReasonCode,
         #[arg(long)]
-        /// Bounded investigation identifier without personal data.
-        reason: String,
+        /// External change or incident identifier pointing to fencing and reconciliation evidence, such as INC-1482.
+        operator_reference: OperatorReference,
         #[command(flatten)]
         service: Service,
     },
     /// Release restored ingress only with complete retained admission evidence and fencing.
     ReleaseAdmissionHold {
+        #[arg(long, value_enum)]
+        /// Closed operator reason code recorded in the audit journal in clear.
+        reason_code: CoordinatorReasonCode,
         #[arg(long)]
-        /// Bounded reference to retained recovery evidence without personal data.
-        recovery_reference: String,
+        /// External change or incident identifier pointing to retained recovery evidence, such as INC-1482.
+        operator_reference: OperatorReference,
         #[arg(long)]
         /// Attest complete authoritative spent-admission history.
         admission_history_complete: bool,
@@ -389,9 +412,12 @@ enum Command {
     },
     /// Attest complete execution history and external fencing while recovery hold remains.
     CompleteExecutionRecovery {
+        #[arg(long, value_enum)]
+        /// Closed operator reason code recorded in the audit journal in clear.
+        reason_code: CoordinatorReasonCode,
         #[arg(long)]
-        /// Bounded reference to retained recovery evidence without personal data.
-        recovery_reference: String,
+        /// External change or incident identifier pointing to retained recovery evidence, such as INC-1482.
+        operator_reference: OperatorReference,
         #[arg(long)]
         /// Attest complete authoritative execution history for restored work.
         execution_history_complete: bool,
@@ -902,16 +928,16 @@ fn escape_controls(text: &str) -> String {
 fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
     Some(match problem {
         ProblemCode::AuthenticationRefused => "Write a current access token, issued by the deployment's configured issuer to an admitted client, into the --token-file file.",
-        ProblemCode::OperationNotAuthorized => "Use a token whose client and scopes match an access profile that lists this action and, for a run action, this workflow; deployment-wide actions need an access profile with operator: true.",
+        ProblemCode::OperationNotAuthorized => "Use a token whose client and scopes match an access profile with the required role (actsAs: requester or operator) listed in the matching startingProfiles, operatorProfiles, or recoveryProfiles.",
         ProblemCode::WorkflowNotServed => "Name a workflow this deployment serves; its operator lists them with coordinatorctl deployment-status.",
-        ProblemCode::RunNotVisible => "Check --run; without operator authority a caller reaches only the runs it started, and only in workflows its access profile lists.",
+        ProblemCode::RunNotVisible => "Check --run; a requester reaches only the runs it started in workflows whose startingProfiles list it, and an operator reaches only workflows whose operatorProfiles list it.",
         ProblemCode::InputInvalid => "Correct the --input file to satisfy the workflow's declared input schema and value bounds.",
         ProblemCode::IdempotencyKeyInvalid => "Write an idempotency key of 1 to 256 bytes into the --key-file file.",
         ProblemCode::IdempotencyKeyReused => "This idempotency key already started a run with different input; resend the original input to reach that run, or use another key for a different operation.",
         ProblemCode::WorkflowRevisionMismatch => "Discover the active workflow revision before starting new work. To recover an earlier admission, retain its original workflow revision, caller identity, key and input.",
         ProblemCode::AdmissionRecoveryOnly => "This instance runs in recovery-only mode and admits no runs; send starts to the ordinary service.",
-        ProblemCode::AdmissionHeld => "Starts stay held after a restore; once execution hold is released, admission history is complete and the prior deployment is fenced, an operator runs coordinatorctl release-admission-hold --recovery-reference REFERENCE --admission-history-complete --prior-deployment-fenced.",
-        ProblemCode::ExecutionHeld => "Execution is under restore hold; once fencing and reconciliation evidence is recorded, an operator runs coordinatorctl release-restore-hold --reason REFERENCE.",
+        ProblemCode::AdmissionHeld => "Starts stay held after a restore; once execution hold is released, admission history is complete and the prior deployment is fenced, an operator runs coordinatorctl release-admission-hold --reason-code database-restore --operator-reference REFERENCE --admission-history-complete --prior-deployment-fenced.",
+        ProblemCode::ExecutionHeld => "Execution is under restore hold; once fencing and reconciliation evidence is recorded, an operator runs coordinatorctl release-restore-hold --reason-code database-restore --operator-reference REFERENCE.",
         ProblemCode::RestoreHoldRequired => "Run coordinatorctl restore-hold first, then complete-execution-recovery while that hold remains.",
         ProblemCode::RestoreUnresolved => "Find held work with coordinatorctl doctor and inspect, reconcile uncertain mutations and complete execution recovery where the history allows, then release the hold again.",
         ProblemCode::RestoreLeaseIncompatible => "Held work no longer matches its protected definition or prepared command; restore the run snapshots and prepared commands exactly as backed up, with the state keys and Coordinator version that wrote them, then run complete-execution-recovery again while execution hold remains.",
@@ -935,7 +961,7 @@ fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
         ProblemCode::DeploymentRefused => "Run coordinatorctl deployment-status with the service's runtime file; it names the failing check and its fix.",
         ProblemCode::ServiceUnavailable => "Restore the service's database connectivity, durable audit stream and access to its configured token issuer, then inspect the original run before repeating the same command.",
         ProblemCode::AuditResponseUnavailable => "The operation may have completed; inspect the run, or run doctor for a deployment-wide action, before repeating it.",
-        ProblemCode::RequestReasonInvalid => "Pass a bounded --reason or --recovery-reference, such as incident-2026-10-09, without personal data or control characters.",
+        ProblemCode::RequestReasonInvalid => "Pass a valid --reason-code and, when required, an --operator-reference such as INC-1482 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit).",
         ProblemCode::RequestRetentionInvalid => "Choose a --before cutoff in the past.",
         ProblemCode::DefinitionRefused
         | ProblemCode::RequestBodyTooLarge
@@ -970,35 +996,85 @@ async fn execute(
             let created = project::init(directory, id.as_deref())?;
             Ok(json!({"status":"initialized","project":directory,"created":created}))
         }
-        Command::Generate { topic: GenerateTopic::IdentityFacts { output, issuer } } => {
-            let path = cli.runtime_config.as_ref().filter(|path| path.is_absolute())
-                .ok_or_else(|| CoordinatorError::new(
-                    "coordinator.command.usage", "an absolute --runtime-config path is required",
-                ).suggest("Supply --runtime-config ABS.").with_exit(2))?;
+        Command::Generate {
+            topic: GenerateTopic::IdentityFacts { output, issuer },
+        } => {
+            let path = cli
+                .runtime_config
+                .as_ref()
+                .filter(|path| path.is_absolute())
+                .ok_or_else(|| {
+                    CoordinatorError::new(
+                        "coordinator.command.usage",
+                        "an absolute --runtime-config path is required",
+                    )
+                    .suggest("Supply --runtime-config ABS.")
+                    .with_exit(2)
+                })?;
             let runtime = RuntimeConfig::load_with_posture(path, declared)?;
-            identity_facts::write(&deployment::config(&runtime)?.authentication, issuer.as_deref(), path, output)?;
+            identity_facts::write(
+                &deployment::config(&runtime)?.authentication,
+                issuer.as_deref(),
+                path,
+                output,
+            )?;
             Ok(json!({"status":"generated","output":output}))
         }
-        Command::Check { project, explain, deny_warnings, environment, .. } => check(project.as_deref(), runtime_config(cli)?.as_deref(), *explain, *deny_warnings, *environment, declared, explicit_settings),
-        Command::Explain { topic: Some(ExplainTopic::Transforms), .. } => Ok(crate::functions::explain()),
-        Command::Explain { project, .. } => check(project.as_deref(), runtime_config(cli)?.as_deref(), true, false, false, declared, explicit_settings),
+        Command::Check {
+            project,
+            explain,
+            deny_warnings,
+            environment,
+            ..
+        } => check(
+            project.as_deref(),
+            runtime_config(cli)?.as_deref(),
+            *explain,
+            *deny_warnings,
+            *environment,
+            declared,
+            explicit_settings,
+        ),
+        Command::Explain {
+            topic: Some(ExplainTopic::Transforms),
+            ..
+        } => Ok(crate::functions::explain()),
+        Command::Explain { project, .. } => check(
+            project.as_deref(),
+            runtime_config(cli)?.as_deref(),
+            true,
+            false,
+            false,
+            declared,
+            explicit_settings,
+        ),
         Command::Test { project, fixtures } => test(project, fixtures.as_deref()),
         Command::Package { project, output } => {
             Ok(json!({"packageDigest":deployment::package(project,output)?,"root":output}))
         }
-        Command::Plan { remove_workflow } | Command::Apply { remove_workflow, .. } => {
+        Command::Plan { remove_workflow }
+        | Command::Apply {
+            remove_workflow, ..
+        } => {
             let apply = matches!(cli.command, Command::Apply { .. });
             let r = runtime(cli, declared)?;
             let workflows = deployment::load_workflows(deployment::config(&r)?)?;
             let store = deployment::open_ctl(&r, apply).await?;
             if apply {
-                let result = if matches!(cli.command, Command::Apply { initial_only: true, .. }) {
+                let result = if matches!(
+                    cli.command,
+                    Command::Apply {
+                        initial_only: true,
+                        ..
+                    }
+                ) {
                     deployment::apply_initial(&store, &r, &workflows).await?
                 } else {
                     deployment::apply(&store, &r, &workflows, remove_workflow).await?
                 };
-                serde_json::to_value(result)
-                    .map_err(|_| CoordinatorError::new("output-unavailable", "cannot encode activation"))
+                serde_json::to_value(result).map_err(|_| {
+                    CoordinatorError::new("output-unavailable", "cannot encode activation")
+                })
             } else {
                 deployment::plan(&store, &r, &workflows, remove_workflow).await
             }
@@ -1008,21 +1084,52 @@ async fn execute(
             let workflows = deployment::load_workflows(deployment::config(&r)?)?;
             workflows.validate(&r)?;
             let store = deployment::open_ctl(&r, false).await?;
-            let (active, held_runs, findings) = deployment::check_status(&store, &r, workflows.digest()).await?;
+            let (active, held_runs, findings) =
+                deployment::check_status(&store, &r, workflows.digest()).await?;
             let d = deployment::config(&r)?;
-            Ok(json!({"status":"checked","databaseId":d.database_id,"workflowsDigest":workflows.digest(),"workflows":workflows.package_digests(),"schemaVersion":crate::store::SCHEMA_VERSION,"runtimeRole":d.runtime_role,"active":active,"heldRuns":held_runs,"diagnostics":findings}))
+            Ok(
+                json!({"status":"checked","databaseId":d.database_id,"workflowsDigest":workflows.digest(),"workflows":workflows.package_digests(),"schemaVersion":crate::store::SCHEMA_VERSION,"runtimeRole":d.runtime_role,"active":active,"heldRuns":held_runs,"diagnostics":findings}),
+            )
         }
         Command::Openapi => Ok(http::openapi()),
-        Command::Types { project, language, output } => {
+        Command::Types {
+            project,
+            language,
+            output,
+        } => {
             let definition = Definition::load(project)?;
-            let language = match language { SdkLanguage::Typescript => crate::sdk::Language::Typescript, SdkLanguage::Python => crate::sdk::Language::Python };
+            let language = match language {
+                SdkLanguage::Typescript => crate::sdk::Language::Typescript,
+                SdkLanguage::Python => crate::sdk::Language::Python,
+            };
             let source = crate::sdk::generate(&definition, language)?;
-            std::fs::write(output, source).map_err(|_| CoordinatorError::new("output-unavailable", "cannot write the typed workflow client").suggest("Name a writable output file."))?;
-            Ok(json!({"status":"exported","output":output,"workflow":definition.workflow.id,"workflowRevision":definition.digest}))
+            std::fs::write(output, source).map_err(|_| {
+                CoordinatorError::new(
+                    "output-unavailable",
+                    "cannot write the typed workflow client",
+                )
+                .suggest("Name a writable output file.")
+            })?;
+            Ok(
+                json!({"status":"exported","output":output,"workflow":definition.workflow.id,"workflowRevision":definition.digest}),
+            )
         }
         Command::Workflow { workflow, service } => {
-            if !crate::definition::valid_name(workflow) { return Err(CoordinatorError::new("input-invalid", "supply a bounded workflow identifier")); }
-            remote(service, reqwest::Method::GET, &format!("/v1/workflows/{workflow}"), None, None, peer).await
+            if !crate::definition::valid_name(workflow) {
+                return Err(CoordinatorError::new(
+                    "input-invalid",
+                    "supply a bounded workflow identifier",
+                ));
+            }
+            remote(
+                service,
+                reqwest::Method::GET,
+                &format!("/v1/workflows/{workflow}"),
+                None,
+                None,
+                peer,
+            )
+            .await
         }
         Command::Start {
             workflow,
@@ -1031,14 +1138,22 @@ async fn execute(
             key_file,
             service,
         } => {
-            let input = registry_platform_canonical_json::parse_json_strict(&read(input, 65_536, "--input")?)
-                .map_err(|_| CoordinatorError::new("input-invalid", "input must be unambiguous JSON").suggest("Write the --input file as one JSON value without duplicate member names."))?;
+            let input = registry_platform_canonical_json::parse_json_strict(&read(
+                input, 65_536, "--input",
+            )?)
+            .map_err(|_| {
+                CoordinatorError::new("input-invalid", "input must be unambiguous JSON").suggest(
+                    "Write the --input file as one JSON value without duplicate member names.",
+                )
+            })?;
             let key = text_file(key_file, 256, "--key-file")?;
             remote(
                 service,
                 reqwest::Method::POST,
                 "/v1/runs",
-                Some(json!({"workflow":workflow,"workflowRevision":workflow_revision,"input":input})),
+                Some(
+                    json!({"workflow":workflow,"workflowRevision":workflow_revision,"input":input}),
+                ),
                 Some(&key),
                 peer,
             )
@@ -1089,15 +1204,7 @@ async fn execute(
                 query.push_str("&outcome=");
                 query.push_str(outcome);
             }
-            remote(
-                service,
-                reqwest::Method::GET,
-                &query,
-                None,
-                None,
-                peer,
-            )
-            .await
+            remote(service, reqwest::Method::GET, &query, None, None, peer).await
         }
         Command::Inspect { run, service } => {
             remote(
@@ -1110,19 +1217,42 @@ async fn execute(
             )
             .await
         }
-        Command::RetrySame { run, reason, service }
-        | Command::Cancel { run, reason, service }
-        | Command::Reconcile { run, reason, service } => {
+        Command::RetrySame {
+            run,
+            reason_code,
+            operator_reference,
+            service,
+        }
+        | Command::Cancel {
+            run,
+            reason_code,
+            operator_reference,
+            service,
+        }
+        | Command::Reconcile {
+            run,
+            reason_code,
+            operator_reference,
+            service,
+        } => {
+            let reason = CoordinatorReason {
+                reason_code: *reason_code,
+                operator_reference: operator_reference.clone(),
+            };
+            validate_reason(&reason, false)?;
             let action = match cli.command {
                 Command::RetrySame { .. } => "retry-same",
                 Command::Cancel { .. } => "cancel",
                 _ => "reconcile",
             };
+            let body = serde_json::to_value(&reason).map_err(|_| {
+                CoordinatorError::new("output-unavailable", "cannot encode operator reason")
+            })?;
             remote(
                 service,
                 reqwest::Method::POST,
                 &format!("/v1/runs/{run}/{action}"),
-                Some(json!({"reason":reason})),
+                Some(body),
                 None,
                 peer,
             )
@@ -1140,26 +1270,111 @@ async fn execute(
             .await
         }
         Command::Doctor { service } => {
-            remote(service, reqwest::Method::GET, "/v1/doctor", None, None, peer).await
-        }
-        Command::RestoreHold { reason, service } | Command::ReleaseRestoreHold { reason, service } => {
             remote(
                 service,
-                reqwest::Method::POST,
-                if matches!(cli.command, Command::RestoreHold { .. }) {
-                    "/v1/restore-hold"
-                } else {
-                    "/v1/release-restore-hold"
-                },
-                Some(json!({"reason":reason})),
+                reqwest::Method::GET,
+                "/v1/doctor",
+                None,
                 None,
                 peer,
             )
             .await
         }
-        Command::ReleaseAdmissionHold { recovery_reference, admission_history_complete, prior_deployment_fenced, service } => remote(service,reqwest::Method::POST,"/v1/release-admission-hold",Some(json!({"recoveryReference":recovery_reference,"admissionHistoryComplete":admission_history_complete,"priorDeploymentFenced":prior_deployment_fenced})),None,peer).await,
-        Command::CompleteExecutionRecovery { recovery_reference, execution_history_complete, prior_deployment_fenced, service } => remote(service,reqwest::Method::POST,"/v1/complete-execution-recovery",Some(json!({"recoveryReference":recovery_reference,"executionHistoryComplete":execution_history_complete,"priorDeploymentFenced":prior_deployment_fenced})),None,peer).await,
-        Command::Retain { before, limit, service } => {
+        Command::RestoreHold {
+            reason_code,
+            operator_reference,
+            service,
+        } => {
+            let reason = CoordinatorReason {
+                reason_code: *reason_code,
+                operator_reference: operator_reference.clone(),
+            };
+            validate_reason(&reason, false)?;
+            let body = serde_json::to_value(&reason).map_err(|_| {
+                CoordinatorError::new("output-unavailable", "cannot encode operator reason")
+            })?;
+            remote(
+                service,
+                reqwest::Method::POST,
+                "/v1/restore-hold",
+                Some(body),
+                None,
+                peer,
+            )
+            .await
+        }
+        Command::ReleaseRestoreHold {
+            reason_code,
+            operator_reference,
+            service,
+        } => {
+            let reason = CoordinatorReason {
+                reason_code: *reason_code,
+                operator_reference: Some(operator_reference.clone()),
+            };
+            validate_reason(&reason, true)?;
+            let body = serde_json::to_value(&reason).map_err(|_| {
+                CoordinatorError::new("output-unavailable", "cannot encode operator reason")
+            })?;
+            remote(
+                service,
+                reqwest::Method::POST,
+                "/v1/release-restore-hold",
+                Some(body),
+                None,
+                peer,
+            )
+            .await
+        }
+        Command::ReleaseAdmissionHold {
+            reason_code,
+            operator_reference,
+            admission_history_complete,
+            prior_deployment_fenced,
+            service,
+        } => {
+            remote(
+                service,
+                reqwest::Method::POST,
+                "/v1/release-admission-hold",
+                Some(json!({
+                    "reasonCode": reason_code.as_str(),
+                    "operatorReference": operator_reference.as_str(),
+                    "admissionHistoryComplete": admission_history_complete,
+                    "priorDeploymentFenced": prior_deployment_fenced,
+                })),
+                None,
+                peer,
+            )
+            .await
+        }
+        Command::CompleteExecutionRecovery {
+            reason_code,
+            operator_reference,
+            execution_history_complete,
+            prior_deployment_fenced,
+            service,
+        } => {
+            remote(
+                service,
+                reqwest::Method::POST,
+                "/v1/complete-execution-recovery",
+                Some(json!({
+                    "reasonCode": reason_code.as_str(),
+                    "operatorReference": operator_reference.as_str(),
+                    "executionHistoryComplete": execution_history_complete,
+                    "priorDeploymentFenced": prior_deployment_fenced,
+                })),
+                None,
+                peer,
+            )
+            .await
+        }
+        Command::Retain {
+            before,
+            limit,
+            service,
+        } => {
             remote(
                 service,
                 reqwest::Method::POST,

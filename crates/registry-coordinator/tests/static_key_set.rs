@@ -45,15 +45,18 @@ async fn build(document: &Value) -> Result<(), registry_coordinator::Coordinator
             "allowedClients": "from-access-profiles",
         }},
         "accessProfiles": {"journey-app": {
+            "actsAs": "requester",
             "requesterClients":["journey-app"],"subjects": ["subject"], "requiredScopes": ["coordinator:start"],
-            "workflows": ["follow-up"], "actions": ["start"],
         }},
     });
     let access = RuntimeConfigLoader::new_without_posture(envelope)
         .parse_str::<AccessConfig>(&document.to_string(), |_| None)
         .unwrap()
         .config;
-    access.authenticator(&secrets, None).await.map(|_| ())
+    access
+        .authenticator_with_grants(&secrets, None, std::collections::BTreeMap::new())
+        .await
+        .map(|_| ())
 }
 
 #[tokio::test]

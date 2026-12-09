@@ -4249,7 +4249,7 @@ formats:
       requiredText: /namespace
       optionalText: /connections/applications/profile
       integer: /deployment/activeStateKey
-      boolean: /deployment/authentication/accessProfiles/institution-operator/operator
+      boolean: none
       set: /connections/applications/authorization/scopes
     securityMembers:
       - pointer: /connections/*/completion
@@ -4262,6 +4262,20 @@ formats:
         whenOmitted: closed
       - pointer: /deployment/metricsListener/networkExposure
         whenOmitted: closed
+      - pointer: /deployment/operatorProfiles
+        whenOmitted: refused
+      - pointer: /deployment/recoveryProfiles
+        whenOmitted: refused
+      - pointer: /deployment/workflows
+        whenOmitted: refused
+      - pointer: /deployment/workflows/*/package/expectedDigest
+        whenOmitted: refused
+      - pointer: /deployment/workflows/*/startingProfiles
+        whenOmitted: refused
+      - pointer: /deployment/workflows/*/operatorProfiles
+        whenOmitted: refused
+      - pointer: /deployment/workflows/*/recoveryProfiles
+        whenOmitted: refused
       - pointer: /deployment/authentication/accessProfiles
         whenOmitted: refused
       - pointer: /deployment/authentication/issuers
@@ -4278,15 +4292,15 @@ formats:
         whenOmitted: closed
       - pointer: /deployment/authentication/issuers/*/clientActorKinds
         whenOmitted: closed
-      - pointer: /deployment/authentication/accessProfiles/*/actions
+      - pointer: /deployment/authentication/accessProfiles/*/actsAs
         whenOmitted: refused
       - pointer: /deployment/authentication/accessProfiles/*/requesterClients
         whenOmitted: refused
       - pointer: /deployment/authentication/accessProfiles/*/subjects
         whenOmitted: refused
-      - pointer: /deployment/packages/*/expectedDigest
+      - pointer: /deployment/authentication/accessProfiles/*/requiredScopes
         whenOmitted: refused
-    restrictingMembers: [/deployment/authentication/issuers/*/allowedClients, /deployment/authentication/issuers/*/assertionIssuers, /deployment/authentication/accessProfiles/*/requesterClients, /deployment/authentication/accessProfiles/*/subjects]
+    restrictingMembers: [/deployment/authentication/issuers/*/allowedClients, /deployment/authentication/issuers/*/assertionIssuers, /deployment/authentication/accessProfiles/*/requesterClients, /deployment/authentication/accessProfiles/*/subjects, /deployment/authentication/accessProfiles/*/requiredScopes]
   - id: coordinator/fixture
     product: coordinator
     title: Coordinator fixture

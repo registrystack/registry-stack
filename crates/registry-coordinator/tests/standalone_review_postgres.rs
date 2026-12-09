@@ -291,7 +291,16 @@ async fn withdrawal_reports_already_terminal_races_under_its_own_current_authori
                         client_id: "operator".into(),
                         operator: true,
                     },
-                    "synthetic-withdrawal",
+                    &registry_coordinator::reason::CoordinatorReason {
+                        reason_code:
+                            registry_coordinator::reason::CoordinatorReasonCode::RequestWithdrawn,
+                        operator_reference: Some(
+                            registry_coordinator::reason::OperatorReference::parse(
+                                "synthetic-withdrawal",
+                            )
+                            .unwrap(),
+                        ),
+                    },
                 )
                 .await
                 .unwrap();

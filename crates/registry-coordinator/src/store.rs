@@ -51,12 +51,32 @@ enum InspectionBinding<'a> {
 /// The protected state schema version. It is written once, when apply creates
 /// the namespace, to `control.schema_version` and to the activation migration
 /// ledger, and every state transaction fences on it.
-pub(crate) const SCHEMA_VERSION: i32 = 7;
+pub(crate) const SCHEMA_VERSION: i32 = 8;
 
 /// Identifies a namespace whose tables this runtime created and owns.
 const NAMESPACE_MARKER: &str = "registry-coordinator protected-state";
 
-pub(crate) const AUDIT_SCHEMA: &str = "registry-coordinator/audit/v1";
+/// Current Coordinator audit journal schema (clear `reasonCode` and optional
+/// `operatorReference` on recovery requests).
+pub const AUDIT_SCHEMA: &str = "registry-coordinator/audit/v2";
+
+/// Historical Coordinator audit journal schema (keyed `reasonRef`). Existing
+/// v1 entries remain readable and verifiable beside v2 entries.
+pub const AUDIT_SCHEMA_V1: &str = "registry-coordinator/audit/v1";
+
+/// Decode and verify one Coordinator audit journal line, accepting both
+/// `registry-coordinator/audit/v1` and `registry-coordinator/audit/v2` entries.
+pub fn parse_audit_entry(line: &[u8]) -> Result<registry_platform_audit::StoredAuditEntry> {
+    let entry = registry_platform_audit::AuditSegments::parse_line(line)
+        .map_err(|_| refused("audit-unavailable", "audit journal line is invalid"))?;
+    if entry.schema != AUDIT_SCHEMA && entry.schema != AUDIT_SCHEMA_V1 {
+        return Err(refused(
+            "audit-unavailable",
+            "audit journal entry schema is unsupported",
+        ));
+    }
+    Ok(entry)
+}
 
 /// Compiled definitions one process keeps: every flow a deployment serves
 /// (at most sixteen) plus the earlier snapshots its in-flight runs carry.
@@ -553,7 +573,7 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
         ),
         format!("CREATE TABLE {0}.control (
             id boolean PRIMARY KEY CHECK(id), database_id text NOT NULL, schema_version integer NOT NULL CHECK(schema_version={1}),
-            restore_hold boolean NOT NULL DEFAULT false, admissions_hold boolean NOT NULL DEFAULT false, restore_evidence_hash text, admission_recovery_hash text, active_flows_digest text, active_flows jsonb NOT NULL DEFAULT '{{}}', admission_key_commitment text NOT NULL, state_key_commitments jsonb NOT NULL);
+            restore_hold boolean NOT NULL DEFAULT false, admissions_hold boolean NOT NULL DEFAULT false, active_flows_digest text, active_flows jsonb NOT NULL DEFAULT '{{}}', admission_key_commitment text NOT NULL, state_key_commitments jsonb NOT NULL);
             CREATE TABLE {0}.runs (
             run_id uuid PRIMARY KEY, start_identity text UNIQUE NOT NULL, input_digest text NOT NULL, owner_hash text NOT NULL,
             workflow_id text NOT NULL, workflow_version text NOT NULL, definition_digest text NOT NULL,
@@ -3647,18 +3667,93 @@ mod tests {
     /// every statement that creates the schema, including the shared dispatch
     /// job table, its product widening, and the activation ledger.
     #[test]
-    fn schema_version_7_is_pinned() {
+    fn schema_version_8_is_pinned() {
         let mut ddl = schema_statements("coordinator_pin").expect("a valid namespace");
         ddl.push(crate::deployment::activation_ledger_statements());
         let digest = hex::encode(Sha256::digest(ddl.join("\n")));
         assert_eq!(
             (SCHEMA_VERSION, digest.as_str()),
             (
-                7,
-                "ccc850397a0304baf054aa3315a789ac7889afa953abb3f93a32ccef8d181b48"
+                8,
+                "b1549f9325a317f62771361c43c0556da9ccc9f4f4fec7091637a0964d0676a3"
             ),
             "the protected state schema DDL changed at this SCHEMA_VERSION; {MIGRATION_PIN_RULE}"
         );
+    }
+
+    #[tokio::test]
+    async fn audit_v2_journal_keeps_existing_v1_entries_readable_and_verifiable() {
+        use crate::reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference};
+        use registry_platform_audit::{AuditDestination, AuditEntry, AuditPhase, FileDestination};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let v1_line = serde_json::json!({
+            "schema": AUDIT_SCHEMA_V1,
+            "eventId": "00000000-0000-4000-8000-000000000001",
+            "time": "2026-12-01T00:00:00Z",
+            "phase": "request",
+            "posture": "production",
+            "correlation": "corr-v1",
+            "record": {
+                "action": "cancel",
+                "actorRef": "actor-hash",
+                "runRef": "run-hash",
+                "reasonRef": "legacy-reason-hash"
+            }
+        });
+        std::fs::write(&path, format!("{v1_line}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let destination = AuditDestination::File(FileDestination::new(&path).unwrap());
+        let writer = AuditWriter::open(destination, registry_platform_config::Posture::Production)
+            .await
+            .unwrap();
+        let mut record = serde_json::json!({
+            "action": "cancel",
+            "actorRef": "actor-hash",
+            "runRef": "run-hash",
+        });
+        CoordinatorReason {
+            reason_code: CoordinatorReasonCode::RequestWithdrawn,
+            operator_reference: Some(OperatorReference::parse("INC-1482").unwrap()),
+        }
+        .name_in(&mut record);
+        writer
+            .append(AuditEntry::request(AUDIT_SCHEMA, "corr-v2", record))
+            .await
+            .unwrap();
+        drop(writer);
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 2);
+
+        let first = parse_audit_entry(lines[0].as_bytes()).unwrap();
+        assert_eq!(first.schema, AUDIT_SCHEMA_V1);
+        assert_eq!(first.phase, AuditPhase::Request);
+        assert_eq!(first.record["reasonRef"], "legacy-reason-hash");
+
+        let second = parse_audit_entry(lines[1].as_bytes()).unwrap();
+        assert_eq!(second.schema, AUDIT_SCHEMA);
+        assert_eq!(second.phase, AuditPhase::Request);
+        assert_eq!(second.record["reasonCode"], "request-withdrawn");
+        assert_eq!(second.record["operatorReference"], "INC-1482");
+        assert!(second.record.get("reasonRef").is_none());
+
+        let unknown_schema = serde_json::json!({
+            "schema": "registry-coordinator/audit/v99",
+            "eventId": "00000000-0000-4000-8000-000000000002",
+            "time": "2026-12-01T00:00:00Z",
+            "phase": "request",
+            "correlation": "corr-v99",
+            "record": {}
+        });
+        assert!(parse_audit_entry(unknown_schema.to_string().as_bytes()).is_err());
     }
 
     fn job(pure: bool) -> Job {

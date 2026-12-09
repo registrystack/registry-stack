@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Recovery references remain correlatable without disclosing operator text.
+//! Recovery reasons are journaled in clear with closed codes and bounded references.
 #![cfg(feature = "postgres-test")]
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
@@ -7,7 +7,8 @@ use registry_coordinator::{
     definition::Definition,
     protected_state::StateKeys,
     protocol::{AdapterSet, CallOutcome, CallRequest},
-    store::{Actor, Store, StoreSecurity},
+    reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
+    store::{parse_audit_entry, Actor, Store, StoreSecurity, AUDIT_SCHEMA, AUDIT_SCHEMA_V1},
 };
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use serde_json::{json, Value};
@@ -18,7 +19,15 @@ use std::{
 };
 use uuid::Uuid;
 
-const REASON: &str = "investigation-sensitive-canary@example.invalid";
+const OPERATOR_REF: &str = "INC-2026-1482";
+
+fn reason(code: CoordinatorReasonCode, reference: Option<&str>) -> CoordinatorReason {
+    CoordinatorReason {
+        reason_code: code,
+        operator_reference: reference
+            .map(|r| OperatorReference::parse(r).expect("valid operator reference")),
+    }
+}
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -32,15 +41,15 @@ impl Write for Capture {
     }
 }
 impl Capture {
-    fn entries(&self) -> Vec<Value> {
+    fn raw_lines(&self) -> Vec<String> {
         let bytes = self.0.lock().unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
-        assert!(
-            !text.contains(REASON),
-            "operator text must stay out of audit"
-        );
-        text.lines()
-            .map(|line| serde_json::from_str(line).unwrap())
+        text.lines().map(ToOwned::to_owned).collect()
+    }
+    fn entries(&self) -> Vec<Value> {
+        self.raw_lines()
+            .into_iter()
+            .map(|line| serde_json::from_str(&line).unwrap())
             .collect()
     }
     fn clear(&self) {
@@ -173,55 +182,89 @@ workflow:
     h.capture.clear();
     h
 }
-fn assert_pair(entries: &[Value], action: &str, reason_ref: &str, outcome: &str) {
+fn assert_pair(
+    entries: &[Value],
+    action: &str,
+    expected_code: &str,
+    expected_reference: Option<&str>,
+    outcome: &str,
+) {
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["schema"], "registry-coordinator/audit/v1");
+    assert_eq!(entries[0]["schema"], AUDIT_SCHEMA);
+    assert_eq!(entries[1]["schema"], AUDIT_SCHEMA);
     assert_eq!(entries[0]["phase"], "request");
     assert_eq!(entries[1]["phase"], "response");
     assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
-    assert_eq!(entries[0]["record"].as_object().unwrap().len(), 4);
+    let expected_len = if expected_reference.is_some() { 5 } else { 4 };
+    assert_eq!(
+        entries[0]["record"].as_object().unwrap().len(),
+        expected_len
+    );
     assert_eq!(entries[1]["record"].as_object().unwrap().len(), 2);
     assert_eq!(entries[0]["record"]["action"], action);
     assert_eq!(entries[1]["record"]["action"], action);
-    assert_eq!(entries[0]["record"]["reasonRef"], reason_ref);
+    assert_eq!(entries[0]["record"]["reasonCode"], expected_code);
+    assert_eq!(
+        entries[0]["record"]
+            .get("operatorReference")
+            .and_then(Value::as_str),
+        expected_reference
+    );
+    assert!(entries[0]["record"].get("reasonRef").is_none());
+    assert!(entries[1]["record"].get("reasonCode").is_none());
+    assert!(entries[1]["record"].get("operatorReference").is_none());
     assert!(entries[1]["record"].get("reasonRef").is_none());
     assert_eq!(entries[1]["record"]["outcome"], outcome);
 }
 
 #[tokio::test]
-async fn every_recovery_action_audits_the_keyed_investigation_reference() {
+async fn every_recovery_action_audits_clear_reason_code_and_optional_operator_reference() {
     let h = harness().await;
     let owner = actor("owner", false);
     let operator = actor("operator", true);
     let original_deadline = h.store.status(h.run).await.unwrap().deadline_at;
+    let retry_reason = reason(CoordinatorReasonCode::ReceiverRecovered, None);
+    let reconcile_reason = reason(CoordinatorReasonCode::ResponseLost, Some(OPERATOR_REF));
+    let cancel_reason = reason(CoordinatorReasonCode::RequestWithdrawn, None);
+    let restore_reason = reason(CoordinatorReasonCode::DatabaseRestore, Some(OPERATOR_REF));
     assert!(h
         .store
-        .retry_same_owned(h.run, "binding-a", &owner, REASON)
+        .retry_same_owned(h.run, "binding-a", &owner, &retry_reason)
         .await
         .is_err());
     assert!(h
         .store
-        .reconcile_owned(h.run, "binding-a", &owner, REASON, &NoIo)
+        .reconcile_owned(h.run, "binding-a", &owner, &reconcile_reason, &NoIo)
         .await
         .is_err());
-    h.store.cancel_owned(h.run, &owner, REASON).await.unwrap();
-    h.store.set_restore_hold(&operator, REASON).await.unwrap();
     h.store
-        .complete_execution_recovery(&operator, REASON, true, true)
+        .cancel_owned(h.run, &owner, &cancel_reason)
         .await
         .unwrap();
     h.store
-        .release_restore_hold(&operator, REASON)
+        .set_restore_hold(&operator, &restore_reason)
         .await
         .unwrap();
     h.store
-        .release_admission_hold(&operator, REASON, true, true)
+        .complete_execution_recovery(&operator, &restore_reason, true, true)
+        .await
+        .unwrap();
+    h.store
+        .release_restore_hold(&operator, &restore_reason)
+        .await
+        .unwrap();
+    h.store
+        .release_admission_hold(&operator, &restore_reason, true, true)
         .await
         .unwrap();
     assert_eq!(
         h.store.status(h.run).await.unwrap().deadline_at,
         original_deadline
     );
+    for line in h.capture.raw_lines() {
+        let parsed = parse_audit_entry(line.as_bytes()).expect("every v2 line verifies");
+        assert_eq!(parsed.schema, AUDIT_SCHEMA);
+    }
     let all_entries = h.capture.entries();
     assert_eq!(
         all_entries.len(),
@@ -233,57 +276,100 @@ async fn every_recovery_action_audits_the_keyed_investigation_reference() {
         .filter(|entry| entry["record"].get("stepRef").is_none())
         .collect();
     assert_eq!(entries.len(), 14);
-    let reference = profile()
-        .key_hasher()
-        .audit_reference_hash("reason-v1", &h.namespace, REASON)
-        .unwrap();
-    for (pair, (action, outcome)) in entries.chunks_exact(2).zip([
-        ("retry-same", "unknown"),
-        ("reconcile", "unknown"),
-        ("cancel", "accepted"),
-        ("restore-hold", "accepted"),
-        ("complete-execution-recovery", "accepted"),
-        ("release-restore-hold", "accepted"),
-        ("release-admission-hold", "accepted"),
+    for (pair, (action, code, reference, outcome)) in entries.chunks_exact(2).zip([
+        ("retry-same", "receiver-recovered", None, "unknown"),
+        ("reconcile", "response-lost", Some(OPERATOR_REF), "unknown"),
+        ("cancel", "request-withdrawn", None, "accepted"),
+        (
+            "restore-hold",
+            "database-restore",
+            Some(OPERATOR_REF),
+            "accepted",
+        ),
+        (
+            "complete-execution-recovery",
+            "database-restore",
+            Some(OPERATOR_REF),
+            "accepted",
+        ),
+        (
+            "release-restore-hold",
+            "database-restore",
+            Some(OPERATOR_REF),
+            "accepted",
+        ),
+        (
+            "release-admission-hold",
+            "database-restore",
+            Some(OPERATOR_REF),
+            "accepted",
+        ),
     ]) {
-        assert_pair(pair, action, &reference, outcome);
+        assert_pair(pair, action, code, reference, outcome);
     }
     h.capture.clear();
     h.store
-        .set_restore_hold(&operator, "another-investigation")
+        .set_restore_hold(&operator, &reason(CoordinatorReasonCode::Incident, None))
         .await
         .unwrap();
-    assert_ne!(h.capture.entries()[0]["record"]["reasonRef"], reference);
-    assert_ne!(
-        profile()
-            .key_hasher()
-            .audit_reference_hash("reason-v1", "another-deployment", REASON)
-            .unwrap(),
-        reference
-    );
+    let hold_entries = h.capture.entries();
+    assert_pair(&hold_entries, "restore-hold", "incident", None, "accepted");
     h.capture.clear();
     h.store.status_owned(h.run, &owner).await.unwrap();
-    assert!(h.capture.entries()[0]["record"].get("reasonRef").is_none());
+    let status_entries = h.capture.entries();
+    assert_eq!(status_entries[0]["schema"], AUDIT_SCHEMA);
+    assert!(status_entries[0]["record"].get("reasonCode").is_none());
+    assert!(status_entries[0]["record"]
+        .get("operatorReference")
+        .is_none());
+    assert!(status_entries[0]["record"].get("reasonRef").is_none());
 }
 
 #[tokio::test]
-async fn invalid_references_and_foreign_owners_cannot_authorize_recovery() {
+async fn missing_required_references_and_foreign_owners_cannot_authorize_recovery() {
     let h = harness().await;
     let owner = actor("owner", false);
-    for invalid in ["", "control\ncanary", &"x".repeat(257)] {
-        assert_eq!(
-            h.store
-                .cancel_owned(h.run, &owner, invalid)
-                .await
-                .unwrap_err()
-                .code,
-            "reason-invalid"
-        );
-    }
+    let operator = actor("operator", true);
+    let bare_other = reason(CoordinatorReasonCode::Other, None);
+    let bare_restore = reason(CoordinatorReasonCode::DatabaseRestore, None);
+    let incident = reason(CoordinatorReasonCode::Incident, Some(OPERATOR_REF));
+
+    assert_eq!(
+        h.store
+            .cancel_owned(h.run, &owner, &bare_other)
+            .await
+            .unwrap_err()
+            .code,
+        "reason-reference-required"
+    );
+    assert_eq!(
+        h.store
+            .release_restore_hold(&operator, &bare_restore)
+            .await
+            .unwrap_err()
+            .code,
+        "reason-reference-required"
+    );
+    assert_eq!(
+        h.store
+            .complete_execution_recovery(&operator, &bare_restore, true, true)
+            .await
+            .unwrap_err()
+            .code,
+        "reason-reference-required"
+    );
+    assert_eq!(
+        h.store
+            .release_admission_hold(&operator, &bare_restore, true, true)
+            .await
+            .unwrap_err()
+            .code,
+        "reason-reference-required"
+    );
     assert!(h.capture.entries().is_empty());
     assert_eq!(
         h.store
-            .set_restore_hold(&owner, REASON)
+            .set_restore_hold(&owner, &incident)
             .await
             .unwrap_err()
             .code,
@@ -293,17 +379,19 @@ async fn invalid_references_and_foreign_owners_cannot_authorize_recovery() {
     let foreign = actor("foreign", false);
     assert_eq!(
         h.store
-            .cancel_owned(h.run, &foreign, REASON)
+            .cancel_owned(h.run, &foreign, &incident)
             .await
             .unwrap_err()
             .code,
         "run-absent"
     );
-    let reference = profile()
-        .key_hasher()
-        .audit_reference_hash("reason-v1", &h.namespace, REASON)
-        .unwrap();
-    assert_pair(&h.capture.entries(), "cancel", &reference, "unknown");
+    assert_pair(
+        &h.capture.entries(),
+        "cancel",
+        "incident",
+        Some(OPERATOR_REF),
+        "unknown",
+    );
     assert_eq!(h.store.status(h.run).await.unwrap().state, "running");
     assert!(!h.store.doctor().await.unwrap().restore_hold);
 }
@@ -313,6 +401,7 @@ async fn recovery_audit_failure_preserves_request_and_response_release_gates() {
     let h = harness().await;
     let owner = actor("owner", false);
     let operator = actor("operator", true);
+    let incident = reason(CoordinatorReasonCode::Incident, Some(OPERATOR_REF));
     let failing = h
         .open(LimitedSink {
             capture: h.capture.clone(),
@@ -321,7 +410,7 @@ async fn recovery_audit_failure_preserves_request_and_response_release_gates() {
         .await;
     assert_eq!(
         failing
-            .cancel_owned(h.run, &owner, REASON)
+            .cancel_owned(h.run, &owner, &incident)
             .await
             .unwrap_err()
             .code,
@@ -329,7 +418,7 @@ async fn recovery_audit_failure_preserves_request_and_response_release_gates() {
     );
     assert_eq!(
         failing
-            .set_restore_hold(&operator, REASON)
+            .set_restore_hold(&operator, &incident)
             .await
             .unwrap_err()
             .code,
@@ -346,7 +435,7 @@ async fn recovery_audit_failure_preserves_request_and_response_release_gates() {
         .await;
     assert_eq!(
         terminal_failing
-            .cancel_owned(h.run, &owner, REASON)
+            .cancel_owned(h.run, &owner, &incident)
             .await
             .unwrap_err()
             .code,
@@ -354,18 +443,15 @@ async fn recovery_audit_failure_preserves_request_and_response_release_gates() {
     );
     let entries = h.capture.entries();
     assert_eq!(entries.len(), 3, "operator intent and completed cancellation transition remain, but operator terminal release fails");
+    assert_eq!(entries[0]["schema"], AUDIT_SCHEMA);
     assert_eq!(entries[0]["phase"], "request");
     assert_eq!(entries[1]["phase"], "request");
     assert_eq!(entries[2]["phase"], "response");
     assert!(entries[1]["record"].get("stepRef").is_some());
     assert_eq!(entries[1]["correlation"], entries[2]["correlation"]);
-    assert_eq!(
-        entries[0]["record"]["reasonRef"],
-        profile()
-            .key_hasher()
-            .audit_reference_hash("reason-v1", &h.namespace, REASON)
-            .unwrap()
-    );
+    assert_eq!(entries[0]["record"]["reasonCode"], "incident");
+    assert_eq!(entries[0]["record"]["operatorReference"], OPERATOR_REF);
+    assert!(entries[0]["record"].get("reasonRef").is_none());
     assert_eq!(h.store.status(h.run).await.unwrap().state, "cancelled");
 }
 
@@ -397,7 +483,7 @@ async fn check_now_audits_the_caller_and_the_run_without_a_reason() {
     assert_eq!(answer.step, "wait");
     let entries = h.capture.entries();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["schema"], "registry-coordinator/audit/v1");
+    assert_eq!(entries[0]["schema"], AUDIT_SCHEMA);
     assert_eq!(entries[0]["phase"], "request");
     assert_eq!(entries[1]["phase"], "response");
     assert_eq!(entries[0]["correlation"], entries[1]["correlation"]);
@@ -407,7 +493,9 @@ async fn check_now_audits_the_caller_and_the_run_without_a_reason() {
     assert!(entries[0]["record"]["actorRef"].is_string());
     assert!(entries[0]["record"]["runRef"].is_string());
     assert!(
-        entries[0]["record"].get("reasonRef").is_none(),
+        entries[0]["record"].get("reasonCode").is_none()
+            && entries[0]["record"].get("operatorReference").is_none()
+            && entries[0]["record"].get("reasonRef").is_none(),
         "Check now takes no reason"
     );
     assert!(!entries[0].to_string().contains("synthetic-key"));
@@ -422,4 +510,50 @@ async fn check_now_audits_the_caller_and_the_run_without_a_reason() {
     let entries = h.capture.entries();
     assert_eq!(entries.len(), 2, "a refused Check now is audited too");
     assert_eq!(entries[1]["record"]["outcome"], "unknown");
+}
+
+#[tokio::test]
+async fn historical_v1_audit_entries_stay_readable_beside_v2_entries() {
+    let h = harness().await;
+    let owner = actor("owner", false);
+    h.store
+        .cancel_owned(
+            h.run,
+            &owner,
+            &reason(CoordinatorReasonCode::RequestWithdrawn, Some(OPERATOR_REF)),
+        )
+        .await
+        .unwrap();
+    let v2_lines = h.capture.raw_lines();
+    assert!(!v2_lines.is_empty());
+
+    let legacy_reason_ref = profile()
+        .key_hasher()
+        .audit_reference_hash("reason-v1", &h.namespace, "legacy-ticket-1")
+        .unwrap();
+    let v1_line = json!({
+        "schema": AUDIT_SCHEMA_V1,
+        "eventId": "00000000-0000-4000-8000-000000000001",
+        "time": "2026-01-01T00:00:00Z",
+        "phase": "request",
+        "posture": "production",
+        "correlation": "legacy-corr-1",
+        "record": {
+            "action": "cancel",
+            "actorRef": "actor-hash",
+            "runRef": "run-hash",
+            "reasonRef": legacy_reason_ref,
+        },
+    })
+    .to_string();
+
+    let parsed_v1 = parse_audit_entry(v1_line.as_bytes()).expect("v1 entry stays readable");
+    assert_eq!(parsed_v1.schema, AUDIT_SCHEMA_V1);
+    assert_eq!(parsed_v1.record["reasonRef"], legacy_reason_ref);
+
+    let parsed_v2 = parse_audit_entry(v2_lines[0].as_bytes()).expect("v2 entry stays readable");
+    assert_eq!(parsed_v2.schema, AUDIT_SCHEMA);
+    assert_eq!(parsed_v2.record["reasonCode"], "request-withdrawn");
+    assert_eq!(parsed_v2.record["operatorReference"], OPERATOR_REF);
+    assert!(parsed_v2.record.get("reasonRef").is_none());
 }

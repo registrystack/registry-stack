@@ -58,9 +58,9 @@ Four more gauges show holds and attention, all read from the database at scrape 
 **Clear.**
 
 - `coordinatorctl inspect --run` shows one run before you act.
-- `coordinatorctl retry-same`, `coordinatorctl reconcile`, and `coordinatorctl cancel` each take `--run` and `--reason`.
+- `coordinatorctl retry-same`, `coordinatorctl reconcile`, and `coordinatorctl cancel` each take `--run`, `--reason-code`, and optional `--operator-reference` (required when `--reason-code` is `other`).
 - `coordinatorctl check-now` takes `--run` and `--step` and reads a waiting step now.
-- `coordinatorctl release-restore-hold`, `coordinatorctl release-admission-hold`, and `coordinatorctl complete-execution-recovery` lift the matching hold.
+- `coordinatorctl release-restore-hold`, `coordinatorctl release-admission-hold`, and `coordinatorctl complete-execution-recovery` lift the matching hold and each require `--reason-code` and `--operator-reference`.
 - `coordinatorctl retain` erases ended payloads, with `--before` and `--limit` (default and maximum 100).
 
 A run held as `definition-refused` cannot be ended with retry-same, reconcile, or cancel.

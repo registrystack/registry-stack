@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Owned access, cancellation, observation and custody maintenance.
 use super::*;
-use crate::protocol::{AdapterSet, ReconciliationOutcome};
+use crate::{
+    protocol::{AdapterSet, ReconciliationOutcome},
+    reason::{validate_reason, CoordinatorReason},
+};
 use registry_platform_audit::AuditRequest;
 use registry_platform_authcommon::FailedCheck;
 use serde_json::json;
@@ -140,15 +143,6 @@ impl Store {
         }
         Ok(())
     }
-    fn reason(reason: &str) -> Result<()> {
-        if reason.is_empty() || reason.len() > 256 || reason.chars().any(char::is_control) {
-            return Err(refused(
-                "reason-invalid",
-                "supply a bounded reference to the operation's reason or evidence",
-            ));
-        }
-        Ok(())
-    }
     pub(super) fn reference(&self, class: &str, value: &str) -> String {
         self.security
             .audit_profile
@@ -161,12 +155,12 @@ impl Store {
         action: &str,
         actor: &Actor,
         run: Option<Uuid>,
-        reason: Option<&str>,
+        reason: Option<&CoordinatorReason>,
     ) -> Result<AuditRequest> {
         let owner = self.owner(actor)?;
         let mut record = json!({"action":action,"actorRef":self.reference("actor-v1",&owner),"runRef":run.map(|r|self.reference("run-v1",&r.to_string()))});
         if let Some(reason) = reason {
-            record["reasonRef"] = json!(self.reference("reason-v1", reason));
+            reason.name_in(&mut record);
         }
         self.security
             .audit
@@ -184,7 +178,7 @@ impl Store {
         action: &str,
         actor: &Actor,
         run: Option<Uuid>,
-        reason: Option<&str>,
+        reason: Option<&CoordinatorReason>,
         work: impl Future<Output = Result<T>>,
     ) -> Result<T> {
         let request = self.audit_begin(action, actor, run, reason).await?;
@@ -425,9 +419,9 @@ impl Store {
         run: Uuid,
         binding: &str,
         actor: &Actor,
-        reason: &str,
+        reason: &CoordinatorReason,
     ) -> Result<()> {
-        Self::reason(reason)?;
+        validate_reason(reason, false)?;
         self.audited("retry-same", actor, Some(run), Some(reason), async {
             let mut client = self.client().await.map_err(unavailable)?;
             let tx = client.transaction().await.map_err(unavailable)?;
@@ -442,8 +436,13 @@ impl Store {
     }
     /// Stop further progression. An in-flight effect remains uncertain until an
     /// authoritative receipt is observed. Cancellation never undoes a product effect.
-    pub async fn cancel_owned(&self, run: Uuid, actor: &Actor, reason: &str) -> Result<RunStatus> {
-        Self::reason(reason)?;
+    pub async fn cancel_owned(
+        &self,
+        run: Uuid,
+        actor: &Actor,
+        reason: &CoordinatorReason,
+    ) -> Result<RunStatus> {
+        validate_reason(reason, false)?;
         self.audited("cancel",actor,Some(run), Some(reason),async {
             let mut client=self.client().await.map_err(unavailable)?;
             let tx=client.transaction().await.map_err(unavailable)?;
@@ -503,10 +502,10 @@ impl Store {
         run: Uuid,
         binding: &str,
         actor: &Actor,
-        reason: &str,
+        reason: &CoordinatorReason,
         adapters: &dyn AdapterSet,
     ) -> Result<RunInspection> {
-        Self::reason(reason)?;
+        validate_reason(reason, false)?;
         self.audited("reconcile",actor,Some(run), Some(reason),async {
             let mut client=self.client().await.map_err(unavailable)?;
             let tx=client.transaction().await.map_err(unavailable)?;
@@ -795,16 +794,16 @@ impl Store {
             held_runs,
         })
     }
-    pub async fn set_restore_hold(&self, actor: &Actor, reason: &str) -> Result<()> {
+    pub async fn set_restore_hold(&self, actor: &Actor, reason: &CoordinatorReason) -> Result<()> {
         Self::operator(actor)?;
-        Self::reason(reason)?;
+        validate_reason(reason, false)?;
         self.audited("restore-hold", actor, None, Some(reason), async {
             let mut client = self.client().await.map_err(unavailable)?;
             let tx = client.transaction().await.map_err(unavailable)?;
             self.verify_transaction(&tx).await.map_err(unavailable)?;
             tx.execute(
                 &format!(
-                    "UPDATE {}.control SET restore_hold=true,admissions_hold=true,restore_evidence_hash=NULL,admission_recovery_hash=NULL WHERE id",
+                    "UPDATE {}.control SET restore_hold=true,admissions_hold=true WHERE id",
                     self.namespace
                 ),
                 &[],
@@ -816,38 +815,43 @@ impl Store {
         })
         .await
     }
-    /// `evidence` references the operator's external fencing and recovery record.
-    /// A database cannot observe a prior deployment or prove that it is stopped.
-    pub async fn release_restore_hold(&self, actor: &Actor, evidence: &str) -> Result<()> {
+    /// `reason` requires an `operatorReference` naming the operator's external
+    /// fencing and recovery record. A database cannot observe a prior
+    /// deployment or prove that it is stopped.
+    pub async fn release_restore_hold(
+        &self,
+        actor: &Actor,
+        reason: &CoordinatorReason,
+    ) -> Result<()> {
         Self::operator(actor)?;
-        Self::reason(evidence)?;
-        self.audited("release-restore-hold",actor,None, Some(evidence),async {
+        validate_reason(reason, true)?;
+        self.audited("release-restore-hold",actor,None, Some(reason),async {
             let mut client=self.client().await.map_err(unavailable)?;let tx=client.transaction().await.map_err(unavailable)?;
             self.verify_transaction(&tx).await.map_err(unavailable)?;
             // Serialize release with restore/cancellation I/O fences. No replay
             // is triggered by releasing this deployment-wide hold.
             tx.query_one(&format!("SELECT id FROM {}.control WHERE id FOR UPDATE",self.namespace),&[]).await.map_err(unavailable)?;
             if self.restore_has_unresolved_work(&tx).await? {return Err(refused("restore-unresolved","wait for active leases, complete fenced execution recovery for safe expired leases or cancelled evaluations, and reconcile uncertain mutations before releasing the restore hold"));}
-            tx.execute(&format!("UPDATE {}.control SET restore_hold=false,restore_evidence_hash=$1 WHERE id AND restore_hold",self.namespace),&[&self.reference("restore-evidence-v1",evidence)]).await.map_err(unavailable)?;
+            tx.execute(&format!("UPDATE {}.control SET restore_hold=false WHERE id AND restore_hold",self.namespace),&[]).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)
         }).await
     }
-    /// A trusted operator attests to complete admission history and external
+    /// A trusted operator attests to complete execution history and external
     /// fencing. This does not manufacture missing history or prove it from the
     /// restored database. Leave ingress held when those facts are unknown.
     pub async fn complete_execution_recovery(
         &self,
         actor: &Actor,
-        recovery_reference: &str,
+        reason: &CoordinatorReason,
         execution_history_complete: bool,
         prior_deployment_fenced: bool,
     ) -> Result<()> {
         Self::operator(actor)?;
-        Self::reason(recovery_reference)?;
+        validate_reason(reason, true)?;
         if !execution_history_complete || !prior_deployment_fenced {
             return Err(refused("restore-review-required","recover complete execution history and fence the prior deployment before clearing review"));
         }
-        self.audited("complete-execution-recovery",actor,None, Some(recovery_reference),async {
+        self.audited("complete-execution-recovery",actor,None, Some(reason),async {
             let mut client=self.client().await.map_err(unavailable)?;let tx=client.transaction().await.map_err(unavailable)?;
             self.verify_transaction(&tx).await.map_err(unavailable)?;
             let held:bool=tx.query_one(&format!("SELECT restore_hold FROM {}.control WHERE id FOR UPDATE",self.namespace),&[]).await.map_err(unavailable)?.get(0);
@@ -859,7 +863,6 @@ impl Store {
             // mutation later; its prepared Pending command must be held by a
             // subsequent recovery decision before execution can reopen.
             tx.execute(&format!("UPDATE {0}.runs r SET restore_review_required=false WHERE restore_review_required AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('leased','unknown')))",self.namespace),&[]).await.map_err(unavailable)?;
-            tx.execute(&format!("UPDATE {}.control SET restore_evidence_hash=$1 WHERE id",self.namespace),&[&self.reference("execution-recovery-v1",recovery_reference)]).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             for outcome in held { self.metrics.record_run_finished(outcome); }
             Ok(())
@@ -1110,26 +1113,50 @@ impl Store {
     pub async fn release_admission_hold(
         &self,
         actor: &Actor,
-        recovery_reference: &str,
+        reason: &CoordinatorReason,
         admission_history_complete: bool,
         prior_deployment_fenced: bool,
     ) -> Result<()> {
         Self::operator(actor)?;
-        Self::reason(recovery_reference)?;
+        validate_reason(reason, true)?;
         if !admission_history_complete || !prior_deployment_fenced {
             return Err(refused(
                 "restore-admissions-held",
                 "complete admission history and fence the prior deployment before enabling starts",
             ));
         }
-        self.audited("release-admission-hold",actor,None, Some(recovery_reference),async {
-            let mut client=self.client().await.map_err(unavailable)?;let tx=client.transaction().await.map_err(unavailable)?;
+        self.audited("release-admission-hold", actor, None, Some(reason), async {
+            let mut client = self.client().await.map_err(unavailable)?;
+            let tx = client.transaction().await.map_err(unavailable)?;
             self.verify_transaction(&tx).await.map_err(unavailable)?;
-            let row=tx.query_one(&format!("SELECT restore_hold FROM {}.control WHERE id FOR UPDATE",self.namespace),&[]).await.map_err(unavailable)?;
-            if row.get::<_,bool>(0){return Err(refused("restore-hold","reconcile known work and release the execution hold first"));}
-            tx.execute(&format!("UPDATE {}.control SET admissions_hold=false,admission_recovery_hash=$1 WHERE id",self.namespace),&[&self.reference("admission-recovery-v1",recovery_reference)]).await.map_err(unavailable)?;
+            let row = tx
+                .query_one(
+                    &format!(
+                        "SELECT restore_hold FROM {}.control WHERE id FOR UPDATE",
+                        self.namespace
+                    ),
+                    &[],
+                )
+                .await
+                .map_err(unavailable)?;
+            if row.get::<_, bool>(0) {
+                return Err(refused(
+                    "restore-hold",
+                    "reconcile known work and release the execution hold first",
+                ));
+            }
+            tx.execute(
+                &format!(
+                    "UPDATE {}.control SET admissions_hold=false WHERE id",
+                    self.namespace
+                ),
+                &[],
+            )
+            .await
+            .map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)
-        }).await
+        })
+        .await
     }
 
     pub async fn retain_terminal(

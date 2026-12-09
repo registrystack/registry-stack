@@ -41,9 +41,16 @@ connections:
 deployment:
   databaseId: reference-coordinator
   runtimeRole: reference_coordinator_runtime
-  packages:
-    - root: /run/coordinator-package
-      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  operatorProfiles: []
+  recoveryProfiles: []
+  workflows:
+    reference-coordinator:
+      package:
+        root: /run/coordinator-package
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: [fixture-producer]
+      operatorProfiles: []
+      recoveryProfiles: []
   listener:
     bind: 127.0.0.1:8108
     tlsTermination: loopback-plaintext
@@ -58,11 +65,10 @@ deployment:
         allowedClients: from-access-profiles
     accessProfiles:
       fixture-producer:
+        actsAs: requester
         requesterClients: [reference-coordinator-producer]
         subjects: [reference-coordinator-producer]
         requiredScopes: [coordinator:reference]
-        workflows: [reference-coordinator]
-        actions: [start, status]
   auditFile: /var/lib/registry-coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

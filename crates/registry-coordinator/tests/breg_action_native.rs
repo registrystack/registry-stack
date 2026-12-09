@@ -577,14 +577,15 @@ fn result(args) {
         reconciled: reconciled.clone(),
     });
     assert_eq!(adapters.binding_digest_for(&definition.workflow), binding);
+    let observe_reason = registry_coordinator::reason::CoordinatorReason {
+        reason_code: registry_coordinator::reason::CoordinatorReasonCode::ResponseLost,
+        operator_reference: Some(
+            registry_coordinator::reason::OperatorReference::parse("observe-original-notice")
+                .unwrap(),
+        ),
+    };
     let observed = reopened
-        .reconcile_owned(
-            run,
-            &binding,
-            &owner,
-            "observe-original-notice",
-            adapters.as_ref(),
-        )
+        .reconcile_owned(run, &binding, &owner, &observe_reason, adapters.as_ref())
         .await
         .unwrap();
     assert!(

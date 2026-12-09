@@ -270,12 +270,15 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
     namespace: 'coordinator_payment_native', connections: { 'licence-fees': { type: 'payments', baseUrl: coordinatorProxy.url, paymentConnection: 'licence-fees', resultCheckSeconds: 60,
       authorization: { tokenEndpoint: `${issuer.origin}/token`, clientAssertionAudience: issuer.issuer, clientId: 'coordinator-payments', signingKeyRef: 'secret:file/coordinator-payments-jwk', resource: 'urn:registry:payment-adapter', scopes: ['payments:collect'] } } },
     deployment: { databaseId: `coordinator-payment-${suffix}`, runtimeRole: coordinatorDb.runtime,
-      packages: [{ root: packagePath, expectedDigest: packaged.packageDigest }], listener: { bind: `127.0.0.1:${coordinatorPort}`, tlsTermination: 'development-loopback' },
+      operatorProfiles: [], recoveryProfiles: [],
+      workflows: { 'payment-collections': { package: { root: packagePath, expectedDigest: packaged.packageDigest },
+        startingProfiles: ['licence-service'], operatorProfiles: ['payment-operator'], recoveryProfiles: ['payment-operator'] } },
+      listener: { bind: `127.0.0.1:${coordinatorPort}`, tlsTermination: 'development-loopback' },
       authentication: { issuers: { main: {
         issuer: issuer.issuer, audience: 'urn:example:coordinator', scopeClaim: 'scope',
         jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: 'from-access-profiles' } },
-        accessProfiles: { 'licence-service': { requesterClients: ['licence-service'], subjects: ['licence-service'], requiredScopes: ['coordinator:start'], workflows: ['payment-collections'], actions: ['start', 'status'] },
-          'payment-operator': { requesterClients: ['payment-operator'], subjects: ['payment-operator'], requiredScopes: ['coordinator:operate'], workflows: ['payment-collections'], actions: ['status', 'inspect', 'reconcile', 'retry-same'], operator: true } } },
+        accessProfiles: { 'licence-service': { actsAs: 'requester', requesterClients: ['licence-service'], subjects: ['licence-service'], requiredScopes: ['coordinator:start'] },
+          'payment-operator': { actsAs: 'operator', requesterClients: ['payment-operator'], subjects: ['payment-operator'], requiredScopes: ['coordinator:operate'] } } },
       auditFile: join(root, 'coordinator-audit.jsonl'), auditKeyRef: 'secret:file/audit-key', activeStateKey: 1, stateKeys: { '1': { keyRef: 'secret:file/state-key' } }, admissionKeyRef: 'secret:file/admission-key' } });
   ctl(['--runtime-config', coordinatorRuntime, 'check', '--deny-warnings']);
   ctl(['--runtime-config', coordinatorRuntime, 'plan']);
@@ -310,7 +313,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
     token: paymentToken, body: intent(workflowBill), key: coordinatorRequest.key,
   })).body;
   coordinatorProxy.drop(`/v1/payments/licence-fees/collections/${workflowCollection.collectionId}/record-receipt`);
-  await exchange('POST', `${coordinatorOrigin}/v1/runs/${run.runId}/reconcile`, { token: operator, body: { reason: 'native-payment-response-loss' } });
+  await exchange('POST', `${coordinatorOrigin}/v1/runs/${run.runId}/reconcile`, { token: operator, body: { reasonCode: 'response-lost', operatorReference: 'native-payment-response-loss' } });
   assert.equal(coordinatorProxy.records.filter((record) => record.path === '/v1/payments/licence-fees/collections').length, 1);
   assert.equal(ledger().requestCount, 2);
   simControl(['advance', '--steps', '2']);
@@ -319,7 +322,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   assert.equal(receiptHold.state, 'attention'); assert.equal(receiptHold.step, 'record-receipt'); assert.equal(receiptHold.uncertain, true);
   assert.equal((await readBill(workflowBill)).paymentState, 'paid');
   const receiptMutations = registryProxy.records.filter((record) => record.path === `/v1/actions/${fixture.receipt.action}`).length;
-  await exchange('POST', `${coordinatorOrigin}/v1/runs/${run.runId}/retry-same`, { token: operator, body: { reason: 'native-receipt-response-loss' } });
+  await exchange('POST', `${coordinatorOrigin}/v1/runs/${run.runId}/retry-same`, { token: operator, body: { reasonCode: 'response-lost', operatorReference: 'native-receipt-response-loss' } });
   const settled = await untilPaused({ finish: true });
   assert(settled && settled.outcome === 'receipt-recorded', 'native Coordinator did not reach the receipt outcome');
   assert.equal(registryProxy.records.filter((record) => record.path === `/v1/actions/${fixture.receipt.action}`).length, receiptMutations);

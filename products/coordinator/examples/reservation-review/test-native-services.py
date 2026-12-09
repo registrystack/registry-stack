@@ -513,11 +513,11 @@ class ReservationJourney(native.Journey):
                         else "retry-same"
                     )
                     assert recovery["retryAllowed"]
-                    self.producer_request(
+                    self.operator_request(
                         owner,
                         "POST",
                         url + f"/v1/runs/{run}/{route}",
-                        {"reason": "Synthetic exact command recovery"},
+                        {"reasonCode": "response-lost"},
                     )
                     requested.add(step)
                     reconciled.append(step)

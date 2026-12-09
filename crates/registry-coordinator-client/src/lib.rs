@@ -39,10 +39,14 @@ pub use client::{CoordinatorClient, CoordinatorComplete};
 pub use config::CoordinatorClientConfig;
 pub use error::{CoordinatorClientError, CoordinatorProtocolFailure};
 pub use model::{
-    EffectKind, EffectState, EffectStatus, HoldDetail, KeyRequirement, LastObservation,
-    OperationIdentity, ProposalTurn, RecoverySemantics, RecoveryStatus, RetryBlockReason,
-    RetryScheduled, RunInspection, RunList, RunListQuery, RunListState, RunStatus, StartRunRequest,
-    StepStatus, WaitStatus, WorkflowContract,
+    CoordinatorReason, CoordinatorReasonCode, EffectKind, EffectState, EffectStatus, HoldDetail,
+    KeyRequirement, LastObservation, OperationIdentity, ProposalTurn, RecoverySemantics,
+    RecoveryStatus, RetryBlockReason, RetryScheduled, RunInspection, RunList, RunListQuery,
+    RunListState, RunStatus, StartRunRequest, StepStatus, WaitStatus, WorkflowContract,
+};
+pub use registry_platform_audit::operator_reason::{
+    reason_code, InvalidOperatorReference, MissingOperatorReference, OperatorReason,
+    OperatorReference, ReasonCode, MAXIMUM_OPERATOR_REFERENCE_CHARS, OPERATOR_REFERENCE_PATTERN,
 };
 pub use registry_platform_httputil::client::{BearerToken, TransportKind};
 pub use registry_platform_httputil::PeerPolicy;

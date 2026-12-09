@@ -228,8 +228,14 @@ workflow:
         panic!("pure finish must be leased before restore hold")
     };
     assert_eq!(job.key.part(), "done");
+    let restore_reason = |reference: &str| crate::reason::CoordinatorReason {
+        reason_code: crate::reason::CoordinatorReasonCode::DatabaseRestore,
+        operator_reference: Some(
+            crate::reason::OperatorReference::parse(reference).expect("valid operator reference"),
+        ),
+    };
     store
-        .set_restore_hold(&operator, "synthetic-restored-deployment")
+        .set_restore_hold(&operator, &restore_reason("synthetic-restored-deployment"))
         .await
         .unwrap();
     let pending = store.status_owned(run, &operator).await.unwrap();
@@ -254,7 +260,7 @@ workflow:
     println!("held finish status: {wire}");
     assert_eq!(
         store
-            .release_restore_hold(&operator, "fence-without-history-review")
+            .release_restore_hold(&operator, &restore_reason("fence-without-history-review"))
             .await
             .unwrap_err()
             .code,
@@ -270,11 +276,19 @@ workflow:
         0
     );
     store
-        .complete_execution_recovery(&operator, "synthetic-complete-history-fenced", true, true)
+        .complete_execution_recovery(
+            &operator,
+            &restore_reason("synthetic-complete-history-fenced"),
+            true,
+            true,
+        )
         .await
         .unwrap();
     store
-        .release_restore_hold(&operator, "synthetic-complete-history-fenced")
+        .release_restore_hold(
+            &operator,
+            &restore_reason("synthetic-complete-history-fenced"),
+        )
         .await
         .unwrap();
     let released = store.status_owned(run, &operator).await.unwrap();

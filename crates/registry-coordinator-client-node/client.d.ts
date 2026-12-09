@@ -27,6 +27,27 @@ export interface CoordinatorClientConfig {
 
 export interface StartRunRequest { workflow: string; workflowRevision: string; input: JsonValue }
 
+/** Closed operator reason codes recorded in the audit journal in clear. */
+export type CoordinatorReasonCode =
+  | 'receiver-recovered'
+  | 'response-lost'
+  | 'settled-out-of-band'
+  | 'request-withdrawn'
+  | 'superseded'
+  | 'database-restore'
+  | 'incident'
+  | 'other'
+
+/**
+ * Why an operator acts: a closed reason code and an optional external
+ * tracker reference (`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`). Required when
+ * `reasonCode` is `'other'`.
+ */
+export interface OperatorReason {
+  reasonCode: CoordinatorReasonCode
+  operatorReference?: string
+}
+
 /** The active compiled contract under current start authority. */
 export interface WorkflowContract {
   workflow: string
@@ -227,7 +248,7 @@ export class CoordinatorClient {
   status(token: string, runId: RunId): Promise<CoordinatorOutcome<RunStatus>>
   inspect(token: string, runId: RunId): Promise<CoordinatorOutcome<RunInspection>>
   /** Read the original operation's receipt and update recovery state. Never resubmits the operation. */
-  reconcile(token: string, runId: RunId, reason: string): Promise<CoordinatorOutcome<RunInspection>>
+  reconcile(token: string, runId: RunId, reason: OperatorReason): Promise<CoordinatorOutcome<RunInspection>>
   /**
    * Read one stable page of caller-visible runs. Pass `nextCursor` unchanged
    * with the same caller, `state`, `attention`, `proposal`, `turn`, and
@@ -241,14 +262,14 @@ export class CoordinatorClient {
   list(token: string, limit: SafeInteger, cursor?: string | null, state?: RunListState | null, attention?: boolean | null, proposal?: string | null, turn?: ProposalTurn | null, outcome?: string | null): Promise<CoordinatorOutcome<RunList>>
   /**
    * Schedule the run's saved command again, unchanged, when its inspection
-   * allows a retry. Takes no idempotency key, so it is sent exactly once. `reason` is
-   * 1 to 256 bytes without control characters, checked before sending.
+   * allows a retry. Takes no idempotency key, so it is sent exactly once.
+   * `reason` is checked before sending (`operatorReference` is required with `'other'`).
    */
-  retrySame(token: string, runId: RunId, reason: string): Promise<CoordinatorOutcome<RetryScheduled>>
+  retrySame(token: string, runId: RunId, reason: OperatorReason): Promise<CoordinatorOutcome<RetryScheduled>>
   /**
    * Stop further progression. Never undoes a product effect. Takes no
-   * idempotency key, so it is sent exactly once. `reason` is 1 to 256 bytes
-   * without control characters, checked before sending.
+   * idempotency key, so it is sent exactly once. `reason` is checked before
+   * sending (`operatorReference` is required with `'other'`).
    */
-  cancel(token: string, runId: RunId, reason: string): Promise<CoordinatorOutcome<RunStatus>>
+  cancel(token: string, runId: RunId, reason: OperatorReason): Promise<CoordinatorOutcome<RunStatus>>
 }

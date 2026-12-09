@@ -8,7 +8,7 @@ use std::time::Duration;
 use coordinator_client_sdk::{
     BearerToken, CoordinatorClient as RustClient, CoordinatorClientConfig,
     CoordinatorClientError as RustClientError, CoordinatorComplete, CoordinatorProtocolFailure,
-    ProposalTurn, RunListQuery, RunListState, StartRunRequest, Uuid,
+    CoordinatorReason, ProposalTurn, RunListQuery, RunListState, StartRunRequest, Uuid,
 };
 use pyo3::{
     exceptions::{PyException, PyRuntimeError},
@@ -389,15 +389,16 @@ impl CoordinatorClient {
         py: Python<'py>,
         token: &str,
         run_id_value: &str,
-        reason: &str,
+        reason: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         let run = run_id(py, run_id_value)?;
+        let reason: CoordinatorReason = input(py, reason)?;
         complete(
             py,
             py.detach(|| {
                 self.runtime
-                    .block_on(self.inner.reconcile(&token, run, reason))
+                    .block_on(self.inner.reconcile(&token, run, &reason))
             }),
         )
     }
@@ -447,15 +448,16 @@ impl CoordinatorClient {
         py: Python<'py>,
         token: &str,
         run_id_value: &str,
-        reason: &str,
+        reason: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         let run = run_id(py, run_id_value)?;
+        let reason: CoordinatorReason = input(py, reason)?;
         complete(
             py,
             py.detach(|| {
                 self.runtime
-                    .block_on(self.inner.retry_same(&token, run, reason))
+                    .block_on(self.inner.retry_same(&token, run, &reason))
             }),
         )
     }
@@ -465,15 +467,16 @@ impl CoordinatorClient {
         py: Python<'py>,
         token: &str,
         run_id_value: &str,
-        reason: &str,
+        reason: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         let run = run_id(py, run_id_value)?;
+        let reason: CoordinatorReason = input(py, reason)?;
         complete(
             py,
             py.detach(|| {
                 self.runtime
-                    .block_on(self.inner.cancel(&token, run, reason))
+                    .block_on(self.inner.cancel(&token, run, &reason))
             }),
         )
     }

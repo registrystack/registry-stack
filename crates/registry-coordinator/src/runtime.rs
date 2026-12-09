@@ -76,6 +76,22 @@ const REMOVED_KEYS: &[RemovedKey] = &[
         path: "connections.*.completion.bearerTokenRef",
         replacement: "Replace bearerTokenRef with hmacSha256KeyRef. Casework signs review completions with Standard Webhooks.",
     },
+    RemovedKey {
+        path: "deployment.authentication.accessProfiles.*.workflows",
+        replacement: "Remove it. Name this profile from the workflow instead: deployment.workflows.WORKFLOW_ID.startingProfiles, operatorProfiles or recoveryProfiles.",
+    },
+    RemovedKey {
+        path: "deployment.authentication.accessProfiles.*.actions",
+        replacement: "Remove it. start and status move to deployment.workflows.WORKFLOW_ID.startingProfiles; inspect and check-now to its operatorProfiles; retry-same, cancel and reconcile to its recoveryProfiles; doctor to deployment.operatorProfiles; restore-hold, release-restore-hold, release-admission-hold, complete-execution-recovery and retain to deployment.recoveryProfiles. Then set actsAs: requester or actsAs: operator.",
+    },
+    RemovedKey {
+        path: "deployment.authentication.accessProfiles.*.operator",
+        replacement: "Remove it. Write actsAs: operator on this profile.",
+    },
+    RemovedKey {
+        path: "deployment.packages",
+        replacement: "Write each package as deployment.workflows.WORKFLOW_ID.package with the same root and expectedDigest, keyed by the workflow id the package serves.",
+    },
 ];
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -765,6 +781,7 @@ impl RuntimeConfig {
                         .authentication
                         .issuer_diagnostics(&loaded.config.secret_providers, Some(&checked)),
                 );
+                diagnostics.extend(deployment.access_diagnostics(Some(&checked)));
             }
             diagnostics.extend(additional(&checked, &loaded.config));
         }
@@ -793,7 +810,7 @@ impl RuntimeConfig {
             ));
         }
         if let Some(deployment) = &self.deployment {
-            deployment.authentication.validate(&self.secret_providers)?;
+            deployment.validate(&self.secret_providers)?;
         }
         match self.findings().into_iter().next() {
             Some(error) => Err(error),
@@ -1679,18 +1696,20 @@ pub fn runtime_schema() -> Result<String> {
         "type":"object", "maxProperties":16,
         "propertyNames":{"$ref":"#/$defs/LocalId"}, "additionalProperties":{"$ref":"#/$defs/TriggerKeyConfig"}
     });
-    // Distinct roots and digests per pin, and one package per workflow id, are
-    // load-time checks: JSON Schema compares whole items only.
-    schema["$defs"]["DeploymentConfig"]["properties"]["packages"] = json!({
-        "type":"array", "minItems":1, "maxItems":crate::deployment::MAX_WORKFLOWS, "uniqueItems":true,
-        "description":"One pinned package per workflow. List each package root and digest once.",
-        "items":{"allOf":[
+    // Distinct roots and digests per workflow, and matching package workflow id,
+    // are load-time checks: JSON Schema validates structure and local ids.
+    schema["$defs"]["DeploymentConfig"]["properties"]["workflows"] = json!({
+        "type":"object", "minProperties":1, "maxProperties":crate::deployment::MAX_WORKFLOWS,
+        "description":"Served workflows keyed by workflow id. Each entry pins one package and names the access profiles allowed on that workflow.",
+        "propertyNames":{"$ref":"#/$defs/LocalId"},
+        "additionalProperties":{"$ref":"#/$defs/WorkflowDeploymentConfig"}
+    });
+    schema["$defs"]["WorkflowDeploymentConfig"]["properties"]["package"] = json!({
+        "description":"The pinned package serving this workflow. Its workflow id must match the map key.",
+        "allOf":[
             {"$ref":"#/$defs/PackageConfig"},
             {"required":["expectedDigest"], "properties":{"expectedDigest":{"$ref":"#/$defs/Digest"}}}
-        ], "unevaluatedProperties":false}
-    });
-    schema["$defs"]["AccessProfile"]["properties"]["workflows"]["items"] = json!({
-        "$ref":"#/$defs/ExternalId", "maxLength":64, "pattern":"^[A-Za-z0-9_-]+$"
+        ], "unevaluatedProperties":false
     });
     schema["$defs"]["AuthorizationConfig"]["properties"]["clientId"]["maxLength"] = json!(256);
     schema["$defs"]["AccessConfig"]["properties"]["accessProfiles"]["propertyNames"] =
@@ -1699,11 +1718,6 @@ pub fn runtime_schema() -> Result<String> {
         json!({"$ref":"#/$defs/ExternalId", "maxLength":128});
     schema["$defs"]["IssuerConfig"]["properties"]["assertionIssuers"] =
         shared["$defs"]["OidcClientsConfig"]["properties"]["assertionIssuers"].clone();
-    schema["$defs"]["AccessProfile"]["allOf"] = json!([{
-        "if":{"properties":{"actions":{"items":{"enum":["doctor", "restore-hold", "release-restore-hold", "release-admission-hold", "complete-execution-recovery", "retain"]}}}},
-        "then":{"not":{"required":["workflows"]}},
-        "else":{"required":["workflows"]}
-    }]);
     schema["$id"] =
         json!("https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json");
     schema["properties"]["apiVersion"] = json!({"type":"string", "const":API_VERSION});
@@ -1836,6 +1850,8 @@ fn stand_in(pointer: &str) -> &'static str {
         "/stand-in/audit.jsonl"
     } else if pointer.ends_with("/metricsListener/networkExposure") {
         "private-address"
+    } else if pointer.ends_with("/actsAs") {
+        "requester"
     } else {
         registry_platform_config::DEFAULT_STAND_IN
     }

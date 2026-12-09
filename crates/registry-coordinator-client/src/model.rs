@@ -1,9 +1,96 @@
 // SPDX-License-Identifier: Apache-2.0
 use chrono::{DateTime, Utc};
+use registry_platform_audit::operator_reason::{reason_code, OperatorReason, ReasonCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    str::FromStr,
+};
 use uuid::Uuid;
+
+/// Why a Coordinator operator took a recovery action.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CoordinatorReasonCode {
+    /// The receiving product or provider answers again after an outage.
+    ReceiverRecovered,
+    /// A call's answer was lost, so its effect is unknown.
+    ResponseLost,
+    /// The effect was checked or settled in the provider's own records.
+    SettledOutOfBand,
+    /// The request behind the run was withdrawn or is no longer needed.
+    RequestWithdrawn,
+    /// A corrected run or workflow revision replaces this run.
+    Superseded,
+    /// A restore or point-in-time recovery of the Coordinator database.
+    DatabaseRestore,
+    /// Investigation of a suspected fault, duplicated effect or compromise.
+    Incident,
+    /// Anything else; requires an operator reference.
+    Other,
+}
+
+impl CoordinatorReasonCode {
+    /// The complete closed vocabulary, in documented order.
+    pub const ALL: &'static [Self] = &[
+        Self::ReceiverRecovered,
+        Self::ResponseLost,
+        Self::SettledOutOfBand,
+        Self::RequestWithdrawn,
+        Self::Superseded,
+        Self::DatabaseRestore,
+        Self::Incident,
+        Self::Other,
+    ];
+
+    /// The exact wire and journal spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReceiverRecovered => reason_code::RECEIVER_RECOVERED,
+            Self::ResponseLost => "response-lost",
+            Self::SettledOutOfBand => "settled-out-of-band",
+            Self::RequestWithdrawn => "request-withdrawn",
+            Self::Superseded => "superseded",
+            Self::DatabaseRestore => "database-restore",
+            Self::Incident => reason_code::INCIDENT,
+            Self::Other => reason_code::OTHER,
+        }
+    }
+}
+
+impl ReasonCode for CoordinatorReasonCode {
+    fn as_str(&self) -> &'static str {
+        Self::as_str(*self)
+    }
+
+    fn requires_reference(&self) -> bool {
+        matches!(self, Self::Other)
+    }
+}
+
+impl fmt::Display for CoordinatorReasonCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CoordinatorReasonCode {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|code| code.as_str() == text)
+            .ok_or(())
+    }
+}
+
+/// The reason an operator gives for a Coordinator recovery action.
+pub type CoordinatorReason = OperatorReason<CoordinatorReasonCode>;
 
 // Response documents ignore members this client does not recognise, so a
 // minor release can add them. The request body the client sends stays closed.

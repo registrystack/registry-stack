@@ -39,18 +39,29 @@ A missing, malformed or unverified token answers `401 authentication.refused` wi
 {/* Evidence: crates/registry-coordinator/src/access.rs, AccessTokenType, scopeClaim and
     with_max_token_lifetime. */}
 
-Each exact verified client identity resolves one access profile, which lists the token subjects
-it admits, the scopes it requires and the actions it allows. A token whose exact `sub` is absent
-from the profile's `subjects` receives `403 operation.not-authorized`.
-A token carrying an `act` claim receives `401 authentication.refused`. The profile authorises two kinds of action.
+Each exact verified client identity resolves one access profile, which declares `actsAs`
+(`requester` or `operator`), the token subjects it admits in `subjects`, and the scopes it requires
+in `requiredScopes`. A token whose exact `sub` is absent from the profile's `subjects` receives
+`403 operation.not-authorized`. A token carrying an `act` claim receives
+`401 authentication.refused`. Permissions are declared on each served workflow and on the
+deployment:
 
-- The run actions `start`, `status`, `inspect`, `retry-same`, `cancel`, and `reconcile` reach only
-  the workflows the profile lists in `workflows`.
-- The deployment-wide actions `doctor`, `restore-hold`, `release-restore-hold`,
-  `release-admission-hold`, `complete-execution-recovery`, and `retain` act on every workflow at once
-  and need `operator: true` on the profile.
+- Under `deployment.workflows.<workflowId>`, `startingProfiles` (`actsAs: requester`) grants
+  starting runs, reading the workflow contract, and reading or listing the caller's own runs.
+  `operatorProfiles` (`actsAs: operator`) grants reading, listing, inspecting, and checking any
+  owner's runs in that workflow. `recoveryProfiles` (`actsAs: operator`, a subset of
+  `operatorProfiles`) grants `retry-same`, `cancel`, and `reconcile` on that workflow's runs.
+- Under `deployment`, `operatorProfiles` (`actsAs: operator`) grants `doctor`, and
+  `recoveryProfiles` (`actsAs: operator`, a subset of `deployment.operatorProfiles`) grants
+  `restore-hold`, `release-restore-hold`, `release-admission-hold`,
+  `complete-execution-recovery`, and `retain`.
 
-A resolved caller refused an action answers `403 operation.not-authorized`.
+A run's owner cannot inspect, cancel, retry, or reconcile its own run. For `retry-same`, `cancel`,
+and `reconcile`, Coordinator checks workflow operator visibility before recovery permission: an
+operator outside the workflow's `operatorProfiles` receives `404 run.not-visible`, while a
+read-only operator in `operatorProfiles` but not `recoveryProfiles` receives
+`403 operation.not-authorized`. Any other resolved caller refused an operation answers
+`403 operation.not-authorized`.
 Run ownership and the idempotency scope bind to the exact verified issuer (`iss`), subject (`sub`),
 and client identifier. Input identifiers and grant references confer no caller authority. Coordinator does not
 compare input identifiers with the caller's subject, so the calling backend must already have
@@ -58,19 +69,22 @@ authorised them for the person the run concerns. A caller allowed to start
 a run gains no authority over the products its workflow calls: each call uses the identity the operator
 configured for that connection, and the receiving product decides it.
 
-{/* Evidence: crates/registry-coordinator/src/access.rs, AccessProfile, subjects and
-    deployment_wide_actions_need_an_operator_policy_listing_the_action_and_no_workflow;
-    crates/registry-coordinator/src/deployment.rs;
+{/* Evidence: crates/registry-coordinator/src/access.rs, AccessProfile, ActsAs, subjects and
+    deployment_wide_actions_need_an_operator_profile_named_in_deployment_lists;
+    crates/registry-coordinator/src/deployment.rs, DeploymentConfig, WorkflowDeploymentConfig;
+    crates/registry-coordinator/src/http.rs, run_recovery_caller;
     crates/registry-coordinator/src/store/recovery.rs, owner;
     products/coordinator/README.md, Package and deploy. */}
 
 ## Discover a workflow
 
 `GET /v1/workflows/{workflowId}` returns the active permitted contract, including `workflowRevision`,
-input, and declared outcomes. It requires the caller's `start` action for that Workflow.
+input, and declared outcomes. It requires a `requester` profile named in that workflow's
+`startingProfiles`.
 Use that revision for fresh starts or a generated revision-pinned TypeScript/Python wrapper.
 Generated wrappers provide typed `start`, `get`, and `cancel` over the maintained public generic
-clients; they validate returned workflow identity and declared outcome names. They add no authority.
+clients, where `cancel` requires an operator token and a structured reason. They validate returned
+workflow identity and declared outcome names and add no authority.
 
 {/* Evidence: crates/registry-coordinator/src/http.rs, workflow_contract;
     crates/registry-coordinator/src/sdk.rs;
@@ -97,8 +111,8 @@ whether a start was admitted resends it under its original key.
 
 A start is refused before admission when:
 
-- the caller's access profile does not list the workflow, with `403 operation.not-authorized`;
-- the profile lists the workflow but the deployment does not serve it, with `404 workflow.not-served`;
+- the workflow's `startingProfiles` does not list the caller's `requester` profile, with `403 operation.not-authorized`;
+- the deployment does not serve the named workflow, with `404 workflow.not-served`;
 - the expected revision differs from the active revision, with `409 workflow.revision-mismatch`;
 - the input does not satisfy the workflow's input schema and value bounds, with `400 input.invalid`;
 - the instance runs in recovery-only mode, with `409 admission.recovery-only`;
@@ -141,9 +155,10 @@ that took a completion wait's authored cleanup path. A finished run adds its `ou
 workflow declares. A failed run adds its `failureCode`, and `failurePath` when the failure concerns a
 call input: an RFC 6901 pointer into that input, never the value.
 
-A run that does not exist, a run another caller owns, and a run in a workflow outside the caller's
-access profile all answer the same `404 run.not-visible`. An operator profile reaches every owner's
-runs in the workflows it lists.
+A run that does not exist, a run another caller owns when the caller is a `requester`, and a run in
+a workflow outside the caller's `startingProfiles` or `operatorProfiles` all answer the same
+`404 run.not-visible`. An operator profile named in a workflow's `operatorProfiles` reaches every
+owner's runs in that workflow.
 
 {/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, RunStatus;
     crates/registry-coordinator/src/store.rs, status_from_row;
@@ -186,16 +201,25 @@ outcome. Persistent read floors and original deadlines survive wake-up, restart,
 
 Every recovery and operator `POST` carries a JSON body:
 
-- `cancel`, `reconcile`, `retry-same`, `restore-hold`, and `release-restore-hold` take a `Reason`,
-  whose `reason` is a bounded investigation reference of 1 to 256 characters without personal data,
-  such as `incident-2026-10-09`. The audit journal records a keyed `reasonRef`, never the reference.
+- `cancel`, `reconcile`, `retry-same`, and `restore-hold` take a `Reason`: a required `reasonCode`
+  from Coordinator's closed vocabulary (`receiver-recovered`, `response-lost`,
+  `settled-out-of-band`, `request-withdrawn`, `superseded`, `database-restore`, `incident`, or
+  `other`) and an optional `operatorReference` (required when `reasonCode` is `other`).
+- `/v1/release-restore-hold` takes a `ReferencedReason`: both `reasonCode` and `operatorReference`
+  are required.
 - `/v1/retention` takes a `Retention`: a `before` cutoff in the past and a `limit` of 1 to 100.
   It answers how many payloads it `erased`.
-- `/v1/release-admission-hold` takes an `AdmissionRelease`: a `recoveryReference` and the two
-  attestations `admissionHistoryComplete` and `priorDeploymentFenced`. A false or omitted
+- `/v1/release-admission-hold` takes an `AdmissionRelease`: `reasonCode`, `operatorReference`, and
+  the two attestations `admissionHistoryComplete` and `priorDeploymentFenced`. A false or omitted
   attestation refuses the release.
-- `/v1/complete-execution-recovery` takes an `ExecutionRecovery`: a `recoveryReference` and the
-  attestations `executionHistoryComplete` and `priorDeploymentFenced`.
+- `/v1/complete-execution-recovery` takes an `ExecutionRecovery`: `reasonCode`, `operatorReference`,
+  and the attestations `executionHistoryComplete` and `priorDeploymentFenced`.
+
+`operatorReference` matches `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`, such as `INC-1482` or
+`CHG-42`. Coordinator writes `reasonCode` and any supplied `operatorReference` in clear to the
+`registry-coordinator/audit/v2` journal (while existing `registry-coordinator/audit/v1` entries
+remain readable and verifiable). Pass only the institution's change or incident tracker identifier,
+never personal data or free prose.
 
 The attestations are audited operator statements, not automated proof. A cancel answers the run's
 status, a reconcile its inspection, and a retry-same the run ID and its scheduled status.
@@ -205,18 +229,27 @@ preserves the cleanup, which can withdraw the original Casework request under cu
 authority and the original deadline. Without that edge, or after the wait advanced, ordinary
 cancellation stops future calls where possible. It never reverses a product effect already accepted.
 
-{/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, Reason, Retention,
-    AdmissionRelease, ExecutionRecovery; crates/registry-coordinator/src/store/recovery.rs. */}
+{/* Evidence: products/coordinator/generated/openapi/coordinator.openapi.json, ReasonCode,
+    OperatorReference, Reason, ReferencedReason, Retention, AdmissionRelease, ExecutionRecovery;
+    crates/registry-coordinator/src/reason.rs, CoordinatorReasonCode, OperatorReference,
+    OPERATOR_REFERENCE_PATTERN;
+    crates/registry-coordinator/src/store.rs, AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry;
+    crates/registry-coordinator/src/store/recovery.rs, audit_begin. */}
 
 These routes authenticate and authorise before they report a malformed body. A body is
-`application/json` or another application media type ending in `+json`; any other media type
+`application/json` or another application media type ending in `+json`. Any other media type
 answers `415 request.unsupported-media-type`, after authorisation. Bodies are bounded to 65,536
-bytes, and duplicate or unknown members are refused. An empty, overlong, or control-character
-reason answers `400 request.reason-invalid`, and an out-of-bounds cutoff or limit
+bytes, and duplicate or unknown members are refused. An unknown `reasonCode`, a malformed
+`operatorReference`, or a missing `operatorReference` where one is required answers
+`400 request.reason-invalid`, with `detail` and `pointer` naming `/reasonCode` or
+`/operatorReference` without echoing caller values. An out-of-bounds cutoff or limit answers
 `400 request.retention-invalid`. State and recovery conflicts answer `409`.
 
 {/* Evidence: crates/registry-coordinator/src/http.rs, DefaultBodyLimit;
-    crates/registry-coordinator/src/store/recovery.rs, reason-invalid and retention-invalid. */}
+    crates/registry-coordinator/src/reason.rs, parse_wire_reason;
+    crates/registry-coordinator/src/problem.rs, REQUEST_REASON_INVALID_PROBLEM,
+    REQUEST_RETENTION_INVALID_PROBLEM;
+    crates/registry-coordinator/src/store/recovery.rs, retention-invalid. */}
 
 ## Review completions
 

@@ -354,7 +354,29 @@ async fn timeout_cancellation_and_deadline_stop_polling_without_claiming_job_fai
         match stop {
             "timeout" => h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second'; UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'").await,
             "deadline" => h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'").await,
-            _ => { h.store.cancel_owned(run,&Actor { issuer:"https://issuer.example.invalid".into(),subject:"operator".into(),client_id:"operator-client".into(),operator:true },"synthetic-withdrawal").await.unwrap(); }
+            _ => {
+                h.store
+                    .cancel_owned(
+                        run,
+                        &Actor {
+                            issuer: "https://issuer.example.invalid".into(),
+                            subject: "operator".into(),
+                            client_id: "operator-client".into(),
+                            operator: true,
+                        },
+                        &registry_coordinator::reason::CoordinatorReason {
+                            reason_code: registry_coordinator::reason::CoordinatorReasonCode::RequestWithdrawn,
+                            operator_reference: Some(
+                                registry_coordinator::reason::OperatorReference::parse(
+                                    "synthetic-withdrawal",
+                                )
+                                .unwrap(),
+                            ),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
         }
         h.drain(&h.worker()).await;
         let status = h

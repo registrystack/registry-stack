@@ -2,9 +2,10 @@
 use chrono::Utc;
 use jsonwebtoken::Algorithm;
 use registry_coordinator::{
-    access::{AccessProfile, Action, Authenticator},
+    access::{AccessProfile, Action, ActsAs, Authenticator, ProfileGrants},
     definition::Definition,
-    deployment, project,
+    deployment::{self, WorkflowDeploymentConfig},
+    project,
     runtime::RuntimeConfig,
 };
 use registry_platform_audit::FileDestination;
@@ -21,6 +22,7 @@ fn authenticator(
     profile: TokenVerifierConfig,
     keys: Arc<JwksFetcher>,
     policies: std::collections::BTreeMap<LocalId, AccessProfile>,
+    grants: std::collections::BTreeMap<LocalId, ProfileGrants>,
     assertion_issuers: bool,
 ) -> Authenticator {
     let scope_claim = profile.scope_claim.clone();
@@ -29,7 +31,12 @@ fn authenticator(
         TokenVerifier::new(profile, keys),
         DeclaredKinds::None,
     );
-    Authenticator::new(vec![(entry, scope_claim, assertion_issuers)], policies).unwrap()
+    Authenticator::new(
+        vec![(entry, scope_claim, assertion_issuers)],
+        policies,
+        grants,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -51,14 +58,15 @@ fn immutable_package_closure_tamper_and_abi_are_checked() {
     fs::write(&runtime, template).unwrap();
     let config = RuntimeConfig::load(&runtime).unwrap();
     let d = deployment::config(&config).unwrap();
-    let loaded = deployment::load_package(&d.packages[0]).unwrap();
+    let pkg = &d.workflows.values().next().unwrap().package;
+    let loaded = deployment::load_package(pkg).unwrap();
     assert_eq!(loaded.digest, digest);
     fs::write(package_path.join("extra"), "secret-canary").unwrap();
-    let error = deployment::load_package(&d.packages[0]).err().unwrap();
+    let error = deployment::load_package(pkg).err().unwrap();
     assert!(!error.to_string().contains("secret-canary"));
     fs::remove_file(package_path.join("extra")).unwrap();
     fs::write(package_path.join("definition.json"), "{}").unwrap();
-    assert!(deployment::load_package(&d.packages[0]).is_err());
+    assert!(deployment::load_package(pkg).is_err());
 }
 
 #[test]
@@ -181,19 +189,21 @@ async fn verified_subject_owns_runs_and_exact_policy_restricts_flow_action() {
     .with_scope_claim("scope")
     .with_allowed_clients(vec!["producer".into()]);
     let policy = AccessProfile {
+        acts_as: ActsAs::Requester,
         requester_clients: vec!["producer".into()],
         subjects: vec!["actual-subject".into()],
         required_scopes: vec!["coordinator:start".into()],
-        workflows: vec!["follow-up".into()],
-        actions: Vec::from([Action::Start, Action::Status]),
-        operator: false,
     };
-    let auth = authenticator(
-        verifier,
-        keys,
-        [(LocalId::new("producer-profile").unwrap(), policy)].into(),
-        false,
-    );
+    let profile_id = LocalId::new("producer-profile").unwrap();
+    let grants = [(
+        profile_id.clone(),
+        ProfileGrants {
+            starting_workflows: vec!["follow-up".into()],
+            ..ProfileGrants::default()
+        },
+    )]
+    .into();
+    let auth = authenticator(verifier, keys, [(profile_id, policy)].into(), grants, false);
     let token = issuer.issue_access_token(
         "producer",
         "actual-subject",
@@ -262,27 +272,42 @@ async fn a_policy_admits_only_the_subjects_it_lists() {
     .with_scope_claim("scope")
     .with_allowed_clients(vec!["producer".into(), "operator".into()]);
     let producer = AccessProfile {
+        acts_as: ActsAs::Requester,
         requester_clients: vec!["producer".into()],
         subjects: vec!["producer-service-account".into()],
         required_scopes: vec!["coordinator:start".into()],
-        workflows: vec!["follow-up".into()],
-        actions: Vec::from([Action::Start, Action::Status]),
-        operator: false,
     };
     let operator = AccessProfile {
+        acts_as: ActsAs::Operator,
         requester_clients: vec!["operator".into()],
         subjects: vec!["operations-lead".into(), "on-call-operator".into()],
         required_scopes: vec!["coordinator:operate".into()],
-        workflows: vec!["follow-up".into()],
-        actions: Vec::from([Action::Status, Action::Inspect]),
-        operator: true,
     };
+    let producer_id = LocalId::new("producer-profile").unwrap();
+    let operator_id = LocalId::new("operator-profile").unwrap();
     let auth = authenticator(
         verifier,
         keys,
         [
-            (LocalId::new("producer-profile").unwrap(), producer),
-            (LocalId::new("operator-profile").unwrap(), operator),
+            (producer_id.clone(), producer),
+            (operator_id.clone(), operator),
+        ]
+        .into(),
+        [
+            (
+                producer_id,
+                ProfileGrants {
+                    starting_workflows: vec!["follow-up".into()],
+                    ..ProfileGrants::default()
+                },
+            ),
+            (
+                operator_id,
+                ProfileGrants {
+                    operator_workflows: vec!["follow-up".into()],
+                    ..ProfileGrants::default()
+                },
+            ),
         ]
         .into(),
         false,
@@ -422,17 +447,24 @@ async fn a_token_carrying_act_is_refused_and_an_exchange_without_one_is_not() {
     .with_assertion_issuers([("producer".into(), vec![issuer.issuer()])].into());
     // The policy lists both subjects, so only `act` decides the refusal.
     let policy = AccessProfile {
+        acts_as: ActsAs::Requester,
         requester_clients: vec!["producer".into()],
         subjects: vec![SERVICE.into(), PERSON.into()],
         required_scopes: vec!["coordinator:start".into()],
-        workflows: vec!["follow-up".into()],
-        actions: Vec::from([Action::Start, Action::Status]),
-        operator: false,
     };
+    let profile_id = LocalId::new("producer-profile").unwrap();
     let auth = authenticator(
         verifier,
         keys,
-        [(LocalId::new("producer-profile").unwrap(), policy)].into(),
+        [(profile_id.clone(), policy)].into(),
+        [(
+            profile_id,
+            ProfileGrants {
+                starting_workflows: vec!["follow-up".into()],
+                ..ProfileGrants::default()
+            },
+        )]
+        .into(),
         true,
     );
 
@@ -604,10 +636,17 @@ fn oversized_authored_snapshot_cannot_write_a_successful_unloadable_package() {
             "coordinator.definition.snapshot-limit"
         );
         assert_eq!(
-            deployment::load_package(&packaged_config(&output, digest).packages[0])
-                .err()
-                .unwrap()
-                .code,
+            deployment::load_package(
+                &packaged_config(&output, digest)
+                    .workflows
+                    .values()
+                    .next()
+                    .unwrap()
+                    .package
+            )
+            .err()
+            .unwrap()
+            .code,
             "coordinator.definition.snapshot-limit"
         );
         panic!("package succeeded but its exact immutable snapshot cannot be loaded");
@@ -635,7 +674,15 @@ fn exact_snapshot_boundary_package_roundtrips_with_shared_integrity_verification
         fs::read_to_string(output.join("definition.json")).unwrap(),
         snapshot
     );
-    let loaded = deployment::load_package(&packaged_config(&output, &digest).packages[0]).unwrap();
+    let loaded = deployment::load_package(
+        &packaged_config(&output, &digest)
+            .workflows
+            .values()
+            .next()
+            .unwrap()
+            .package,
+    )
+    .unwrap();
     assert_eq!(loaded.digest, digest);
     assert_eq!(loaded.definition.digest, definition.digest);
     assert_eq!(loaded.definition.snapshot().unwrap(), snapshot);
@@ -682,8 +729,23 @@ fn flows_are_keyed_by_workflow_id_with_an_order_independent_set_digest() {
     .unwrap();
     let variant = pin(&variant_project, "variant-package");
 
+    let entry = |package: PackageConfig| WorkflowDeploymentConfig {
+        package,
+        starting_profiles: vec![LocalId::new("institution-producer").unwrap()],
+        operator_profiles: vec![LocalId::new("institution-operator").unwrap()],
+        recovery_profiles: vec![LocalId::new("institution-operator").unwrap()],
+    };
     let mut config = packaged_config(&delayed.root, delayed.expected_digest.as_deref().unwrap());
-    config.packages = vec![delayed.clone(), governed.clone()];
+    config.workflows = std::collections::BTreeMap::from([
+        (
+            LocalId::new("delayed-follow-up").unwrap(),
+            entry(delayed.clone()),
+        ),
+        (
+            LocalId::new("governed-action-follow-up").unwrap(),
+            entry(governed.clone()),
+        ),
+    ]);
     let flows = deployment::load_workflows(&config).unwrap();
     assert_eq!(flows.len(), 2);
     let ids: Vec<_> = flows.iter().map(|(flow, _)| flow.as_str()).collect();
@@ -710,17 +772,39 @@ fn flows_are_keyed_by_workflow_id_with_an_order_independent_set_digest() {
         deployment::workflows_digest(&config).unwrap()
     );
 
-    config.packages = vec![governed.clone(), delayed.clone()];
+    config.workflows = std::collections::BTreeMap::from([
+        (
+            LocalId::new("governed-action-follow-up").unwrap(),
+            entry(governed.clone()),
+        ),
+        (
+            LocalId::new("delayed-follow-up").unwrap(),
+            entry(delayed.clone()),
+        ),
+    ]);
     let reordered = deployment::load_workflows(&config).unwrap();
     assert_eq!(reordered.digest(), flows.digest());
-    config.packages = vec![delayed.clone()];
+    config.workflows = std::collections::BTreeMap::from([(
+        LocalId::new("delayed-follow-up").unwrap(),
+        entry(delayed.clone()),
+    )]);
     let single = deployment::load_workflows(&config).unwrap();
     assert_ne!(single.digest(), flows.digest());
 
-    config.packages = vec![delayed, governed, variant];
+    config.workflows = std::collections::BTreeMap::from([
+        (LocalId::new("delayed-follow-up").unwrap(), entry(delayed)),
+        (
+            LocalId::new("governed-action-follow-up").unwrap(),
+            entry(governed),
+        ),
+        (LocalId::new("other-follow-up").unwrap(), entry(variant)),
+    ]);
     let error = deployment::load_workflows(&config).err().unwrap();
-    assert_eq!(error.code, "coordinator.deployment.configuration");
-    assert_eq!(error.field.as_deref(), Some("/deployment/packages/2"));
+    assert_eq!(error.code, "coordinator.workflow.package-mismatch");
+    assert_eq!(
+        error.field.as_deref(),
+        Some("/deployment/workflows/other-follow-up/package")
+    );
     assert!(error
         .suggested_action
         .as_deref()
@@ -755,16 +839,36 @@ async fn runtime_authenticator_derives_exact_admission_from_requester_clients() 
     });
     fs::write(file.path(), document.to_string()).unwrap();
     let mut runtime = RuntimeConfig::load(&file.path().canonicalize().unwrap()).unwrap();
-    let access = &mut runtime.deployment.as_mut().unwrap().authentication;
-    let mut policy = access
+    let deployment = runtime.deployment.as_mut().unwrap();
+    let mut policy = deployment
+        .authentication
         .access_profiles
         .remove(&LocalId::new("institution-producer").unwrap())
         .unwrap();
-    policy.workflows = vec!["follow-up".into()];
     policy.subjects = vec!["actual-subject".into()];
     policy.requester_clients = vec!["urn:client:producer.v1".into()];
-    access.access_profiles = [(LocalId::new("display-label").unwrap(), policy)].into();
-    let auth = access
+    let profile_id = LocalId::new("display-label").unwrap();
+    deployment.authentication.access_profiles = [(profile_id.clone(), policy)].into();
+    deployment.operator_profiles.clear();
+    deployment.recovery_profiles.clear();
+    let package = deployment
+        .workflows
+        .values()
+        .next()
+        .unwrap()
+        .package
+        .clone();
+    deployment.workflows = [(
+        LocalId::new("follow-up").unwrap(),
+        WorkflowDeploymentConfig {
+            package,
+            starting_profiles: vec![profile_id],
+            operator_profiles: Vec::new(),
+            recovery_profiles: Vec::new(),
+        },
+    )]
+    .into();
+    let auth = deployment
         .authenticator(&runtime.secret_providers, runtime.development.as_ref())
         .await
         .unwrap();

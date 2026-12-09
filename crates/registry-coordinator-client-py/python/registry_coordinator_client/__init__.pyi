@@ -16,6 +16,23 @@ class StartRunRequest(TypedDict):
     workflowRevision: str
     input: JsonValue
 
+CoordinatorReasonCode: TypeAlias = Literal[
+    "receiver-recovered",
+    "response-lost",
+    "settled-out-of-band",
+    "request-withdrawn",
+    "superseded",
+    "database-restore",
+    "incident",
+    "other",
+]
+
+class _OperatorReasonOptional(TypedDict, total=False):
+    operatorReference: str
+
+class OperatorReason(_OperatorReasonOptional):
+    reasonCode: CoordinatorReasonCode
+
 class WorkflowContract(TypedDict):
     workflow: str
     workflowRevision: str
@@ -226,14 +243,14 @@ class CoordinatorClient:
     def status(self, token: str, run_id: RunId) -> Complete[RunStatus]: ...
     def inspect(self, token: str, run_id: RunId) -> Complete[RunInspection]: ...
     # Observe the original operation's receipt; never resubmits the operation.
-    def reconcile(self, token: str, run_id: RunId, reason: str) -> Complete[RunInspection]: ...
+    def reconcile(self, token: str, run_id: RunId, reason: OperatorReason) -> Complete[RunInspection]: ...
     # Schedule the run's saved command again, unchanged, when its inspection
-    # allows a retry. Takes no key, so it is sent exactly once. `reason` is 1
-    # to 256 bytes without control characters, checked before sending.
-    def retry_same(self, token: str, run_id: RunId, reason: str) -> Complete[RetryScheduled]: ...
+    # allows a retry. Takes no key, so it is sent exactly once. `reason` is
+    # checked before sending (`operatorReference` is required with "other").
+    def retry_same(self, token: str, run_id: RunId, reason: OperatorReason) -> Complete[RetryScheduled]: ...
     # Stop further progression; never undoes a product effect. Takes no key,
-    # so it is sent exactly once. `reason` is bounded as for `retry_same`.
-    def cancel(self, token: str, run_id: RunId, reason: str) -> Complete[RunStatus]: ...
+    # so it is sent exactly once. `reason` is checked as for `retry_same`.
+    def cancel(self, token: str, run_id: RunId, reason: OperatorReason) -> Complete[RunStatus]: ...
     # One stable page of caller-visible runs. Pass nextCursor unchanged with
     # the same caller, state, attention, proposal, turn, and outcome values.
     # attention=True selects the effective states attention and failed.

@@ -80,7 +80,17 @@ async fn router_in_posture(
         .to_json_value();
     document["secretProviders"]["file"]["root"] = json!(root);
     let deployment = &mut document["deployment"];
-    deployment["packages"] = json!([{"root": package, "expectedDigest": digest}]);
+    deployment.as_object_mut().unwrap().remove("packages");
+    deployment["operatorProfiles"] = json!(["institution-operator"]);
+    deployment["recoveryProfiles"] = json!(["institution-operator"]);
+    deployment["workflows"] = json!({
+        "delayed-follow-up": {
+            "package": {"root": package, "expectedDigest": digest},
+            "startingProfiles": [],
+            "operatorProfiles": ["institution-operator"],
+            "recoveryProfiles": ["institution-operator"],
+        }
+    });
     let auth = &mut deployment["authentication"];
     auth.as_object_mut()
         .unwrap()
@@ -90,7 +100,20 @@ async fn router_in_posture(
         "jwksSource": {"type":"static", "documentRef":"secret:file/keys.json"},
         "allowedClients": "from-access-profiles", "scopeClaim": "scope",
     }});
-    auth["accessProfiles"][CLIENT]["actions"] = json!(["status"]);
+    auth["accessProfiles"] = json!({
+        CLIENT: {
+            "actsAs": "requester",
+            "requesterClients": [CLIENT],
+            "subjects": [SUBJECT],
+            "requiredScopes": ["coordinator:start"],
+        },
+        "institution-operator": {
+            "actsAs": "operator",
+            "requesterClients": ["institution-operator"],
+            "subjects": ["operations-lead", "on-call-operator"],
+            "requiredScopes": ["coordinator:operate"],
+        },
+    });
 
     let runtime_file = root.join("runtime.yaml");
     fs::write(&runtime_file, document.to_string()).unwrap();
@@ -106,7 +129,6 @@ async fn router_in_posture(
         }
     };
     let authenticator = config
-        .authentication
         .authenticator(&runtime.secret_providers, runtime.development.as_ref())
         .await
         .unwrap()
@@ -381,7 +403,7 @@ async fn production_router_refuses_a_development_marked_token_and_development_ad
     )
     .await;
     // Authentication admits the marked token in development posture; the route then
-    // refuses with 403 because the policy only allows `status`, not `start`.
+    // refuses with 403 because no workflow grants this requester profile `startingProfiles`.
     let dev_observed = answer(&dev_app, Some(&credential), StatusCode::FORBIDDEN).await;
     assert_eq!(dev_observed["body"]["code"], "operation.not-authorized");
 }

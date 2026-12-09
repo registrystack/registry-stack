@@ -18,18 +18,30 @@ def load_yaml(path: Path):
 class InvitationBookingExample(unittest.TestCase):
     def test_issuance_and_acceptance_are_separate_authorized_workflows(self):
         runtime = load_yaml(EXAMPLE / "runtime.yaml")
-        packages = runtime["deployment"]["packages"]
+        workflows = runtime["deployment"]["workflows"]
         self.assertEqual(
-            {Path(package["root"]).name for package in packages},
+            set(workflows.keys()),
             {"issue-invitation", "accept-invitation"},
+        )
+        self.assertEqual(
+            {Path(workflow["package"]["root"]).name for workflow in workflows.values()},
+            {"issue-invitation", "accept-invitation"},
+        )
+        self.assertEqual(
+            workflows["issue-invitation"]["startingProfiles"],
+            ["institution-issuer"],
+        )
+        self.assertEqual(
+            workflows["accept-invitation"]["startingProfiles"],
+            ["authorized-acceptance-producer"],
         )
 
         profiles = runtime["deployment"]["authentication"]["accessProfiles"]
-        self.assertEqual(profiles["institution-issuer"]["workflows"], ["issue-invitation"])
+        self.assertEqual(profiles["institution-issuer"]["actsAs"], "requester")
         self.assertEqual(
-            profiles["authorized-acceptance-producer"]["workflows"],
-            ["accept-invitation"],
+            profiles["authorized-acceptance-producer"]["actsAs"], "requester"
         )
+        self.assertEqual(profiles["institution-operator"]["actsAs"], "operator")
         self.assertNotEqual(
             profiles["institution-issuer"]["requiredScopes"],
             profiles["authorized-acceptance-producer"]["requiredScopes"],

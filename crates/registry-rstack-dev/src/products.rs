@@ -3533,30 +3533,84 @@ impl<'a> ProductRunner<'a> {
                     .context("coordinator workflow does not name an id")?;
                 let checksum =
                     registry_platform_config::sha256_uri(&fs::read(package.join("SHA256SUMS"))?);
-                let profiles = if self.input.authored_digests.is_some() {
-                    super::dev_facts::coordinator_project_profiles(
-                        &runtime,
-                        &self.input.plan,
-                        entry,
-                    )?
-                } else {
-                    // Older captured runs retain their resolved policy.
-                    let mut profiles = serde_json::Map::new();
-                    for person in self.input.plan.people.values() {
-                        if let Some(grant) = person.grant_for(entry) {
-                            let profile = profiles.entry(grant.profile.clone()).or_insert_with(|| json!({
-                                "requesterClients": [person.client], "subjects": [], "requiredScopes": grant.scopes, "workflows": [workflow_id],
-                                "actions": ["status", "start"]
-                            }));
-                            let subjects =
-                                profile["subjects"].as_array_mut().expect("subjects array");
-                            if !subjects.contains(&json!(person.subject)) {
-                                subjects.push(json!(person.subject));
+                let filter_profiles = |pointer: &str, selected: &serde_json::Map<String, Value>| {
+                    runtime
+                        .pointer(pointer)
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| {
+                                    let id = item.as_str()?;
+                                    selected.contains_key(id).then(|| json!(id))
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                };
+                let (profiles, dep_operators, dep_recovery, wf_starting, wf_operators, wf_recovery) =
+                    if self.input.authored_digests.is_some() {
+                        let profiles = super::dev_facts::coordinator_project_profiles(
+                            &runtime,
+                            &self.input.plan,
+                            entry,
+                        )?;
+                        let selected = profiles.as_object().expect("profiles object");
+                        let dep_operators =
+                            filter_profiles("/deployment/operatorProfiles", selected);
+                        let dep_recovery =
+                            filter_profiles("/deployment/recoveryProfiles", selected);
+                        let wf_starting = filter_profiles(
+                            &format!("/deployment/workflows/{workflow_id}/startingProfiles"),
+                            selected,
+                        );
+                        let wf_operators = filter_profiles(
+                            &format!("/deployment/workflows/{workflow_id}/operatorProfiles"),
+                            selected,
+                        );
+                        let wf_recovery = filter_profiles(
+                            &format!("/deployment/workflows/{workflow_id}/recoveryProfiles"),
+                            selected,
+                        );
+                        (
+                            profiles,
+                            dep_operators,
+                            dep_recovery,
+                            wf_starting,
+                            wf_operators,
+                            wf_recovery,
+                        )
+                    } else {
+                        // Older captured runs retain their resolved policy.
+                        let mut profiles = serde_json::Map::new();
+                        for person in self.input.plan.people.values() {
+                            if let Some(grant) = person.grant_for(entry) {
+                                let profile =
+                                    profiles.entry(grant.profile.clone()).or_insert_with(|| {
+                                        json!({
+                                            "actsAs": "requester",
+                                            "requesterClients": [person.client],
+                                            "subjects": [],
+                                            "requiredScopes": grant.scopes,
+                                        })
+                                    });
+                                let subjects =
+                                    profile["subjects"].as_array_mut().expect("subjects array");
+                                if !subjects.contains(&json!(person.subject)) {
+                                    subjects.push(json!(person.subject));
+                                }
                             }
                         }
-                    }
-                    Value::Object(profiles)
-                };
+                        let wf_starting: Vec<Value> = profiles.keys().map(|id| json!(id)).collect();
+                        (
+                            Value::Object(profiles),
+                            Vec::new(),
+                            Vec::new(),
+                            wf_starting,
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    };
                 oidc["allowedClients"] = json!("from-access-profiles");
                 let mut authentication = issuer_set(oidc);
                 authentication["accessProfiles"] = json!(profiles);
@@ -3616,7 +3670,16 @@ impl<'a> ProductRunner<'a> {
                     "deployment": {
                         "databaseId": identity,
                         "runtimeRole": url::Url::parse(&urls.context(NEEDS_DATABASE)?.runtime)?.username(),
-                        "packages": [{"root": package, "expectedDigest": checksum}],
+                        "operatorProfiles": dep_operators,
+                        "recoveryProfiles": dep_recovery,
+                        "workflows": {
+                            workflow_id: {
+                                "package": {"root": package, "expectedDigest": checksum},
+                                "startingProfiles": wf_starting,
+                                "operatorProfiles": wf_operators,
+                                "recoveryProfiles": wf_recovery,
+                            }
+                        },
                         "listener": config["listener"],
                         "authentication": authentication,
                         "auditFile": config["audit"]["path"],

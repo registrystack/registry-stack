@@ -17,6 +17,9 @@ UNAVAILABLE = problem(503, "service.unavailable")
 KEY_REUSED = problem(409, "idempotency.key-reused")
 
 
+REASON = {"reasonCode": "response-lost"}
+
+
 class MutationRetryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -94,9 +97,9 @@ class MutationRetryTests(unittest.TestCase):
         for call, path in (
             (lambda c: c.status("token", RUN), f"/deployment/v1/runs/{RUN}"),
             (lambda c: c.inspect("token", RUN), f"/deployment/v1/runs/{RUN}/inspect"),
-            (lambda c: c.reconcile("token", RUN, "reason"), f"/deployment/v1/runs/{RUN}/reconcile"),
-            (lambda c: c.retry_same("token", RUN, "reason"), f"/deployment/v1/runs/{RUN}/retry-same"),
-            (lambda c: c.cancel("token", RUN, "reason"), f"/deployment/v1/runs/{RUN}/cancel"),
+            (lambda c: c.reconcile("token", RUN, REASON), f"/deployment/v1/runs/{RUN}/reconcile"),
+            (lambda c: c.retry_same("token", RUN, REASON), f"/deployment/v1/runs/{RUN}/retry-same"),
+            (lambda c: c.cancel("token", RUN, REASON), f"/deployment/v1/runs/{RUN}/cancel"),
         ):
             with self.subTest(path=path):
                 self.service.script(problem(404, "run.not-visible"), ok(INSPECTION))
@@ -112,10 +115,10 @@ class MutationRetryTests(unittest.TestCase):
         for call, path in (
             (lambda c: c.status("token", RUN), f"/deployment/v1/runs/{RUN}"),
             (lambda c: c.inspect("token", RUN), f"/deployment/v1/runs/{RUN}/inspect"),
-            (lambda c: c.reconcile("token", RUN, "reason"), f"/deployment/v1/runs/{RUN}/reconcile"),
+            (lambda c: c.reconcile("token", RUN, REASON), f"/deployment/v1/runs/{RUN}/reconcile"),
             (lambda c: c.list("token", 20), LIST_PATH),
-            (lambda c: c.retry_same("token", RUN, "reason"), f"/deployment/v1/runs/{RUN}/retry-same"),
-            (lambda c: c.cancel("token", RUN, "reason"), f"/deployment/v1/runs/{RUN}/cancel"),
+            (lambda c: c.retry_same("token", RUN, REASON), f"/deployment/v1/runs/{RUN}/retry-same"),
+            (lambda c: c.cancel("token", RUN, REASON), f"/deployment/v1/runs/{RUN}/cancel"),
         ):
             with self.subTest(path=path):
                 self.service.script(UNAVAILABLE, ok(INSPECTION))

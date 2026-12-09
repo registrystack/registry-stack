@@ -16,10 +16,6 @@ expectedFailures:
   case: integer-boundary-sweep
   reason: missing config.out-of-range at /destination/receiptRetentionDays 45:25; unexpected adapter.job.destination-bound at /destination/receiptRetentionDays (file) (and 2 more problems)
   digest: 48f1e89cb123
-- format: coordinator/runtime
-  case: unique-list-sweep
-  reason: missing config.duplicate-item at /deployment/packages/1 41:7; unexpected coordinator.deployment.configuration at /deployment/packages/1/root 41:13 (and 1 more problem)
-  digest: fcb820e4cc97
 unreachedFormats:
 - format: breg/access-explanation
   reason: syntax json; the corpus mutates YAML text

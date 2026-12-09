@@ -303,7 +303,11 @@ class HelmServiceBundleTest(unittest.TestCase):
         runtime = self.scratch / "coordinator.json"
         runtime.write_text(json.dumps({"deployment": {
             "databaseId": "workflows-db",
-            "packages": [{"root": "/var/lib/registry-coordinator/package/workflow", "expectedDigest": pin}],
+            "workflows": {
+                "workflow": {
+                    "package": {"root": "/var/lib/registry-coordinator/package/workflow", "expectedDigest": pin},
+                },
+            },
         }}))
         result = self.generate(coordinator=runtime)
         self.assertEqual(result.returncode, 0, result.stderr)

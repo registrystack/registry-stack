@@ -249,10 +249,13 @@ fn requester_clients_keep_external_identity_grammar_and_profiles_use_local_ids()
             .requester_clients,
         [client]
     );
-    document["deployment"]["authentication"]["accessProfiles"]["institution-producer"]
-        ["workflows"] = json!(["invalid.workflow"]);
+    let workflow_entry = document["deployment"]["workflows"]["deferred-appointment"].clone();
+    document["deployment"]["workflows"]
+        .as_object_mut()
+        .unwrap()
+        .insert("invalid.workflow".into(), workflow_entry);
     let error = refused(&document.to_string());
-    let pointer = "/deployment/authentication/accessProfiles/institution-producer/workflows";
+    let pointer = "/deployment/workflows/invalid.workflow";
     assert_eq!(error.field.as_deref(), Some(pointer));
     let diagnostic = error
         .diagnostics
@@ -260,7 +263,10 @@ fn requester_clients_keep_external_identity_grammar_and_profiles_use_local_ids()
         .find(|d| d.path == pointer)
         .unwrap();
     assert!(diagnostic.source.as_ref().unwrap().line.is_some());
-    let duplicate = SCHEDULING_RUNTIME.replace("      institution-producer:", "      institution-producer:\n        subjects: [institution-producer-service-account]\n        requiredScopes: [coordinator:start]\n        workflows: [deferred-appointment]\n        actions: [start, status]\n      institution-producer:");
+    let duplicate = SCHEDULING_RUNTIME.replace(
+        "      institution-producer:",
+        "      institution-producer:\n        actsAs: requester\n        requesterClients: [institution-producer]\n        subjects: [institution-producer-service-account]\n        requiredScopes: [coordinator:start]\n      institution-producer:",
+    );
     assert_eq!(refused(&duplicate).code, "yaml.duplicate-key");
 }
 
@@ -1003,38 +1009,52 @@ fn breg_actions_refuse_task_grant_only_bindings_before_admission() {
 }
 
 #[test]
-fn caller_policy_flow_ids_use_the_workflow_name_grammar() {
+fn deployment_workflow_keys_use_the_local_id_grammar() {
     let original: Value = yaml_value(include_str!(
         "../../../products/coordinator/examples/single-flow-runtime.yaml"
     ))
     .unwrap();
+    let entry = original["deployment"]["workflows"]["delayed-follow-up"].clone();
     for invalid in [
         format!("flow.{CANARY}"),
         format!("flow\n{CANARY}"),
         format!("flow\0{CANARY}"),
         "日本語".into(),
+        "Upper_flow".into(),
         "a".repeat(65),
     ] {
         let mut document = original.clone();
-        let invalid_type = invalid.chars().any(char::is_control);
-        document["deployment"]["authentication"]["accessProfiles"]["institution-producer"]
-            ["workflows"] = json!([invalid]);
+        document["deployment"]["workflows"] = json!({ invalid.clone(): entry.clone() });
         let error = refused(&serde_norway::to_string(&document).unwrap());
-        if invalid_type {
-            assert!(matches!(
+        assert!(
+            matches!(
                 error.code.as_str(),
                 "config.invalid-value" | "yaml.control-character"
-            ));
-        } else {
-            assert_eq!(error.code, "coordinator.access.configuration");
-        }
-        assert!(!error.to_string().contains(CANARY));
+            ),
+            "{invalid:?}: {}",
+            error.code
+        );
+        // Map keys appear in the JSON Pointer path; message and suggested action stay value-free.
+        assert!(!error.message.contains(CANARY));
+        assert!(!error
+            .suggested_action
+            .as_deref()
+            .unwrap_or("")
+            .contains(CANARY));
     }
-    // Policy entries may name other or retained workflows, not just the active
-    // package. Offline syntax checks do not load a package or contact its issuer.
     let mut document = original;
-    document["deployment"]["authentication"]["accessProfiles"]["institution-producer"]
-        ["workflows"] = json!(["a".repeat(64), "Retained_flow-1"]);
+    document["deployment"]["workflows"] = json!({
+        "a".repeat(64): entry.clone(),
+        "retained_flow-1": {
+            "package": {
+                "root": "/opt/registry-coordinator/retained",
+                "expectedDigest": format!("sha256:{}", "1".repeat(64))
+            },
+            "startingProfiles": ["institution-producer"],
+            "operatorProfiles": ["institution-operator"],
+            "recoveryProfiles": ["institution-operator"]
+        }
+    });
     load(&serde_norway::to_string(&document).unwrap()).unwrap();
 }
 
@@ -1176,23 +1196,73 @@ fn caller_policies_list_the_exact_subjects_they_admit() {
     }
 }
 
-const DEPLOYMENT_ACTIONS: [&str; 6] = [
-    "doctor",
-    "restore-hold",
-    "release-restore-hold",
-    "release-admission-hold",
-    "complete-execution-recovery",
-    "retain",
-];
-
-/// `flows` scopes run actions only. A policy listing only deployment-wide
-/// actions is an operator of the whole deployment and lists no flow.
 #[test]
-fn flows_scope_run_actions_and_deployment_operators_list_none() {
-    let original: Value = yaml_value(include_str!(
-        "../../../products/coordinator/examples/single-flow-runtime.yaml"
-    ))
-    .unwrap();
+fn removed_access_profile_and_package_keys_report_their_replacements() {
+    let original: Value = yaml_value(SINGLE_FLOW).unwrap();
+    for (mutate, pointer, replacement_hint) in [
+        (
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["authentication"]["accessProfiles"]["institution-producer"]
+                    ["workflows"] = json!(["delayed-follow-up"]);
+            }) as Box<dyn Fn(&mut Value)>,
+            "/deployment/authentication/accessProfiles/institution-producer/workflows",
+            "startingProfiles",
+        ),
+        (
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["authentication"]["accessProfiles"]["institution-producer"]
+                    ["actions"] = json!(["start", "status"]);
+            }),
+            "/deployment/authentication/accessProfiles/institution-producer/actions",
+            "actsAs",
+        ),
+        (
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["authentication"]["accessProfiles"]["institution-operator"]
+                    ["operator"] = json!(true);
+            }),
+            "/deployment/authentication/accessProfiles/institution-operator/operator",
+            "actsAs: operator",
+        ),
+        (
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["packages"] = json!([{
+                    "root": "/opt/registry-coordinator/package",
+                    "expectedDigest": ZERO_DIGEST
+                }]);
+            }),
+            "/deployment/packages",
+            "deployment.workflows.WORKFLOW_ID.package",
+        ),
+    ] {
+        let mut document = original.clone();
+        mutate(&mut document);
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("runtime.yaml");
+        fs::write(&path, serde_norway::to_string(&document).unwrap()).unwrap();
+        let checked = RuntimeConfig::check_file(&path, false);
+        let removed = checked
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "config.removed-key" && d.path == pointer)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected config.removed-key at {pointer}: {:?}",
+                    checked.diagnostics
+                )
+            });
+        assert!(
+            removed.suggested_action.contains(replacement_hint),
+            "{pointer}: {}",
+            removed.suggested_action
+        );
+        assert!(removed.source.as_ref().unwrap().line.is_some());
+    }
+}
+
+#[test]
+fn empty_profile_lists_are_accepted_on_workflows_and_deployment() {
+    let mut document: Value = yaml_value(SINGLE_FLOW).unwrap();
     #[cfg(feature = "schema")]
     let schema: Value =
         serde_json::from_str(&registry_coordinator::runtime::runtime_schema().unwrap()).unwrap();
@@ -1201,78 +1271,439 @@ fn flows_scope_run_actions_and_deployment_operators_list_none() {
         .with_draft(jsonschema::Draft::Draft202012)
         .compile(&schema)
         .unwrap();
-    let with_operator = |policy: Value| {
-        let mut document = original.clone();
-        document["deployment"]["authentication"]["accessProfiles"]["institution-operator"] = policy;
-        document
-    };
 
-    let deployment_operator = with_operator(json!({
-        "requesterClients": ["institution-operator"],
-        "subjects": ["platform-operator"],
-        "requiredScopes": ["coordinator:operate"],
-        "actions": DEPLOYMENT_ACTIONS,
-        "operator": true,
-    }));
-    load(&serde_norway::to_string(&deployment_operator).unwrap()).unwrap();
+    document["deployment"]["operatorProfiles"] = json!([]);
+    document["deployment"]["recoveryProfiles"] = json!([]);
+    document["deployment"]["workflows"]["delayed-follow-up"]["startingProfiles"] = json!([]);
+    document["deployment"]["workflows"]["delayed-follow-up"]["operatorProfiles"] = json!([]);
+    document["deployment"]["workflows"]["delayed-follow-up"]["recoveryProfiles"] = json!([]);
+
+    load(&serde_norway::to_string(&document).unwrap()).unwrap();
     #[cfg(feature = "schema")]
-    assert!(validator.is_valid(&deployment_operator));
+    assert!(validator.is_valid(&document));
 
-    // A flow list on a policy without run actions would read as a limit it is
-    // not, so it is refused rather than ignored.
-    let mut listed = deployment_operator.clone();
-    listed["deployment"]["authentication"]["accessProfiles"]["institution-operator"]["workflows"] =
-        json!(["delayed-follow-up"]);
-    let error = refused(&serde_norway::to_string(&listed).unwrap());
-    assert_eq!(error.code, "coordinator.access.configuration");
-    assert_eq!(
-        error.field.as_deref(),
-        Some("/deployment/authentication/accessProfiles/institution-operator/workflows")
-    );
-    let advice = error.suggested_action.as_deref().unwrap();
-    assert!(advice.contains("remove workflows"), "{advice}");
+    // Deployment-only operator: named in deployment lists, omitted from workflow lists.
+    document["deployment"]["operatorProfiles"] = json!(["institution-operator"]);
+    document["deployment"]["recoveryProfiles"] = json!(["institution-operator"]);
+    load(&serde_norway::to_string(&document).unwrap()).unwrap();
+    #[cfg(feature = "schema")]
+    assert!(validator.is_valid(&document));
+}
 
-    // Every run action needs the flows it may reach, for producers and
-    // operators alike.
-    for (index, actions, operator) in [
-        ("institution-producer", json!(["start", "status"]), false),
-        ("institution-operator", json!(["inspect"]), true),
-        ("institution-operator", json!(["doctor", "reconcile"]), true),
+#[test]
+fn workflow_and_deployment_profile_lists_refuse_unknown_profiles_role_mismatches_and_unscoped_recovery(
+) {
+    let original: Value = yaml_value(SINGLE_FLOW).unwrap();
+
+    // Unknown profiles in both deployment and workflow lists.
+    for (pointer, mutate) in [
+        (
+            "/deployment/operatorProfiles/0",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["operatorProfiles"] = json!(["no-such-profile"]);
+                doc["deployment"]["recoveryProfiles"] = json!([]);
+            }) as Box<dyn Fn(&mut Value)>,
+        ),
+        (
+            "/deployment/recoveryProfiles/0",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["recoveryProfiles"] = json!(["no-such-profile"]);
+            }),
+        ),
+        (
+            "/deployment/workflows/delayed-follow-up/startingProfiles/0",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["workflows"]["delayed-follow-up"]["startingProfiles"] =
+                    json!(["no-such-profile"]);
+            }),
+        ),
+        (
+            "/deployment/workflows/delayed-follow-up/operatorProfiles/0",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["workflows"]["delayed-follow-up"]["operatorProfiles"] =
+                    json!(["no-such-profile"]);
+                doc["deployment"]["workflows"]["delayed-follow-up"]["recoveryProfiles"] = json!([]);
+            }),
+        ),
+        (
+            "/deployment/workflows/delayed-follow-up/recoveryProfiles/0",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["workflows"]["delayed-follow-up"]["recoveryProfiles"] =
+                    json!(["no-such-profile"]);
+            }),
+        ),
     ] {
         let mut document = original.clone();
-        let policy = &mut document["deployment"]["authentication"]["accessProfiles"][index];
-        policy.as_object_mut().unwrap().remove("workflows");
-        policy["actions"] = actions.clone();
-        policy["operator"] = json!(operator);
+        mutate(&mut document);
         let error = refused(&serde_norway::to_string(&document).unwrap());
-        assert_eq!(error.code, "coordinator.access.configuration", "{actions}");
-        assert_eq!(
-            error.field.as_deref(),
-            Some(format!("/deployment/authentication/accessProfiles/{index}/workflows").as_str()),
-            "{actions}"
-        );
-        let advice = error.suggested_action.as_deref().unwrap();
-        assert!(advice.contains("run actions"), "{advice}");
+        let found = error
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "coordinator.access.unknown-profile" && d.path == pointer)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected unknown-profile at {pointer}: {:?}",
+                    error.diagnostics
+                )
+            });
+        assert!(found.source.as_ref().unwrap().line.is_some());
     }
 
-    // Deployment-wide actions stay an operator's, with or without flows.
-    let mut not_operator = deployment_operator.clone();
-    not_operator["deployment"]["authentication"]["accessProfiles"]["institution-operator"]
-        ["operator"] = json!(false);
-    let error = refused(&serde_norway::to_string(&not_operator).unwrap());
-    assert_eq!(error.code, "coordinator.access.configuration");
+    // Role mismatches with related pointer to /actsAs.
+    for (pointer, related_acts_as, mutate) in [
+        (
+            "/deployment/operatorProfiles/0",
+            "/deployment/authentication/accessProfiles/institution-producer/actsAs",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["operatorProfiles"] = json!(["institution-producer"]);
+                doc["deployment"]["recoveryProfiles"] = json!([]);
+            }) as Box<dyn Fn(&mut Value)>,
+        ),
+        (
+            "/deployment/recoveryProfiles/0",
+            "/deployment/authentication/accessProfiles/institution-producer/actsAs",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["recoveryProfiles"] = json!(["institution-producer"]);
+            }),
+        ),
+        (
+            "/deployment/workflows/delayed-follow-up/operatorProfiles/0",
+            "/deployment/authentication/accessProfiles/institution-producer/actsAs",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["workflows"]["delayed-follow-up"]["operatorProfiles"] =
+                    json!(["institution-producer"]);
+                doc["deployment"]["workflows"]["delayed-follow-up"]["recoveryProfiles"] = json!([]);
+            }),
+        ),
+        (
+            "/deployment/workflows/delayed-follow-up/recoveryProfiles/0",
+            "/deployment/authentication/accessProfiles/institution-producer/actsAs",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["workflows"]["delayed-follow-up"]["recoveryProfiles"] =
+                    json!(["institution-producer"]);
+            }),
+        ),
+        (
+            "/deployment/workflows/delayed-follow-up/startingProfiles/0",
+            "/deployment/authentication/accessProfiles/institution-operator/actsAs",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["workflows"]["delayed-follow-up"]["startingProfiles"] =
+                    json!(["institution-operator"]);
+            }),
+        ),
+    ] {
+        let mut document = original.clone();
+        mutate(&mut document);
+        let error = refused(&serde_norway::to_string(&document).unwrap());
+        let found = error
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "coordinator.access.profile-role-mismatch" && d.path == pointer)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected profile-role-mismatch at {pointer}: {:?}",
+                    error.diagnostics
+                )
+            });
+        assert!(found.source.as_ref().unwrap().line.is_some());
+        assert_eq!(found.related.len(), 1, "{found:?}");
+        assert_eq!(found.related[0].path, related_acts_as);
+        assert!(found.related[0].line.is_some());
+    }
+
+    // Recovery profile not listed in matching operatorProfiles, with related pointer.
+    for (pointer, related_operators, mutate) in [
+        (
+            "/deployment/recoveryProfiles/0",
+            "/deployment/operatorProfiles",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["operatorProfiles"] = json!([]);
+                doc["deployment"]["recoveryProfiles"] = json!(["institution-operator"]);
+            }) as Box<dyn Fn(&mut Value)>,
+        ),
+        (
+            "/deployment/workflows/delayed-follow-up/recoveryProfiles/0",
+            "/deployment/workflows/delayed-follow-up/operatorProfiles",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["workflows"]["delayed-follow-up"]["operatorProfiles"] = json!([]);
+                doc["deployment"]["workflows"]["delayed-follow-up"]["recoveryProfiles"] =
+                    json!(["institution-operator"]);
+            }),
+        ),
+    ] {
+        let mut document = original.clone();
+        mutate(&mut document);
+        let error = refused(&serde_norway::to_string(&document).unwrap());
+        let found = error
+            .diagnostics
+            .iter()
+            .find(|d| {
+                d.code == "coordinator.access.recovery-profile-not-operator" && d.path == pointer
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected recovery-profile-not-operator at {pointer}: {:?}",
+                    error.diagnostics
+                )
+            });
+        assert!(found.source.as_ref().unwrap().line.is_some());
+        assert_eq!(found.related.len(), 1, "{found:?}");
+        assert_eq!(found.related[0].path, related_operators);
+        assert!(found.related[0].line.is_some());
+    }
+}
+
+#[test]
+fn access_profile_check_accumulates_multiple_errors_and_emits_unused_profile_warning() {
+    use registry_platform_yaml::Severity;
+
+    let mut document: Value = yaml_value(SINGLE_FLOW).unwrap();
+    document["deployment"]["authentication"]["accessProfiles"]["unused-helper"] = json!({
+        "actsAs": "requester",
+        "requesterClients": ["unused-helper-client"],
+        "subjects": ["unused-helper-sub"],
+        "requiredScopes": ["coordinator:start"]
+    });
+
+    // Warning alone does not fail check_file or load.
+    let root = tempfile::tempdir().unwrap();
+    let warn_path = root.path().canonicalize().unwrap().join("warn.yaml");
+    fs::write(&warn_path, serde_norway::to_string(&document).unwrap()).unwrap();
+    let checked = RuntimeConfig::check_file(&warn_path, false);
+    assert!(checked.loaded.is_some());
+    let warning = checked
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "coordinator.access.unused-profile")
+        .unwrap_or_else(|| panic!("expected unused-profile warning: {:?}", checked.diagnostics));
+    assert_eq!(warning.severity, Severity::Warning);
+    assert_eq!(
+        warning.path,
+        "/deployment/authentication/accessProfiles/unused-helper"
+    );
+    assert!(warning.source.as_ref().unwrap().line.is_some());
+    RuntimeConfig::load(&warn_path).expect("unused-profile warning does not block load");
+
+    // Combine unknown-profile, profile-role-mismatch, recovery-profile-not-operator,
+    // and unused-profile in one file: all are accumulated in a single check run.
+    document["deployment"]["operatorProfiles"] = json!(["missing-op"]);
+    document["deployment"]["recoveryProfiles"] = json!(["institution-operator"]);
+    document["deployment"]["workflows"]["delayed-follow-up"]["startingProfiles"] =
+        json!(["institution-operator"]);
+    let multi_path = root.path().canonicalize().unwrap().join("multi.yaml");
+    fs::write(&multi_path, serde_norway::to_string(&document).unwrap()).unwrap();
+    let checked = RuntimeConfig::check_file(&multi_path, false);
+    for (code, severity, pointer) in [
+        (
+            "coordinator.access.unknown-profile",
+            Severity::Error,
+            "/deployment/operatorProfiles/0",
+        ),
+        (
+            "coordinator.access.recovery-profile-not-operator",
+            Severity::Error,
+            "/deployment/recoveryProfiles/0",
+        ),
+        (
+            "coordinator.access.profile-role-mismatch",
+            Severity::Error,
+            "/deployment/workflows/delayed-follow-up/startingProfiles/0",
+        ),
+        (
+            "coordinator.access.unused-profile",
+            Severity::Warning,
+            "/deployment/authentication/accessProfiles/unused-helper",
+        ),
+        (
+            "coordinator.access.unused-profile",
+            Severity::Warning,
+            "/deployment/authentication/accessProfiles/institution-producer",
+        ),
+    ] {
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.code == code && d.severity == severity && d.path == pointer),
+            "missing {code} ({severity:?}) at {pointer} in {:?}",
+            checked.diagnostics
+        );
+    }
+}
+
+#[test]
+fn duplicate_profile_ids_in_workflow_and_deployment_lists_are_refused() {
+    let original: Value = yaml_value(SINGLE_FLOW).unwrap();
+    for (pointer, mutate) in [
+        (
+            "/deployment/operatorProfiles/1",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["operatorProfiles"] =
+                    json!(["institution-operator", "institution-operator"]);
+            }) as Box<dyn Fn(&mut Value)>,
+        ),
+        (
+            "/deployment/recoveryProfiles/1",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["recoveryProfiles"] =
+                    json!(["institution-operator", "institution-operator"]);
+            }),
+        ),
+        (
+            "/deployment/workflows/delayed-follow-up/startingProfiles/1",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["workflows"]["delayed-follow-up"]["startingProfiles"] =
+                    json!(["institution-producer", "institution-producer"]);
+            }),
+        ),
+        (
+            "/deployment/workflows/delayed-follow-up/operatorProfiles/1",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["workflows"]["delayed-follow-up"]["operatorProfiles"] =
+                    json!(["institution-operator", "institution-operator"]);
+            }),
+        ),
+        (
+            "/deployment/workflows/delayed-follow-up/recoveryProfiles/1",
+            Box::new(|doc: &mut Value| {
+                doc["deployment"]["workflows"]["delayed-follow-up"]["recoveryProfiles"] =
+                    json!(["institution-operator", "institution-operator"]);
+            }),
+        ),
+    ] {
+        let mut document = original.clone();
+        mutate(&mut document);
+        let error = refused(&serde_norway::to_string(&document).unwrap());
+        assert_eq!(error.code, "config.duplicate-item", "{pointer}: {error:?}");
+        assert!(
+            error
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "config.duplicate-item" && d.path == pointer),
+            "{pointer}: {:?}",
+            error.diagnostics
+        );
+    }
+}
+
+#[test]
+fn workflow_package_mismatch_refuses_wrong_key_and_non_local_id_package() {
+    use registry_coordinator::deployment::{load_workflows, package};
+    use registry_platform_config::package::{write_package, PackageLimits};
+    use std::collections::BTreeMap;
+
+    let root = tempfile::tempdir().unwrap();
+    let root_path = root.path().canonicalize().unwrap();
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/coordinator/examples/delayed-follow-up");
+    let pkg_dir = root_path.join("delayed-pkg");
+    let digest = package(&project, &pkg_dir).unwrap();
+
+    // 1. Package workflow id (`delayed-follow-up`) != map key (`other-workflow`).
+    let mut document: Value = yaml_value(SINGLE_FLOW).unwrap();
+    document["deployment"]["workflows"] = json!({
+        "other-workflow": {
+            "package": {
+                "root": pkg_dir,
+                "expectedDigest": digest
+            },
+            "startingProfiles": ["institution-producer"],
+            "operatorProfiles": ["institution-operator"],
+            "recoveryProfiles": ["institution-operator"]
+        }
+    });
+    let config = load(&serde_norway::to_string(&document).unwrap()).unwrap();
+    let error = load_workflows(config.deployment.as_ref().unwrap())
+        .err()
+        .expect("package id mismatch must be refused");
+    assert_eq!(error.code, "coordinator.workflow.package-mismatch");
     assert_eq!(
         error.field.as_deref(),
-        Some("/deployment/authentication/accessProfiles/institution-operator/actions")
+        Some("/deployment/workflows/other-workflow/package")
     );
-    assert!(error
-        .suggested_action
-        .as_deref()
-        .unwrap()
-        .contains("operator: true"));
+    assert!(
+        error.message.contains("delayed-follow-up"),
+        "{}",
+        error.message
+    );
 
-    // An operator that also takes run actions keeps its flow list for them.
-    load(&serde_norway::to_string(&original).unwrap()).unwrap();
+    // 2. Package workflow id (`Upper_Flow`) is not a valid LocalId.
+    let definition = Definition::load(&project).unwrap();
+    let mut snapshot: Value = serde_json::from_str(&definition.snapshot().unwrap()).unwrap();
+    snapshot["workflow"]["id"] = json!("Upper_Flow");
+    let bytes = serde_json::to_vec(&snapshot).unwrap();
+    let non_local_dir = root_path.join("non-local-pkg");
+    let non_local_digest = write_package(
+        &non_local_dir,
+        &BTreeMap::from([("definition.json".into(), bytes)]),
+        None,
+        &PackageLimits {
+            max_files: 3,
+            max_file_bytes: 393_216,
+            max_total_bytes: 393_216,
+            max_depth: 1,
+            max_path_bytes: 64,
+        },
+        "coordinatorctl package",
+    )
+    .unwrap()
+    .digest()
+    .to_owned();
+    document["deployment"]["workflows"] = json!({
+        "delayed-follow-up": {
+            "package": {
+                "root": non_local_dir,
+                "expectedDigest": non_local_digest
+            },
+            "startingProfiles": ["institution-producer"],
+            "operatorProfiles": ["institution-operator"],
+            "recoveryProfiles": ["institution-operator"]
+        }
+    });
+    let config = load(&serde_norway::to_string(&document).unwrap()).unwrap();
+    let error = load_workflows(config.deployment.as_ref().unwrap())
+        .err()
+        .expect("non-LocalId package workflow id must be refused");
+    assert_eq!(error.code, "coordinator.workflow.package-mismatch");
+    assert_eq!(
+        error.field.as_deref(),
+        Some("/deployment/workflows/delayed-follow-up/package")
+    );
+    assert!(
+        error.message.contains("not a valid local identifier"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn deployment_workflows_refuse_separator_lookalike_keys() {
+    let mut document: Value = yaml_value(SINGLE_FLOW).unwrap();
+    let other_digest = format!("sha256:{}", "1".repeat(64));
+    document["deployment"]["workflows"] = json!({
+        "follow-up": {
+            "package": {"root": "/opt/registry-coordinator/a", "expectedDigest": ZERO_DIGEST},
+            "startingProfiles": ["institution-producer"],
+            "operatorProfiles": ["institution-operator"],
+            "recoveryProfiles": ["institution-operator"]
+        },
+        "follow_up": {
+            "package": {"root": "/opt/registry-coordinator/b", "expectedDigest": other_digest},
+            "startingProfiles": ["institution-producer"],
+            "operatorProfiles": ["institution-operator"],
+            "recoveryProfiles": ["institution-operator"]
+        }
+    });
+    let error = refused(&serde_norway::to_string(&document).unwrap());
+    let collision = error
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "coordinator.deployment.workflow-id-collision")
+        .unwrap_or_else(|| panic!("expected workflow-id-collision: {:?}", error.diagnostics));
+    assert_eq!(collision.path, "/deployment/workflows/follow_up");
+    assert_eq!(collision.related[0].path, "/deployment/workflows/follow-up");
+    assert!(collision.source.as_ref().unwrap().line.is_some());
+    assert!(collision.related[0].line.is_some());
 }
 
 #[test]
@@ -1688,15 +2119,15 @@ fn shared_runtime_reports_all_unknown_members_and_refuses_null_and_duplicate_set
         Some("/connections/applications/profile")
     );
     let mut document = yaml_value(SCHEDULING_RUNTIME).unwrap();
-    let policies = &mut document["deployment"]["authentication"]["accessProfiles"];
-    policies["institution-producer"]["actions"] = json!(["start", "start"]);
+    document["deployment"]["workflows"]["deferred-appointment"]["startingProfiles"] =
+        json!(["institution-producer", "institution-producer"]);
     let error = refused(&document.to_string());
     assert_eq!(error.code, "config.duplicate-item");
     assert!(error
         .field
         .as_deref()
         .unwrap()
-        .starts_with("/deployment/authentication/accessProfiles/institution-producer/actions"));
+        .starts_with("/deployment/workflows/deferred-appointment/startingProfiles"));
 }
 
 const SINGLE_FLOW: &str =
@@ -1704,7 +2135,7 @@ const SINGLE_FLOW: &str =
 const ZERO_DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
 #[test]
-fn deployment_packages_list_one_pinned_package_per_flow() {
+fn deployment_workflows_pin_one_package_per_workflow() {
     let original: Value = yaml_value(SINGLE_FLOW).unwrap();
     #[cfg(feature = "schema")]
     let schema: Value =
@@ -1714,48 +2145,75 @@ fn deployment_packages_list_one_pinned_package_per_flow() {
         .with_draft(jsonschema::Draft::Draft202012)
         .compile(&schema)
         .unwrap();
+    let workflow_entry = |package: Value| {
+        json!({
+            "package": package,
+            "startingProfiles": ["institution-producer"],
+            "operatorProfiles": ["institution-operator"],
+            "recoveryProfiles": ["institution-operator"]
+        })
+    };
     let pin = |root: &str, digest: &str| json!({"root": root, "expectedDigest": digest});
     let other = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
-    // JSON Schema compares whole items, so distinct pins sharing one root
-    // pass the schema and are refused at load.
-    for (packages, pointer, advice, schema_refuses) in [
+    let mut seventeen = serde_json::Map::new();
+    for i in 0..17 {
+        seventeen.insert(
+            format!("flow-{i}"),
+            workflow_entry(pin(
+                &format!("/opt/registry-coordinator/flow-{i}"),
+                &format!("sha256:{i:064x}"),
+            )),
+        );
+    }
+    // JSON Schema does not compare roots or digests across workflow entries, so
+    // duplicate roots or digests pass the schema and are refused at load.
+    for (workflows, pointer, advice, schema_refuses) in [
+        (json!({}), "/deployment/workflows", "one to sixteen", true),
         (
-            json!([]),
-            "/deployment/packages",
-            "one pinned package per workflow",
+            Value::Object(seventeen),
+            "/deployment/workflows",
+            "one to sixteen",
             true,
         ),
         (
-            Value::Array(
-                (0..17)
-                    .map(|i| pin(&format!("/opt/registry-coordinator/flow-{i}"), ZERO_DIGEST))
-                    .collect(),
-            ),
-            "/deployment/packages",
-            "at most sixteen",
-            true,
-        ),
-        (
-            json!([pin("/opt/a", ZERO_DIGEST), pin("/opt/a", other)]),
-            "/deployment/packages/1/root",
+            json!({
+                "flow-a": workflow_entry(pin("/opt/a", ZERO_DIGEST)),
+                "flow-b": workflow_entry(pin("/opt/a", other))
+            }),
+            "/deployment/workflows/flow-b/package/root",
             "once",
             false,
         ),
         (
-            json!([pin("/opt/a", ZERO_DIGEST), {"root": "/opt/b"}]),
-            "/deployment/packages/1/expectedDigest",
+            json!({
+                "flow-a": workflow_entry(pin("/opt/a", ZERO_DIGEST)),
+                "flow-b": workflow_entry(pin("/opt/b", ZERO_DIGEST))
+            }),
+            "/deployment/workflows/flow-b/package/expectedDigest",
+            "once",
+            false,
+        ),
+        (
+            json!({
+                "flow-a": workflow_entry(pin("/opt/a", ZERO_DIGEST)),
+                "flow-b": workflow_entry(json!({"root": "/opt/b"}))
+            }),
+            "/deployment/workflows/flow-b/package/expectedDigest",
             "pin the immutable package digest",
             true,
         ),
         (
-            json!([pin("/opt/a", ZERO_DIGEST), pin("relative/b", other)]),
-            "/deployment/packages/1/root",
+            json!({
+                "flow-a": workflow_entry(pin("/opt/a", ZERO_DIGEST)),
+                "flow-b": workflow_entry(pin("relative/b", other))
+            }),
+            "/deployment/workflows/flow-b/package/root",
             "absolute package root",
             true,
         ),
     ] {
         let mut document = original.clone();
-        document["deployment"]["packages"] = packages;
+        document["deployment"]["workflows"] = workflows;
         let error = refused(&serde_norway::to_string(&document).unwrap());
         let diagnostic = error
             .diagnostics
@@ -1773,19 +2231,12 @@ fn deployment_packages_list_one_pinned_package_per_flow() {
         let _ = schema_refuses;
     }
     let mut document = original.clone();
-    document["deployment"]["packages"] =
-        json!([pin("/opt/a", ZERO_DIGEST), pin("/opt/a", ZERO_DIGEST)]);
-    let error = refused(&serde_norway::to_string(&document).unwrap());
-    assert!(error
-        .diagnostics
-        .iter()
-        .any(|d| d.path == "/deployment/packages/1/root"));
-    #[cfg(feature = "schema")]
-    assert!(!validator.is_valid(&document));
-    let mut document = original.clone();
     let deployment = document["deployment"].as_object_mut().unwrap();
-    let packages = deployment.remove("packages").unwrap();
-    deployment.insert("package".into(), packages[0].clone());
+    let workflows = deployment.remove("workflows").unwrap();
+    deployment.insert(
+        "package".into(),
+        workflows["delayed-follow-up"]["package"].clone(),
+    );
     let error = refused(&serde_norway::to_string(&document).unwrap());
     assert!(error
         .diagnostics
@@ -1794,10 +2245,10 @@ fn deployment_packages_list_one_pinned_package_per_flow() {
     #[cfg(feature = "schema")]
     assert!(!validator.is_valid(&document));
     let mut document = original;
-    document["deployment"]["packages"] = json!([
-        pin("/opt/registry-coordinator/a", ZERO_DIGEST),
-        pin("/opt/registry-coordinator/b", other)
-    ]);
+    document["deployment"]["workflows"] = json!({
+        "flow-a": workflow_entry(pin("/opt/registry-coordinator/a", ZERO_DIGEST)),
+        "flow-b": workflow_entry(pin("/opt/registry-coordinator/b", other))
+    });
     load(&serde_norway::to_string(&document).unwrap()).unwrap();
     #[cfg(feature = "schema")]
     assert!(validator.is_valid(&document));
@@ -1811,8 +2262,8 @@ fn two_flow_example_serves_two_example_projects() {
     ))
     .unwrap();
     let config = load(&text).unwrap();
-    let packages = &config.deployment.as_ref().unwrap().packages;
-    assert_eq!(packages.len(), 2);
+    let deployment = config.deployment.as_ref().unwrap();
+    assert_eq!(deployment.workflows.len(), 2);
     #[cfg(feature = "schema")]
     {
         let schema: Value =
@@ -1835,26 +2286,40 @@ fn two_flow_example_serves_two_example_projects() {
         config.validate_workflow(&definition.workflow).unwrap();
         flows.push(definition.workflow.id.clone());
     }
-    let policies =
-        yaml_value(&text).unwrap()["deployment"]["authentication"]["accessProfiles"].clone();
+    let parsed = yaml_value(&text).unwrap();
+    let workflows = parsed["deployment"]["workflows"].as_object().unwrap();
+    let profiles = parsed["deployment"]["authentication"]["accessProfiles"]
+        .as_object()
+        .unwrap();
     for flow in &flows {
-        assert!(
-            policies
-                .as_object()
-                .unwrap()
-                .values()
-                .any(|policy| policy["workflows"] == json!([flow])),
-            "{flow} has a producer limited to that flow"
+        let starters = workflows[flow]["startingProfiles"].as_array().unwrap();
+        assert_eq!(
+            starters.len(),
+            1,
+            "{flow} has one dedicated starter profile"
         );
+        let starter = starters[0].as_str().unwrap();
+        assert_eq!(profiles[starter]["actsAs"], "requester");
     }
-    assert!(
-        policies.as_object().unwrap().values().any(|policy| {
-            policy["operator"] == json!(true)
-                && policy.get("workflows").is_none()
-                && policy["actions"] == json!(DEPLOYMENT_ACTIONS)
-        }),
-        "a deployment operator takes every deployment-wide action without a flow list"
+    assert_ne!(
+        workflows["delayed-follow-up"]["startingProfiles"],
+        workflows["governed-action-follow-up"]["startingProfiles"]
     );
+    assert_eq!(
+        parsed["deployment"]["operatorProfiles"],
+        json!(["deployment-operator"])
+    );
+    assert_eq!(
+        parsed["deployment"]["recoveryProfiles"],
+        json!(["deployment-operator"])
+    );
+    assert_eq!(profiles["deployment-operator"]["actsAs"], "operator");
+    assert!(workflows.values().all(|wf| {
+        !wf["operatorProfiles"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("deployment-operator"))
+    }));
 }
 
 fn with_review_connection() -> Value {
@@ -1935,13 +2400,28 @@ fn reviewed_notice_runtime_receives_completions_for_its_review_connection_on_the
         .is_none());
     let document = yaml_value(REVIEW_RUNTIME).unwrap();
     assert!(document["deployment"]["listener"]["bind"].is_string());
+    let workflows = document["deployment"]["workflows"].as_object().unwrap();
+    assert_eq!(
+        workflows.keys().collect::<Vec<_>>(),
+        vec!["reviewed-notice"]
+    );
+    assert_eq!(
+        workflows["reviewed-notice"]["startingProfiles"],
+        json!(["institution-producer"])
+    );
+    assert_eq!(
+        workflows["reviewed-notice"]["operatorProfiles"],
+        json!(["institution-operator"])
+    );
+    assert_eq!(
+        workflows["reviewed-notice"]["recoveryProfiles"],
+        json!(["institution-operator"])
+    );
     let policies = document["deployment"]["authentication"]["accessProfiles"]
         .as_object()
         .unwrap();
-    assert!(policies
-        .values()
-        .all(|policy| policy["workflows"] == json!(["reviewed-notice"])));
-    assert!(policies.values().any(|policy| policy["operator"] == true));
+    assert_eq!(policies["institution-producer"]["actsAs"], "requester");
+    assert_eq!(policies["institution-operator"]["actsAs"], "operator");
 }
 
 #[test]
@@ -2525,7 +3005,8 @@ fn a_key_for_an_undeployed_trigger_is_refused() {
     let package_root = root.path().canonicalize().unwrap().join("package");
     let digest = package(&project, &package_root).unwrap();
     let mut document = yaml_value(SINGLE_FLOW).unwrap();
-    document["deployment"]["packages"] = json!([{"root":package_root,"expectedDigest":digest}]);
+    document["deployment"]["workflows"]["delayed-follow-up"]["package"] =
+        json!({"root":package_root,"expectedDigest":digest});
     document["eventSources"] = json!({"registry":event_source()});
     let config = load(&document.to_string()).unwrap();
     let workflows = load_workflows(config.deployment.as_ref().unwrap()).unwrap();

@@ -24,6 +24,11 @@ from scripted import (  # noqa: E402
 )
 
 
+REASON_LOST = {"reasonCode": "response-lost"}
+REASON_WITHDRAWN = {"reasonCode": "request-withdrawn"}
+REASON_RECOVERED = {"reasonCode": "receiver-recovered", "operatorReference": "CHG-4821"}
+
+
 def rendered(error: Exception) -> str:
     return "\n".join((str(error), repr(error), repr(vars(error))))
 
@@ -97,9 +102,9 @@ class NativeRequestTests(unittest.TestCase):
         calls = (
             (lambda: self.client.start("token", KEY, START_REQUEST), run),
             (lambda: self.client.status("token", RUN), run),
-            (lambda: self.client.cancel("token", RUN, "caller-withdrew"), run),
+            (lambda: self.client.cancel("token", RUN, REASON_WITHDRAWN), run),
             (lambda: self.client.inspect("token", RUN), {**INSPECTION, "run": run}),
-            (lambda: self.client.reconcile("token", RUN, "response-lost"), {**INSPECTION, "run": run}),
+            (lambda: self.client.reconcile("token", RUN, REASON_LOST), {**INSPECTION, "run": run}),
             (lambda: self.client.list("token", 1), {"runs": [run]}),
         )
         for call, document in calls:
@@ -118,10 +123,10 @@ class NativeRequestTests(unittest.TestCase):
         for call, document in (
             (lambda: self.client.start("token-canary", KEY, START_REQUEST), run),
             (lambda: self.client.status("token-canary", nil), run),
-            (lambda: self.client.cancel("token-canary", nil, "caller-withdrew"), run),
+            (lambda: self.client.cancel("token-canary", nil, REASON_WITHDRAWN), run),
             (lambda: self.client.inspect("token-canary", nil), {**INSPECTION, "run": run}),
-            (lambda: self.client.reconcile("token-canary", nil, "response-lost"), {**INSPECTION, "run": run}),
-            (lambda: self.client.retry_same("token-canary", nil, "response-lost"), {**RETRY_SCHEDULED, "runId": nil}),
+            (lambda: self.client.reconcile("token-canary", nil, REASON_LOST), {**INSPECTION, "run": run}),
+            (lambda: self.client.retry_same("token-canary", nil, REASON_LOST), {**RETRY_SCHEDULED, "runId": nil}),
             (lambda: self.client.list("token-canary", 1), {"runs": [run]}),
         ):
             self.service.script(ok(document))
@@ -144,9 +149,9 @@ class NativeRequestTests(unittest.TestCase):
             for call, document in (
                 (lambda: self.client.start("token-canary", KEY, START_REQUEST), run),
                 (lambda: self.client.status("token-canary", RUN), run),
-                (lambda: self.client.cancel("token-canary", RUN, "caller-withdrew"), {**run, "cancelRequested": True}),
+                (lambda: self.client.cancel("token-canary", RUN, REASON_WITHDRAWN), {**run, "cancelRequested": True}),
                 (lambda: self.client.inspect("token-canary", RUN), {**INSPECTION, "run": run}),
-                (lambda: self.client.reconcile("token-canary", RUN, "response-lost"), {**INSPECTION, "run": run}),
+                (lambda: self.client.reconcile("token-canary", RUN, REASON_LOST), {**INSPECTION, "run": run}),
                 (lambda: self.client.list("token-canary", 1), {"runs": [run]}),
             ):
                 self.service.script(ok(document))
@@ -176,7 +181,7 @@ class NativeRequestTests(unittest.TestCase):
                 document = {**INSPECTION, "recovery": recovery}
                 for call in (
                     lambda: self.client.inspect("token", RUN),
-                    lambda: self.client.reconcile("token", RUN, "response-lost"),
+                    lambda: self.client.reconcile("token", RUN, REASON_LOST),
                 ):
                     self.service.script(ok(document))
                     if valid:
@@ -207,7 +212,7 @@ class NativeRequestTests(unittest.TestCase):
             }]}
             for call in (
                 lambda: self.client.inspect("token-canary", RUN),
-                lambda: self.client.reconcile("token-canary", RUN, "response-lost"),
+                lambda: self.client.reconcile("token-canary", RUN, REASON_LOST),
             ):
                 self.service.script(ok(document))
                 if valid:
@@ -271,9 +276,9 @@ class NativeRequestTests(unittest.TestCase):
             for call, document in (
                 (lambda: self.client.start("token-canary", KEY, START_REQUEST), run),
                 (lambda: self.client.status("token-canary", RUN), run),
-                (lambda: self.client.cancel("token-canary", RUN, "caller-withdrew"), {**run, "cancelRequested": True}),
+                (lambda: self.client.cancel("token-canary", RUN, REASON_WITHDRAWN), {**run, "cancelRequested": True}),
                 (lambda: self.client.inspect("token-canary", RUN), {**INSPECTION, "run": run}),
-                (lambda: self.client.reconcile("token-canary", RUN, "response-lost"), {**INSPECTION, "run": run}),
+                (lambda: self.client.reconcile("token-canary", RUN, REASON_LOST), {**INSPECTION, "run": run}),
                 (lambda: self.client.list("token-canary", 1), {"runs": [run]}),
             ):
                 self.service.script(ok(document))
@@ -299,12 +304,12 @@ class NativeRequestTests(unittest.TestCase):
             for document, call in (
                 (run, lambda: self.client.start("token-canary", "attempt-1", START_REQUEST)),
                 (run, lambda: self.client.status("token-canary", RUN)),
-                (run, lambda: self.client.cancel("token-canary", RUN, "response-lost")),
+                (run, lambda: self.client.cancel("token-canary", RUN, REASON_LOST)),
                 (inspection, lambda: self.client.inspect("token-canary", RUN)),
-                (inspection, lambda: self.client.reconcile("token-canary", RUN, "response-lost")),
+                (inspection, lambda: self.client.reconcile("token-canary", RUN, REASON_LOST)),
                 ({"runs": [run]}, lambda: self.client.list("token-canary", 1)),
                 (step_inspection, lambda: self.client.inspect("token-canary", RUN)),
-                (step_inspection, lambda: self.client.reconcile("token-canary", RUN, "response-lost")),
+                (step_inspection, lambda: self.client.reconcile("token-canary", RUN, REASON_LOST)),
             ):
                 self.service.script(ok(document))
                 with self.assertRaises(CoordinatorClientError) as refused:
@@ -381,8 +386,9 @@ class NativeRequestTests(unittest.TestCase):
 
     def test_reconcile_posts_the_reason_only(self) -> None:
         self.service.script(ok(INSPECTION))
+        reason = {"reasonCode": "response-lost", "operatorReference": "INC-4821"}
 
-        outcome = self.client.reconcile("reconcile-token", RUN, "operator-ticket-4821")
+        outcome = self.client.reconcile("reconcile-token", RUN, reason)
 
         self.assertEqual(outcome, {"kind": "complete", "value": INSPECTION})
         (observed,) = self.observed()
@@ -390,7 +396,7 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(observed["path"], f"/deployment/v1/runs/{RUN}/reconcile")
         self.assertEqual(observed["authorization"], "Bearer reconcile-token")
         self.assertEqual(observed["idempotency_key"], "")
-        self.assertEqual(json.loads(observed["body"]), {"reason": "operator-ticket-4821"})
+        self.assertEqual(json.loads(observed["body"]), reason)
 
     def test_list_reads_the_latest_runs_under_the_limit(self) -> None:
         self.service.script(ok({"runs": [STATUS]}))
@@ -496,7 +502,7 @@ class NativeRequestTests(unittest.TestCase):
     def test_retry_same_posts_the_reason_only_and_no_key(self) -> None:
         self.service.script(ok(RETRY_SCHEDULED))
 
-        outcome = self.client.retry_same("retry-token", RUN, "operator-ticket-4821")
+        outcome = self.client.retry_same("retry-token", RUN, REASON_RECOVERED)
 
         self.assertEqual(outcome, {"kind": "complete", "value": RETRY_SCHEDULED})
         (observed,) = self.observed()
@@ -504,13 +510,13 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(observed["path"], f"/deployment/v1/runs/{RUN}/retry-same")
         self.assertEqual(observed["authorization"], "Bearer retry-token")
         self.assertEqual(observed["idempotency_key"], "")
-        self.assertEqual(json.loads(observed["body"]), {"reason": "operator-ticket-4821"})
+        self.assertEqual(json.loads(observed["body"]), REASON_RECOVERED)
 
     def test_cancel_posts_the_reason_only_and_no_key(self) -> None:
         cancelled = {**STATUS, "cancelRequested": True}
         self.service.script(ok(cancelled))
 
-        outcome = self.client.cancel("cancel-token", RUN, "caller withdrew the request")
+        outcome = self.client.cancel("cancel-token", RUN, REASON_WITHDRAWN)
 
         self.assertEqual(outcome, {"kind": "complete", "value": cancelled})
         (observed,) = self.observed()
@@ -518,7 +524,7 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(observed["path"], f"/deployment/v1/runs/{RUN}/cancel")
         self.assertEqual(observed["authorization"], "Bearer cancel-token")
         self.assertEqual(observed["idempotency_key"], "")
-        self.assertEqual(json.loads(observed["body"]), {"reason": "caller withdrew the request"})
+        self.assertEqual(json.loads(observed["body"]), REASON_WITHDRAWN)
 
     def test_a_list_limit_outside_one_to_one_hundred_is_refused_before_io(self) -> None:
         for limit in (0, 101, -1, 2**32, True, 1.0, "5", None):
@@ -542,8 +548,8 @@ class NativeRequestTests(unittest.TestCase):
     def test_a_refused_list_retry_or_cancellation_keeps_the_status_and_code(self) -> None:
         for call, answer in (
             (lambda: self.client.list("answered-token-canary", 20), problem(400, "request.invalid")),
-            (lambda: self.client.retry_same("answered-token-canary", RUN, "reason"), problem(409, "retry.refused")),
-            (lambda: self.client.cancel("answered-token-canary", RUN, "reason"), problem(409, "execution.held")),
+            (lambda: self.client.retry_same("answered-token-canary", RUN, REASON_RECOVERED), problem(409, "retry.refused")),
+            (lambda: self.client.cancel("answered-token-canary", RUN, REASON_WITHDRAWN), problem(409, "execution.held")),
         ):
             status, _, document = answer
             self.service.script(answer)
@@ -566,7 +572,7 @@ class NativeRequestTests(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.service.script(ok(answer))
                 with self.assertRaises(CoordinatorClientError) as raised:
-                    self.client.retry_same("token", RUN, "reason")
+                    self.client.retry_same("token", RUN, REASON_RECOVERED)
                 self.assertEqual(raised.exception.kind, "protocol")
                 self.assertEqual(raised.exception.protocol_failure, "body")
                 self.assertIs(raised.exception.outcome_unknown, True)
@@ -640,8 +646,8 @@ class NativeRequestTests(unittest.TestCase):
         for call, answer in (
             (lambda: self.client.status("token", OTHER_RUN), ok(STATUS)),
             (lambda: self.client.inspect("token", OTHER_RUN), ok(INSPECTION)),
-            (lambda: self.client.reconcile("token", OTHER_RUN, "reason"), ok(INSPECTION)),
-            (lambda: self.client.cancel("token", OTHER_RUN, "reason"), ok(STATUS)),
+            (lambda: self.client.reconcile("token", OTHER_RUN, REASON_LOST), ok(INSPECTION)),
+            (lambda: self.client.cancel("token", OTHER_RUN, REASON_WITHDRAWN), ok(STATUS)),
         ):
             self.service.script(answer)
             with self.assertRaises(CoordinatorClientError) as raised:
@@ -682,7 +688,7 @@ class NativeRequestTests(unittest.TestCase):
             ):
                 with self.subTest(run=run, method=method):
                     self.service.script(ok(response))
-                    args = ("reason",) if method in ("reconcile", "retry_same", "cancel") else ()
+                    args = (REASON_LOST,) if method in ("reconcile", "retry_same", "cancel") else ()
                     outcome = getattr(self.client, method)("token", run, *args)
                     self.assertEqual(outcome, {"kind": "complete", "value": response})
                     (observed,) = self.observed()
@@ -694,9 +700,9 @@ class NativeRequestTests(unittest.TestCase):
                 for call in (
                     lambda: self.client.status("token", run),
                     lambda: self.client.inspect("token", run),
-                    lambda: self.client.reconcile("token", run, "reason"),
-                    lambda: self.client.retry_same("token", run, "reason"),
-                    lambda: self.client.cancel("token", run, "reason"),
+                    lambda: self.client.reconcile("token", run, REASON_LOST),
+                    lambda: self.client.retry_same("token", run, REASON_RECOVERED),
+                    lambda: self.client.cancel("token", run, REASON_WITHDRAWN),
                 ):
                     with self.assertRaises(CoordinatorClientError) as raised:
                         call()
@@ -715,9 +721,20 @@ class NativeRequestTests(unittest.TestCase):
                 with self.assertRaises(CoordinatorClientError) as raised:
                     self.client.start("token", KEY, {"workflow": workflow, "input": {}})
                 self.assertEqual(raised.exception.kind, "invalid-request")
-        for reason in ("", "line\nbreak", "r" * 257, "\u00e9" * 129):
+        for reason in (
+            "",
+            "response-lost",
+            {},
+            {"reasonCode": "not-a-code"},
+            {"reasonCode": "other"},
+            {"reasonCode": "response-lost", "operatorReference": ""},
+            {"reasonCode": "response-lost", "operatorReference": "-INC-1"},
+            {"reasonCode": "response-lost", "operatorReference": "line\nbreak"},
+            {"reasonCode": "response-lost", "operatorReference": "r" * 65},
+            {"reasonCode": "response-lost", "extra": "x"},
+        ):
             for call in (self.client.reconcile, self.client.retry_same, self.client.cancel):
-                with self.subTest(reason=reason[:12], call=call.__name__):
+                with self.subTest(reason=repr(reason)[:40], call=call.__name__):
                     with self.assertRaises(CoordinatorClientError) as raised:
                         call("token", RUN, reason)
                     self.assertEqual(raised.exception.kind, "invalid-request")

@@ -60,6 +60,9 @@ const INSPECTION = {
   },
 };
 
+const REASON_LOST = { reasonCode: 'response-lost' };
+const REASON_WITHDRAWN = { reasonCode: 'request-withdrawn' };
+const REASON_RECOVERED = { reasonCode: 'receiver-recovered', operatorReference: 'CHG-4821' };
 const RETRY_SCHEDULED = { runId: RUN_ID, status: 'retry-scheduled' };
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const TRACEPARENT = `00-${TRACE_ID}-00f067aa0ba902b7-01`;
@@ -145,7 +148,7 @@ test('status, inspect, and reconcile use only the requested run routes', async (
   assert.deepEqual(await client.status('read-secret', RUN_ID), { kind: 'complete', value: STATUS });
   assert.deepEqual(await client.inspect('inspect-secret', RUN_ID), { kind: 'complete', value: INSPECTION });
   assert.deepEqual(
-    await client.reconcile('reconcile-secret', RUN_ID, 'operator reviewed the original receipt'),
+    await client.reconcile('reconcile-secret', RUN_ID, { reasonCode: 'response-lost', operatorReference: 'INC-4821' }),
     { kind: 'complete', value: INSPECTION },
   );
   assert.deepEqual(requests.map(({ method, path }) => [method, path]), [
@@ -153,7 +156,7 @@ test('status, inspect, and reconcile use only the requested run routes', async (
     ['GET', `/v1/runs/${RUN_ID}/inspect`],
     ['POST', `/v1/runs/${RUN_ID}/reconcile`],
   ]);
-  assert.deepEqual(JSON.parse(requests[2].body), { reason: 'operator reviewed the original receipt' });
+  assert.deepEqual(JSON.parse(requests[2].body), { reasonCode: 'response-lost', operatorReference: 'INC-4821' });
 });
 
 test('inspect carries the records and date behind a held step and drops an unknown member in them', async (context) => {
@@ -192,9 +195,9 @@ test('every run response rejects an unknown effective state without disclosing i
   const calls = [
     () => client.start('token', 'original-admission', { workflow: STATUS.workflow, workflowRevision: STATUS.workflowRevision, input: {} }),
     () => client.status('token', RUN_ID),
-    () => client.cancel('token', RUN_ID, 'caller-withdrew'),
+    () => client.cancel('token', RUN_ID, REASON_WITHDRAWN),
     () => client.inspect('token', RUN_ID),
-    () => client.reconcile('token', RUN_ID, 'response-lost'),
+    () => client.reconcile('token', RUN_ID, REASON_LOST),
     () => client.list('token', 1),
   ];
   for (const call of calls) {
@@ -225,10 +228,10 @@ test('every run response rejects a nil identity with an unknown outcome and one 
   for (const call of [
     () => client.start('token-canary', 'original-admission', { workflow: STATUS.workflow, workflowRevision: STATUS.workflowRevision, input: {} }),
     () => client.status('token-canary', nil),
-    () => client.cancel('token-canary', nil, 'caller-withdrew'),
+    () => client.cancel('token-canary', nil, REASON_WITHDRAWN),
     () => client.inspect('token-canary', nil),
-    () => client.reconcile('token-canary', nil, 'response-lost'),
-    () => client.retrySame('token-canary', nil, 'response-lost'),
+    () => client.reconcile('token-canary', nil, REASON_LOST),
+    () => client.retrySame('token-canary', nil, REASON_LOST),
     () => client.list('token-canary', 1),
   ]) {
     const before = requests.length;
@@ -264,9 +267,9 @@ test('every run status response requires a deadline after admission', async (con
     for (const [call, document] of [
       [() => client.start('token-canary', 'original-admission', { workflow: STATUS.workflow, workflowRevision: STATUS.workflowRevision, input: {} }), run],
       [() => client.status('token-canary', RUN_ID), run],
-      [() => client.cancel('token-canary', RUN_ID, 'caller-withdrew'), { ...run, cancelRequested: true }],
+      [() => client.cancel('token-canary', RUN_ID, REASON_WITHDRAWN), { ...run, cancelRequested: true }],
       [() => client.inspect('token-canary', RUN_ID), { ...INSPECTION, run }],
-      [() => client.reconcile('token-canary', RUN_ID, 'response-lost'), { ...INSPECTION, run }],
+      [() => client.reconcile('token-canary', RUN_ID, REASON_LOST), { ...INSPECTION, run }],
       [() => client.list('token-canary', 1), { runs: [run] }],
     ]) {
       const before = requests.length;
@@ -299,7 +302,7 @@ test('inspect and reconcile preserve consistent recovery decisions and reject co
       [true, 'evaluation-uncertain', false], [false, null, false],
     ]) {
       document = { ...INSPECTION, recovery: { retryAllowed, reason, ...(operation && { operation }) } };
-      for (const call of [() => client.inspect('token', RUN_ID), () => client.reconcile('token', RUN_ID, 'response-lost')]) {
+      for (const call of [() => client.inspect('token', RUN_ID), () => client.reconcile('token', RUN_ID, REASON_LOST)]) {
         const before = requests.length;
         if (valid) {
           assert.deepEqual(await call(), { kind: 'complete', value: document });
@@ -335,7 +338,7 @@ test('inspect and reconcile validate wait budgets and preserve exhausted waits',
       timeoutAt: STATUS.deadlineAt, nextObservationAt: null, notBefore: STATUS.admittedAt,
       minimumIntervalSeconds, observations, observationLimit,
     }] };
-    for (const call of [() => client.inspect('token-canary', RUN_ID), () => client.reconcile('token-canary', RUN_ID, 'response-lost')]) {
+    for (const call of [() => client.inspect('token-canary', RUN_ID), () => client.reconcile('token-canary', RUN_ID, REASON_LOST)]) {
       const before = requests.length;
       if (valid) {
         assert.deepEqual(await call(), { kind: 'complete', value: document });
@@ -416,9 +419,9 @@ test('run status requires coherent terminal evidence and preserves restore revie
     for (const [call, document] of [
       [() => client.start('token-canary', 'original-admission', { workflow: STATUS.workflow, workflowRevision: STATUS.workflowRevision, input: {} }), run],
       [() => client.status('token-canary', RUN_ID), run],
-      [() => client.cancel('token-canary', RUN_ID, 'caller-withdrew'), { ...run, cancelRequested: true }],
+      [() => client.cancel('token-canary', RUN_ID, REASON_WITHDRAWN), { ...run, cancelRequested: true }],
       [() => client.inspect('token-canary', RUN_ID), { ...INSPECTION, run }],
-      [() => client.reconcile('token-canary', RUN_ID, 'response-lost'), { ...INSPECTION, run }],
+      [() => client.reconcile('token-canary', RUN_ID, REASON_LOST), { ...INSPECTION, run }],
       [() => client.list('token-canary', 1), { runs: [run] }],
     ]) {
       const before = requests.length;
@@ -452,12 +455,12 @@ test('run and step failure paths reject malformed pointers without resending', a
     for (const [answer, call] of [
       [run, () => client.start('token-canary', 'attempt-1', { workflow: STATUS.workflow, workflowRevision: STATUS.workflowRevision, input: {} })],
       [run, () => client.status('token-canary', RUN_ID)],
-      [run, () => client.cancel('token-canary', RUN_ID, 'response-lost')],
+      [run, () => client.cancel('token-canary', RUN_ID, REASON_LOST)],
       [inspection, () => client.inspect('token-canary', RUN_ID)],
-      [inspection, () => client.reconcile('token-canary', RUN_ID, 'response-lost')],
+      [inspection, () => client.reconcile('token-canary', RUN_ID, REASON_LOST)],
       [{ runs: [run] }, () => client.list('token-canary', 1)],
       [stepInspection, () => client.inspect('token-canary', RUN_ID)],
-      [stepInspection, () => client.reconcile('token-canary', RUN_ID, 'response-lost')],
+      [stepInspection, () => client.reconcile('token-canary', RUN_ID, REASON_LOST)],
     ]) {
       document = answer;
       const before = requests.length;
@@ -513,11 +516,11 @@ test('list, retrySame, and cancel use only their exact routes and carry no key',
 
   assert.deepEqual(await client.list('list-secret', 5), { kind: 'complete', value: { runs: [STATUS] } });
   assert.deepEqual(
-    await client.retrySame('retry-secret', RUN_ID, 'operator reviewed the inspection'),
+    await client.retrySame('retry-secret', RUN_ID, REASON_RECOVERED),
     { kind: 'complete', value: RETRY_SCHEDULED },
   );
   assert.deepEqual(
-    await client.cancel('cancel-secret', RUN_ID, 'caller withdrew the request'),
+    await client.cancel('cancel-secret', RUN_ID, REASON_WITHDRAWN),
     { kind: 'complete', value: { ...STATUS, cancelRequested: true } },
   );
   assert.deepEqual(requests.map(({ method, path }) => [method, path]), [
@@ -526,8 +529,8 @@ test('list, retrySame, and cancel use only their exact routes and carry no key',
     ['POST', `/v1/runs/${RUN_ID}/cancel`],
   ]);
   assert.equal(requests[0].headers.authorization, 'Bearer list-secret');
-  assert.deepEqual(JSON.parse(requests[1].body), { reason: 'operator reviewed the inspection' });
-  assert.deepEqual(JSON.parse(requests[2].body), { reason: 'caller withdrew the request' });
+  assert.deepEqual(JSON.parse(requests[1].body), REASON_RECOVERED);
+  assert.deepEqual(JSON.parse(requests[2].body), REASON_WITHDRAWN);
   for (const sent of requests) assert.equal(sent.headers['idempotency-key'], undefined);
 });
 
@@ -618,8 +621,19 @@ test('an invalid retry or cancellation reason fails before I/O', async (context)
   const { CoordinatorClient, CoordinatorClientError } = require('../client');
   const client = new CoordinatorClient({ baseUrl });
 
-  for (const reason of ['', 'line\nbreak', 'r'.repeat(257), 'é'.repeat(129)]) {
-    for (const method of ['retrySame', 'cancel']) {
+  for (const reason of [
+    '',
+    'response-lost',
+    {},
+    { reasonCode: 'not-a-code' },
+    { reasonCode: 'other' },
+    { reasonCode: 'response-lost', operatorReference: '' },
+    { reasonCode: 'response-lost', operatorReference: '-INC-1' },
+    { reasonCode: 'response-lost', operatorReference: 'line\nbreak' },
+    { reasonCode: 'response-lost', operatorReference: 'r'.repeat(65) },
+    { reasonCode: 'response-lost', extra: 'x' },
+  ]) {
+    for (const method of ['reconcile', 'retrySame', 'cancel']) {
       await assert.rejects(async () => client[method]('secret', RUN_ID, reason), (error) => {
         assert.ok(error instanceof CoordinatorClientError, method);
         assert.equal(error.kind, 'invalid-request', method);
@@ -641,8 +655,8 @@ test('a refused list, retry, or cancellation keeps its status and code', async (
 
   for (const [call, status, code] of [
     [() => client.list('secret', 20), 400, 'request.invalid'],
-    [() => client.retrySame('secret', RUN_ID, 'operator reviewed the inspection'), 409, 'retry.refused'],
-    [() => client.cancel('secret', RUN_ID, 'caller withdrew the request'), 409, 'execution.held'],
+    [() => client.retrySame('secret', RUN_ID, REASON_RECOVERED), 409, 'retry.refused'],
+    [() => client.cancel('secret', RUN_ID, REASON_WITHDRAWN), 409, 'execution.held'],
   ]) {
     await assert.rejects(call(), (error) => {
       assert.ok(error instanceof CoordinatorClientError);
@@ -662,7 +676,7 @@ test('retrySame and cancel are sent once even when their outcome is unknown', as
   const { CoordinatorClient } = require('../client');
   const client = new CoordinatorClient({ baseUrl, maximumMutationRetries: 2 });
 
-  await assert.rejects(client.retrySame('secret', RUN_ID, 'operator reviewed the inspection'), (error) => {
+  await assert.rejects(client.retrySame('secret', RUN_ID, REASON_RECOVERED), (error) => {
     assert.equal(error.kind, 'problem');
     assert.equal(error.status, 503);
     assert.equal(error.outcomeUnknown, true);
@@ -679,7 +693,7 @@ test('a retry answer for another run is a protocol failure', async (context) => 
   const { CoordinatorClient } = require('../client');
   const client = new CoordinatorClient({ baseUrl });
 
-  await assert.rejects(client.retrySame('secret', RUN_ID, 'operator reviewed the inspection'), (error) => {
+  await assert.rejects(client.retrySame('secret', RUN_ID, REASON_RECOVERED), (error) => {
     assert.equal(error.kind, 'protocol');
     assert.equal(error.protocolFailure, 'body');
     assert.equal(error.outcomeUnknown, true);
@@ -713,7 +727,7 @@ test('a service problem on a read is safe and is never resent', async (context) 
   const client = new CoordinatorClient({ baseUrl });
 
   await assert.rejects(
-    client.reconcile('reconcile-secret', RUN_ID, 'check original receipt'),
+    client.reconcile('reconcile-secret', RUN_ID, REASON_LOST),
     (error) => {
       assert.ok(error instanceof CoordinatorClientError);
       assert.equal(error.kind, 'problem');
@@ -803,9 +817,9 @@ test('a run of a workflow outside the caller policy reads as absent on every run
   for (const call of [
     () => client.status('secret', RUN_ID),
     () => client.inspect('secret', RUN_ID),
-    () => client.reconcile('secret', RUN_ID, 'check original receipt'),
-    () => client.retrySame('secret', RUN_ID, 'operator reviewed the inspection'),
-    () => client.cancel('secret', RUN_ID, 'caller withdrew the request'),
+    () => client.reconcile('secret', RUN_ID, REASON_LOST),
+    () => client.retrySame('secret', RUN_ID, REASON_RECOVERED),
+    () => client.cancel('secret', RUN_ID, REASON_WITHDRAWN),
   ]) {
     await assert.rejects(call(), (error) => {
       assert.ok(error instanceof CoordinatorClientError);

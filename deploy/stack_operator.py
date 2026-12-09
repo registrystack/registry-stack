@@ -176,11 +176,12 @@ def without_coordinator(values):
 
 
 def coordinator_workflow_digest(deployment):
-    packages = deployment.get("packages")
-    if not isinstance(packages, list) or not 1 <= len(packages) <= 16:
+    workflows = deployment.get("workflows")
+    if not isinstance(workflows, dict) or not 1 <= len(workflows) <= 16:
         raise OperationError("Pin each of the Coordinator deployment's workflow packages.")
     digests = set()
-    for package in packages:
+    for workflow in workflows.values():
+        package = workflow.get("package") if isinstance(workflow, dict) else None
         digest = package.get("expectedDigest") if isinstance(package, dict) else None
         if not isinstance(digest, str) or not DIGEST.fullmatch(digest) or digest in digests:
             raise OperationError("Pin each Coordinator workflow package with its distinct SHA-256 digest.")

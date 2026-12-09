@@ -68,9 +68,16 @@ connections:
 deployment:
   databaseId: coordinator-institution-earlier-alerts
   runtimeRole: coordinator_runtime
-  packages:
-    - root: /opt/registry-coordinator/package
-      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  operatorProfiles: [institution-operator]
+  recoveryProfiles: [institution-operator]
+  workflows:
+    earlier-appointment-alert:
+      package:
+        root: /opt/registry-coordinator/package
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: [source-scheduler]
+      operatorProfiles: [institution-operator]
+      recoveryProfiles: [institution-operator]
   listener:
     bind: '127.0.0.1:8108'
     tlsTermination: operator-controlled-upstream
@@ -88,29 +95,15 @@ deployment:
     # for any other subject, or any token carrying `act`, is refused.
     accessProfiles:
       source-scheduler:
+        actsAs: requester
         requesterClients: [source-scheduler]
         subjects: [source-scheduler-service-account]
         requiredScopes: [coordinator:earlier-alert]
-        workflows: [earlier-appointment-alert]
-        actions: [start, status]
       institution-operator:
+        actsAs: operator
         requesterClients: [institution-operator]
         subjects: [operations-lead, on-call-operator]
         requiredScopes: [coordinator:operate]
-        workflows: [earlier-appointment-alert]
-        actions:
-          - status
-          - inspect
-          - retry-same
-          - cancel
-          - reconcile
-          - doctor
-          - restore-hold
-          - release-restore-hold
-          - release-admission-hold
-          - complete-execution-recovery
-          - retain
-        operator: true
   auditFile: /var/lib/registry-coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

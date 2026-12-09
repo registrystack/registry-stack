@@ -151,7 +151,10 @@ async fn unknown_decision_completion_cannot_retry_reconcile_or_release_restore_h
                 run,
                 "binding-a",
                 &operator,
-                "original-result-lookup",
+                &attested_reason(
+                    CoordinatorReasonCode::ResponseLost,
+                    "original-result-lookup",
+                ),
                 fake.as_ref()
             )
             .await
@@ -164,16 +167,33 @@ async fn unknown_decision_completion_cannot_retry_reconcile_or_release_restore_h
         .await
         .unwrap());
     reopened
-        .set_restore_hold(&operator, "restored-decision")
+        .set_restore_hold(
+            &operator,
+            &attested_reason(CoordinatorReasonCode::DatabaseRestore, "restored-decision"),
+        )
         .await
         .unwrap();
     reopened
-        .complete_execution_recovery(&operator, "complete-history-fenced", true, true)
+        .complete_execution_recovery(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "complete-history-fenced",
+            ),
+            true,
+            true,
+        )
         .await
         .unwrap();
     assert_eq!(
         reopened
-            .release_restore_hold(&operator, "complete-history-fenced")
+            .release_restore_hold(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "complete-history-fenced",
+                ),
+            )
             .await
             .unwrap_err()
             .code,
@@ -336,15 +356,35 @@ async fn restored_decision_before_dispatch_requires_explicit_safe_retry() {
         }
         let operator = actor("operator", true);
         h.store
-            .set_restore_hold(&operator, "safe-decision-restored")
+            .set_restore_hold(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "safe-decision-restored",
+                ),
+            )
             .await
             .unwrap();
         h.store
-            .complete_execution_recovery(&operator, "complete-history-fenced", true, true)
+            .complete_execution_recovery(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "complete-history-fenced",
+                ),
+                true,
+                true,
+            )
             .await
             .unwrap();
         h.store
-            .release_restore_hold(&operator, "complete-history-fenced")
+            .release_restore_hold(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "complete-history-fenced",
+                ),
+            )
             .await
             .unwrap();
         assert!(!worker.tick().await.unwrap());
@@ -353,7 +393,15 @@ async fn restored_decision_before_dispatch_requires_explicit_safe_retry() {
         assert_eq!(inspection.run.state, "failed");
         assert!(inspection.recovery.retry_allowed);
         h.store
-            .retry_same_owned(run, "binding-a", &operator, "explicit-safe-retry")
+            .retry_same_owned(
+                run,
+                "binding-a",
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::ReceiverRecovered,
+                    "explicit-safe-retry",
+                ),
+            )
             .await
             .unwrap();
         worker.tick().await.unwrap();
@@ -389,11 +437,24 @@ async fn cancelled_unknown_decision_requires_review_then_releases_only_its_resto
     worker.tick().await.unwrap();
     let operator = actor("operator", true);
     h.store
-        .set_restore_hold(&operator, "restored-evaluation")
+        .set_restore_hold(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "restored-evaluation",
+            ),
+        )
         .await
         .unwrap();
     h.store
-        .cancel_owned(run, &operator, "abandon-evaluation-use")
+        .cancel_owned(
+            run,
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "abandon-evaluation-use",
+            ),
+        )
         .await
         .unwrap();
     let cancelled = h.store.status(run).await.unwrap();
@@ -402,22 +463,47 @@ async fn cancelled_unknown_decision_requires_review_then_releases_only_its_resto
     assert_eq!(cancelled.state, "attention");
     assert_eq!(
         h.store
-            .release_restore_hold(&operator, "cancel-alone")
+            .release_restore_hold(
+                &operator,
+                &attested_reason(CoordinatorReasonCode::DatabaseRestore, "cancel-alone"),
+            )
             .await
             .unwrap_err()
             .code,
         "restore-unresolved"
     );
     h.store
-        .complete_execution_recovery(&operator, "complete-history-fenced", true, true)
+        .complete_execution_recovery(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "complete-history-fenced",
+            ),
+            true,
+            true,
+        )
         .await
         .unwrap();
     h.store
-        .release_restore_hold(&operator, "reviewed-abandonment")
+        .release_restore_hold(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "reviewed-abandonment",
+            ),
+        )
         .await
         .unwrap();
     h.store
-        .release_admission_hold(&operator, "complete-admissions-fenced", true, true)
+        .release_admission_hold(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "complete-admissions-fenced",
+            ),
+            true,
+            true,
+        )
         .await
         .unwrap();
     let inspection = h.store.inspect(run, "binding-a").await.unwrap();
@@ -460,24 +546,41 @@ async fn cancelled_unknown_decision_requires_review_then_releases_only_its_resto
     );
     // A second restore requires a fresh review, even for abandoned evaluation.
     h.store
-        .set_restore_hold(&operator, "second-restore")
+        .set_restore_hold(
+            &operator,
+            &attested_reason(CoordinatorReasonCode::DatabaseRestore, "second-restore"),
+        )
         .await
         .unwrap();
     assert!(h.store.status(run).await.unwrap().restore_review_required);
     assert_eq!(
         h.store
-            .release_restore_hold(&operator, "old-review")
+            .release_restore_hold(
+                &operator,
+                &attested_reason(CoordinatorReasonCode::DatabaseRestore, "old-review"),
+            )
             .await
             .unwrap_err()
             .code,
         "restore-unresolved"
     );
     h.store
-        .complete_execution_recovery(&operator, "second-complete-history-fenced", true, true)
+        .complete_execution_recovery(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "second-complete-history-fenced",
+            ),
+            true,
+            true,
+        )
         .await
         .unwrap();
     h.store
-        .release_restore_hold(&operator, "second-review")
+        .release_restore_hold(
+            &operator,
+            &attested_reason(CoordinatorReasonCode::DatabaseRestore, "second-review"),
+        )
         .await
         .unwrap();
     assert!(!worker.tick().await.unwrap());
@@ -502,21 +605,45 @@ async fn cancelled_evaluation_active_lease_blocks_review_and_late_reply_cannot_a
         fake.entered.notified().await;
         let operator = actor("operator", true);
         h.store
-            .set_restore_hold(&operator, "live-evaluation-restored")
+            .set_restore_hold(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "live-evaluation-restored",
+                ),
+            )
             .await
             .unwrap();
         h.store
-            .cancel_owned(run, &operator, "abandon-live-evaluation")
+            .cancel_owned(
+                run,
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::RequestWithdrawn,
+                    "abandon-live-evaluation",
+                ),
+            )
             .await
             .unwrap();
         h.store
-            .complete_execution_recovery(&operator, "complete-history-fenced", true, true)
+            .complete_execution_recovery(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "complete-history-fenced",
+                ),
+                true,
+                true,
+            )
             .await
             .unwrap();
         assert!(h.store.status(run).await.unwrap().restore_review_required);
         assert_eq!(
             h.store
-                .release_restore_hold(&operator, "still-live")
+                .release_restore_hold(
+                    &operator,
+                    &attested_reason(CoordinatorReasonCode::DatabaseRestore, "still-live"),
+                )
                 .await
                 .unwrap_err()
                 .code,
@@ -532,11 +659,25 @@ async fn cancelled_evaluation_active_lease_blocks_review_and_late_reply_cannot_a
             h.sql("UPDATE {schema}.jobs SET attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second' WHERE state='leased'").await;
         }
         h.store
-            .complete_execution_recovery(&operator, "settled-complete-history-fenced", true, true)
+            .complete_execution_recovery(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "settled-complete-history-fenced",
+                ),
+                true,
+                true,
+            )
             .await
             .unwrap();
         h.store
-            .release_restore_hold(&operator, "settled-reviewed-abandonment")
+            .release_restore_hold(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "settled-reviewed-abandonment",
+                ),
+            )
             .await
             .unwrap();
         assert!(!Worker::new(h.store.clone(), fake.clone())
@@ -562,20 +703,44 @@ async fn cancelled_unknown_mutation_still_blocks_restore_release() {
     worker.tick().await.unwrap();
     let operator = actor("operator", true);
     h.store
-        .set_restore_hold(&operator, "unknown-mutation-restored")
+        .set_restore_hold(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "unknown-mutation-restored",
+            ),
+        )
         .await
         .unwrap();
     h.store
-        .cancel_owned(run, &operator, "stop-future-effects")
+        .cancel_owned(
+            run,
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "stop-future-effects",
+            ),
+        )
         .await
         .unwrap();
     h.store
-        .complete_execution_recovery(&operator, "complete-history-fenced", true, true)
+        .complete_execution_recovery(
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::DatabaseRestore,
+                "complete-history-fenced",
+            ),
+            true,
+            true,
+        )
         .await
         .unwrap();
     assert_eq!(
         h.store
-            .release_restore_hold(&operator, "no-mutation-proof")
+            .release_restore_hold(
+                &operator,
+                &attested_reason(CoordinatorReasonCode::DatabaseRestore, "no-mutation-proof"),
+            )
             .await
             .unwrap_err()
             .code,

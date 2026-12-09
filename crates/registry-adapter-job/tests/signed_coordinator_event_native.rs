@@ -166,7 +166,9 @@ fn operator(binary: &Path, args: &[&std::ffi::OsStr], log: &Path) -> Value {
             "secretProviders",
             "deployment.authentication",
             "deployment.runtimeRole",
-            "deployment.packages",
+            "deployment.operatorProfiles",
+            "deployment.recoveryProfiles",
+            "deployment.workflows",
             "deployment.listener",
             "jwksSource",
             "responseSchema",
@@ -421,14 +423,20 @@ impl NativeCoordinator {
             }}}},
             "deployment": {
                 "databaseId": format!("adapter-native-{suffix}"), "runtimeRole": role,
-                "packages": [{"root": package, "expectedDigest": package_digest}],
+                "operatorProfiles": [],
+                "recoveryProfiles": [],
+                "workflows": {(WORKFLOW): {
+                    "package": {"root": package, "expectedDigest": package_digest},
+                    "startingProfiles": [],
+                    "operatorProfiles": ["operator"],
+                    "recoveryProfiles": []
+                }},
                 "listener": {"bind": address.to_string(), "tlsTermination": "development-loopback"},
                 "authentication": {"issuers": {"main": {
                     "issuer": issuer.issuer(), "audience": "urn:adapter:coordinator-native",
                     "scopeClaim": "scope", "jwksSource": {"type": "uri", "uri": issuer.jwks_uri()},
                     "allowedClients": "from-access-profiles"}},
-                    "accessProfiles": {"operator": {"requesterClients": ["operator"], "subjects": ["adapter-job-native"], "requiredScopes": ["coordinator:operate"],
-                        "workflows": [WORKFLOW], "actions": ["status", "inspect"], "operator": true}}},
+                    "accessProfiles": {"operator": {"actsAs": "operator", "requesterClients": ["operator"], "subjects": ["adapter-job-native"], "requiredScopes": ["coordinator:operate"]}}},
                 "auditFile": root.path().join("audit.jsonl"), "auditKeyRef": "secret:file/audit-key",
                 "activeStateKey": 1, "stateKeys": {"1": {"keyRef": "secret:file/state-key"}},
                 "admissionKeyRef": "secret:file/admission-key"

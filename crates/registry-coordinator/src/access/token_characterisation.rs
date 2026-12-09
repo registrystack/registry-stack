@@ -63,6 +63,7 @@ async fn authenticator_in_posture(
     };
     let client = client_of(&case.fixture).unwrap_or_else(|| PLACEHOLDER_CLIENT.into());
     let policy = AccessProfile {
+        acts_as: ActsAs::Requester,
         requester_clients: vec![client],
         subjects: vec![literal(&case.fixture, "sub").unwrap_or_else(|| PLACEHOLDER_SUBJECT.into())],
         required_scopes: vec![case
@@ -80,9 +81,6 @@ async fn authenticator_in_posture(
                 .contains(&scope.as_str())
             })
             .unwrap_or_else(|| PLACEHOLDER_SCOPE.into())],
-        workflows: vec!["follow-up".into()],
-        actions: vec![Action::Start, Action::Status],
-        operator: false,
     };
     let mut entry = json!({
         "issuer": case.issuer,
@@ -104,26 +102,27 @@ async fn authenticator_in_posture(
         }
     }
     let access = json!({"issuers": {"main": entry}, "accessProfiles": {"caller": policy}});
-    let runtime =
-        include_str!("../../../../products/coordinator/examples/single-flow-runtime.yaml");
-    let start = runtime
-        .find("  authentication:\n")
-        .expect("runtime authentication");
-    let end = runtime.find("  auditFile:").expect("runtime audit");
+    let mut document = registry_platform_yaml::Reader::new("runtime.yaml")
+        .scan(include_bytes!(
+            "../../../../products/coordinator/examples/single-flow-runtime.yaml"
+        ))
+        .expect("scan runtime")
+        .expect("parse runtime")
+        .to_json_value();
     let home = &secrets.file.as_ref().expect("file key provider").root;
+    document["secretProviders"]["file"]["root"] = json!(home);
+    document["deployment"]["listener"]["tlsTermination"] = json!("loopback-plaintext");
+    document["deployment"]["operatorProfiles"] = json!([]);
+    document["deployment"]["recoveryProfiles"] = json!([]);
+    document["deployment"]["workflows"]["delayed-follow-up"]["startingProfiles"] =
+        json!(["caller"]);
+    document["deployment"]["workflows"]["delayed-follow-up"]["operatorProfiles"] = json!([]);
+    document["deployment"]["workflows"]["delayed-follow-up"]["recoveryProfiles"] = json!([]);
+    document["deployment"]["authentication"] = access;
     let path = home.join("runtime.yaml");
     std::fs::write(
         &path,
-        format!(
-            "{}  authentication: {access}\n{}",
-            &runtime[..start],
-            &runtime[end..]
-        )
-        .replace(
-            "/run/registry-coordinator/secrets",
-            &home.display().to_string(),
-        )
-        .replace("operator-controlled-upstream", "loopback-plaintext"),
+        serde_norway::to_string(&document).expect("encode Coordinator runtime"),
     )
     .expect("write Coordinator runtime");
     let runtime = crate::runtime::RuntimeConfig::load_with_posture(
@@ -138,7 +137,6 @@ async fn authenticator_in_posture(
         .deployment
         .as_ref()
         .expect("deployment")
-        .authentication
         .authenticator(&runtime.secret_providers, runtime.development.as_ref())
         .await
         .expect("the authenticator builds over the static key set")

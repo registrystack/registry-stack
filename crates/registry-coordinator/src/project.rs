@@ -101,8 +101,8 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
             1,
         )
         .replace(
-            "workflows: [delayed-follow-up]",
-            &format!("workflows: [{}]", yaml_scalar(project_id.as_str())),
+            "\n    delayed-follow-up:\n",
+            &format!("\n    {}:\n", yaml_scalar(project_id.as_str())),
         );
     let occupied = |message| {
         CoordinatorError::new("project.init", message)

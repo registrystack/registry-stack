@@ -393,12 +393,18 @@ async fn coordinator(
     runtime["deployment"] = json!({
         "databaseId":format!("coordinator-scheduling-{}", uuid::Uuid::new_v4().simple()),
         "runtimeRole":role,
-        "packages":[{"root":package,"expectedDigest":digest}],
+        "operatorProfiles":[],
+        "recoveryProfiles":[],
+        "workflows":{"scheduling-lifecycle":{
+            "package":{"root":package,"expectedDigest":digest},
+            "startingProfiles":[],
+            "operatorProfiles":["lifecycle-operator"],
+            "recoveryProfiles":[]
+        }},
         "listener":{"bind":address.to_string(),"tlsTermination":"loopback-plaintext"},
         "authentication":{"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:scheduling-lifecycle",
             "scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-access-profiles"}},
-            "accessProfiles":{"lifecycle-operator":{"requesterClients":["lifecycle-operator"],"subjects":["operations-lead"],"requiredScopes":["coordinator:operate"],
-                "workflows":["scheduling-lifecycle"],"actions":["status","inspect"],"operator":true}}},
+            "accessProfiles":{"lifecycle-operator":{"actsAs":"operator","requesterClients":["lifecycle-operator"],"subjects":["operations-lead"],"requiredScopes":["coordinator:operate"]}}},
         "auditFile":root.join("audit/coordinator.ndjson"),
         "auditKeyRef":"secret:file/audit-key",
         "activeStateKey":1,

@@ -11,7 +11,9 @@ use registry_coordinator::{
     deployment,
     http::{self, HttpState},
     project,
+    reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     runtime::RuntimeConfig,
+    store::AUDIT_SCHEMA,
 };
 use registry_platform_config::PackageConfig;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
@@ -19,6 +21,15 @@ use registry_platform_testing::{TestAuthorizationServer, TestClient};
 use serde_json::{json, Value};
 use std::{fs, sync::Arc};
 use uuid::Uuid;
+
+fn attested_reason(code: CoordinatorReasonCode, reference: &str) -> CoordinatorReason {
+    CoordinatorReason {
+        reason_code: code,
+        operator_reference: Some(
+            OperatorReference::parse(reference).expect("valid synthetic operator reference"),
+        ),
+    }
+}
 fn private(path: &std::path::Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     fs::write(path, bytes).unwrap();
@@ -128,7 +139,8 @@ async fn assert_run_flow_refused(
             .request(method.clone(), format!("{origin}/v1/runs/{run}{suffix}"))
             .bearer_auth(credential);
         if method == reqwest::Method::POST {
-            request = request.json(&json!({"reason":"denied-flow-regression"}));
+            request =
+                request.json(&json!({"reasonCode":"incident","operatorReference":"DENIED-FLOW-1"}));
         }
         let response = request.send().await.unwrap();
         assert_eq!(response.status(), 404, "{method} {suffix}");
@@ -563,8 +575,8 @@ async fn assert_reapply_preserves_schema_and_work(
         .get(0);
     assert!(!before["runs"].as_array().unwrap().is_empty());
     assert!(!before["jobs"].as_array().unwrap().is_empty());
-    assert_eq!(before["ledger"], json!([7]));
-    assert_eq!(before["schemaVersion"], 7);
+    assert_eq!(before["ledger"], json!([8]));
+    assert_eq!(before["schemaVersion"], 8);
     for _ in 0..2 {
         deployment::apply(migration, runtime, workflows, &[])
             .await
@@ -763,15 +775,25 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .remove("caBundleRef");
     doc["database"]["transport"] = json!("loopback-plaintext");
     let d = &mut doc["deployment"];
+    d.as_object_mut().unwrap().remove("packages");
     d["databaseId"] = json!("router-test");
     d["runtimeRole"] = json!(role);
-    d["packages"] = json!([{"root":package_path,"expectedDigest":digest}]);
+    d["operatorProfiles"] = json!(["operator"]);
+    d["recoveryProfiles"] = json!(["operator"]);
+    d["workflows"] = json!({
+        "delayed-follow-up": {
+            "package": {"root": package_path, "expectedDigest": digest},
+            "startingProfiles": ["producer"],
+            "operatorProfiles": ["operator"],
+            "recoveryProfiles": ["operator"],
+        }
+    });
     d["listener"] = json!({"bind":"127.0.0.1:0","tlsTermination":"loopback-plaintext"});
     d["auditFile"] = json!(root_path.join("audit.jsonl"));
     d["stateKeys"] = json!({"1":{"keyRef":"secret:file/state-key"}});
     d["admissionKeyRef"] = json!("secret:file/admission-key");
     d["auditKeyRef"] = json!("secret:file/audit-key");
-    d["authentication"] = json!({"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:test","scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-access-profiles"}},"accessProfiles":{"producer":{"requesterClients":["producer"],"subjects":["owner-a","owner-b","audit-owner"],"requiredScopes":["coordinator:start"],"workflows":["delayed-follow-up"],"actions":["start","status"]},"operator":{"requesterClients":["operator"],"subjects":["operator-1"],"requiredScopes":["coordinator:operate"],"workflows":["delayed-follow-up"],"actions":["status","inspect","retry-same","cancel","reconcile","doctor","restore-hold","release-restore-hold","release-admission-hold","complete-execution-recovery","retain"],"operator":true}}});
+    d["authentication"] = json!({"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:test","scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-access-profiles"}},"accessProfiles":{"producer":{"actsAs":"requester","requesterClients":["producer"],"subjects":["owner-a","owner-b","audit-owner"],"requiredScopes":["coordinator:start"]},"operator":{"actsAs":"operator","requesterClients":["operator"],"subjects":["operator-1"],"requiredScopes":["coordinator:operate"]}}});
     fs::write(&path, serde_norway::to_string(&doc).unwrap()).unwrap();
     let runtime = Arc::new(RuntimeConfig::load(&path).unwrap());
     let workflows =
@@ -807,7 +829,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         apply_entries[1]["correlation"]
     );
     for entry in apply_entries {
-        assert_eq!(entry["schema"], "registry-coordinator/audit/v1");
+        assert_eq!(entry["schema"], AUDIT_SCHEMA);
         assert_eq!(entry["posture"], "production");
     }
     drop(migration);
@@ -951,7 +973,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(checked["databaseId"], "router-test");
     assert_eq!(checked["workflowsDigest"], workflows_digest);
     assert_eq!(checked["workflows"], json!({"delayed-follow-up": digest}));
-    assert_eq!(checked["schemaVersion"], 7);
+    assert_eq!(checked["schemaVersion"], 8);
     assert_eq!(checked["runtimeRole"], role);
     assert_eq!(checked["active"]["roleMode"], "split");
     status_doc["deployment"]["runtimeRole"] = json!("wrong_runtime_role");
@@ -1049,8 +1071,8 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     let other_package = root_path.join("other-package");
     let other_digest = deployment::package(&other_project, &other_package).unwrap();
     assert_ne!(other_digest, digest);
-    status_doc["deployment"]["packages"] =
-        json!([{"root":other_package,"expectedDigest":other_digest}]);
+    status_doc["deployment"]["workflows"]["delayed-follow-up"]["package"] =
+        json!({"root":other_package,"expectedDigest":other_digest});
     fs::write(&status_path, serde_norway::to_string(&status_doc).unwrap()).unwrap();
     let planned = local_cli(&status_path, "plan", true);
     assert_eq!(planned["workflows"][0]["change"], "replace");
@@ -1060,7 +1082,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         local_cli(&status_path, "deployment-status", false)["diagnostics"][0]["code"],
         "coordinator.deployment.refused"
     );
-    status_doc["deployment"]["packages"] = doc["deployment"]["packages"].clone();
+    status_doc["deployment"]["workflows"] = doc["deployment"]["workflows"].clone();
     fs::write(&status_path, serde_norway::to_string(&status_doc).unwrap()).unwrap();
     // The immediately prior protected-state schema is refused by the Store gate before
     // deployment inspection can use that layout. Plan can still report its
@@ -1068,7 +1090,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     admin
         .batch_execute(&format!(
             "ALTER TABLE {namespace}.control DROP CONSTRAINT control_schema_version_check;
-             UPDATE {namespace}.control SET schema_version=6"
+             UPDATE {namespace}.control SET schema_version=7"
         ))
         .await
         .unwrap();
@@ -1079,8 +1101,8 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     );
     admin
         .batch_execute(&format!(
-            "UPDATE {namespace}.control SET schema_version=7;
-             ALTER TABLE {namespace}.control ADD CONSTRAINT control_schema_version_check CHECK(schema_version=7)"
+            "UPDATE {namespace}.control SET schema_version=8;
+             ALTER TABLE {namespace}.control ADD CONSTRAINT control_schema_version_check CHECK(schema_version=8)"
         ))
         .await
         .unwrap();
@@ -1089,8 +1111,8 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     // write authority all refuse status while plan still reports observation.
     for (damage, repair) in [
         (
-            format!("INSERT INTO {namespace}.coordinator_migrations VALUES(8)"),
-            format!("DELETE FROM {namespace}.coordinator_migrations WHERE version=8"),
+            format!("INSERT INTO {namespace}.coordinator_migrations VALUES(9)"),
+            format!("DELETE FROM {namespace}.coordinator_migrations WHERE version=9"),
         ),
         (
             format!("REVOKE SELECT ON {namespace}.jobs FROM {role}"),
@@ -1167,8 +1189,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .is_err());
     let d = deployment::config(&runtime).unwrap();
     let authenticator = Arc::new(
-        d.authentication
-            .authenticator(&runtime.secret_providers, runtime.development.as_ref())
+        d.authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await
             .unwrap(),
     );
@@ -1611,7 +1632,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         let cancelled = http
             .post(format!("{origin}/v1/runs/{persisted_id}/cancel"))
             .bearer_auth(&op)
-            .json(&json!({"reason":"settle-audit-test"}))
+            .json(&json!({"reasonCode":"request-withdrawn","operatorReference":"SETTLE-1"}))
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
@@ -1680,31 +1701,21 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .await;
     }
     let mut denied_flow_runtime = (*recovery_runtime).clone();
-    let profiles = &mut denied_flow_runtime
+    let denied_workflow = denied_flow_runtime
         .deployment
         .as_mut()
         .unwrap()
-        .authentication
-        .access_profiles;
-    let run_actions = profiles[&registry_platform_yaml::LocalId::new("operator").unwrap()]
-        .actions
-        .iter()
-        .copied()
-        .filter(|action| !action.is_deployment_wide())
-        .collect();
-    profiles
-        .get_mut(&registry_platform_yaml::LocalId::new("producer").unwrap())
-        .unwrap()
-        .actions = run_actions;
-    for policy in profiles.values_mut() {
-        policy.workflows = vec!["other-flow".into()];
-    }
+        .workflows
+        .get_mut(&registry_platform_yaml::LocalId::new("delayed-follow-up").unwrap())
+        .unwrap();
+    denied_workflow.starting_profiles.clear();
+    denied_workflow.operator_profiles.clear();
+    denied_workflow.recovery_profiles.clear();
     let denied_flow_authenticator = Arc::new(
         denied_flow_runtime
             .deployment
             .as_ref()
             .unwrap()
-            .authentication
             .authenticator(
                 &denied_flow_runtime.secret_providers,
                 denied_flow_runtime.development.as_ref(),
@@ -1731,8 +1742,30 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         )
         .await
         .unwrap();
-    for credential in [&a, &op] {
-        assert_run_flow_refused(&http, &denied_origin, credential, id, &audit_path).await;
+    assert_run_flow_refused(&http, &denied_origin, &op, id, &audit_path).await;
+    assert_status_audit(&http, &denied_origin, &a, id, &audit_path, 404, "unknown").await;
+    for (method, suffix) in [
+        (reqwest::Method::GET, "/inspect"),
+        (reqwest::Method::POST, "/retry-same"),
+        (reqwest::Method::POST, "/cancel"),
+        (reqwest::Method::POST, "/reconcile"),
+    ] {
+        let mut request = http
+            .request(
+                method.clone(),
+                format!("{denied_origin}/v1/runs/{id}{suffix}"),
+            )
+            .bearer_auth(&a);
+        if method == reqwest::Method::POST {
+            request =
+                request.json(&json!({"reasonCode":"incident","operatorReference":"DENIED-FLOW-1"}));
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 403, "requester {method} {suffix}");
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["code"],
+            "operation.not-authorized"
+        );
     }
     admin
         .execute(
@@ -1745,17 +1778,49 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     let _ = denied_task.await;
     // Authorization precedes semantic reason/retention validation. Each invalid
     // bounded request leaves the admitted run untouched and creates no hold.
-    for reason in [
-        "".to_string(),
-        "x".repeat(257),
-        "line\nfeed".into(),
-        "nul\0byte".into(),
+    let long_ref = "x".repeat(65);
+    for (payload, expected_pointer, expected_member, canary) in [
+        (json!({"reasonCode": ""}), "/reasonCode", "reasonCode", None),
+        (
+            json!({"reasonCode": "free-text-canary"}),
+            "/reasonCode",
+            "reasonCode",
+            Some("free-text-canary"),
+        ),
+        (
+            json!({"reasonCode": "incident", "operatorReference": ""}),
+            "/operatorReference",
+            "operatorReference",
+            None,
+        ),
+        (
+            json!({"reasonCode": "incident", "operatorReference": long_ref}),
+            "/operatorReference",
+            "operatorReference",
+            Some(long_ref.as_str()),
+        ),
+        (
+            json!({"reasonCode": "incident", "operatorReference": "line\nfeed-canary"}),
+            "/operatorReference",
+            "operatorReference",
+            Some("feed-canary"),
+        ),
+        (
+            json!({"reasonCode": "incident", "operatorReference": "nul\0byte-canary"}),
+            "/operatorReference",
+            "operatorReference",
+            Some("byte-canary"),
+        ),
+        (
+            json!({"reasonCode": "other"}),
+            "/operatorReference",
+            "operatorReference",
+            None,
+        ),
     ] {
         for route in [format!("/v1/runs/{id}/cancel"), "/v1/restore-hold".into()] {
             for (credential, expected) in [(None, 401), (Some(&a), 403), (Some(&op), 400)] {
-                let mut request = http
-                    .post(format!("{origin}{route}"))
-                    .json(&json!({"reason":reason}));
+                let mut request = http.post(format!("{origin}{route}")).json(&payload);
                 if let Some(token) = credential {
                     request = request.bearer_auth(token);
                 }
@@ -1763,10 +1828,17 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
                 assert_eq!(response.status(), expected, "reason request {route}");
                 if expected == 400 {
                     assert_eq!(response.headers()["cache-control"], "no-store");
-                    assert_eq!(
-                        response.json::<Value>().await.unwrap()["code"],
-                        "request.reason-invalid"
+                    let body: Value = response.json().await.unwrap();
+                    assert_eq!(body["code"], "request.reason-invalid");
+                    assert_eq!(body["pointer"], expected_pointer);
+                    let detail = body["detail"].as_str().unwrap();
+                    assert!(
+                        detail.contains(expected_member),
+                        "detail should name {expected_member}: {detail}"
                     );
+                    if let Some(canary) = canary {
+                        assert!(!body.to_string().contains(canary));
+                    }
                 }
             }
         }
@@ -1812,9 +1884,9 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     for malformed in [
         "{",
         "[]",
-        "{\"reason\":[]} ",
-        "{\"reason\":\"one\",\"reason\":\"two\"}",
-        "{\"reason\":\"x\",\"unknown\":true}",
+        "{\"reasonCode\":[]} ",
+        "{\"reasonCode\":\"incident\",\"reasonCode\":\"other\"}",
+        "{\"reasonCode\":\"incident\",\"unknown\":true}",
     ] {
         for route in [
             format!("/v1/runs/{id}/cancel"),
@@ -1863,7 +1935,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             .post(format!("{origin}/v1/runs/{id}/cancel"))
             .bearer_auth(&op)
             .header("content-type", media)
-            .body("{\"reason\":\"\"}")
+            .body("{\"reasonCode\":\"\"}")
             .send()
             .await
             .unwrap();
@@ -2084,7 +2156,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     let retry = http
         .post(format!("{service_origin}/v1/runs/{id}/retry-same"))
         .bearer_auth(&op)
-        .json(&json!({"reason":"original-binding-required"}))
+        .json(&json!({"reasonCode":"receiver-recovered","operatorReference":"BINDING-1"}))
         .send()
         .await
         .unwrap();
@@ -2297,7 +2369,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     let cancelled = http
         .post(format!("{origin}/v1/runs/{terminal_id}/cancel"))
         .bearer_auth(&op)
-        .json(&json!({"reason":"retention-test"}))
+        .json(&json!({"reasonCode":"request-withdrawn","operatorReference":"RETENTION-1"}))
         .send()
         .await
         .unwrap();
@@ -2337,7 +2409,14 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         operator: true,
     };
     recovery_store
-        .cancel_owned(run_id, &operator, "settle-original-run")
+        .cancel_owned(
+            run_id,
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "settle-original-run",
+            ),
+        )
         .await
         .unwrap();
     // Settle the legitimately retained historical run before changing its
@@ -2348,7 +2427,14 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .unwrap();
     for row in historical_rows {
         recovery_store
-            .cancel_owned(row.run_id, &operator, "settle-historical-run")
+            .cancel_owned(
+                row.run_id,
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::RequestWithdrawn,
+                    "settle-historical-run",
+                ),
+            )
             .await
             .unwrap();
     }
@@ -2399,7 +2485,14 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .await
         .unwrap();
     recovery_store
-        .cancel_owned(retired_run, &operator, "retire-settled-work")
+        .cancel_owned(
+            retired_run,
+            &operator,
+            &attested_reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "retire-settled-work",
+            ),
+        )
         .await
         .unwrap();
     assert!(recovery_runtime
@@ -2512,7 +2605,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     let held = http
         .post(format!("{origin}/v1/restore-hold"))
         .bearer_auth(&op)
-        .json(&json!({"reason":"restore-test"}))
+        .json(&json!({"reasonCode":"database-restore","operatorReference":"RESTORE-1"}))
         .send()
         .await
         .unwrap();
@@ -2544,9 +2637,9 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .await
         .unwrap();
     assert_eq!(doctor["state"]["admissionsHold"], true);
-    let no_attestation=http.post(format!("{origin}/v1/release-admission-hold")).bearer_auth(&op).json(&json!({"recoveryReference":"restore-test","admissionHistoryComplete":false,"priorDeploymentFenced":true})).send().await.unwrap();
+    let no_attestation=http.post(format!("{origin}/v1/release-admission-hold")).bearer_auth(&op).json(&json!({"reasonCode":"database-restore","operatorReference":"RESTORE-1","admissionHistoryComplete":false,"priorDeploymentFenced":true})).send().await.unwrap();
     assert_eq!(no_attestation.status(), 409);
-    let missing_execution=http.post(format!("{origin}/v1/complete-execution-recovery")).bearer_auth(&op).json(&json!({"recoveryReference":"restore-test","executionHistoryComplete":false,"priorDeploymentFenced":true})).send().await.unwrap();
+    let missing_execution=http.post(format!("{origin}/v1/complete-execution-recovery")).bearer_auth(&op).json(&json!({"reasonCode":"database-restore","operatorReference":"RESTORE-1","executionHistoryComplete":false,"priorDeploymentFenced":true})).send().await.unwrap();
     assert_eq!(missing_execution.status(), 409);
     task.abort();
     let _ = task.await;
@@ -2578,10 +2671,13 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .deployment
         .as_mut()
         .unwrap()
-        .packages = vec![PackageConfig {
+        .workflows
+        .get_mut(&registry_platform_yaml::LocalId::new("delayed-follow-up").unwrap())
+        .unwrap()
+        .package = PackageConfig {
         root: changed_package_path,
         expected_digest: Some(changed_digest),
-    }];
+    };
     let changed_definition_flows =
         deployment::load_workflows(deployment::config(&changed_definition_runtime).unwrap())
             .unwrap();
@@ -2639,10 +2735,13 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .deployment
         .as_mut()
         .unwrap()
-        .packages = vec![PackageConfig {
+        .workflows
+        .get_mut(&registry_platform_yaml::LocalId::new("delayed-follow-up").unwrap())
+        .unwrap()
+        .package = PackageConfig {
         root: next_package_path,
         expected_digest: Some(next_digest),
-    }];
+    };
     let next_flows =
         deployment::load_workflows(deployment::config(&changed_definition_runtime).unwrap())
             .unwrap();
@@ -2665,16 +2764,20 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .as_ref()
         .clone()
         .with_workflows_digest(next_flows.digest().to_owned());
+    let recovery_reason = attested_reason(
+        CoordinatorReasonCode::DatabaseRestore,
+        "complete-fenced-history",
+    );
     next_store
-        .complete_execution_recovery(&operator, "complete-fenced-history", true, true)
+        .complete_execution_recovery(&operator, &recovery_reason, true, true)
         .await
         .unwrap();
     next_store
-        .release_restore_hold(&operator, "complete-fenced-history")
+        .release_restore_hold(&operator, &recovery_reason)
         .await
         .unwrap();
     next_store
-        .release_admission_hold(&operator, "complete-fenced-history", true, true)
+        .release_admission_hold(&operator, &recovery_reason, true, true)
         .await
         .unwrap();
     let next_binding = changed_definition_runtime
@@ -2748,33 +2851,14 @@ fn yaml_value(
         .map(|document| document.to_json_value())
 }
 
-const OPERATOR_ACTIONS: [&str; 11] = [
-    "status",
-    "inspect",
-    "retry-same",
-    "cancel",
-    "reconcile",
-    "doctor",
-    "restore-hold",
-    "release-restore-hold",
-    "release-admission-hold",
-    "complete-execution-recovery",
-    "retain",
-];
-const DEPLOYMENT_ACTIONS: [&str; 6] = [
-    "doctor",
-    "restore-hold",
-    "release-restore-hold",
-    "release-admission-hold",
-    "complete-execution-recovery",
-    "retain",
-];
 const DELAYED: &str = "delayed-follow-up";
 const GOVERNED: &str = "governed-action-follow-up";
 const ROTATED_STATE_KEY: [u8; 32] = [84; 32];
 
 /// One disposable namespace, role, key set and issuer for a deployment that
 /// serves the delayed and governed follow-up example workflows side by side.
+type WorkflowProfileLists = (Vec<String>, Vec<String>, Vec<String>);
+
 struct TwoFlowFixture {
     admin: tokio_postgres::Client,
     database: String,
@@ -2785,6 +2869,7 @@ struct TwoFlowFixture {
     issuer: TestAuthorizationServer,
     doc: Value,
     delayed_project: std::path::PathBuf,
+    workflow_profiles: std::collections::BTreeMap<String, WorkflowProfileLists>,
 }
 
 impl TwoFlowFixture {
@@ -2851,15 +2936,18 @@ impl TwoFlowFixture {
             .remove("caBundleRef");
         doc["database"]["transport"] = json!("loopback-plaintext");
         let d = &mut doc["deployment"];
+        d.as_object_mut().unwrap().remove("packages");
         d["databaseId"] = json!("two-flow-test");
         d["runtimeRole"] = json!(role);
+        d["operatorProfiles"] = json!(["operator-a", "operator", "deployment-operator"]);
+        d["recoveryProfiles"] = json!(["operator-a", "operator", "deployment-operator"]);
         d["listener"] = json!({"bind":"127.0.0.1:0","tlsTermination":"loopback-plaintext"});
         d["auditFile"] = json!(root_path.join("audit.jsonl"));
         d["stateKeys"] = json!({"1":{"keyRef":"secret:file/state-key"}});
         d["admissionKeyRef"] = json!("secret:file/admission-key");
         d["auditKeyRef"] = json!("secret:file/audit-key");
-        let producer = |client: &str, subjects: Value, workflows: Value| json!({"requesterClients":[client],"subjects":subjects,"requiredScopes":["coordinator:start"],"workflows":workflows,"actions":["start","status"]});
-        let operator = |client: &str, subjects: Value, workflows: Value| json!({"requesterClients":[client],"subjects":subjects,"requiredScopes":["coordinator:operate"],"workflows":workflows,"actions":OPERATOR_ACTIONS,"operator":true});
+        let producer = |client: &str, subjects: Value| json!({"actsAs":"requester","requesterClients":[client],"subjects":subjects,"requiredScopes":["coordinator:start"]});
+        let operator = |client: &str, subjects: Value| json!({"actsAs":"operator","requesterClients":[client],"subjects":subjects,"requiredScopes":["coordinator:operate"]});
         d["authentication"] = json!({
             "issuers": {"main": {
                 "issuer": issuer.issuer(),
@@ -2869,14 +2957,32 @@ impl TwoFlowFixture {
                 "allowedClients": "from-access-profiles",
             }},
             "accessProfiles": {
-                "producer-a": producer("producer-a", json!(["owner-a", "shared-subject", "check-producer"]), json!([DELAYED])),
-                "producer-b": producer("producer-b", json!(["owner-b"]), json!([GOVERNED])),
-                "producer-wide": producer("producer-wide", json!(["owner-wide", "shared-subject"]), json!([DELAYED, GOVERNED, "retired-flow"])),
-                "operator-a": operator("operator-a", json!(["operator-a"]), json!([DELAYED])),
-                "operator": operator("operator", json!(["operator", "sdk-owner"]), json!([DELAYED, GOVERNED])),
-                "deployment-operator": {"requesterClients":["deployment-operator"],"subjects":["deployment-operator"],"requiredScopes":["coordinator:operate"],"actions":DEPLOYMENT_ACTIONS,"operator":true},
+                "producer-a": producer("producer-a", json!(["owner-a", "shared-subject", "check-producer"])),
+                "producer-b": producer("producer-b", json!(["owner-b"])),
+                "producer-wide": producer("producer-wide", json!(["owner-wide", "shared-subject"])),
+                "operator-a": operator("operator-a", json!(["operator-a"])),
+                "operator": operator("operator", json!(["operator", "sdk-owner"])),
+                "deployment-operator": operator("deployment-operator", json!(["deployment-operator"])),
             },
         });
+        let workflow_profiles = std::collections::BTreeMap::from([
+            (
+                DELAYED.to_owned(),
+                (
+                    vec!["producer-a".to_owned(), "producer-wide".to_owned()],
+                    vec!["operator-a".to_owned(), "operator".to_owned()],
+                    vec!["operator-a".to_owned(), "operator".to_owned()],
+                ),
+            ),
+            (
+                GOVERNED.to_owned(),
+                (
+                    vec!["producer-b".to_owned(), "producer-wide".to_owned()],
+                    vec!["operator".to_owned()],
+                    vec!["operator".to_owned()],
+                ),
+            ),
+        ]);
         let delayed_project = root_path.join("delayed-project");
         project::init(&delayed_project, Some("delayed-follow-up")).unwrap();
         Self {
@@ -2889,6 +2995,33 @@ impl TwoFlowFixture {
             issuer,
             doc,
             delayed_project,
+            workflow_profiles,
+        }
+    }
+
+    fn rename_profile(&mut self, old: &str, new: &str) {
+        let profiles = self.doc["deployment"]["authentication"]["accessProfiles"]
+            .as_object_mut()
+            .unwrap();
+        let profile = profiles.remove(old).unwrap();
+        profiles.insert(new.to_owned(), profile);
+        for key in ["operatorProfiles", "recoveryProfiles"] {
+            if let Some(list) = self.doc["deployment"][key].as_array_mut() {
+                for item in list {
+                    if item.as_str() == Some(old) {
+                        *item = json!(new);
+                    }
+                }
+            }
+        }
+        for (starting, operators, recovery) in self.workflow_profiles.values_mut() {
+            for list in [starting, operators, recovery] {
+                for item in list.iter_mut() {
+                    if item == old {
+                        *item = new.to_owned();
+                    }
+                }
+            }
         }
     }
 
@@ -2905,7 +3038,8 @@ impl TwoFlowFixture {
             .join(GOVERNED)
     }
 
-    /// Write one runtime document listing `packages` and load it with its workflows.
+    /// Write one runtime document listing `packages` under `deployment.workflows`
+    /// and load it with its workflows.
     fn runtime(
         &self,
         name: &str,
@@ -2916,7 +3050,40 @@ impl TwoFlowFixture {
         Arc<deployment::Workflows>,
     ) {
         let mut doc = self.doc.clone();
-        doc["deployment"]["packages"] = packages;
+        doc["deployment"]
+            .as_object_mut()
+            .unwrap()
+            .remove("packages");
+        let mut workflows_map = serde_json::Map::new();
+        for pin in packages.as_array().unwrap() {
+            let pkg = PackageConfig {
+                root: std::path::PathBuf::from(pin["root"].as_str().unwrap()),
+                expected_digest: pin["expectedDigest"].as_str().map(ToOwned::to_owned),
+            };
+            let loaded = deployment::load_package(&pkg).unwrap();
+            let workflow_id = loaded.definition.workflow.id.clone();
+            let (starting, operators, recovery) = self
+                .workflow_profiles
+                .get(&workflow_id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    (
+                        vec!["producer-wide".to_owned()],
+                        vec!["operator".to_owned()],
+                        vec!["operator".to_owned()],
+                    )
+                });
+            workflows_map.insert(
+                workflow_id,
+                json!({
+                    "package": pin,
+                    "startingProfiles": starting,
+                    "operatorProfiles": operators,
+                    "recoveryProfiles": recovery,
+                }),
+            );
+        }
+        doc["deployment"]["workflows"] = Value::Object(workflows_map);
         let path = self.root_path.join(name);
         fs::write(&path, serde_norway::to_string(&doc).unwrap()).unwrap();
         let runtime = Arc::new(RuntimeConfig::load(&path).unwrap());
@@ -3207,7 +3374,6 @@ async fn store_http_state(
     let authenticator = Arc::new(
         deployment::config(runtime)
             .unwrap()
-            .authentication
             .authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await
             .unwrap(),
@@ -3361,16 +3527,6 @@ async fn start_input_is_not_bound_to_the_caller_subject() {
 #[tokio::test]
 async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_keys() {
     let mut f = TwoFlowFixture::start().await;
-    for client in ["producer-a", "producer-wide"] {
-        f.doc["deployment"]["authentication"]["accessProfiles"][client]["actions"] = json!([
-            "start",
-            "status",
-            "inspect",
-            "retry-same",
-            "cancel",
-            "reconcile"
-        ]);
-    }
     let delayed = f.pin(&f.delayed_project, "client-owned-delayed");
     let (_, runtime, workflows) = f.runtime("client-owned.yaml", json!([delayed.clone()]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
@@ -3390,7 +3546,25 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
     assert_eq!(status, 200, "{admitted}");
     let first_run = admitted["runId"].as_str().unwrap().to_owned();
     let audit = f.root_path.join("audit.jsonl");
-    assert_run_flow_refused(&http, &origin, &second, &first_run, &audit).await;
+    assert_status_audit(&http, &origin, &second, &first_run, &audit, 404, "unknown").await;
+    for (method, suffix) in [
+        (reqwest::Method::GET, "/inspect"),
+        (reqwest::Method::POST, "/retry-same"),
+        (reqwest::Method::POST, "/cancel"),
+        (reqwest::Method::POST, "/reconcile"),
+    ] {
+        let mut request = http
+            .request(
+                method.clone(),
+                format!("{origin}/v1/runs/{first_run}{suffix}"),
+            )
+            .bearer_auth(&second);
+        if method == reqwest::Method::POST {
+            request = request.json(&json!({"reasonCode":"incident"}));
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 403, "{method} {suffix}");
+    }
     assert!(list_flows(&http, &origin, &second).await.is_empty());
 
     // Identical subject, workflow, command and key still identify separate work
@@ -3414,7 +3588,7 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
     let status_record = || {
         let journal = fs::read_to_string(&audit).unwrap();
         let request: Value = serde_json::from_str(journal.lines().rev().nth(1).unwrap()).unwrap();
-        assert_eq!(request["schema"], "registry-coordinator/audit/v1");
+        assert_eq!(request["schema"], AUDIT_SCHEMA);
         assert_eq!(request["phase"], "request");
         let record = request["record"].clone();
         assert_eq!(record.as_object().unwrap().len(), 3);
@@ -3427,16 +3601,8 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
     let before = status_record();
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
-    let profiles = f.doc["deployment"]["authentication"]["accessProfiles"]
-        .as_object_mut()
-        .unwrap();
-    for (id, renamed) in [
-        ("producer-a", "renamed-producer-a"),
-        ("operator", "renamed-operator"),
-    ] {
-        let profile = profiles.remove(id).unwrap();
-        profiles.insert(renamed.into(), profile);
-    }
+    f.rename_profile("producer-a", "renamed-producer-a");
+    f.rename_profile("operator", "renamed-operator");
     let (_, runtime, workflows) = f.runtime("client-owned-renamed.yaml", json!([delayed]));
     let state = store_http_state(store, &runtime, &workflows).await;
     let (origin, server) = serve_fixture(state).await;
@@ -3471,7 +3637,7 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
         assert_eq!(listed["runs"].as_array().unwrap().len(), 1);
         assert_eq!(listed["runs"][0]["runId"], expected.as_str());
     }
-    assert_run_flow_refused(&http, &origin, &first, &second_run, &audit).await;
+    assert_status_audit(&http, &origin, &first, &second_run, &audit, 404, "unknown").await;
     assert_eq!(
         list_flows(&http, &origin, &operator).await,
         [DELAYED, DELAYED]
@@ -3517,8 +3683,11 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
 #[tokio::test]
 async fn check_now_answers_an_inspector_and_refuses_a_missing_wait_run_or_grant() {
     let mut f = TwoFlowFixture::start().await;
-    f.doc["deployment"]["authentication"]["accessProfiles"]["operator"]["actions"] =
-        json!(["status", "inspect"]);
+    f.workflow_profiles
+        .get_mut(DELAYED)
+        .unwrap()
+        .2
+        .retain(|profile| profile != "operator");
     let delayed = f.pin(&f.delayed_project, "check-now-delayed");
     let (_, runtime, workflows) = f.runtime("check-now.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
@@ -3589,6 +3758,8 @@ async fn check_now_answers_an_inspector_and_refuses_a_missing_wait_run_or_grant(
     assert_eq!(response_entry["phase"], "response");
     assert_eq!(request["correlation"], response_entry["correlation"]);
     assert_eq!(response_entry["record"]["outcome"], "accepted");
+    assert!(request["record"].get("reasonCode").is_none());
+    assert!(request["record"].get("operatorReference").is_none());
     assert!(request["record"].get("reasonRef").is_none());
 
     let response = check(&operator, &run, "another-step").await.unwrap();
@@ -3632,7 +3803,7 @@ async fn check_now_answers_an_inspector_and_refuses_a_missing_wait_run_or_grant(
     let response = http
         .post(format!("{origin}/v1/runs/{run}/check"))
         .bearer_auth(&operator)
-        .json(&json!({"step": step, "reason": "not accepted"}))
+        .json(&json!({"step": step, "reasonCode": "incident"}))
         .send()
         .await
         .unwrap();
@@ -3719,8 +3890,11 @@ async fn concurrent_initial_only_applies_record_one_activation() {
     // Give each process its own audit file so audit custody cannot refuse
     // either writer before PostgreSQL arbitrates the concurrent activations.
     let second_runtime = f.root_path.join("parallel.yaml");
-    let mut second_doc: Value =
-        serde_norway::from_str(&fs::read_to_string(&runtime).unwrap()).unwrap();
+    let mut second_doc: Value = registry_platform_yaml::Reader::new(runtime.display().to_string())
+        .scan(&fs::read(&runtime).unwrap())
+        .unwrap()
+        .expect("runtime document")
+        .to_json_value();
     second_doc["deployment"]["auditFile"] = json!(f.root_path.join("parallel-audit.jsonl"));
     fs::write(
         &second_runtime,
@@ -3812,8 +3986,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         .unwrap();
     let d = deployment::config(&runtime).unwrap();
     let authenticator = Arc::new(
-        d.authentication
-            .authenticator(&runtime.secret_providers, runtime.development.as_ref())
+        d.authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await
             .unwrap(),
     );
@@ -3886,12 +4059,8 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
     )
     .await;
     assert_eq!(
-        (status, body["code"].as_str(), body["detail"].as_str()),
-        (
-            404,
-            Some("workflow.not-served"),
-            Some("This deployment does not serve the named workflow.")
-        )
+        (status, body["code"].as_str()),
+        (403, Some("operation.not-authorized"))
     );
     assert!(body.get("suggestedAction").is_none());
     let admitted: i64 = f
@@ -4028,15 +4197,21 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         .unwrap()
         .get(0);
     for (path, body) in [
-        ("restore-hold", json!({"reason":"flow-a-only"})),
-        ("release-restore-hold", json!({"reason":"flow-a-only"})),
+        (
+            "restore-hold",
+            json!({"reasonCode":"database-restore","operatorReference":"FLOW-A-1"}),
+        ),
+        (
+            "release-restore-hold",
+            json!({"reasonCode":"database-restore","operatorReference":"FLOW-A-1"}),
+        ),
         (
             "release-admission-hold",
-            json!({"recoveryReference":"flow-a-only","admissionHistoryComplete":true,"priorDeploymentFenced":true}),
+            json!({"reasonCode":"database-restore","operatorReference":"FLOW-A-1","admissionHistoryComplete":true,"priorDeploymentFenced":true}),
         ),
         (
             "complete-execution-recovery",
-            json!({"recoveryReference":"flow-a-only","executionHistoryComplete":true,"priorDeploymentFenced":true}),
+            json!({"reasonCode":"database-restore","operatorReference":"FLOW-A-1","executionHistoryComplete":true,"priorDeploymentFenced":true}),
         ),
         (
             "retention",
@@ -4296,8 +4471,7 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
     let store = deployment::open(&runtime, false).await.unwrap();
     let d = deployment::config(&runtime).unwrap();
     let authenticator = Arc::new(
-        d.authentication
-            .authenticator(&runtime.secret_providers, runtime.development.as_ref())
+        d.authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await
             .unwrap(),
     );
@@ -4403,22 +4577,22 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
     for (path, body, answer) in [
         (
             "restore-hold",
-            json!({"reason":"deployment-wide"}),
+            json!({"reasonCode":"database-restore","operatorReference":"DEP-WIDE-1"}),
             json!({"restoreHold":true}),
         ),
         (
             "complete-execution-recovery",
-            json!({"recoveryReference":"deployment-wide","executionHistoryComplete":true,"priorDeploymentFenced":true}),
+            json!({"reasonCode":"database-restore","operatorReference":"DEP-WIDE-1","executionHistoryComplete":true,"priorDeploymentFenced":true}),
             json!({"executionRecoveryReviewed":true}),
         ),
         (
             "release-restore-hold",
-            json!({"reason":"deployment-wide"}),
+            json!({"reasonCode":"database-restore","operatorReference":"DEP-WIDE-1"}),
             json!({"restoreHold":false}),
         ),
         (
             "release-admission-hold",
-            json!({"recoveryReference":"deployment-wide","admissionHistoryComplete":true,"priorDeploymentFenced":true}),
+            json!({"reasonCode":"database-restore","operatorReference":"DEP-WIDE-1","admissionHistoryComplete":true,"priorDeploymentFenced":true}),
             json!({"admissionsHold":false}),
         ),
         (
@@ -4438,19 +4612,31 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
         assert_eq!(response.json::<Value>().await.unwrap(), answer, "{path}");
     }
 
-    // Run actions stay scoped by workflows, and this policy lists none: no run of
-    // either flow is readable or listable through it, and it starts nothing.
-    for request in [
-        http.get(format!("{origin}/v1/runs/{delayed_run}")),
-        http.get(format!("{origin}/v1/runs?limit=10")),
-    ] {
-        let response = request
-            .bearer_auth(&deployment_operator)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 403);
-    }
+    // Run actions stay scoped by workflow operatorProfiles, and this profile is
+    // in none: individual run lookups answer 404 run.not-visible, list answers
+    // an empty page, and start answers 403 operation.not-authorized.
+    let response = http
+        .get(format!("{origin}/v1/runs/{delayed_run}"))
+        .bearer_auth(&deployment_operator)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["code"],
+        "run.not-visible"
+    );
+    let list_response = http
+        .get(format!("{origin}/v1/runs?limit=10"))
+        .bearer_auth(&deployment_operator)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list_response.status(), 200);
+    assert!(list_response.json::<Value>().await.unwrap()["runs"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     let (status, body) = start_run(
         &http,
         &origin,
@@ -5374,12 +5560,6 @@ async fn generated_typed_client_journeys(projects: &[&str]) {
                 "profile":"coordinator-producer", "producer":"coordinator", "authorization":authorization
             });
         }
-        f.doc["deployment"]["authentication"]["accessProfiles"]["operator"]["workflows"] =
-            json!([workflow]);
-        f.doc["deployment"]["authentication"]["accessProfiles"]["operator"]["actions"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!("start"));
         let pin = f.pin(&project, "sdk-package");
         let (_, runtime, workflows) = f.runtime("sdk-runtime.yaml", json!([pin]));
         let migration = deployment::open_ctl(&runtime, true).await.unwrap();
@@ -5471,6 +5651,7 @@ const { CoordinatorClient } = require(process.env.COORDINATOR_SDK_NODE_CLIENT);
   const generic = new CoordinatorClient({baseUrl:process.env.COORDINATOR_SDK_ORIGIN,maximumMutationRetries:0});
   const client = new WorkflowClient(generic);
   const token = process.env.COORDINATOR_SDK_TOKEN;
+  const operatorToken = process.env.COORDINATOR_SDK_OPERATOR_TOKEN;
   const contract = (await generic.workflow(token, workflow)).value;
   assert.equal(contract.workflowRevision, workflowRevision);
   if (process.env.COORDINATOR_SDK_PHASE === 'terminal') {
@@ -5491,9 +5672,9 @@ const { CoordinatorClient } = require(process.env.COORDINATOR_SDK_NODE_CLIENT);
   const read = await client.get(token, started.status.runId);
   assert.equal(read.status.runId, started.status.runId);
   assert.equal(read.status.workflowRevision, started.status.workflowRevision);
-  await assert.rejects(client.cancel(token, {...read, status:{...read.status, workflowRevision:'sha256:'+'1'.repeat(64)}}, 'wrong-revision'), /Workflow contract mismatch/);
+  await assert.rejects(client.cancel(operatorToken, {...read, status:{...read.status, workflowRevision:'sha256:'+'1'.repeat(64)}}, {reasonCode:'request-withdrawn',operatorReference:'SDK-WRONG-1'}), /Workflow contract mismatch/);
   assert.equal((await generic.status(token, started.status.runId)).value.cancelRequested, false);
-  const cancelled = await client.cancel(token, read, 'generated-client-regression');
+  const cancelled = await client.cancel(operatorToken, read, {reasonCode:'request-withdrawn',operatorReference:'SDK-1'});
   assert.equal(cancelled.status.cancelRequested, true);
   assert.equal(cancelled.status.state, 'cancelled');
 })().catch(() => { console.error('generated TypeScript journey failed'); process.exitCode=1; });
@@ -5510,6 +5691,7 @@ from workflow import WorkflowClient, WORKFLOW, WORKFLOW_REVISION
 generic = CoordinatorClient(os.environ['COORDINATOR_SDK_ORIGIN'], maximum_mutation_retries=0)
 client = WorkflowClient(generic)
 token = os.environ['COORDINATOR_SDK_TOKEN']
+operator_token = os.environ['COORDINATOR_SDK_OPERATOR_TOKEN']
 contract = generic.workflow(token, WORKFLOW)['value']
 assert contract['workflowRevision'] == WORKFLOW_REVISION
 if os.environ.get('COORDINATOR_SDK_PHASE') == 'terminal':
@@ -5531,13 +5713,13 @@ assert read['status']['runId'] == started['status']['runId']
 assert read['status']['workflowRevision'] == started['status']['workflowRevision']
 wrong = {**read, 'status':{**read['status'], 'workflowRevision':'sha256:'+'1'*64}}
 try:
-    client.cancel(token, wrong, 'wrong-revision')
+    client.cancel(operator_token, wrong, {'reasonCode':'request-withdrawn','operatorReference':'SDK-WRONG-1'})
 except ValueError as error:
     assert str(error) == 'Workflow contract mismatch'
 else:
     raise AssertionError('wrong revision reached cancellation')
 assert generic.status(token, started['status']['runId'])['value']['cancelRequested'] is False
-cancelled = client.cancel(token, read, 'generated-client-regression')
+cancelled = client.cancel(operator_token, read, {'reasonCode':'request-withdrawn','operatorReference':'SDK-1'})
 assert cancelled['status']['cancelRequested'] is True
 assert cancelled['status']['state'] == 'cancelled'
 "#,
@@ -5587,8 +5769,9 @@ def job_id(value: Outcome) -> str:
             "{workflow}: {}",
             String::from_utf8_lossy(&checked.stdout)
         );
-        // The exact operator policy explicitly permits start and cancellation of these fixture runs.
-        let credential = f.token("operator", "sdk-owner", "coordinator:operate");
+        // Requester starts and reads its own runs; operator cancels them.
+        let credential = f.token("producer-wide", "owner-wide", "coordinator:start");
+        let operator_credential = f.token("operator", "sdk-owner", "coordinator:operate");
         let state = runtime_http_state(&runtime, &workflows).await;
         let (origin, server) = serve_fixture(state.clone()).await;
         let python_root = std::env::var("COORDINATOR_SDK_PYTHON_ROOT")
@@ -5631,6 +5814,7 @@ def job_id(value: Outcome) -> str:
                 let phase = phase.to_owned();
                 let origin = origin.clone();
                 let credential = credential.clone();
+                let operator_credential = operator_credential.clone();
                 let input = input.to_string();
                 let directory = directory.clone();
                 let python_root = python_root.clone();
@@ -5641,6 +5825,7 @@ def job_id(value: Outcome) -> str:
                         .env("COORDINATOR_SDK_PHASE", phase)
                         .env("COORDINATOR_SDK_ORIGIN", origin)
                         .env("COORDINATOR_SDK_TOKEN", credential)
+                        .env("COORDINATOR_SDK_OPERATOR_TOKEN", operator_credential)
                         .env("COORDINATOR_SDK_INPUT", input)
                         .env(
                             "COORDINATOR_SDK_NODE_CLIENT",
@@ -5900,7 +6085,7 @@ async fn a_run_whose_retained_definition_does_not_restore_is_held_alone() {
         let response = http
             .post(format!("{origin}/v1/runs/{held}/{action}"))
             .bearer_auth(&operator)
-            .json(&json!({"reason":"held-run"}))
+            .json(&json!({"reasonCode":"incident","operatorReference":"HELD-1"}))
             .send()
             .await
             .unwrap();
@@ -6002,5 +6187,519 @@ async fn an_unreadable_snapshot_or_store_outage_fails_the_check_and_holds_nothin
     f.reconnect_runtime_role().await;
     assert_eq!(f.run_progress(run).await, before);
     assert!(definition_refused_audit(&f.root_path.join("audit.jsonl")).is_empty());
+    f.stop().await;
+}
+
+/// Access profile roles (`actsAs: requester` vs `actsAs: operator`) and
+/// workflow/deployment profile lists enforce every route boundary end to end.
+#[tokio::test]
+async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary() {
+    let mut f = TwoFlowFixture::start().await;
+    // Deployment grants:
+    // - `deployment-operator`: deployment operator + deployment recovery, NO workflow grants
+    // - `operator`: deployment operator ONLY (not deployment recovery); read-only on DELAYED (not recovery)
+    // - `operator-a`: workflow operator + workflow recovery on DELAYED ONLY (not GOVERNED, not deployment)
+    f.doc["deployment"]["operatorProfiles"] = json!(["operator", "deployment-operator"]);
+    f.doc["deployment"]["recoveryProfiles"] = json!(["deployment-operator"]);
+    f.workflow_profiles.insert(
+        DELAYED.to_owned(),
+        (
+            vec!["producer-a".to_owned()],
+            vec!["operator-a".to_owned(), "operator".to_owned()],
+            vec!["operator-a".to_owned()],
+        ),
+    );
+    f.workflow_profiles.insert(
+        GOVERNED.to_owned(),
+        (vec!["producer-b".to_owned()], vec![], vec![]),
+    );
+
+    let delayed = f.pin(&f.delayed_project, "access-matrix-delayed");
+    let governed = f.pin(
+        &TwoFlowFixture::governed_project(),
+        "access-matrix-governed",
+    );
+    let (_, runtime, workflows) = f.runtime("access-matrix.yaml", json!([delayed, governed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[])
+        .await
+        .unwrap();
+    let (origin, server) = serve_runtime(&runtime, &workflows).await;
+    let http = reqwest::Client::new();
+
+    let producer_a = f.token("producer-a", "owner-a", "coordinator:start");
+    let producer_b = f.token("producer-b", "owner-b", "coordinator:start");
+    let read_only_op = f.token("operator", "operator", "coordinator:operate");
+    let workflow_op = f.token("operator-a", "operator-a", "coordinator:operate");
+    let deployment_op = f.token(
+        "deployment-operator",
+        "deployment-operator",
+        "coordinator:operate",
+    );
+
+    let delayed_input = json!({
+        "applicationId": "00000000-0000-4000-8000-000000000001",
+        "sendAfter": (Utc::now() + chrono::Duration::minutes(20)).to_rfc3339(),
+    });
+    let governed_input = json!({"applicationId": "00000000-0000-4000-8000-000000000002"});
+    let (status, body) = start_run(
+        &http,
+        &origin,
+        &producer_a,
+        "matrix-delayed-1",
+        DELAYED,
+        delayed_input,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let delayed_run = body["runId"].as_str().unwrap().to_owned();
+    let delayed_run_id: Uuid = delayed_run.parse().unwrap();
+
+    let (status, body) = start_run(
+        &http,
+        &origin,
+        &producer_b,
+        "matrix-governed-1",
+        GOVERNED,
+        governed_input,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let governed_run = body["runId"].as_str().unwrap().to_owned();
+
+    let step: String = f
+        .admin
+        .query_one(
+            &format!("SELECT step FROM {}.jobs WHERE run_id=$1", f.namespace),
+            &[&delayed_run_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+
+    let deployment_recovery_routes = [
+        (
+            "/v1/restore-hold",
+            json!({"reasonCode": "database-restore", "operatorReference": "OPS-1"}),
+        ),
+        (
+            "/v1/release-restore-hold",
+            json!({"reasonCode": "database-restore", "operatorReference": "OPS-1"}),
+        ),
+        (
+            "/v1/complete-execution-recovery",
+            json!({"reasonCode": "database-restore", "operatorReference": "OPS-1", "executionHistoryComplete": true, "priorDeploymentFenced": true}),
+        ),
+        (
+            "/v1/release-admission-hold",
+            json!({"reasonCode": "database-restore", "operatorReference": "OPS-1", "admissionHistoryComplete": true, "priorDeploymentFenced": true}),
+        ),
+        (
+            "/v1/retention",
+            json!({"before": Utc::now().to_rfc3339(), "limit": 10}),
+        ),
+    ];
+
+    // 1. Requester is blocked (403 operation.not-authorized) from operator,
+    // recovery, doctor, and deployment actions.
+    for (method, path, body) in [
+        ("GET", format!("/v1/runs/{delayed_run}/inspect"), None),
+        (
+            "POST",
+            format!("/v1/runs/{delayed_run}/check"),
+            Some(json!({"step": step})),
+        ),
+        (
+            "POST",
+            format!("/v1/runs/{delayed_run}/retry-same"),
+            Some(json!({"reasonCode": "receiver-recovered"})),
+        ),
+        (
+            "POST",
+            format!("/v1/runs/{delayed_run}/cancel"),
+            Some(json!({"reasonCode": "request-withdrawn"})),
+        ),
+        (
+            "POST",
+            format!("/v1/runs/{delayed_run}/reconcile"),
+            Some(json!({"reasonCode": "response-lost"})),
+        ),
+        ("GET", "/v1/doctor".to_owned(), None),
+    ] {
+        let mut req = http
+            .request(method.parse().unwrap(), format!("{origin}{path}"))
+            .bearer_auth(&producer_a);
+        if let Some(payload) = body {
+            req = req.json(&payload);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status(), 403, "requester {method} {path}");
+        assert_eq!(
+            resp.json::<Value>().await.unwrap()["code"],
+            "operation.not-authorized",
+            "requester {method} {path}"
+        );
+    }
+    for (path, payload) in &deployment_recovery_routes {
+        let resp = http
+            .post(format!("{origin}{path}"))
+            .bearer_auth(&producer_a)
+            .json(payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403, "requester POST {path}");
+        assert_eq!(
+            resp.json::<Value>().await.unwrap()["code"],
+            "operation.not-authorized",
+            "requester POST {path}"
+        );
+    }
+
+    // 2. Operator outside a workflow's `operatorProfiles` gets 404 run.not-visible
+    // on status, inspect, check-now, retry-same, cancel, reconcile, and empty `list`.
+    for (credential, hidden_run, label) in [
+        (
+            &deployment_op,
+            delayed_run.as_str(),
+            "deployment-operator on delayed",
+        ),
+        (
+            &workflow_op,
+            governed_run.as_str(),
+            "operator-a on governed",
+        ),
+    ] {
+        for (method, path, body) in [
+            ("GET", format!("/v1/runs/{hidden_run}"), None),
+            ("GET", format!("/v1/runs/{hidden_run}/inspect"), None),
+            (
+                "POST",
+                format!("/v1/runs/{hidden_run}/check"),
+                Some(json!({"step": step})),
+            ),
+            (
+                "POST",
+                format!("/v1/runs/{hidden_run}/retry-same"),
+                Some(json!({"reasonCode": "receiver-recovered"})),
+            ),
+            (
+                "POST",
+                format!("/v1/runs/{hidden_run}/cancel"),
+                Some(json!({"reasonCode": "request-withdrawn"})),
+            ),
+            (
+                "POST",
+                format!("/v1/runs/{hidden_run}/reconcile"),
+                Some(json!({"reasonCode": "response-lost"})),
+            ),
+        ] {
+            let mut req = http
+                .request(method.parse().unwrap(), format!("{origin}{path}"))
+                .bearer_auth(credential);
+            if let Some(payload) = body {
+                req = req.json(&payload);
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status(), 404, "{label} {method} {path}");
+            assert_eq!(
+                resp.json::<Value>().await.unwrap()["code"],
+                "run.not-visible",
+                "{label} {method} {path}"
+            );
+        }
+    }
+    let empty_list: Value = http
+        .get(format!("{origin}/v1/runs?limit=20"))
+        .bearer_auth(&deployment_op)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        empty_list["runs"].as_array().unwrap().is_empty(),
+        "operator outside all workflow operatorProfiles lists no runs: {empty_list}"
+    );
+    assert_eq!(list_flows(&http, &origin, &workflow_op).await, [DELAYED]);
+
+    // 3. Read-only operator (in workflow `operatorProfiles`, not `recoveryProfiles`)
+    // gets 200 on status, inspect, check-now, and 403 on retry-same, cancel, reconcile.
+    for path in [
+        format!("/v1/runs/{delayed_run}"),
+        format!("/v1/runs/{delayed_run}/inspect"),
+    ] {
+        let resp = http
+            .get(format!("{origin}{path}"))
+            .bearer_auth(&read_only_op)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "read-only operator GET {path}");
+    }
+    // Seed a waiting row on `delayed_run` after `/inspect` so `/check` can
+    // succeed with 200 for an authorized read-only operator.
+    f.admin
+        .execute(
+            &format!(
+                "INSERT INTO {}.completion_waits(run_id,step,wait_key,timeout_at) VALUES ($1,$2,'matrix-wait-key',clock_timestamp()+interval '1 hour')",
+                f.namespace
+            ),
+            &[&delayed_run_id, &step],
+        )
+        .await
+        .unwrap();
+    let resp = http
+        .post(format!("{origin}/v1/runs/{delayed_run}/check"))
+        .bearer_auth(&read_only_op)
+        .json(&json!({"step": step}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        200,
+        "read-only operator POST /v1/runs/{delayed_run}/check"
+    );
+    for (suffix, payload) in [
+        ("/retry-same", json!({"reasonCode": "receiver-recovered"})),
+        ("/cancel", json!({"reasonCode": "request-withdrawn"})),
+        ("/reconcile", json!({"reasonCode": "response-lost"})),
+    ] {
+        let resp = http
+            .post(format!("{origin}/v1/runs/{delayed_run}{suffix}"))
+            .bearer_auth(&read_only_op)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403, "read-only operator POST {suffix}");
+        assert_eq!(
+            resp.json::<Value>().await.unwrap()["code"],
+            "operation.not-authorized",
+            "read-only operator POST {suffix}"
+        );
+    }
+
+    // 4. Operator outside `deployment.operatorProfiles` gets 403 on doctor.
+    let resp = http
+        .get(format!("{origin}/v1/doctor"))
+        .bearer_auth(&workflow_op)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 403);
+    assert_eq!(
+        resp.json::<Value>().await.unwrap()["code"],
+        "operation.not-authorized"
+    );
+    let resp = http
+        .get(format!("{origin}/v1/doctor"))
+        .bearer_auth(&read_only_op)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    // 5. Operator outside `deployment.recoveryProfiles` gets 403 on all five
+    // deployment recovery routes, even when listed in workflow `recoveryProfiles`
+    // (`operator-a`) or `deployment.operatorProfiles` (`operator`).
+    for (credential, label) in [
+        (&workflow_op, "workflow-recovery-only operator"),
+        (&read_only_op, "deployment-operator-only operator"),
+    ] {
+        for (path, payload) in &deployment_recovery_routes {
+            let resp = http
+                .post(format!("{origin}{path}"))
+                .bearer_auth(credential)
+                .json(payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{label} POST {path}");
+            assert_eq!(
+                resp.json::<Value>().await.unwrap()["code"],
+                "operation.not-authorized",
+                "{label} POST {path}"
+            );
+        }
+    }
+
+    server.abort();
+    drop(migration);
+    f.stop().await;
+}
+
+/// Invalid operator reason codes, malformed operator references, and missing
+/// required operator references answer 400 `request.reason-invalid` with a
+/// JSON Pointer and value-free `detail` naming the failing member without
+/// echoing caller input.
+#[tokio::test]
+async fn operator_reason_validation_returns_value_free_pointer_problems() {
+    let f = TwoFlowFixture::start().await;
+    let delayed = f.pin(&f.delayed_project, "reason-validation-delayed");
+    let (_, runtime, workflows) = f.runtime("reason-validation.yaml", json!([delayed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[])
+        .await
+        .unwrap();
+    let (origin, server) = serve_runtime(&runtime, &workflows).await;
+    let http = reqwest::Client::new();
+    let producer = f.token("producer-a", "owner-a", "coordinator:start");
+    let operator = f.token("operator", "operator", "coordinator:operate");
+    let input = json!({
+        "applicationId": "00000000-0000-4000-8000-000000000001",
+        "sendAfter": (Utc::now() + chrono::Duration::minutes(20)).to_rfc3339(),
+    });
+    let (status, body) = start_run(&http, &origin, &producer, "reason-val-1", DELAYED, input).await;
+    assert_eq!(status, 200, "{body}");
+    let run = body["runId"].as_str().unwrap().to_owned();
+
+    let assert_reason_invalid = |status: reqwest::StatusCode,
+                                 body: Value,
+                                 expected_pointer: &str,
+                                 expected_member: &str,
+                                 canary: Option<&str>,
+                                 label: &str| {
+        assert_eq!(status, 400, "{label}: {body}");
+        assert_eq!(body["code"], "request.reason-invalid", "{label}: {body}");
+        assert_eq!(body["pointer"], expected_pointer, "{label}: {body}");
+        let detail = body["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(expected_member),
+            "{label}: detail `{detail}` did not name `{expected_member}`"
+        );
+        if let Some(canary) = canary {
+            assert!(
+                !body.to_string().contains(canary),
+                "{label}: response echoed caller canary: {body}"
+            );
+        }
+    };
+
+    let code_canary = "secret-code-canary-987";
+    let ref_canary = "Jane Doe secret-ref-canary-654";
+    for route in [
+        format!("/v1/runs/{run}/cancel"),
+        format!("/v1/runs/{run}/retry-same"),
+        format!("/v1/runs/{run}/reconcile"),
+        "/v1/restore-hold".to_owned(),
+        "/v1/release-restore-hold".to_owned(),
+    ] {
+        // Unknown reasonCode -> pointer /reasonCode, no canary echoed.
+        let resp = http
+            .post(format!("{origin}{route}"))
+            .bearer_auth(&operator)
+            .json(&json!({"reasonCode": code_canary, "operatorReference": "OPS-1"}))
+            .send()
+            .await
+            .unwrap();
+        assert_reason_invalid(
+            resp.status(),
+            resp.json().await.unwrap(),
+            "/reasonCode",
+            "reasonCode",
+            Some(code_canary),
+            &format!("bad code on {route}"),
+        );
+
+        // Invalid operatorReference -> pointer /operatorReference, no canary echoed.
+        let resp = http
+            .post(format!("{origin}{route}"))
+            .bearer_auth(&operator)
+            .json(&json!({"reasonCode": "incident", "operatorReference": ref_canary}))
+            .send()
+            .await
+            .unwrap();
+        assert_reason_invalid(
+            resp.status(),
+            resp.json().await.unwrap(),
+            "/operatorReference",
+            "operatorReference",
+            Some("secret-ref-canary-654"),
+            &format!("bad ref on {route}"),
+        );
+
+        // `other` without operatorReference -> pointer /operatorReference.
+        let resp = http
+            .post(format!("{origin}{route}"))
+            .bearer_auth(&operator)
+            .json(&json!({"reasonCode": "other"}))
+            .send()
+            .await
+            .unwrap();
+        assert_reason_invalid(
+            resp.status(),
+            resp.json().await.unwrap(),
+            "/operatorReference",
+            "operatorReference",
+            None,
+            &format!("other without ref on {route}"),
+        );
+    }
+
+    // Attestation-required deployment recovery routes require operatorReference
+    // even for non-`other` reason codes.
+    for (route, payload) in [
+        (
+            "/v1/release-restore-hold",
+            json!({"reasonCode": "database-restore"}),
+        ),
+        (
+            "/v1/complete-execution-recovery",
+            json!({"reasonCode": "database-restore", "executionHistoryComplete": true, "priorDeploymentFenced": true}),
+        ),
+        (
+            "/v1/release-admission-hold",
+            json!({"reasonCode": "database-restore", "admissionHistoryComplete": true, "priorDeploymentFenced": true}),
+        ),
+    ] {
+        let resp = http
+            .post(format!("{origin}{route}"))
+            .bearer_auth(&operator)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_reason_invalid(
+            resp.status(),
+            resp.json().await.unwrap(),
+            "/operatorReference",
+            "operatorReference",
+            None,
+            &format!("missing required ref on {route}"),
+        );
+    }
+
+    // A non-`other` reason code without `operatorReference` succeeds on cancel
+    // and writes an audit/v2 entry with clear `reasonCode` and no `reasonRef`.
+    let audit = f.root_path.join("audit.jsonl");
+    let before = fs::read_to_string(&audit).unwrap().lines().count();
+    let resp = http
+        .post(format!("{origin}/v1/runs/{run}/cancel"))
+        .bearer_auth(&operator)
+        .json(&json!({"reasonCode": "request-withdrawn"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let new_entries: Vec<Value> = fs::read_to_string(&audit)
+        .unwrap()
+        .lines()
+        .skip(before)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let cancel_request = new_entries
+        .iter()
+        .find(|entry| entry["phase"] == "request" && entry["record"]["action"] == "cancel")
+        .expect("cancel request audit entry");
+    assert_eq!(cancel_request["schema"], AUDIT_SCHEMA);
+    assert_eq!(cancel_request["record"]["reasonCode"], "request-withdrawn");
+    assert!(cancel_request["record"].get("operatorReference").is_none());
+    assert!(cancel_request["record"].get("reasonRef").is_none());
+
+    server.abort();
+    drop(migration);
     f.stop().await;
 }

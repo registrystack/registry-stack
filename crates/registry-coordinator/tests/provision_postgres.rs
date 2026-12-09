@@ -190,13 +190,23 @@ async fn run(superuser_url: String, ca_pem: Vec<u8>, owner_password: String, nam
     let d = &mut doc["deployment"];
     d["databaseId"] = json!("provision-test");
     d["runtimeRole"] = json!(names.runtime);
-    d["packages"] = json!([{"root":package_path,"expectedDigest":digest}]);
+    d.as_object_mut().unwrap().remove("packages");
+    d["operatorProfiles"] = json!([]);
+    d["recoveryProfiles"] = json!([]);
+    d["workflows"] = json!({
+        DELAYED: {
+            "package": {"root": package_path, "expectedDigest": digest},
+            "startingProfiles": ["producer"],
+            "operatorProfiles": [],
+            "recoveryProfiles": [],
+        }
+    });
     d["listener"] = json!({"bind":"127.0.0.1:0","tlsTermination":"loopback-plaintext"});
     d["auditFile"] = json!(root_path.join("audit.jsonl"));
     d["stateKeys"] = json!({"1":{"keyRef":"secret:file/state-key"}});
     d["admissionKeyRef"] = json!("secret:file/admission-key");
     d["auditKeyRef"] = json!("secret:file/audit-key");
-    d["authentication"] = json!({"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:test","scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-access-profiles"}},"accessProfiles":{"producer":{"requesterClients":["producer"],"subjects":["owner-a"],"requiredScopes":["coordinator:start"],"workflows":[DELAYED],"actions":["start","status"]}}});
+    d["authentication"] = json!({"issuers":{"main":{"issuer":issuer.issuer(),"audience":"urn:coordinator:test","scopeClaim":"scope","jwksSource":{"type":"uri","uri":issuer.jwks_uri()},"allowedClients":"from-access-profiles"}},"accessProfiles":{"producer":{"actsAs":"requester","requesterClients":["producer"],"subjects":["owner-a"],"requiredScopes":["coordinator:start"]}}});
     let path = root_path.join("runtime.yaml");
     fs::write(&path, serde_norway::to_string(&doc).unwrap()).unwrap();
 
@@ -291,7 +301,6 @@ async fn run(superuser_url: String, ca_pem: Vec<u8>, owner_password: String, nam
     let authenticator = Arc::new(
         deployment::config(&runtime)
             .unwrap()
-            .authentication
             .authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await
             .unwrap(),

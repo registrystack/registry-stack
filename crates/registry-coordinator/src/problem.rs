@@ -428,7 +428,7 @@ impl ProblemCode {
             Self::RequestMethodNotAllowed => "The route exists but not for this method.",
             Self::RequestNotFound => "The requested route does not exist.",
             Self::RequestReasonInvalid => {
-                "The reason or recovery reference must be a bounded reference without personal data or control characters."
+                "reasonCode must name a closed operator reason code, and operatorReference must satisfy the operator reference grammar when supplied or required."
             }
             Self::RequestRetentionInvalid => {
                 "The retention cutoff must be in the past and the limit between 1 and 100."
@@ -492,7 +492,10 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         "event-invalid" => ProblemCode::EventInvalid,
         "event-too-large" => ProblemCode::EventTooLarge,
         "event-unauthenticated" => ProblemCode::EventUnauthenticated,
-        "reason-invalid" => ProblemCode::RequestReasonInvalid,
+        "reason-invalid"
+        | "reason-code-invalid"
+        | "reason-reference-invalid"
+        | "reason-reference-required" => ProblemCode::RequestReasonInvalid,
         "retention-invalid" => ProblemCode::RequestRetentionInvalid,
         "run-absent" => ProblemCode::RunNotVisible,
         "workflow-absent" => ProblemCode::WorkflowNotServed,
@@ -556,6 +559,7 @@ mod tests {
         "coordinator.event.configuration",
         "coordinator.operation.contract-invalid",
         "coordinator.operation.proposal-action",
+        "coordinator.workflow.package-mismatch",
         "calendar-invalid",
         "calendar-overflow",
         "database-identity-invalid",

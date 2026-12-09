@@ -64,7 +64,7 @@ export class WorkflowClient {{
   async get(token: string, runId: coordinator.RunId): Promise<Run> {{
     return checked((await this.client.status(token, runId)).value);
   }}
-  async cancel(token: string, run: Run, reason: string): Promise<Run> {{
+  async cancel(token: string, run: Run, reason: coordinator.OperatorReason): Promise<Run> {{
     checked(run.status);
     return checked((await this.client.cancel(token, run.status.runId, reason)).value);
   }}
@@ -83,7 +83,7 @@ export class WorkflowClient {{
 from __future__ import annotations
 from typing import Any, Literal, Never, NotRequired, Required, TYPE_CHECKING, TypedDict, TypeAlias, cast
 if TYPE_CHECKING:
-    from registry_coordinator_client import CoordinatorClient, RunStatus, StartRunRequest
+    from registry_coordinator_client import CoordinatorClient, OperatorReason, RunStatus, StartRunRequest
 WORKFLOW = {workflow}
 WORKFLOW_REVISION = {revision}
 {declarations}
@@ -111,7 +111,7 @@ class WorkflowClient:
     def get(self, token: str, run_id: str) -> Run:
         return _checked(self.client.status(token, run_id)["value"])
 
-    def cancel(self, token: str, run: Run, reason: str) -> Run:
+    def cancel(self, token: str, run: Run, reason: OperatorReason) -> Run:
         _checked(run["status"])
         return _checked(self.client.cancel(token, run["status"]["runId"], reason)["value"])
 "#,
