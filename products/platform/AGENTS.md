@@ -15,7 +15,14 @@ fragments. Among workspace crates and every other `registry-*` package,
 enforces both directions over normal and build dependencies and each package's
 own dev-dependencies, so a test cannot link what the package may not, and
 names the path of every reach it refuses. Session issues no tokens and owns no
-product authorisation. Keep its check listener private to
+product authorisation. Public pages (`public: true`) and public functions
+(`callers.public: {}`) never inherit browser cookies or caller authority: a
+public function reaches only declared BReg and Scheduling modules through a
+dedicated `asService` role reserved for public functions, emits no external
+`Registry-Call-Id` or Envoy access-log line, and writes value-free UTC-minute
+aggregate outcome counts under `registry-session-public-audit/v1` (instead of
+per-call records) while failing closed when the audit journal is unavailable.
+Keep its check listener private to
 the gateway and run one replica. `SESSION_FIRST_RELEASE` in
 `release/scripts/release_roster.py` adds its binary to numbered releases from
 v0.51.0.
