@@ -654,7 +654,7 @@ impl DocumentsClient {
     /// operates, in version reservation order, only those in `state` when
     /// one is given. Only the job under each version's current verifier
     /// binding is listed. A caller that operates no policy is answered 404
-    /// `ResourceNotFound`, as for a route that does not exist.
+    /// `ResourceNotFound`, as for an item that does not exist.
     pub async fn verification_jobs(
         &self,
         token: &BearerToken,
@@ -687,7 +687,9 @@ impl DocumentsClient {
     /// `current_generation`. The key is checked, and an unknown outcome is
     /// left to the caller to recover under the same key, exactly as for
     /// `reserve_document`: a repeat under the key answers the job as it
-    /// stands and never acts twice. `request` is checked by
+    /// stands and never acts twice. A repeat answered 409
+    /// `OperatorGenerationMismatch` means the first attempt took effect
+    /// but its key was not recorded. `request` is checked by
     /// `OperatorActionRequest::check` before any request is sent.
     pub async fn replay_verification_job(
         &self,

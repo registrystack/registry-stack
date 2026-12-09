@@ -457,7 +457,7 @@ async fn a_repeated_command_answers_its_first_outcome_and_another_body_under_its
 async fn an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing() {
     let deployment = deployment().await;
     let verifier = FakeVerifier::new("binding-a", APPROVE);
-    let (version, event, delivery_item) = {
+    let (version, event, delivery_item, erased) = {
         let (prepared, api) = start(&deployment, &verifier).await;
         let (_, version, event, item) =
             dead_lettered_delivery(&deployment, &prepared, &api, 7).await;
@@ -469,9 +469,18 @@ async fn an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_
                   WHERE version_id = '{version}'"
             ))
             .await;
-        (version, event, item)
+        let (document, erased) = uploaded(&api, POLICY_B, 18).await;
+        assert_eq!(prepared.verify_due().await, 1);
+        dead_lettered_erasure(&deployment, &api, APP, &document, 1).await;
+        (version, event, item, erased)
     };
     let journal = deployment.audit_entries().len();
+    let keys = || async {
+        deployment
+            .scalar::<i64>("SELECT count(*) FROM documents_idempotency")
+            .await
+    };
+    let held_keys = keys().await;
 
     let failing =
         prepare_with_verifier(&deployment.runtime, verifier.clone(), support::TEST_POSTURE)
@@ -484,6 +493,7 @@ async fn an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_
         (format!("{VERIFICATION_JOBS}/{version}"), "discard"),
         (delivery_item.clone(), "replay"),
         (delivery_item.clone(), "discard"),
+        (format!("{ERASURE_JOBS}/{erased}"), "replay"),
     ] {
         act_at(&api, OPERATOR, &item, action, 1)
             .await
@@ -497,11 +507,12 @@ async fn an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_
         delivery_row(&deployment, event).await,
         ("dead-lettered".to_owned(), 1, 2)
     );
-    let keys: i64 = deployment
-        .scalar("SELECT count(*) FROM documents_idempotency")
-        .await;
-    // Only the upload's reservation holds a key.
-    assert_eq!(keys, 1);
+    assert_eq!(
+        erasure_job(&deployment, &erased).await,
+        ("dead-lettered".to_owned(), 1)
+    );
+    // Only the uploads' reservations hold a key; no refused action does.
+    assert_eq!(keys().await, held_keys);
     assert_eq!(deployment.audit_entries().len(), journal);
 }
 

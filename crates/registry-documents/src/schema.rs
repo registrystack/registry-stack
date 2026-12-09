@@ -219,7 +219,8 @@ const OPERATOR_ACTION: &str = "Answers only a caller whose access profile the it
      read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. \
      The action is journaled before it changes anything and refused with `service.unavailable` \
      when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body \
-     answers the item as it stands and changes nothing.";
+     answers the item as it stands and changes nothing. A repeat that answers \
+     `operator.generation-mismatch` means the first attempt took effect.";
 
 /// What every operator route's description says about whom it answers.
 const OPERATOR_SCOPE: &str = "Answers only a caller whose access profile a document policy lists \

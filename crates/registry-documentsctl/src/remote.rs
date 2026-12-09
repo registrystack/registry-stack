@@ -296,7 +296,7 @@ fn acted(
             if error.is_outcome_unknown() {
                 refused.report["outcomeUnknown"] = json!(true);
                 refused.report["diagnostics"][0]["suggestedAction"] = json!(format!(
-                    "The {} may have taken effect. Rerun the same command with --idempotency-key {key}: a repeat under the key answers the item as it stands and never acts twice.",
+                    "The {} may have taken effect. Rerun the same command with --idempotency-key {key}: a repeat under the key answers the item as it stands and never acts twice, and a repeat answered operator.generation-mismatch means the first attempt took effect.",
                     action.as_str()
                 ));
             }
