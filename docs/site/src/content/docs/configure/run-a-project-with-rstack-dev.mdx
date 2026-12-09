@@ -268,7 +268,12 @@ Use one HTTPS origin with a host and optional port. Omit the trailing slash.
 The option keeps every run listener on loopback. A TLS-terminating reverse proxy must reach the gateway from the same machine or network namespace.
 Use the address shown as **TLS proxy upstream** in the run output.
 
-For example, configure Caddy with the following site and substitute the gateway port from your run.
+Before making the preview reachable, configure an access gate at the proxy for your intended collaborators.
+Apply it to every route, including the unauthenticated person picker.
+Use synthetic data because any admitted visitor can select any enabled synthetic person.
+
+The Caddy example covers TLS and routing. Add your access gate before using it.
+Substitute the loopback gateway port from your run and preserve the browser's canonical public `Host`, including any non-default port.
 
 ```caddy
 preview.example.test {
@@ -280,11 +285,13 @@ preview.example.test {
 Use a name that resolves to your proxy and a certificate that your collaborators' browsers trust.
 For this example, clients need to trust the proxy's internal CA.
 Open the **Application** address from the run output and select a test person to sign in.
-The TLS proxy handles the browser's cookies for the public origin. Whoever operates the proxy must limit who can reach it. The person picker lets any admitted visitor sign in as any enabled synthetic person.
 
 The gateway serves browser-facing issuer pages under `/_rstack/issuer/`.
-The issuer identifier and token, revocation and key endpoints use the run's loopback issuer.
-The public origin is configured at startup. The gateway checks the Host and Origin headers against the configured address. Forwarded headers do not set that address.
+Discovery and the generated Session configuration point browser authorization and sign-out at those gateway routes.
+The issuer identifier, token endpoint, key set and revocation endpoint remain on loopback.
+The public origin is configured at startup. The gateway accepts one `Host` header for the configured public address or the numeric loopback gateway address used by the runner.
+The gateway checks browser `Origin` against the configured HTTPS origin. Forwarded headers do not set that origin.
+In this mode, `rstack function call` uses the numeric loopback address in `previewUpstream`.
 The option supports the shared Session preview with the run's built-in development issuer. Standalone applications and eSignet stand-in sign-in are unsupported.
 Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header.
 If the browser omits the header after you click **Sign out**, your Session has already ended.

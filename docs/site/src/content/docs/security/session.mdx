@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-12-05"
+last_reviewed: "2026-12-09"
 doc_type: explanation
 locale: en
 standards_referenced: []
@@ -83,7 +83,9 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
 The experimental `rstack dev start --public-origin` option lets a TLS proxy expose a shared Session development preview.
 The TLS proxy handles the browser's cookies for the public origin. The proxy operator must limit access because any admitted visitor can sign in as any enabled synthetic person.
 Restrict proxy access to your intended collaborators and use synthetic data.
-Forward to the preview gateway only. Keep the Session listeners and issuer back-channel endpoints private.
+Preserve the browser's canonical public `Host` and forward only to the loopback gateway.
+The gateway also accepts its numeric loopback `Host` for runner calls.
+Keep the Session listeners and issuer back-channel endpoints private.
 Session uses secure host-only cookies on this HTTPS origin.
 Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header.
 If the browser omits the header after you click **Sign out**, your Session has already ended.
@@ -286,7 +288,11 @@ Products keep their read audits under the public service identity.
 5. Terminate TLS in front of the public listener.
    The service accepts `development-loopback` only in development posture.
    With default cookies, use a browser that supports `Secure` cookies on loopback HTTP.
-   A development run can set `cookieNamespace` to use host-only HTTP cookies with a run-specific name.
+   With `development-loopback`, a development preview can set `cookieNamespace` and use an HTTPS `publicOrigin`.
+   Use a dedicated development host. The cookies use per-run names without the `__Host-` prefix.
+   On HTTPS they are host-only, `Secure`, `HttpOnly` and `SameSite=Lax`.
+   Before exposing the preview, restrict every proxy route to intended collaborators, including the unauthenticated person picker.
+   Use synthetic data, preserve the public `Host` and forward only to the loopback preview gateway.
    The service refuses `cookieNamespace` with production TLS termination.
    The development gateway removes those cookies before it forwards calls to functions.
    For checked browser route export, use the dedicated loopback HTTPS Envoy assembly and deploy
