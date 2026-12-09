@@ -49,14 +49,14 @@ flowchart LR
 - Registry Adapter serves a declared API over an existing source system, or ingests source
   pages into a reviewed projection.
 - Registry Document Store holds document bytes in custody and releases an exact, verified
-  version to a recipient a document grant names. It is pre-1.0 and held out of releases.
+  version to a recipient a document grant names. It is in Beta and pre-1.0, released from v0.57.0.
 - Registry Platform supplies bounded primitives. It does not decide product policy. Its SQLite
   boundary opens a database read-only and installs a statement authoriser that denies by default.
 
 {/* Evidence: crates/registry-coordinator/Cargo.toml; crates/registry-messaging/Cargo.toml;
     crates/registry-scheduling/Cargo.toml; crates/registry-render/Cargo.toml;
     crates/registry-adapter/Cargo.toml; crates/registry-documents/Cargo.toml;
-    docs/site/src/data/repo-docs.yaml (registry-documents, unreleased and held out of releases);
+    release/scripts/release_roster.py, DOCUMENTS_FIRST_RELEASE;
     products/coordinator/README.md; products/messaging/README.md; products/scheduling/README.md;
     products/render/README.md; products/adapter/README.md; products/documents/README.md;
     crates/registry-platform-sqlite/src/schema.rs (SQLITE_OPEN_READ_ONLY);

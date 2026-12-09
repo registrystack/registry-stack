@@ -20,24 +20,27 @@ the check refuse an unsafe setting, and package the project for a deployment to 
 
 <QuickstartMeta
   outcome="A checked Document Store project and its package digest."
-  time="About 10 minutes, plus the build"
+  time="About 10 minutes"
   level="Local evaluation only"
-  prerequisites={['A Registry Stack checkout and the Rust toolchain']}
+  prerequisites={['curl 7.76 or later', 'Linux amd64 or arm64 with GNU libc 2.34 or later, or macOS arm64']}
 />
 
-## Build documentsctl
+## Install documentsctl
 
-Build the tooling from the checkout, as the [overview](../../start/documents/#status) explains.
-From the checkout's root:
+`documentsctl` is the authoring and operator tool for the Document Store. Registry Stack releases
+ship it from v0.57.0. Replace `<tag>` with the release tag, including the leading `v`. Use the
+version shown in the docs version selector, or take the tag from the
+[latest numbered release](https://github.com/registrystack/registry-stack/releases/latest)
+when following the development docs. The installer checks `documents` and `documentsctl` against
+the selected release's `SHA256SUMS` and puts them in `~/.local/bin`. Keep that directory on your
+`PATH`.
 
-```sh test-skip="builds from source; the gate puts the binary under test on PATH"
-. scripts/cargo-runtime-library-path.sh
-registry_cargo_build "$PWD" --locked -p registry-documentsctl
-export PATH="$PWD/target/debug:$PATH"
+```sh test-skip="downloads a release; the gate uses binaries built from this checkout"
+tag='<tag>'
+curl -fsSL "https://github.com/registrystack/registry-stack/releases/download/${tag}/documents-install.sh" | bash
 ```
 
-The helper also sets the library path the binary needs on macOS, so run every `documentsctl`
-command in this terminal. Change to an empty directory in it, then:
+Change to an empty directory, then:
 
 ```sh
 documentsctl --version
@@ -47,7 +50,12 @@ documentsctl --version
 documentsctl <version>
 ```
 
-{/* Evidence: scripts/cargo-runtime-library-path.sh, registry_cargo_build. */}
+Check that `<version>` matches the tag you chose without the leading `v`. If the command is
+missing or shows another version, put `~/.local/bin` first on your `PATH` and try again.
+
+{/* Evidence: crates/registry-documents/install.sh, default_version, DOCUMENTS_INSTALL_DIR and
+    binaries; release/glibc-floor.env, REGISTRY_GLIBC_FLOOR;
+    release/scripts/release_roster.py, DOCUMENTS_FIRST_RELEASE and additional_platform_builds(). */}
 
 ## Scaffold a project
 

@@ -82,8 +82,11 @@ held by BReg itself, not by the Document Store.
 
 ## Status
 
-The Document Store is pre-1.0 and held out of releases: build `documents` and `documentsctl` from
-one source checkout, and use them with the documentation of that same version. It does not render
+The Document Store is in Beta. Registry Stack releases ship `documents` and `documentsctl`, an
+installer, an `rstack` component, and a container image from v0.57.0. Its API, configuration
+files, and events are pre-1.0 and outside the
+[1.0 compatibility promise](../../reference/api-stability/#experimental-surfaces). Use the
+binaries and documentation of one release together. It does not render
 documents, which is [Registry Render](../../reference/glossary/#registry-render)'s job, and it
 holds no wallet credential.
 

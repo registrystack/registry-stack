@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+First release of the Registry Document Store, in Beta.
+
+- v0.57.0 ships the `documents` and `documentsctl` binaries for Linux amd64,
+  Linux arm64 and macOS arm64, their installer, the `documents` component of
+  `rstack install`, and the `ghcr.io/registrystack/documents` container image.
+  The reference Helm chart in `deploy/` gains an opt-in `documents` entry.
+- Operators read and act on stuck verification, erasure and hook work over
+  HTTP, through the Rust client and `documentsctl`.
+
+- BREAKING: Every document policy requires `operatorProfiles` and `recoveryProfiles`, and an access profile may declare `actsAs: operator`. An operator profile listed in a policy's `operatorProfiles` lists and reads that policy's verification jobs, erasure jobs, and hook deliveries under `GET /v1/operator/verification-jobs`, `/v1/operator/erasure-jobs`, and `/v1/operator/hook-deliveries`, with one-item reads. Every other caller, and an item under another policy, answers `resource.not-found`. Migration: add `operatorProfiles: []` and `recoveryProfiles: []` to each policy, or list an operator profile; an operator's OAuth client must be admitted by `allowedClients`.
+
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
   See the Platform changelog for the replacement transport and the
@@ -264,8 +275,8 @@
 Initial scope of the Document Store: custody of document bytes for an owning
 system, exact-version document grants, content verification before release,
 scheduled erasure, and after-commit document events, served over `/v1/` with
-`documentsctl` for operators. The product is held out of releases until it is
-published. Under citizen delivery the reserving system sees a document's
+`documentsctl` for operators. The product ships in releases from v0.57.0.
+Under citizen delivery the reserving system sees a document's
 metadata and status only: it cannot grant, read the bytes, or list the grants
 (`GET /v1/documents/{documentId}/grants` is the custodian's alone and answers
 the reserving system `profile.not-authorized`), so the issuer never learns

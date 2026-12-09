@@ -25,6 +25,7 @@ The single-server preparation stores retained application volumes below `/var/li
 | Session and gateway | Session image from the same commit or release, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
 | Page and function host | Partner-built OCI image of the reference host and a frozen preview bundle claim |
 | Coordinator and Messaging | Same-release images, sealed packages, their own PostgreSQL databases and machine clients, and for Messaging the institution's mail relay |
+| Document Store | Same-release image (v0.57.0 and later), sealed package, its own PostgreSQL database and machine clients, the institution's content verifier, and optional S3-compatible storage |
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
 
@@ -289,7 +290,7 @@ Prepare their database, immutable configuration, Secrets and retained claims usi
 
 For App Kit, apply the state schema as its database owner and use the chart's documented host config paths. A runtime client gets only its own narrow role, audience and scope. Treat a generated App Kit UI model as an input to the image build and host configuration.
 
-PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework, Coordinator, Messaging and App Kit. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
+PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework, Coordinator, Messaging, the Document Store and App Kit. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
 
 ### Seed a deployed synthetic registry
 
@@ -666,8 +667,8 @@ Use the chart, product images, `rstack` and `registry-session` from the same ver
 Install Helm and mikefarah yq v4 on the build workstation. The reference chart serves one project per product.
 
 Reviewed bundles can include BReg, Casework and Evidence. Use the ordinary
-chart procedure for services that declare Coordinator or Messaging, including
-the shutdown order for in-flight work. [Chart inputs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract) · [Coordinated shutdown](OPERATIONS.md#back-up-a-consistent-installation)
+chart procedure for services that declare Coordinator, Messaging or the
+Document Store, including the shutdown order for in-flight work. [Chart inputs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract) · [Coordinated shutdown](OPERATIONS.md#back-up-a-consistent-installation)
 
 Prepare the deployment inputs on your build workstation.
 
