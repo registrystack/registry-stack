@@ -51,18 +51,24 @@ the configured plaintext transport.
 
 ## Install the binaries
 
-The Document Store is in Beta. From v0.57.0, each Registry Stack release publishes `documents`
-and `documentsctl` for Linux amd64, Linux arm64, and macOS arm64, with an installer. Choose a tag,
-normally the [latest release](https://github.com/registrystack/registry-stack/releases/latest),
-and authenticate the assets with
-[Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
-Install the pair from one tag with the release-pinned installer, or as an `rstack` component:
+The Document Store is in [Beta](../../reference/api-stability/#experimental-surfaces). From
+v0.57.0, each Registry Stack release publishes `documents` and `documentsctl` for Linux amd64,
+Linux arm64, and macOS arm64, with an installer. Choose a tag, normally the
+[latest release](https://github.com/registrystack/registry-stack/releases/latest), and
+authenticate the assets with [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
+These assets exist from v0.57.0, so a tag before it, including a latest release that predates
+v0.57.0, has none to install. Install the pair from one tag with the release-pinned installer:
 
 ```sh test-skip="installs release assets; the runner serves the binaries under test"
 tag="vX.Y.Z"
-bash "documents-${tag:?set tag to the release tag}-install.sh"
+curl -fsSLO "https://github.com/registrystack/registry-stack/releases/download/${tag:?set tag to the release tag}/documents-${tag}-install.sh"
+bash "documents-${tag}-install.sh"
 "${DOCUMENTS_INSTALL_DIR:-$HOME/.local/bin}/documentsctl" --version
+```
 
+Or install the same pair as an `rstack` component:
+
+```sh test-skip="installs release assets; the runner serves the binaries under test"
 rstack install documents
 ```
 
@@ -76,21 +82,25 @@ lists the supported hosts.
     and ADDITIONAL_INSTALLERS; release/scripts/rstack_components.py, documents;
     crates/registry-documents/install.sh, DOCUMENTS_INSTALL_DIR. */}
 
-The image `ghcr.io/registrystack/documents:<tag>` is published for linux/amd64. It carries both
-binaries in `/usr/local/bin`, runs as UID and GID 65532, exposes port 8116, and runs
-`documents --runtime-config /etc/registry-documents/runtime.yaml serve`. Mount the package, the
-runtime file, and the secrets read-only, give the audit path writable storage, and deploy by
-digest. The image has no shell or HTTP client, so your platform probes `/health` and `/ready`.
+Releases do not publish a Document Store container image yet. The image follows under its own
+release gate. Until then, build it from the recipe `release/docker/Dockerfile.documents` in a
+checkout of your release tag, with that tag's Linux `documents` and `documentsctl` binaries in
+`dist/image-bin/`, push it to a registry your platform can pull from, and pin it by digest. The
+image carries both binaries in `/usr/local/bin`, runs as UID and GID 65532, exposes port 8116,
+and runs `documents --runtime-config /etc/registry-documents/runtime.yaml serve`. Mount the
+package, the runtime file, and the secrets read-only, give the audit path writable storage, and
+deploy by digest. The image has no shell or HTTP client, so your platform probes `/health` and `/ready`.
 
-{/* Evidence: release/docker/Dockerfile.documents, ENTRYPOINT, CMD, EXPOSE and
-    org.registrystack.runtime.uid; release/scripts/release_candidate.py,
+{/* Evidence: release/docker/Dockerfile.documents, dist/image-bin, ENTRYPOINT, CMD, EXPOSE and
+    org.registrystack.runtime.uid; release/scripts/release_roster.py,
+    DOCUMENTS_IMAGE_FIRST_RELEASE; release/scripts/release_candidate.py,
     DOCUMENTS_RUNTIME_IMAGE_NAMES. */}
 
 ### Deploy with the reference Helm chart
 
 The source tree carries an unsupported reference Helm chart, `deploy/helm/registry-stack`, for a
 single-server K3s installation. It is not part of any release. Its `documents` entry is off by
-default and runs one replica from the image, pinned by digest:
+default and runs one replica from the image you built, pinned by digest:
 
 - `documents.enabled` renders the entry, and `documents.serve` starts serving. Both default to
   `false`.
@@ -696,7 +706,9 @@ idempotency key it sent. Each action takes:
 - `--idempotency-key`: optional. Without it, the command generates a key and prints it.
 
 If the command reports that the outcome is unknown, run it again with the key it printed. A repeat
-under the same key and body changes nothing and answers the item as it stands. Over HTTP, send
+under the same key and body changes nothing and answers the item as it stands. If the repeat
+answers `409 operator.generation-mismatch`, the first attempt took effect, unless another operator
+acted on the item since: read the item before you act again. Over HTTP, send
 `POST` to the item's path followed by `/replay` or `/discard`, with an `Idempotency-Key` header of
 1 to 128 visible ASCII characters and this body:
 
@@ -719,7 +731,9 @@ Discard ends an item for good, and what it leaves depends on the kind of work:
 
 - A verification job becomes `expired`. Its version is never verified or released, even under a
   later verifier. The custodian can still remove the document, and a new reservation and upload is
-  the way to have the content verified.
+  the way to have the content verified. The owning system is not told: no event fires and the
+  version reads as it did before, so tell the owning system yourself, outside the Document Store,
+  that it must upload the document again.
 - An erasure job cannot be discarded, because an owed erasure is never abandoned. The route
   answers `409 operator.erasure-discard-refused` and changes nothing. Replay the job once the
   storage answers, or pause erasure while it does not.

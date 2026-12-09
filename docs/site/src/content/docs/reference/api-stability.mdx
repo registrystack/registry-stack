@@ -154,6 +154,12 @@ release without deprecation:
   `scheduling.cancel-appointment/v1`. The other fourteen catalogue operations call Base Registry
   Engine, Casework, an external HTTP service, or the evaluation host, and are promised
 
+A product marked Beta is an experimental surface that numbered releases ship. Like every surface
+on this list, it may change or be removed in any minor release without deprecation. A breaking
+change still follows the pre-1.0 rule in [Versioning](#versioning): it comes in a minor release,
+with a `BREAKING:` note and concrete migration steps, and patches stay compatible. Beta promises
+nothing further.
+
 Numbered releases ship the session service binary, `registry-session`, from v0.51.0.
 The Session container image joins numbered releases from v0.52.0.
 
