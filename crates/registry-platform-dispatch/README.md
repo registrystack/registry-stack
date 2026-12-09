@@ -96,10 +96,11 @@ before a protected commit and its response hook only after the commit is
 known. A refused request rolls the database transition back. When PostgreSQL
 returns an uncertain COMMIT result, the core makes a bounded set of fresh
 reads and records only the fate that observation proves for this invocation.
-A lease carrying this claim's unique token proves the claim committed; an
-unchanged pre-state proves a rollback. A matching target state or replay
-generation can belong to another invocation, so it remains `unfinished`. An
-operator replay or cancellation reads nothing back: a commit the server
+A lease carrying this claim's unique token proves the claim committed. A
+worker transition whose fresh read finds the unchanged pre-state is recorded as
+a rollback, although a session that ended while it committed can still make
+that commit visible later. A matching target state or replay generation can
+belong to another invocation, so it remains `unfinished`. An operator replay or cancellation reads nothing back: a commit the server
 refused at `ERROR` severity rolled back and is recorded `refused`, and any
 other failed commit is `unfinished`, because a session that ended while it
 committed may have committed first and become visible after the read. An
