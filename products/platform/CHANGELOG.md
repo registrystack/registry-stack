@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Experimental `rstack dev start --public-origin` serves shared development previews through a local HTTPS reverse proxy.
+- Registry Session accepts an HTTPS `publicOrigin` with `cookieNamespace` under
+  `development-loopback` in development posture.
 
 ## 0.56.0
 
