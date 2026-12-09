@@ -104,6 +104,16 @@
       "dependencies": ["breg-casework-evidence"],
       "candidate": null
     },
+    "evidence-oid4vp": {
+      "display_name": "Registry Evidence OID4VP",
+      "status": "held",
+      "tag_prefix": "evidence-oid4vp/",
+      "asset_prefix": "registry-evidence-oid4vp",
+      "members": ["evidence-oid4vp"],
+      "artifact_patterns": ["evidence-oid4vp-v*-*"],
+      "dependencies": ["breg-casework-evidence"],
+      "candidate": null
+    },
     "language-server": {
       "display_name": "Registry Stack Language Server",
       "status": "held",

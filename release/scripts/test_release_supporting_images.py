@@ -26,6 +26,11 @@ SUPPORTING_IMAGES = {
         "workdir": "/var/lib/registry-evidence-oid4vci",
         "command": 'CMD ["serve", "--runtime-config", "/etc/registry-evidence-oid4vci/runtime.yaml"]',
     },
+    "evidence-oid4vp": {
+        "base": "base-nossl-debian13",
+        "workdir": "/var/lib/registry-evidence-oid4vp",
+        "command": 'CMD ["serve", "--runtime-config", "/etc/registry-evidence-oid4vp/runtime.yaml"]',
+    },
     "messaging": {
         "workdir": "/var/lib/registry-messaging",
         "command": 'CMD ["--runtime-config", "/etc/registry-messaging/runtime.yaml", "serve"]',

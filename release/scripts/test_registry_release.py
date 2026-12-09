@@ -3541,7 +3541,7 @@ class RegistryReleaseTest(TestCase):
             )
         self.assertNotIn("THIRD_PARTY_NOTICES", release_dockerfiles["discovery"])
         self.assertIn(
-            "discovery|evidence|evidence-oid4vci|registry-render|breg|breg-mcp|breg-review|casework|scheduling|messaging|coordinator|adapter|registry-session)",
+            "discovery|evidence|evidence-oid4vci|evidence-oid4vp|registry-render|breg|breg-mcp|breg-review|casework|scheduling|messaging|coordinator|adapter|registry-session)",
             image_recipe,
         )
         self.assertNotIn("registry-relay)", image_recipe)
@@ -4017,6 +4017,8 @@ class RegistryReleaseTest(TestCase):
                 inventory["registry-language-server"] = version
             if module.release_roster.session_in_release(version_tuple):
                 inventory["registry-session"] = version
+            if module.release_roster.evidence_oid4vp_in_release(version_tuple):
+                inventory["evidence-oid4vp"] = version
             if module.release_roster.scheduling_installer_in_release(version_tuple):
                 inventory["scheduling-installer"] = version
             if version_tuple >= (0, 39, 0):
@@ -4143,6 +4145,8 @@ class RegistryReleaseTest(TestCase):
                 inventory["registry-language-server"] = version
             if roster.session_in_release(version_tuple):
                 inventory["registry-session"] = version
+            if roster.evidence_oid4vp_in_release(version_tuple):
+                inventory["evidence-oid4vp"] = version
             if roster.scheduling_installer_in_release(version_tuple):
                 inventory["scheduling-installer"] = version
             inventory.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
@@ -4314,6 +4318,8 @@ class RegistryReleaseTest(TestCase):
                         current["registry-language-server"] = version
                     if module.release_roster.session_in_release(version_tuple):
                         current["registry-session"] = version
+                    if module.release_roster.evidence_oid4vp_in_release(version_tuple):
+                        current["evidence-oid4vp"] = version
                     if module.release_roster.scheduling_installer_in_release(version_tuple):
                         current["scheduling-installer"] = version
                     current.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
@@ -6505,6 +6511,8 @@ def write_manifest(
         artifacts["registry-language-server"] = version
     if load_release_roster().session_in_release(version_tuple):
         artifacts["registry-session"] = version
+    if load_release_roster().evidence_oid4vp_in_release(version_tuple):
+        artifacts["evidence-oid4vp"] = version
     if load_release_roster().scheduling_installer_in_release(version_tuple):
         artifacts["scheduling-installer"] = version
     if version_tuple >= (0, 39, 0):

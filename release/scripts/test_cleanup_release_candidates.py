@@ -363,6 +363,13 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
                 self.assertIn(f"{name}-candidate", self.module.CANDIDATE_PACKAGES)
                 self.module.assert_candidate_package(f"{name}-candidate")
 
+    def test_evidence_oid4vp_cleanup_selects_only_the_candidate_package(self) -> None:
+        self.assertIn("evidence-oid4vp", self.module.PUBLIC_PACKAGES)
+        self.assertIn("evidence-oid4vp-candidate", self.module.CANDIDATE_PACKAGES)
+        self.module.assert_candidate_package("evidence-oid4vp-candidate")
+        with self.assertRaisesRegex(self.module.CleanupError, "public package"):
+            self.module.assert_candidate_package("evidence-oid4vp")
+
     def test_malformed_or_future_timestamp_fails_without_deleting(self) -> None:
         for timestamp in ("not-a-date", "2026-07-25T12:00:01Z"):
             with self.subTest(timestamp=timestamp):

@@ -116,6 +116,15 @@ class MonorepoSourceModelTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("registry-evidence-oid4vci crate", result.stderr)
 
+    def test_rejects_missing_evidence_oid4vp_crate(self) -> None:
+        with MonorepoFixture() as stack_root:
+            shutil.rmtree(stack_root / "crates" / "registry-evidence-oid4vp")
+
+            result = run_validator(stack_root)
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("registry-evidence-oid4vp crate", result.stderr)
+
     def test_requires_both_breg_service_crates(self) -> None:
         for crate, name in (
             ("registry-breg-mcp", "registry-breg-mcp gateway crate"),
@@ -410,6 +419,7 @@ class MonorepoFixture:
             "crates/registry-evidence",
             "crates/registry-evidencectl",
             "crates/registry-evidence-oid4vci",
+            "crates/registry-evidence-oid4vp",
             "crates/registry-breg",
             "crates/registry-bregctl",
             "crates/registry-breg-client",

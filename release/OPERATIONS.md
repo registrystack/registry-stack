@@ -150,9 +150,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, coordinator, or registry-session}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, evidence-oid4vp, coordinator, or registry-session}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|coordinator|registry-session) ;;
+  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|evidence-oid4vp|coordinator|registry-session) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -220,7 +220,12 @@ is held out of every release while `DOCUMENTS_FIRST_RELEASE` is `None`.
 Linux arm64 and macOS arm64 from `v0.51.0`. It is a standalone asset of the
 `session` release unit, not an `rstack` component, and has no installer.
 The Registry Session and Registry Coordinator images join the numbered roster
-from `v0.52.0`.
+from `v0.52.0`. The Evidence OpenID4VP verifier (`evidence-oid4vp`) binary and
+image join the numbered roster from `v0.56.1`, gated by
+`EVIDENCE_OID4VP_FIRST_RELEASE`. Its image uses `base-nossl-debian13:nonroot`,
+requires its own package onboarding and reviewed advisory baseline, protects the
+public `evidence-oid4vp` package from cleanup, and allows cleanup of the
+bootstrapped private `evidence-oid4vp-candidate` package.
 The existing OID4VCI binary stays in earlier inventories. v0.38.0 also adds the Linux amd64
 `discoveryctl` asset beside the existing Discovery runtime asset, completing
 the released authoring and runtime pair. Earlier releases require operators to
@@ -1309,7 +1314,7 @@ evidence with the scanner versions pinned in the candidate workflow:
 ```sh
 run_id=<failed-run-id>
 run_attempt=<failed-run-attempt>
-name=evidence # or discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, or evidence-oid4vci
+name=evidence # or discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, or evidence-oid4vp
 candidate_tag="ghcr.io/registrystack/${name}-candidate:candidate-${run_id}-${run_attempt}"
 digest="$(crane digest "${candidate_tag}")"
 candidate_ref="ghcr.io/registrystack/${name}-candidate@${digest}"

@@ -457,7 +457,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 self.assertEqual(
                     (module._candidate_image_names("0.37.0") - ({"relay"} if version == "1.0.0" else set()))
                     | {"registry-render", "evidence-oid4vci", "breg-mcp", "breg-review", "messaging"}
-                    | ({"coordinator", "registry-session"} if version == "1.0.0" else set()),
+                    | ({"coordinator", "evidence-oid4vp", "registry-session"} if version == "1.0.0" else set()),
                     module._candidate_image_names(version),
                 )
         # Coordinator joins a release only from the one release_roster names.
@@ -3224,7 +3224,9 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         cases["v0.44.0"] = list(cases["v0.39.0"])
         cases["v0.51.0"] = list(cases["v0.39.0"])
         cases["v0.52.0"] = sorted([*cases["v0.51.0"], "coordinator", "registry-session"])
-        cases["v1.0.0"] = list(cases["v0.52.0"])
+        cases["v0.56.0"] = list(cases["v0.52.0"])
+        cases["v0.56.1"] = sorted([*cases["v0.56.0"], "evidence-oid4vp"])
+        cases["v1.0.0"] = list(cases["v0.56.1"])
         manifests = {}
         for tag, image_names in cases.items():
             with self.subTest(tag=tag):
@@ -3372,7 +3374,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                     self.assertNotEqual(0, rejected.returncode)
 
         self.assertIn(
-            "breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|messaging|mint|registry-render|registry-session|relay|scheduling)",
+            "breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|evidence-oid4vp|messaging|mint|registry-render|registry-session|relay|scheduling)",
             verify,
         )
         self.assertIn("Registry Coordinator binaries join", verify)

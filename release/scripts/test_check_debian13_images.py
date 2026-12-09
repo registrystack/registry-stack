@@ -19,6 +19,7 @@ SPEC.loader.exec_module(POLICY)
 
 BASE_NOSSL_IMAGES = (
     Path("release/docker/Dockerfile.coordinator"),
+    Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
 )
 BASE_NOSSL = (
@@ -121,6 +122,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.discovery"),
                 Path("release/docker/Dockerfile.evidence"),
                 Path("release/docker/Dockerfile.evidence-oid4vci"),
+                Path("release/docker/Dockerfile.evidence-oid4vp"),
                 Path("release/docker/Dockerfile.registry-render"),
                 Path("release/docker/Dockerfile.breg"),
                 Path("release/docker/Dockerfile.breg-mcp"),
@@ -139,6 +141,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.discovery"),
                 Path("release/docker/Dockerfile.evidence"),
                 Path("release/docker/Dockerfile.evidence-oid4vci"),
+                Path("release/docker/Dockerfile.evidence-oid4vp"),
                 Path("release/docker/Dockerfile.registry-render"),
                 Path("release/docker/Dockerfile.breg"),
                 Path("release/docker/Dockerfile.breg-mcp"),

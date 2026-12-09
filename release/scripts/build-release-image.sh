@@ -24,7 +24,7 @@ release_image_context="${RELEASE_IMAGE_CONTEXT:-${repo_root}}"
 created_builder=false
 
 case "${name}" in
-  discovery|evidence|evidence-oid4vci|registry-render|breg|breg-mcp|breg-review|casework|scheduling|messaging|coordinator|adapter|registry-session)
+  discovery|evidence|evidence-oid4vci|evidence-oid4vp|registry-render|breg|breg-mcp|breg-review|casework|scheduling|messaging|coordinator|adapter|registry-session)
     dockerfile="${repo_root}/release/docker/Dockerfile.${name}"
     ;;
   *)

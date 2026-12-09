@@ -78,6 +78,11 @@ a standalone release asset that ``rstack`` does not install.
 canonical Linux amd64 executable, from v0.52.0. The image and the frozen
 nightly inventories are independent of the binary gate.
 
+``EVIDENCE_OID4VP_FIRST_RELEASE`` names the first numbered release that ships
+the ``evidence-oid4vp`` OpenID4VP verifier binary (on every supported platform)
+and release image, starting in v0.56.1. Frozen nightly profiles keep their
+existing inventory.
+
 ``PYTHON_311_ABI_FIRST_RELEASE`` is the single place that decides which
 release first builds the Python client wheels against the Python 3.11 stable
 ABI, which names them ``cp311-abi3``. Releases before v0.41.0 were built
@@ -148,6 +153,7 @@ ADDITIONAL_PLATFORM_BUILDS = (
     ("registry-session", "registry-session"),
     ("registry-adapter", "adapter"),
     ("registry-adapterctl", "adapterctl"),
+    ("registry-evidence-oid4vp", "evidence-oid4vp"),
 )
 
 ADDITIONAL_INSTALLERS = {
@@ -176,6 +182,7 @@ def additional_platform_builds(version: tuple[int, int, int], *, nightly: bool =
         "registry-session": not nightly and session_in_release(version),
         "registry-adapter": adapter_in_release(version),
         "registry-adapterctl": adapter_in_release(version),
+        "registry-evidence-oid4vp": not nightly and evidence_oid4vp_in_release(version),
     }
     return tuple((crate, binary) for crate, binary in ADDITIONAL_PLATFORM_BUILDS if enabled.get(crate, True))
 
@@ -196,6 +203,8 @@ PYTHON_311_ABI_FIRST_RELEASE: tuple[int, int, int] = (0, 41, 0)
 RENDER_FIRST_RELEASE: tuple[int, int, int] | None = (0, 38, 0)
 
 EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = (0, 38, 0)
+
+EVIDENCE_OID4VP_FIRST_RELEASE: tuple[int, int, int] | None = (0, 56, 1)
 
 RELAY_RETIREMENT_RELEASE: tuple[int, int, int] = (0, 39, 0)
 
@@ -382,6 +391,13 @@ def evidence_oid4vci_image_in_release(version: tuple[int, int, int]) -> bool:
     return first_release is not None and tuple(version) >= first_release
 
 
+def evidence_oid4vp_in_release(version: tuple[int, int, int]) -> bool:
+    """Return whether the release at ``version`` ships the OID4VP binary and image."""
+
+    first_release = EVIDENCE_OID4VP_FIRST_RELEASE
+    return first_release is not None and tuple(version) >= first_release
+
+
 def relay_in_release(version: tuple[int, int, int]) -> bool:
     """Return whether a numbered release retains the historical Relay roster."""
 
@@ -514,6 +530,14 @@ def main(argv: list[str] | None = None) -> int:
     evidence_oid4vci_image.set_defaults(
         in_release=evidence_oid4vci_image_in_release
     )
+    evidence_oid4vp = commands.add_parser(
+        "evidence-oid4vp-in-release",
+        help="print true when the release version ships the Evidence OID4VP binary and image, else false",
+    )
+    evidence_oid4vp.add_argument(
+        "version", type=version_argument, help="release version as X.Y.Z"
+    )
+    evidence_oid4vp.set_defaults(in_release=evidence_oid4vp_in_release)
     relay = commands.add_parser(
         "relay-in-release",
         help="print true when the numbered release retains Relay, else false",
