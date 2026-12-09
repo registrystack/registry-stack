@@ -89,8 +89,8 @@ const HOOK_STATES: [&str; 5] = ["pending", "leased", "delivered", "dead-lettered
 /// A supervised loop that reports each pass it completes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Worker {
-    /// Expires lapsed uploads, arms due erasures, and erases orphaned
-    /// objects.
+    /// Expires lapsed uploads, prunes aged terminal hook delivery
+    /// metadata, arms due erasures, and erases orphaned objects.
     Cleanup,
 }
 

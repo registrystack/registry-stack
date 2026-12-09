@@ -121,6 +121,11 @@ A cleanup sweep runs every minute. Each pass:
 - expires uploads whose upload window lapsed, so a lapsed reservation takes
   no more bytes. The window is the reservation time plus the policy's
   `cleanupGraceHours`;
+- prunes terminal hook delivery metadata one horizon after the delivery
+  finished or was dead-lettered, the horizon being the longer of
+  `retention.receiptRetentionDays` and `retention.hookPayloadRetentionDays`.
+  A dead letter is pruned only once its payload retention has ended. This
+  step runs whatever the erasure setting;
 - arms an erasure job on `registry-platform-dispatch` for each version past
   its due time;
 - on S3, deletes objects an upload staged but never committed once they are

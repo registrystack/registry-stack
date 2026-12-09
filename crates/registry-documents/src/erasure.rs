@@ -22,6 +22,12 @@
 //! With `cleanup.erasure: paused`, no erasure job is armed or attempted and
 //! no orphaned object is erased. A removal request still stops release at
 //! once, and a lapsed upload is still expired, since neither erases bytes.
+//!
+//! Each pass also prunes one bounded batch of terminal hook delivery
+//! metadata older than the hook metadata horizon, whatever the erasure
+//! setting: delivered and expired deliveries, and dead letters whose payload
+//! the hook expiry pass has already erased. That pass writes their audit
+//! entry first, and pruning never touches the audit journal.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -30,8 +36,8 @@ use async_trait::async_trait;
 use registry_platform_dispatch::postgres::{
     AttemptAudit, ClaimRefusal, Decoded, DispatchConfig, DispatchConnection, DispatchEvent,
     DispatchSql, DispatchStore, DispatchTransport, Dispatcher, JobKey, JobState, JobTable,
-    LeasedJob, PooledClient, ReplayAudit, ReplayOutcome, SelectSql, TargetAction, TransitionAudit,
-    TransitionOutcome,
+    LeasedJob, PooledClient, ReplayAudit, ReplayOutcome, RetentionError, SelectSql, TargetAction,
+    TransitionAudit, TransitionOutcome,
 };
 use registry_platform_dispatch::{
     AttemptTimeoutBound, Backoff, ConfigError, DispatchError, Jitter, JobPolicy, RetrySchedule,
@@ -557,6 +563,8 @@ pub enum CleanupError {
     BindingMismatch,
     #[error("the cleanup audit entry could not be written")]
     Audit,
+    #[error("the hook metadata retention step failed: {0}")]
+    HookRetention(#[from] RetentionError),
 }
 
 /// What one cleanup pass changed.
@@ -571,17 +579,27 @@ pub struct CleanupPass {
     /// Orphaned objects whose erasure was not confirmed; the next pass
     /// retries them.
     pub failed_orphans: u64,
+    /// Terminal hook deliveries whose metadata aged past the retention
+    /// horizon, now pruned.
+    pub pruned_hook_deliveries: u64,
 }
 
-/// One cleanup pass. Uploads past their deadline are expired whatever the
-/// erasure setting; erasure jobs are armed and orphaned objects older than
-/// `orphan_age` erased only while erasure is active.
+/// One cleanup pass. Uploads past their deadline are expired and terminal
+/// hook delivery metadata older than `hook_horizon` in `hook_schema` is
+/// pruned whatever the erasure setting; erasure jobs are armed and orphaned
+/// objects older than `orphan_age` erased only while erasure is active.
+///
+/// The prune runs last, so a failure there never holds back the erasure
+/// steps. Its error is still the pass's answer, after those steps have
+/// committed, and the next pass retries it.
 pub async fn cleanup_once(
     store: &PostgresStore,
     storage: &ContentStorage,
     audit: &DocumentsAudit,
     erasure: Erasure,
     orphan_age: Duration,
+    hook_schema: &str,
+    hook_horizon: Duration,
 ) -> Result<CleanupPass, CleanupError> {
     let mut pass = CleanupPass {
         expired_uploads: expire_uploads(store, audit).await?,
@@ -593,6 +611,7 @@ pub async fn cleanup_once(
         pass.erased_orphans = orphans.erased;
         pass.failed_orphans = orphans.failed;
     }
+    pass.pruned_hook_deliveries = prune_hook_deliveries(store, hook_schema, hook_horizon).await?;
     Ok(pass)
 }
 
@@ -664,6 +683,29 @@ async fn expire_uploads(
             return Ok(expired);
         }
     }
+}
+
+/// Prune one bounded batch of terminal hook delivery metadata older than
+/// `horizon`, in its own transaction. The platform primitive keeps pending
+/// and leased work, and a dead letter until its payload has been erased.
+async fn prune_hook_deliveries(
+    store: &PostgresStore,
+    schema: &str,
+    horizon: Duration,
+) -> Result<u64, CleanupError> {
+    let mut client = store.client().await?;
+    let transaction = client.transaction().await?;
+    store.fence(&transaction).await?;
+    let now: SystemTime = transaction
+        .query_one("SELECT transaction_timestamp()", &[])
+        .await?
+        .try_get(0)?;
+    let before = now.checked_sub(horizon).unwrap_or(SystemTime::UNIX_EPOCH);
+    let pruned =
+        registry_platform_hooks::delivery::prune_terminal_deliveries(&transaction, schema, before)
+            .await?;
+    transaction.commit().await?;
+    Ok(pruned)
 }
 
 /// Give every version whose erasure is due its one erasure job. A version

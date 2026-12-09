@@ -483,17 +483,25 @@ Related rows are the neighbouring enforced behaviour, not the residual itself.
     grant_issue_and_revoke_each_capture_one_event_and_repeats_capture_none;
     products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-49. */}
 
-### DOCUMENTS-RES-14: terminal delivery payloads are not pruned
+### DOCUMENTS-RES-14: terminal delivery metadata is kept for a retention horizon
 
 - Condition: a hook delivery reaches a terminal state.
-- Consequence: a captured payload stops being sent after `retention.hookPayloadRetentionDays`, but
-  the delivery row and payload stay in the database; the Store does not call the shared pruning.
-  Payloads hold ids and timing, no content.
-- Mitigation: include the delivery tables in database retention planning.
+- Consequence: a captured payload stops being sent after `retention.hookPayloadRetentionDays`.
+  A delivered payload is erased once no delivery of its event still needs it, and an expired or
+  dead-lettered payload when its retention ends. The delivery row stays in the database until the
+  cleanup pass prunes it, one metadata horizon after the delivery finished or was dead-lettered.
+  The horizon is the longer of `retention.receiptRetentionDays` and
+  `retention.hookPayloadRetentionDays`. Rows and payloads hold ids and timing, no content, and
+  pruning never removes audit journal entries.
+- Mitigation: set both retention values from your retention schedule, and include database backups
+  in it.
 - Related: DOCUMENTS-SEC-48 to DOCUMENTS-SEC-53.
 
 {/* Evidence: crates/registry-documents/src/config.rs hook_payload_retention_days;
     crates/registry-documents/src/hooks.rs payload_expires_at;
+    crates/registry-documents/src/erasure.rs prune_hook_deliveries;
+    crates/registry-documents/tests/postgres_hooks.rs,
+    the_cleanup_pass_prunes_terminal_hook_metadata_only_past_the_retention_horizon;
     products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-48,
     DOCUMENTS-SEC-53. */}
 
