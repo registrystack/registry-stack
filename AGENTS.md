@@ -367,7 +367,16 @@ declared service function gets a short-lived call pass instead of a token:
 the function's host reaches the products the function declares only through
 the gateway's internal listener, where a private pass listener swaps the
 pass for the person's token to one product at a time while the session
-lives, and the service audits each admission and swap before it answers. It
+lives, and the service audits each signed admission and swap before it answers.
+Unsigned public pages (`public: true`) and public functions (`callers.public: {}`)
+never inherit a browser cookie or caller authority: a public function uses only
+its dedicated `asService` role and issuer client reserved for public functions
+to reach declared BReg and Scheduling modules. Public routes emit no external
+`Registry-Call-Id`, no Envoy access-log line, and no per-call `function-admit`,
+`function-swap` or `function-end` record; instead Session writes value-free
+UTC-minute aggregate outcome counts under `registry-session-public-audit/v1`
+while failing closed when the audit journal is unavailable, and products retain
+their own read audits under the public service identity. It
 issues no token and adds no product authority. Among
 workspace crates and other `registry-*` packages it depends on
 `registry-platform-*` only, and no crate but `registry-cli-docs`, which reads

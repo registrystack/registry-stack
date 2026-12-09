@@ -138,7 +138,7 @@ code.
 | --- | --- | --- |
 | `session.expired` | 401 | A module or function call without a live session, or a pass-door call with a pass whose session ended. |
 | `session.refused` | 403 | A refused route, origin, kind or browser header. |
-| `session.unavailable` | 503 | The check cannot complete, a token cannot be renewed in time, a function call or a pass swap cannot be audited, or the gateway cannot reach the service on a `/session/` route. |
+| `session.unavailable` | 503 | The check cannot complete, a token cannot be renewed in time, a signed function call or pass swap cannot be audited, the audit journal is unavailable for a public function admission or swap, or the gateway cannot reach the service on a `/session/` route. |
 | `session.busy` | 503 | The store is full at sign-in or a function call finds its session, its function or the pass table at the `functions.passes` bounds. Carries `Retry-After: 1`. |
 | `session.call-ended` | 403 | A pass-door call with a pass of this start that is unknown, given back or past its deadline. |
 | `session.declaration-mismatch` | 409 | A swap on a live pass whose `registry-declaration-digest` is not the hex of `functions.declarationDigest`, or is missing or repeated: the function's bundle was built from another declaration of the service. |
@@ -146,7 +146,7 @@ code.
 | `session.coordinator-timeout` | 504 | A verified Coordinator caller had no time left to start. |
 | `session.restarted` | 503 | A pass-door call with a pass from before the service restarted. Carries `Retry-After: 1`. |
 | `session.return-refused` | 400 | The sign-in return path is not an allowed local page. |
-| `session.rate-limited` | 429 | A sign-in or `/session/me` rate limit. |
+| `session.rate-limited` | 429 | A sign-in, `/session/me`, unsigned public page or public function, machine capacity, or `functions.serviceCallsPerPerson` rate limit. |
 | `session.not-found` | 404 | No such public session route, or, with a function declared, a path under `/api/functions/` that no function holds. That answer is no function call: it carries no `Registry-Call-Id` and writes no audit record. |
 | `session.method-not-allowed` | 405 | The public session route does not take that method. |
 | `session.internal` | 500 | The service cannot complete the request. |
@@ -423,14 +423,29 @@ cookies from the upstream's answer, so neither a product nor a function's
 host can set, replace or clear them. A function route adds
 `X-Content-Type-Options: nosniff` to the host's answers.
 
-Every answer to a function call carries one `Registry-Call-Id` for the
-page to report: the host's answer carries the id the check gave the call,
-and each refusal of the service's own (`session.expired`,
-`session.refused`, `session.busy`, `session.unavailable`) carries a fresh
-one. The gateway removes any call id the host or a product writes. An
-answer the gateway gives before the service decides carries none: the
-`registry-session.csrf` filter's plain 403, and the 503
-`session.unavailable` when the service cannot be reached.
+Every answer to a signed-in page function call carries one `Registry-Call-Id`
+for the page to report: the host's answer carries the id the check gave the
+call, and each refusal of the service's own (`session.expired`,
+`session.refused`, `session.busy`, `session.unavailable`) carries a fresh one.
+Machine and Coordinator calls carry `Registry-Call-Id` on admitted calls (and
+gateway `function.*` answers after admission) and on audited post-authentication
+refusals (`session.coordinator-run-headers`, `session.coordinator-timeout`, and
+capacity `session.rate-limited`). The gateway removes any call id the host or a
+product writes. These paths carry no external `Registry-Call-Id`:
+
+- public functions (`callers.public: {}`), on both admitted answers and refusals
+  (the check still mints an internal call id for the gateway-to-host pass, and
+  the gateway never stores it in call metadata or returns it to the caller),
+- public pages (`public: true`), signed-in pages, and ordinary product module
+  routes,
+- unknown function paths under `/api/functions/` (`404 session.not-found`),
+- unauthenticated or pre-admission refusals at the machine door (`401
+  session.refused`, `404 session.not-found`, `400 session.refused` for a
+  missing `idempotency-key`, or `503 session.unavailable`),
+- internal pass-door answers to function hosts, and
+- answers the gateway gives before the service decides: the
+  `registry-session.csrf` filter's plain 403, and the 503 `session.unavailable`
+  when the service cannot be reached.
 
 When the gateway cannot send a function call or finish reading the answer, it can answer the call itself,
 with the call id the check set, as `application/problem+json` in the shape
@@ -462,16 +477,19 @@ reaches the page as the gateway's `session.unavailable`, without
 `Retry-After` or a call id.
 
 The audit journal, schema `registry-session-audit/v1`, writes a request and
-a response entry with one correlation for each of these actions:
+a response entry with one correlation for each of these actions (per-call
+`function-admit`, `function-swap` and `function-end` entries apply to signed
+page, machine and Coordinator callers; public functions use aggregate minute
+counts under `registry-session-public-audit/v1` instead, described below):
 
 | Action | Written |
 | --- | --- |
 | `sign-in` | For each sign-in the service completes (`ok`) or refuses after a valid pending sign-in (`refused`). |
 | `sign-out` | For each sign-out, `ok` or `revocation-failed`. |
 | `session-ended` | For some ends of a session without a sign-out, such as a renewal the issuer refused. |
-| `function-admit` | For a function call of a signed-in caller, admitted (`ok`) or refused (`refused`, `busy`), before the check answers. |
-| `function-swap` | For each swap presented with a live pass to a product path, allowed (`ok`) or refused (`refused`, `unavailable`), before the pass door answers. |
-| `function-end` | Once per pass, when the service lets the pass go: at its deadline, found by a swap or by the sweep every 15 seconds, or when the service stops. Not awaited: one the journal refuses is logged. |
+| `function-admit` | For a signed function call (page, machine or Coordinator), admitted (`ok`) or refused (`refused`, `busy`), before the check answers. |
+| `function-swap` | For each swap presented with a live signed pass to a product path, allowed (`ok`) or refused (`refused`, `unavailable`), before the pass door answers. |
+| `function-end` | Once per signed pass, when the service lets the pass go: at its deadline, found by a swap or by the sweep every 15 seconds, or when the service stops. Not awaited: one the journal refuses is logged. |
 | `service-token` | When Session first uses a distinct token for a service role and audience. Not awaited. The record carries `serviceRole`, `audience` and `expiresAt`, a UTC RFC 3339 timestamp like the journal's `time`. |
 | `journal-resumed` | Once after a fault, the first entry the reopened journal writes, with `faultBegan`. Awaited: a reopened writer that cannot take it is not used. |
 
@@ -512,11 +530,95 @@ for the passes the service held; their admissions remain. A record names no
 raw path, query, record id, pass, token or subject. The check and the pass
 door log one value-free line per call.
 
+### Public functions and pages
+
+A page with `public: true` serves unsigned `GET` and `HEAD` requests without a
+session cookie (other methods are refused with `403 session.refused`). A
+function with `callers.public: {}` accepts unsigned callers without inheriting
+any browser session cookie or caller authority. It cannot declare `page`,
+`machine` or `coordinator` callers or `asCaller`, and its `timeoutSeconds` is 1
+to 60. Instead it declares its own `asService` role with a dedicated issuer
+client reserved exclusively for public functions, reaching only declared BReg
+and Scheduling modules. Modules used only by a public function's service
+authority may declare `signIns: []`.
+
+Browser and non-browser clients call the public function at
+`/api/functions/<id>`. They may omit `Registry-Client` or send
+`Registry-Client: page`. When present, `Origin` must match `publicOrigin` and
+`Sec-Fetch-Site` must be `same-origin`; methods other than `GET` and `HEAD`
+require the same-origin `Origin` header. Any browser cookie is ignored by the
+check and stripped by the gateway.
+
+Public pages write no Session audit records. Public functions write no per-call
+`function-admit`, `function-swap` or `function-end` records to
+`registry-session-audit/v1` and emit no per-request check or pass operational
+log lines. Instead, Session aggregates public function outcomes in memory by
+UTC minute and writes one response entry under schema
+`registry-session-public-audit/v1` per non-zero `(function, declarationDigest,
+outcome)` bucket when a minute completes (flushed every 15 seconds) and on
+graceful shutdown (bounded by the 5-second stop grace period). Each record holds
+only six value-free fields:
+
+| Field | Value |
+| --- | --- |
+| `windowStart`, `windowEnd` | Start and end of the UTC minute in Unix seconds (`windowEnd - windowStart == 60`). |
+| `function` | The function's id. |
+| `declarationDigest` | The 64 lower-case hex declaration digest. |
+| `outcome` | One of `served`, `refused-at-admission`, `refused-by-product`, or `failed`. |
+| `count` | Positive count of calls in that bucket. |
+
+Outcomes map to admission and pass completion as follows:
+
+- `refused-at-admission`: entry-rule refusal (`403 session.refused`), unsigned
+  rate-limit refusal (`429 session.rate-limited`), or pass-table capacity
+  (`503 session.busy`).
+- `served`: a public pass released with HTTP status `200..=399`, including when
+  the function caught a product refusal and still returned a 2xx or 3xx answer.
+- `refused-by-product`: a public pass released with HTTP status `400..=499` and
+  `registry-function-product-refused: true`.
+- `failed`: an admission blocked because the audit journal is unavailable (`503
+  session.unavailable`), randomness failed, or the pass expired before
+  admission finished, or any other pass completion (a 4xx without the product
+  refusal marker, a 5xx, a missing status, a deadline expiry without release,
+  or a pass ended by shutdown).
+
+At the pass door, a public pass still requires `Registry-Function-Authority:
+service`, the matching `Registry-Declaration-Digest`, a declared product, a
+live pass, and a ready audit journal (`503 session.unavailable` when the
+journal is unavailable). Individual pass-exchange allowances and refusals write
+no `function-swap` entry and no separate public count; they are reflected only
+in the pass's single completion outcome. Session removes visitor headers and
+attaches no `traceparent` on a public pass swap. When Session acquires a new
+distinct token from the issuer for the public service role and audience, it
+writes one non-awaited `service-token` record (`registry-session-audit/v1`)
+naming `serviceRole`, `audience` and `expiresAt`; cache hits and byte-identical
+reissues add no entry. BReg and Scheduling retain their own read audits under
+the public service identity.
+
+In memory, Session retains at most two UTC minute windows (the current minute
+and the preceding unflushed minute) so a stalled audit destination cannot grow
+memory unboundedly. An abrupt stop, a shutdown exceeding the 5-second grace
+period, a stalled destination past two minutes, or a write error during a flush
+can lose pending or unflushed public counts.
+
+On public page and public function routes, the generated gateway strips visitor
+and trace headers on requests, strips `Set-Cookie`, `Traceparent`, `X-Envoy-*`,
+and every `registry-*` header (including `Registry-Call-Id` and
+`Registry-Session-Answer`) on responses, and forces `Cache-Control: no-store`
+(plus `X-Content-Type-Options: nosniff` on public function routes).
+
 The gateway writes an access log line, one JSON object on its standard
-output, for each request under `/api/functions/` (the `access-log.yaml`
+output, for each signed request under `/api/functions/` and
+`/api/machine/functions/` (the `access-log.yaml`
 fragment, which the host adds to the `access_log` of the connection manager
-that holds the generated routes) and each request to the internal door (the
-generated internal listener holds its own). The fields:
+that holds the generated routes) and each signed request to the internal door
+(the generated internal listener holds its own). When any public page or public
+function is declared, public requests are excluded from both access logs: on
+the public listener by route metadata (`public: false`), and on the internal
+door by the pass check's `registry-public-pass: false` classification (failing
+closed to omission for public, ended or unknown passes). `--verify-assembled`
+also refuses listener-level `access_log`, router `upstream_log`, extra manager
+access logs, and request tracing on any manager serving public routes. The fields:
 
 | Field | Value |
 | --- | --- |
@@ -540,8 +642,11 @@ generated Lua head filter computes the same value, and tests hold the two
 equal.
 
 When the audit destination fails, the journal's writer stops, and every
-admission and swap, and every refusal of either that would be recorded, is
-answered with `session.unavailable`. Module calls do not
+signed admission and swap (and every journaled refusal of either) and every
+public function admission and pass swap is answered with `session.unavailable`.
+Public function admissions refused for an unavailable journal increment the
+in-memory `failed` count, subject to the two-minute memory cap and flush
+behaviour above. Module calls and public pages do not
 use the journal and keep working. The next call that needs the journal opens
 the configured destination again, at most once a second. For a file, the
 stopped writer is dropped first, so its single-writer lock is free once the
@@ -772,12 +877,18 @@ mind.
 
 ### Rate limits
 
-`rateLimits.globalSignIn` is one bucket for everyone starting a sign-in. A start is
+`rateLimits.globalSignIn` configures two separate buckets with the same rate
+and burst (default 900 a minute, burst 300): one bucket for everyone starting a
+sign-in, and a separate unsigned bucket shared by all public pages and public
+functions. A sign-in start is
 charged only once its return path is accepted. A callback is never charged, because it
 needs the pending sign-in a charged start created, so a person already at the issuer
-always comes back. The default (900 a minute, burst 300) is generous so a burst of real
+always comes back. The default is generous so a burst of real
 sign-ins is not refused. The service reads no peer address and no forwarded header.
-Limit `/session/sign-in` requests per client address in a proxy in front of this gateway.
+Limit `/session/sign-in` and unsigned public requests per client address in a
+proxy in front of this gateway. Public function passes also share
+`functions.passes.total` with signed-in and machine function passes (while
+`functions.serviceCallsPerPerson` applies only to signed-in person passes).
 
 `rateLimits.perPerson` is one bucket per signed-in person, shared by their sessions. It
 covers the sign-in that names the person (once, when the first hop returns) and

@@ -38,7 +38,9 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
 - The check listener trusts the gateway's request headers and has no authentication of its own.
   Anyone reaching it with a valid session cookie can obtain a bearer token.
   Only the gateway may reach it.
-- Session's own refusals, 503s included, reach callers with their status, `Retry-After` and call id, and only an unreachable or failing check becomes the generic `session.unavailable`.
+- Session's own refusals, 503s included, reach callers with their status and `Retry-After`, and only an unreachable or failing check becomes the generic `session.unavailable`.
+  Signed-in page function calls carry `Registry-Call-Id` on admitted answers and on Session's own refusals, and machine or Coordinator calls carry it on admitted answers and audited post-authentication refusals (`session.coordinator-run-headers`, `session.coordinator-timeout`, and capacity `session.rate-limited`).
+  Public pages, public functions, unknown `/api/functions/` paths (`session.not-found`), pre-admission or `session.unavailable` machine refusals, ordinary module or page routes, pass-door answers, and gateway refusals before Session decides carry no external `Registry-Call-Id`.
 - The runtime declares the product token issuer under `issuer`.
   A kind that signs in at `issuer` verifies ID tokens from that issuer and requires the same subject across sign-in hops.
   A kind with `identityProvider` verifies the ID token from that provider and uses the pair of provider issuer and subject for Session's person identity.
@@ -54,8 +56,9 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
 {/* Evidence: products/platform/generated/session-runtime/session-runtime.schema.json;
     crates/registry-session/src/store.rs Store, PendingSignIn, Session;
     crates/registry-session/src/public.rs cookie;
-    crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call, decide_route;
-    crates/registry-session/src/gateway.rs routes, service_route_rules;
+    crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call, decide_route, public_function_call;
+    crates/registry-session/src/check/machine_door.rs machine_admission;
+    crates/registry-session/src/gateway.rs routes, service_route_rules, CALL_STRIP_LUA, PUBLIC_ROUTE_LUA;
     crates/registry-session/src/config.rs preview_root, a_hosted_root_page_is_exact_and_keeps_the_other_routes;
     crates/registry-session/src/gateway/verify.rs an_exact_root_page_is_verified_beside_host_routes_and_functions;
     crates/registry-session/src/issuer.rs redeem, refresh, access_token_check;
@@ -186,7 +189,7 @@ Session records the admission before returning a call pass, and the gateway remo
   The fault shows as `"journal": "unavailable"` in the body of `/readyz`, which stays 200, and as one error log line per failed recovery attempt.
   When the destination takes entries again, the service resumes without a restart, and its first entry, `journal-resumed`, records when the fault began.
   The records name pseudonyms, the function, the call id, the module and the route value with every segment that could name a record replaced, never a raw path, query, record id, pass or token.
-- With functions declared, the generated head filter removes every `registry-call-*` header from requests before the check and from every answer.
+- With functions declared, the generated head filter removes every `registry-call-*` header from requests before the check and from every answer, then reattaches the check's `Registry-Call-Id` only on signed-in page function answers and post-authentication machine or Coordinator function answers.
   On every route but the service's own, the cookie strip removes from the upstream's answer any `Set-Cookie` naming a service cookie.
 
 {/* Evidence: crates/registry-session/src/check.rs function_call, function_entry, Decision::into_response;
@@ -205,44 +208,63 @@ Session records the admission before returning a call pass, and the gateway remo
 ### Public functions and pages
 
 Declare `callers.public: {}` for a function you want anyone to call.
+A public function cannot declare `page`, `machine`, or `coordinator` callers or `asCaller`, and its `timeoutSeconds` is at most 60.
 The function uses its own `asService` role, with an issuer client dedicated to that role.
 Use that role only for public functions.
 Only the function's declared BReg and Scheduling products are eligible for a pass swap.
 The pass binds the function, declaration digest, service role, products, and deadline.
-The pass door checks that declaration before it can exchange the pass for a service token.
+The pass door checks `Registry-Function-Authority: service`, that declaration digest, the declared product, pass liveness, and audit-journal readiness before it can exchange the pass for a service token.
 BReg and Scheduling enforce the read-only access the owner approved in their product profiles.
 Use `signIns: []` for a module that serves only the public function's service authority.
 That module supplies no browser token audience. Keep it out of `asCaller` declarations.
 
 Set `public: true` on a page you want to serve unsigned through `GET` and `HEAD`.
+Other methods on a public page are refused with `403 session.refused`.
+Public pages share the unsigned rate-limit bucket and write no Session audit records.
 The function can also be called from a service with only signed pages.
 Use `signIn` for a signed page.
 Browser clients and other HTTP clients call the same function path.
 Clients may omit `Registry-Client` or send `Registry-Client: page`.
 When present, `Origin` must match the service origin and `Sec-Fetch-Site` must be `same-origin`.
 Methods other than `GET` and `HEAD` require the same-origin `Origin` header.
-A sign-in cookie leaves the public function's authority unchanged.
+A sign-in cookie leaves the public function's authority unchanged and is stripped by the gateway.
 
-Session counts function requests that reach its check listener and writes one record per outcome, function, declaration, and UTC minute.
-Each record contains the start and end as Unix seconds, function ID, declaration digest, outcome, and count.
+Public functions write no per-call `function-admit`, `function-swap`, or `function-end` records to `registry-session-audit/v1` and no per-request check or pass operational log lines.
+Instead, Session counts public function requests that reach its check listener in memory and writes one response record under schema `registry-session-public-audit/v1` per non-zero outcome, function, declaration, and completed UTC minute (flushed every 15 seconds and on graceful stop).
+Each record holds only six value-free fields: `windowStart` and `windowEnd` as Unix seconds, `function`, `declarationDigest`, `outcome`, and `count`.
 The outcomes are `served`, `refused-at-admission`, `refused-by-product`, and `failed`.
-A delivered 2xx or 3xx counts as `served`, including a response from a function that handled a product refusal.
-A delivered 4xx with the product refusal marker counts as `refused-by-product`.
-Other pass completions count as `failed`.
-The generated gateway and reference host omit public requests from access logs.
-The assembled configuration check also refuses listener-level access logs on listeners that serve public routes.
-The gateway and reference host discard visitor trace headers. Public function responses carry `Cache-Control: no-store` and omit cookies and internal response headers.
-Products keep their read audits under the public service identity.
+
+- Entry-rule refusals (`403 session.refused`), unsigned rate-limit refusals (`429 session.rate-limited`), and pass-table capacity refusals (`503 session.busy`) count as `refused-at-admission`.
+- Admission blocked by an unavailable audit journal (`503 session.unavailable`), a random-source failure, or a pass that expires before admission finishes counts as `failed`.
+- A delivered 2xx or 3xx pass release counts as `served`, including a response from a function that handled a product refusal.
+- A delivered 4xx pass release with `registry-function-product-refused: true` counts as `refused-by-product`.
+- Any other pass completion (a 4xx without the marker, a 5xx, a missing status, a deadline expiry without release, or shutdown while live) counts as `failed`.
+
+At the pass door, public pass exchanges fail closed with `503 session.unavailable` when the audit journal is unavailable, and enforce the declaration digest and product list.
+Individual public pass-exchange allowances and refusals write no `function-swap` record and no separate aggregate count, and the pass door strips visitor headers and omits `traceparent` before forwarding to products.
+Pass-exchange outcomes appear in Session's public audit only through the pass's single completion outcome.
+When Session acquires a new distinct token for the public service role and audience, it writes one non-awaited `service-token` record (`registry-session-audit/v1`) naming `serviceRole`, `audience`, and `expiresAt`.
+Cache hits and byte-identical reissues add no entry.
+Products keep their own read audits under the public service identity.
+
+The generated gateway omits public requests from both the public listener's `access-log.yaml` (by route metadata `public: false`) and the internal pass listener's access log (by the pass door's `registry-public-pass: false` classification, failing closed to omission for public, ended, or unknown passes).
+The reference host also omits public requests from its access logs.
+The assembled configuration check refuses listener-level access logs, router `upstream_log`, extra manager access logs, and request tracing on any manager that serves public routes.
+The gateway and reference host discard visitor trace headers on public requests.
+Public page and public function responses carry `Cache-Control: no-store`, carry no external `Registry-Call-Id` (on either admitted answers or refusals), and omit `Set-Cookie`, `Traceparent`, `X-Envoy-*`, and every `registry-*` response header including `Registry-Session-Answer`.
 
 {/* Evidence: crates/registry-platform-config/src/service_compiler/tests.rs public_mode_refuses_other_callers_and_requires_a_dedicated_service_role;
     crates/registry-session/src/config.rs public_mode_pages_require_exactly_one_mode, kind_findings;
-    crates/registry-session/src/config/functions.rs public_findings;
+    crates/registry-session/src/config/functions.rs public_findings, MAXIMUM_PAGE_FUNCTION_SECONDS;
     crates/registry-session/src/check.rs public_function_call, unsigned_public_page_and_function_do_not_inherit_the_cookie, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
     crates/registry-session/tests/functions.rs a_public_get_needs_no_client_marker_and_reaches_only_its_service_identity;
-    crates/registry-session/src/check/pass_door.rs swap_live, swap_service;
-    crates/registry-session/src/public_calls.rs PublicCalls, PublicCount, record_end;
-    crates/registry-session/src/gateway.rs public_routes_hide_response_headers_and_are_left_out_of_the_access_logs;
-    crates/registry-session/src/gateway/verify.rs public_routes_refuse_listener_access_logs_including_on_the_default_chain;
+    crates/registry-session/src/check/pass_door.rs swap_live, swap_service, refuse_swap, pass_handler, PUBLIC_SWAP_REMOVES, unsigned_public_pass_stays_on_its_service_declaration_and_counts_its_end;
+    crates/registry-session/src/journal.rs record_public_count, record_service_token, record_holder;
+    crates/registry-session/src/public_calls.rs PublicCalls, PublicCount, PublicOutcome, record_end, flush;
+    crates/registry-session/src/service_tokens.rs ServiceTokens;
+    crates/registry-session/src/gateway.rs PUBLIC_ROUTE_LUA, PUBLIC_PASS_LUA, LUA_PUBLIC_CALL_ENTRY, public_routes_hide_response_headers_and_are_left_out_of_the_access_logs;
+    crates/registry-session/src/gateway/verify.rs verify_manager, public_routes_refuse_listener_access_logs_including_on_the_default_chain;
+    crates/registry-session/tests/binary.rs pinned_envoy_enforces_public_audit_and_access_log_policy_beside_signed_routes;
     deploy/examples/business-registration/host.mjs publicAnswer, runFunction. */}
 
 ## Operator obligations
@@ -478,17 +500,33 @@ service alone under one runtime identity.
     crates/registry-session/src/config/functions.rs MAXIMUM_PAGE_FUNCTION_SECONDS;
     crates/registry-platform-config/src/session_functions.rs MAXIMUM_FUNCTION_SECONDS. */}
 
-### SESSION-RES-16: an abrupt stop can lose pending public counts
+### SESSION-RES-16: pending public counts can be lost and carry no per-request trail
 
-- Condition: Session stops abruptly while a minute's public function counts are still in memory.
-- Consequence: the pending counts may be lost.
-  An unavailable audit destination can also prevent Session from writing a completed window.
-- Mitigation: stop Session gracefully and monitor its audit destination.
-  Use the product's read audit to check activity by the public service identity.
+- Condition: Session stops abruptly, graceful shutdown exceeds the 5-second `CALL_ENDS_GRACE` window, or the audit destination stalls or fails while minute counts await flushing.
+- Consequence: in-memory counts can be lost.
+  Session retains at most two UTC minute windows in memory and drops older unflushed windows when a stalled destination falls behind.
+  A write failure during a flush drops the remaining unwritten entries of that completed batch rather than re-queuing them, although new public function admissions and pass swaps fail closed with `503 session.unavailable` while the journal is not ready.
+  Public audit records intentionally carry no visitor identifier, `Registry-Call-Id`, or pass-swap breakdown, and pass completion classification relies on the host's release status and product-refusal marker (or deadline expiry).
+- Mitigation: stop Session gracefully, alert on `/readyz` `"journal": "unavailable"` and flush error logs, and use the downstream BReg and Scheduling read audits to inspect activity under the dedicated public service identity.
 
-{/* Evidence: crates/registry-session/src/public_calls.rs PublicCalls;
+{/* Evidence: crates/registry-session/src/public_calls.rs PublicCalls, record, record_end, flush;
     crates/registry-session/src/call_ends.rs LiveCalls;
-    crates/registry-session/src/runtime.rs CALL_ENDS_GRACE. */}
+    crates/registry-session/src/runtime.rs CALL_ENDS_GRACE, REAP_INTERVAL;
+    crates/registry-session/src/check.rs public_function_call;
+    crates/registry-session/src/check/pass_door.rs swap_service. */}
+
+### SESSION-RES-17: unsigned traffic shares one public bucket and the global pass cap
+
+- Condition: high-volume unsigned traffic reaches a public page or public function.
+- Consequence: Session reads no client address or forwarded header, so all public pages and public functions share one `"public"` rate-limit bucket (configured from `rateLimits.globalSignIn`, separate from the `"global"` sign-in bucket).
+  One public route can exhaust that bucket for other public pages and functions.
+  Live public function passes also share `functions.passes.total` with signed-in and machine function passes, while `functions.serviceCallsPerPerson` applies only to signed-in person passes.
+- Mitigation: enforce per-client rate limits, bot controls, and denial-of-service protection at the ingress proxy, and size `functions.passes.perFunction` below `functions.passes.total` so one public function cannot exhaust pass capacity for signed functions.
+
+{/* Evidence: crates/registry-session/src/check.rs admit_unsigned_public, unsigned_limiter, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
+    crates/registry-session/src/public.rs GLOBAL_SIGN_IN_KEY, App;
+    crates/registry-session/src/pass.rs PassTable;
+    crates/registry-session/src/pass/service_rate.rs charge_service_call. */}
 
 ## Report a vulnerability
 

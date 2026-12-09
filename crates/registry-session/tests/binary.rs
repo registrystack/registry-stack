@@ -2784,6 +2784,839 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     drop(container);
 }
 
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn pinned_envoy_enforces_public_audit_and_access_log_policy_beside_signed_routes() {
+    use axum::{
+        extract::Request,
+        http::{HeaderValue, StatusCode},
+        response::IntoResponse,
+        Router,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    const DECLARATION: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    const VISITOR_TRACEPARENT: &str = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
+    const FORGED_CALL_ID: &str = "0000000000000000000000000000000f";
+
+    let reserve = || std::net::TcpListener::bind("127.0.0.1:0").expect("local socket");
+    let [public_socket, relay_socket] = std::array::from_fn(|_| reserve());
+    let listen = public_socket.local_addr().expect("ingress").to_string();
+    let relay_port = relay_socket.local_addr().expect("internal relay").port();
+    let origin = format!("http://{listen}");
+
+    let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_address = upstream_listener.local_addr().unwrap();
+    let function_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let function_address = function_listener.local_addr().unwrap();
+
+    let breg_observations: Arc<Mutex<Vec<(String, bool, bool)>>> = Arc::default();
+    let breg_seen = breg_observations.clone();
+    let upstream_router = Router::new().fallback(move |request: Request| {
+        let breg_seen = breg_seen.clone();
+        async move {
+            let path = request.uri().path().to_owned();
+            let headers = request.headers();
+            if path.starts_with("/find/") {
+                for forbidden in [
+                    "cookie",
+                    "authorization",
+                    "traceparent",
+                    "tracestate",
+                    "baggage",
+                    "user-agent",
+                    "x-forwarded-for",
+                    "x-request-id",
+                ] {
+                    assert!(
+                        !headers.contains_key(forbidden),
+                        "public page upstream received forbidden header {forbidden}"
+                    );
+                }
+                return (
+                    StatusCode::OK,
+                    [
+                        ("cache-control", "public, max-age=600"),
+                        ("set-cookie", "upstream=1; Path=/"),
+                        ("registry-call-id", FORGED_CALL_ID),
+                        ("registry-session-answer", "1"),
+                        ("traceparent", VISITOR_TRACEPARENT),
+                    ],
+                    "public page",
+                )
+                    .into_response();
+            }
+            if path.starts_with("/v1/records") {
+                let bearer = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.strip_prefix("Bearer "));
+                assert!(
+                    bearer.is_some_and(|jwt| support::audience_of(jwt) == PERSON_AUDIENCE),
+                    "BReg upstream expected a bearer for {PERSON_AUDIENCE} on {path}"
+                );
+                assert!(!headers.contains_key("cookie"));
+                assert!(!headers.contains_key("registry-function-authority"));
+                assert!(!headers.contains_key("registry-declaration-digest"));
+                let has_trace = headers.contains_key("traceparent");
+                if path.contains("public-") {
+                    for forbidden in [
+                        "traceparent",
+                        "tracestate",
+                        "baggage",
+                        "x-request-id",
+                        "user-agent",
+                        "x-forwarded-for",
+                        "forwarded",
+                    ] {
+                        assert!(
+                            !headers.contains_key(forbidden),
+                            "public pass swap leaked {forbidden} to BReg on {path}"
+                        );
+                    }
+                }
+                breg_seen
+                    .lock()
+                    .expect("observations")
+                    .push((path.clone(), has_trace, true));
+                if path.ends_with("/public-denied") {
+                    return (StatusCode::FORBIDDEN, "product refused").into_response();
+                }
+                return (
+                    StatusCode::OK,
+                    [
+                        ("registry-call-id", FORGED_CALL_ID),
+                        ("registry-session-answer", "1"),
+                    ],
+                    "record ok",
+                )
+                    .into_response();
+            }
+            (StatusCode::BAD_GATEWAY, format!("unexpected path {path}")).into_response()
+        }
+    });
+    tokio::spawn(async move {
+        axum::serve(upstream_listener, upstream_router)
+            .await
+            .unwrap()
+    });
+
+    let door_http = support::browser();
+    let door_base = format!("http://127.0.0.1:{relay_port}");
+    let function_router = Router::new().fallback(move |request: Request| {
+        let door_http = door_http.clone();
+        let door_base = door_base.clone();
+        async move {
+            let path = request.uri().path().to_owned();
+            let headers = request.headers();
+            let pass = headers
+                .get("registry-call-pass")
+                .and_then(|value| value.to_str().ok())
+                .expect("call pass")
+                .to_owned();
+            let call_id = headers
+                .get("registry-call-id")
+                .and_then(|value| value.to_str().ok())
+                .expect("call id")
+                .to_owned();
+            let caller = headers
+                .get("registry-call-caller")
+                .and_then(|value| value.to_str().ok())
+                .expect("caller header")
+                .to_owned();
+            assert!(!headers.contains_key("authorization"));
+            assert!(!headers.contains_key("cookie"));
+            if path.starts_with("/api/functions/find/") {
+                assert_eq!(caller, "eyJraW5kIjoicHVibGljIiwidmlhIjoicHVibGljIn0");
+                for forbidden in [
+                    "user-agent",
+                    "x-forwarded-for",
+                    "x-request-id",
+                    "tracestate",
+                    "baggage",
+                    "forwarded",
+                ] {
+                    assert!(
+                        !headers.contains_key(forbidden),
+                        "public function host saw {forbidden}"
+                    );
+                }
+                assert_ne!(
+                    headers
+                        .get("traceparent")
+                        .and_then(|value| value.to_str().ok()),
+                    Some(VISITOR_TRACEPARENT)
+                );
+                let swap = |product_path: &str, authority: &str, digest: &str| {
+                    door_http
+                        .get(format!("{door_base}{product_path}"))
+                        .header("authorization", format!("Bearer {pass}"))
+                        .header("registry-function-authority", authority)
+                        .header("registry-declaration-digest", digest)
+                        .header("traceparent", VISITOR_TRACEPARENT)
+                        .header("user-agent", "host-agent")
+                        .header("x-forwarded-for", "192.0.2.99")
+                        .send()
+                };
+                let release = |status: &str, product_refused: bool| {
+                    let mut req = door_http
+                        .delete(format!("{door_base}/registry-call-pass"))
+                        .header("authorization", format!("Bearer {pass}"))
+                        .header("registry-function-status", status);
+                    if product_refused {
+                        req = req.header("registry-function-product-refused", "true");
+                    }
+                    req.send()
+                };
+                if path.ends_with("/served") {
+                    let answer = swap(
+                        "/products/permits/v1/records/public-ok",
+                        "service",
+                        DECLARATION,
+                    )
+                    .await
+                    .expect("public service swap");
+                    assert_eq!(answer.status(), StatusCode::OK);
+                    assert!(!answer.headers().contains_key("registry-public-pass"));
+                    let released = release("200", false).await.expect("public release");
+                    assert_eq!(released.status(), StatusCode::NO_CONTENT);
+                    assert!(!released.headers().contains_key("registry-public-pass"));
+                    return (
+                        StatusCode::OK,
+                        [
+                            ("cache-control", "public, max-age=60"),
+                            ("set-cookie", "host=1; Path=/"),
+                            ("registry-call-id", FORGED_CALL_ID),
+                            ("registry-session-answer", "1"),
+                            ("registry-function-outcome", "unknown"),
+                            ("traceparent", VISITOR_TRACEPARENT),
+                        ],
+                        "public served",
+                    )
+                        .into_response();
+                }
+                if path.ends_with("/product-refused") {
+                    let answer = swap(
+                        "/products/permits/v1/records/public-denied",
+                        "service",
+                        DECLARATION,
+                    )
+                    .await
+                    .expect("public denied swap");
+                    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+                    let released = release("403", true).await.expect("public release");
+                    assert_eq!(released.status(), StatusCode::NO_CONTENT);
+                    return (StatusCode::FORBIDDEN, "public product refused").into_response();
+                }
+                if path.ends_with("/failed") {
+                    for (target, authority, digest, expected) in [
+                        (
+                            "/products/permits/v1/records/public-ok",
+                            "caller",
+                            DECLARATION,
+                            StatusCode::FORBIDDEN,
+                        ),
+                        (
+                            "/products/casework/v1/tasks",
+                            "service",
+                            DECLARATION,
+                            StatusCode::FORBIDDEN,
+                        ),
+                        (
+                            "/products/permits/v1/records/public-ok",
+                            "service",
+                            &"e".repeat(64),
+                            StatusCode::CONFLICT,
+                        ),
+                    ] {
+                        let refused = swap(target, authority, digest)
+                            .await
+                            .expect("refused public swap");
+                        assert_eq!(refused.status(), expected, "{target} {authority}");
+                        assert!(!refused.headers().contains_key("registry-public-pass"));
+                    }
+                    let released = release("500", false).await.expect("public release");
+                    assert_eq!(released.status(), StatusCode::NO_CONTENT);
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "public failed").into_response();
+                }
+            }
+            if path == "/api/functions/renew/step" {
+                let answer = door_http
+                    .get(format!("{door_base}/products/permits/v1/records/bn-20261"))
+                    .header("authorization", format!("Bearer {pass}"))
+                    .header("registry-function-authority", "caller")
+                    .header("registry-declaration-digest", DECLARATION)
+                    .send()
+                    .await
+                    .expect("signed caller swap");
+                assert_eq!(answer.status(), StatusCode::OK);
+                assert!(!answer.headers().contains_key("registry-public-pass"));
+                let released = door_http
+                    .delete(format!("{door_base}/registry-call-pass"))
+                    .header("authorization", format!("Bearer {pass}"))
+                    .header("registry-function-status", "200")
+                    .send()
+                    .await
+                    .expect("signed release");
+                assert_eq!(released.status(), StatusCode::NO_CONTENT);
+                let mut response = (StatusCode::OK, "signed served").into_response();
+                response.headers_mut().insert(
+                    "x-seen-call-id",
+                    HeaderValue::from_str(&call_id).expect("call id header"),
+                );
+                response
+                    .headers_mut()
+                    .insert("registry-call-id", HeaderValue::from_static(FORGED_CALL_ID));
+                return response;
+            }
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("unexpected function {path}"),
+            )
+                .into_response()
+        }
+    });
+    tokio::spawn(async move {
+        axum::serve(function_listener, function_router)
+            .await
+            .unwrap()
+    });
+
+    let journal = support::AuditSink::default();
+    let harness = Harness::start_with(Options {
+        gateway_origin: Some(origin.clone()),
+        audit_sink: Some(journal.clone()),
+        functions: true,
+        source_reads: true,
+        service_identity: true,
+        edit: Box::new(move |text| {
+            text.replace(
+                "unix:/run/registry/doors/functions.sock",
+                "unix:/tmp/public-audit-functions.sock",
+            )
+            .replace(
+                "unix:/run/registry/doors/review.sock",
+                "unix:/tmp/public-audit-review.sock",
+            )
+            .replace(
+                "unix:/run/registry/functions/host.sock",
+                &function_address.to_string(),
+            )
+            .replace(
+                "functions:\n",
+                "functions:\n  serviceId: permits\n  serviceIdentities:\n    - {role: lookup, clientId: permits-functions-lookup, signingKeyRef: secret:file/lookup-key}\n",
+            )
+            .replace(
+                "pages:\n",
+                "    find:\n      prefix: /api/functions/find\n      callers: {public: {}}\n      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\npages:\n  - prefix: /find/\n    public: true\n    upstream: {cluster: pages}\n",
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+
+    let runtime = runtime_file(&harness);
+    let config = harness.directory.path().join("envoy.json");
+    let mut command = runtime_command(&runtime);
+    command
+        .args([
+            "gateway",
+            "envoy",
+            "--posture",
+            "development",
+            "--standalone-out",
+        ])
+        .arg(&config)
+        .args(["--listen", &listen]);
+    for cluster in ["registry", "documents", "casework", "pages"] {
+        command.args(["--upstream", &format!("{cluster}={upstream_address}")]);
+    }
+    let (exit, _, stderr) = run_command(&mut command);
+    assert_eq!(exit, 0, "{stderr}");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "development",
+                "--verify-assembled",
+            ])
+            .arg(&config),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+
+    // Add a test-only TCP relay into the generated Unix internal listener so
+    // the Rust stub host can drive the exact generated pass-door routes.
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).expect("assembly")).expect("JSON");
+    let resources = &mut document["static_resources"];
+    resources["listeners"]
+        .as_array_mut()
+        .expect("listeners")
+        .push(stub_listener(
+            "test-functions-relay",
+            relay_port,
+            json!([{"match": {"prefix": "/"}, "route": {"cluster": "test-functions-relay"}}]),
+        ));
+    resources["clusters"].as_array_mut().expect("clusters").push(json!({
+        "name": "test-functions-relay",
+        "type": "STATIC",
+        "connect_timeout": "1s",
+        "load_assignment": {
+            "cluster_name": "test-functions-relay",
+            "endpoints": [{
+                "lb_endpoints": [{
+                    "endpoint": {"address": {"pipe": {"path": "/tmp/public-audit-functions.sock"}}}
+                }]
+            }]
+        }
+    }));
+    std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
+
+    drop(public_socket);
+    drop(relay_socket);
+    let container = Container::pinned_envoy(&config, &["--network", "host"]);
+    let get = |path: &str| harness.http.get(format!("{origin}{path}"));
+    let mut ready = None;
+    for _ in 0..100 {
+        if let Ok(answer) = get("/find/catalog").send().await {
+            ready = Some(support::page(answer).await);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ready = ready.expect("public page answers");
+    assert_eq!(ready.status, StatusCode::OK);
+
+    // Sign in as a citizen through the gateway to exercise signed-in routes
+    // alongside the generated public page and public function routes.
+    let sign_in_redirect = support::page(get("/apply/").send().await.unwrap()).await;
+    assert_eq!(sign_in_redirect.status, StatusCode::FOUND);
+    let start = support::page(get(sign_in_redirect.location()).send().await.unwrap()).await;
+    assert_eq!(start.status, StatusCode::FOUND);
+    let flow = start
+        .cookie_pair(support::FLOW_COOKIE)
+        .expect("a flow cookie");
+    let callback = harness
+        .authorize_as(start.location(), "public-reader")
+        .await;
+    let signed_in = harness.callback(&callback, Some(&flow)).await;
+    assert_eq!(signed_in.status, StatusCode::OK);
+    let cookie = signed_in
+        .cookie_pair(support::SESSION_COOKIE)
+        .expect("a session cookie");
+
+    let assert_public_headers = |page: &support::Page, label: &str| {
+        assert_eq!(page.header("cache-control"), Some("no-store"), "{label}");
+        for forbidden in [
+            "set-cookie",
+            "registry-call-id",
+            "registry-session-answer",
+            "registry-session-status",
+            "registry-function-outcome",
+            "traceparent",
+        ] {
+            assert_eq!(page.header(forbidden), None, "{label}: {forbidden}");
+        }
+        assert!(
+            page.headers
+                .keys()
+                .all(|name| !name.as_str().starts_with("x-envoy-")),
+            "{label}: leaked x-envoy header"
+        );
+    };
+
+    // 1. Public page: unsigned GET and HEAD succeed (even with visitor/cookie
+    // headers present); POST is refused.
+    let public_get = support::page(
+        get("/find/catalog?visitor=secret-query")
+            .header("cookie", &cookie)
+            .header("traceparent", VISITOR_TRACEPARENT)
+            .header("user-agent", "visitor-agent")
+            .header("x-forwarded-for", "192.0.2.55")
+            .header("x-request-id", "visitor-req-id")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(public_get.status, StatusCode::OK);
+    assert_eq!(public_get.body, "public page");
+    assert_public_headers(&public_get, "public page GET");
+
+    let public_head = support::page(
+        harness
+            .http
+            .head(format!("{origin}/find/catalog"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(public_head.status, StatusCode::OK);
+    assert_public_headers(&public_head, "public page HEAD");
+
+    let public_post = support::page(
+        harness
+            .http
+            .post(format!("{origin}/find/catalog"))
+            .header("origin", &origin)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(public_post.status, StatusCode::FORBIDDEN);
+    assert_public_headers(&public_post, "public page POST");
+
+    // 2. Public function: served, refused-by-product, failed (with pass-door
+    // refusals), and refused-at-admission (cross-origin GET + originless POST).
+    let public_served = support::page(
+        get("/api/functions/find/served?visitor=secret-query")
+            .header("cookie", &cookie)
+            .header("traceparent", VISITOR_TRACEPARENT)
+            .header("user-agent", "visitor-agent")
+            .header("x-forwarded-for", "192.0.2.55")
+            .header("x-request-id", "visitor-req-id")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(public_served.status, StatusCode::OK);
+    assert_eq!(public_served.body, "public served");
+    assert_public_headers(&public_served, "public function served");
+    assert_eq!(
+        public_served.header("x-content-type-options"),
+        Some("nosniff")
+    );
+
+    let public_product_refused = support::page(
+        get("/api/functions/find/product-refused")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(public_product_refused.status, StatusCode::FORBIDDEN);
+    assert_public_headers(&public_product_refused, "public function product-refused");
+
+    let public_failed =
+        support::page(get("/api/functions/find/failed").send().await.unwrap()).await;
+    assert_eq!(public_failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_public_headers(&public_failed, "public function failed");
+
+    let cross_origin_refused = support::page(
+        get("/api/functions/find/admit-refuse")
+            .header("origin", "https://other.example")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(cross_origin_refused.status, StatusCode::FORBIDDEN);
+    assert_public_headers(&cross_origin_refused, "public function cross-origin");
+    assert_eq!(cross_origin_refused.json()["code"], "session.refused");
+
+    let post_no_origin = support::page(
+        harness
+            .http
+            .post(format!("{origin}/api/functions/find/admit-refuse"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(post_no_origin.status, StatusCode::FORBIDDEN);
+    assert_public_headers(&post_no_origin, "public function POST without origin");
+    assert_eq!(post_no_origin.json()["code"], "session.refused");
+
+    // Wait for the non-awaited service-token acquisition record to reach the sink.
+    journal
+        .wait_for(|text| {
+            text.contains("\"action\":\"service-token\"") && text.contains("\"phase\":\"response\"")
+        })
+        .await;
+
+    // 3. Signed-in routes alongside them in the same Envoy configuration.
+    let signed_served = support::page(
+        get("/api/functions/renew/step")
+            .header("cookie", &cookie)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(signed_served.status, StatusCode::OK);
+    let renew_call_id = signed_served
+        .header("registry-call-id")
+        .expect("signed function call id")
+        .to_owned();
+    assert_eq!(renew_call_id.len(), 32);
+    assert_ne!(renew_call_id, FORGED_CALL_ID);
+    assert_eq!(
+        signed_served.header("x-seen-call-id"),
+        Some(renew_call_id.as_str())
+    );
+
+    let signed_refused = support::page(
+        get("/api/functions/renew/step")
+            .header("registry-client", "page")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(signed_refused.status, StatusCode::UNAUTHORIZED);
+    assert!(signed_refused.marked());
+    assert_eq!(signed_refused.json()["code"], "session.expired");
+    let refused_call_id = signed_refused
+        .header("registry-call-id")
+        .expect("signed refusal call id")
+        .to_owned();
+    assert_eq!(refused_call_id.len(), 32);
+    assert_ne!(refused_call_id, renew_call_id);
+
+    let unknown = support::page(
+        get("/api/functions/missing/step")
+            .header("cookie", &cookie)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert!(unknown.marked());
+    assert_eq!(unknown.json()["code"], "session.not-found");
+    assert_eq!(unknown.header("registry-call-id"), None);
+
+    let product = support::page(
+        get("/api/registry/v1/records")
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(product.status, StatusCode::OK);
+    assert_eq!(product.header("registry-call-id"), None);
+
+    // Check BReg upstream observations: public swaps omitted traceparent,
+    // signed swap carried it.
+    let seen = breg_observations.lock().expect("observations").clone();
+    assert!(
+        seen.iter()
+            .any(|(path, trace, _)| path == "/v1/records/public-ok" && !trace),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|(path, trace, _)| path == "/v1/records/public-denied" && !trace),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|(path, trace, _)| path == "/v1/records/bn-20261" && *trace),
+        "{seen:?}"
+    );
+
+    // 4. Flush Session's pending ends and aggregate public minute counts.
+    harness.calls.end_all(Duration::from_secs(5)).await;
+    let audit_text = journal.text();
+    for secret in [
+        "secret-query",
+        "visitor-agent",
+        "192.0.2.55",
+        "visitor-req-id",
+        "bn-20261",
+        "rsp1_",
+        "/find/",
+        "missing",
+    ] {
+        assert!(!audit_text.contains(secret), "{secret} in {audit_text}");
+    }
+    let audit_entries: Vec<serde_json::Value> = audit_text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("audit entry JSON"))
+        .collect();
+    let mut public_totals: BTreeMap<String, u64> = BTreeMap::new();
+    let mut service_token_responses = 0usize;
+    let mut signed_admits = 0usize;
+    let mut signed_swaps = 0usize;
+    let mut signed_ends = 0usize;
+    for entry in &audit_entries {
+        match entry["schema"].as_str() {
+            Some("registry-session-public-audit/v1") => {
+                assert_eq!(entry["phase"], "response");
+                let record = entry["record"].as_object().expect("public audit record");
+                let keys: BTreeSet<&str> = record.keys().map(String::as_str).collect();
+                assert_eq!(
+                    keys,
+                    [
+                        "windowStart",
+                        "windowEnd",
+                        "function",
+                        "declarationDigest",
+                        "outcome",
+                        "count",
+                    ]
+                    .into_iter()
+                    .collect()
+                );
+                assert_eq!(record["function"], "find");
+                assert_eq!(record["declarationDigest"], DECLARATION);
+                assert_eq!(
+                    record["windowEnd"].as_i64().unwrap() - record["windowStart"].as_i64().unwrap(),
+                    60
+                );
+                let outcome = record["outcome"].as_str().expect("outcome").to_owned();
+                *public_totals.entry(outcome).or_default() +=
+                    record["count"].as_u64().expect("count");
+            }
+            Some("registry-session-audit/v1") => {
+                let record = &entry["record"];
+                assert_ne!(
+                    record["function"].as_str(),
+                    Some("find"),
+                    "public function must not write per-call records: {entry}"
+                );
+                if entry["phase"] == "response" {
+                    match record["action"].as_str() {
+                        Some("service-token") => {
+                            service_token_responses += 1;
+                            assert_eq!(record["serviceRole"], "lookup");
+                            assert_eq!(record["audience"], PERSON_AUDIENCE);
+                        }
+                        Some("function-admit") => {
+                            signed_admits += 1;
+                            assert_eq!(record["function"], "renew");
+                            assert_eq!(record["callId"], renew_call_id);
+                        }
+                        Some("function-swap") => {
+                            signed_swaps += 1;
+                            assert_eq!(record["function"], "renew");
+                            assert_eq!(record["callId"], renew_call_id);
+                            assert_eq!(record["route"], "/v1/records/{id}");
+                        }
+                        Some("function-end") => {
+                            signed_ends += 1;
+                            assert_eq!(record["function"], "renew");
+                            assert_eq!(record["callId"], renew_call_id);
+                            assert_eq!(record["status"], 200);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            other => panic!("unexpected audit schema {other:?}: {entry}"),
+        }
+    }
+    assert_eq!(
+        public_totals,
+        BTreeMap::from([
+            ("failed".to_owned(), 1),
+            ("refused-at-admission".to_owned(), 2),
+            ("refused-by-product".to_owned(), 1),
+            ("served".to_owned(), 1),
+        ])
+    );
+    assert_eq!(service_token_responses, 1);
+    assert_eq!(signed_admits, 1);
+    assert_eq!(signed_swaps, 1);
+    assert_eq!(signed_ends, 1);
+
+    // 5. Inspect Envoy stdout JSON access logs: public page, public function,
+    // public pass swaps/releases, and signed product routes emit none; signed
+    // function routes, unknown function 404, and signed pass swap/release do.
+    let mut lines: Vec<serde_json::Value> = Vec::new();
+    for _ in 0..50 {
+        let output = Command::new("docker")
+            .args(["logs", &container.0])
+            .output()
+            .expect("Envoy stdout");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        for forbidden in [
+            "secret-query",
+            "visitor-agent",
+            "192.0.2.55",
+            "visitor-req-id",
+            "bn-20261",
+            "Bearer",
+            "rsp1_",
+            "/find",
+            "catalog",
+            "public-ok",
+            "public-denied",
+            "admit-refuse",
+            "product-refused",
+            "/api/registry",
+        ] {
+            assert!(!stdout.contains(forbidden), "{forbidden} in {stdout}");
+        }
+        lines = stdout
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).expect("JSON access log line"))
+            .collect();
+        if lines
+            .iter()
+            .any(|line| line["door"] == "cookie" && line["route"] == "/missing/step")
+            && lines
+                .iter()
+                .any(|line| line["door"] == "pass" && line["route"] == "/registry-call-pass")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let cookie_lines: Vec<&serde_json::Value> = lines
+        .iter()
+        .filter(|line| line["door"] == "cookie")
+        .collect();
+    assert_eq!(cookie_lines.len(), 3, "{cookie_lines:#?}");
+    assert!(cookie_lines.iter().any(|line| {
+        line["route"] == "/renew/step"
+            && line["status"] == 200
+            && line["callId"] == renew_call_id
+            && line["checkStatus"].is_null()
+    }));
+    assert!(cookie_lines.iter().any(|line| {
+        line["route"] == "/renew/step"
+            && line["status"] == 401
+            && line["checkStatus"] == 401
+            && line["callId"] == refused_call_id
+    }));
+    assert!(cookie_lines.iter().any(|line| {
+        line["route"] == "/missing/step"
+            && line["status"] == 404
+            && line["checkStatus"] == 404
+            && line["callId"].is_null()
+    }));
+
+    let pass_lines: Vec<&serde_json::Value> =
+        lines.iter().filter(|line| line["door"] == "pass").collect();
+    assert_eq!(pass_lines.len(), 2, "{pass_lines:#?}");
+    assert!(pass_lines.iter().any(|line| {
+        line["route"] == "/v1/records/{id}"
+            && line["module"] == "breg"
+            && line["status"] == 200
+            && line["callId"] == renew_call_id
+    }));
+    assert!(pass_lines.iter().any(|line| {
+        line["route"] == "/registry-call-pass"
+            && line["status"] == 204
+            && line["checkStatus"] == 204
+    }));
+
+    drop(container);
+}
+
 #[test]
 fn gateway_inventory_lists_the_function_routes_apart() {
     let root = tempfile::tempdir().expect("directory");

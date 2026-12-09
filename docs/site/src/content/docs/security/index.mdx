@@ -8,7 +8,7 @@ source_repos:
   - registry-platform
   - registry-breg
   - registry-evidence
-last_reviewed: "2026-11-27"
+last_reviewed: "2026-12-09"
 doc_type: explanation
 locale: en
 standards_referenced: []
@@ -163,9 +163,12 @@ and which limits a deployment of it accepts.
 - Registry Manifest publishes static metadata and grants no runtime authority.
 - Registry Discovery returns inert public metadata. The application owns provider trust.
 - Registry Platform supplies shared primitives while each product owns policy and configuration.
+- The browser session service ([Session](session/)) keeps signed-in tokens on the server, mediates gateway checks and short-lived function call passes, and confines public functions to a dedicated `asService` role over declared BReg and Scheduling modules with value-free UTC-minute aggregate audit instead of per-visitor records.
 
 {/* Evidence: crates/registry-breg/src/access.rs; crates/registry-evidence/src/auth.rs;
-    crates/registry-platform-oidc/src/lib.rs; crates/registry-platform-audit/src/lib.rs. */}
+    crates/registry-platform-oidc/src/lib.rs; crates/registry-platform-audit/src/lib.rs;
+    crates/registry-session/src/check.rs public_function_call;
+    crates/registry-session/src/public_calls.rs PublicCalls, PublicCount. */}
 
 ## Token issuer and key endpoints
 
