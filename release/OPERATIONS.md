@@ -223,7 +223,7 @@ Linux arm64 and macOS arm64 from `v0.51.0`. It is a standalone asset of the
 `session` release unit, not an `rstack` component, and has no installer.
 The Registry Session and Registry Coordinator images join the numbered roster
 from `v0.52.0`. The reference page and Functions host is selected from
-`v0.57.0` by `FUNCTIONS_HOST_IMAGE_FIRST_RELEASE`. Its source-built image
+`v0.56.1` by `FUNCTIONS_HOST_IMAGE_FIRST_RELEASE`. Its source-built image
 requires its own package onboarding and reviewed advisory baseline. Review
 Node, its shared libraries, and the locked production dependencies when
 onboarding this image. The scratch runtime ships no shell or package manager.
