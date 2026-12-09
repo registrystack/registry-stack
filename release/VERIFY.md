@@ -227,7 +227,9 @@ jq -e --arg tag "${tag}" '
    then ["coordinator", "registry-session"] else [] end) as $host_images |
   (if ([$version.major, $version.minor, $version.patch] >= [0, 56, 1])
    then ["functions-host"] else [] end) as $functions_host |
-  (($roster + $host_images + $functions_host - $carried) | sort) as $image_names |
+  (if ([$version.major, $version.minor, $version.patch] >= [0, 56, 1])
+   then ["evidence-oid4vp"] else [] end) as $oid4vp_image |
+  (($roster + $host_images + $functions_host + $oid4vp_image - $carried) | sort) as $image_names |
   ((.schema_version == "registry-stack.release-candidate.v2" and
     (has("distribution_components") | not)) or
    (.schema_version == "registry-stack.release-candidate.v3" and
@@ -295,7 +297,10 @@ standalone asset outside the `rstack` component inventory. The Session image,
 executable from `v0.52.0` under `SESSION_IMAGE_FIRST_RELEASE`.
 `FUNCTIONS_HOST_IMAGE_FIRST_RELEASE` selects `ghcr.io/registrystack/functions-host`
 from `v0.56.1`. It packages the reference Node host with its locked production
-dependencies. The frozen nightly profiles keep their existing inventory.
+dependencies. `EVIDENCE_OID4VP_FIRST_RELEASE` selects the `evidence-oid4vp`
+binary (Linux amd64, Linux arm64, and macOS arm64) and
+`ghcr.io/registrystack/evidence-oid4vp` image from `v0.56.1`. The frozen
+nightly profiles keep their existing inventory.
 `BREG_SERVICES_FIRST_RELEASE`, `MESSAGING_FIRST_RELEASE`,
 `RENDER_FIRST_RELEASE`, `EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE`, and
 the three Coordinator release constants in `release/scripts/release_roster.py`
@@ -310,7 +315,7 @@ as their candidate bindings:
 ```sh
 while IFS=$'\t' read -r name digest final_ref; do
   case "${name}" in
-    breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|functions-host|messaging|mint|registry-render|registry-session|relay|scheduling) ;;
+    breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-render|registry-session|relay|scheduling) ;;
     *) echo "unexpected release image: ${name}" >&2; exit 1 ;;
   esac
   resolved_digest="$(crane digest "${final_ref}")"
@@ -348,7 +353,7 @@ reports and Grype reports for `evidence`, `mint`, and `relay`, joined by
 `discovery` from `v0.24.0`, `breg` from `v0.26.0`, and `casework` from
 `v0.30.0`, with `scheduling` from `v0.33.0`. Reports for `breg-mcp`,
 `breg-review`, `messaging`, `registry-render`, and `evidence-oid4vci` join from
-`v0.38.0`. Coordinator reports join when its runtime publication is enabled in the
+`v0.38.0`, and `evidence-oid4vp` joins from `v0.56.1`. Coordinator reports join when its runtime publication is enabled in the
 release roster. Mint reports are excluded from `v0.31.0` onward; `v0.19.x` and
 `v0.20.x` archives contain those reports for `relay`
 only. For a Stack release that carries a unit forward, the archive holds reports

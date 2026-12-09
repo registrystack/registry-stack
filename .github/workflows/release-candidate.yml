@@ -622,6 +622,12 @@ jobs:
             test "$(dist/image-bin/evidence-oid4vci --version)" = \
               "evidence-oid4vci ${{ needs.validate.outputs.version }}"
           fi
+          oid4vp_in_release="$(python3 release/scripts/release_roster.py \
+            evidence-oid4vp-in-release "${{ needs.validate.outputs.version }}")"
+          if [[ "${oid4vp_in_release}" == true ]]; then
+            test "$(dist/image-bin/evidence-oid4vp --version)" = \
+              "evidence-oid4vp ${{ needs.validate.outputs.version }}"
+          fi
 
       - name: Set up Docker Buildx
         id: buildx

@@ -242,6 +242,37 @@ class ReleaseRosterTest(TestCase):
             release_roster.additional_platform_builds((0, 46, 1)),
         )
 
+    def test_evidence_oid4vp_joins_from_v0_56_1(self) -> None:
+        self.assertEqual((0, 56, 1), release_roster.EVIDENCE_OID4VP_FIRST_RELEASE)
+        self.assertFalse(release_roster.evidence_oid4vp_in_release((0, 56, 0)))
+        self.assertTrue(release_roster.evidence_oid4vp_in_release((0, 56, 1)))
+        self.assertTrue(release_roster.evidence_oid4vp_in_release((1, 0, 0)))
+        self.assertNotIn(
+            ("registry-evidence-oid4vp", "evidence-oid4vp"),
+            release_roster.additional_platform_builds((0, 56, 0)),
+        )
+        self.assertIn(
+            ("registry-evidence-oid4vp", "evidence-oid4vp"),
+            release_roster.additional_platform_builds((0, 56, 1)),
+        )
+        self.assertNotIn(
+            ("registry-evidence-oid4vp", "evidence-oid4vp"),
+            release_roster.additional_platform_builds((0, 56, 1), nightly=True),
+        )
+        with mock.patch.object(
+            release_roster, "EVIDENCE_OID4VP_FIRST_RELEASE", None
+        ):
+            self.assertFalse(release_roster.evidence_oid4vp_in_release((1, 0, 0)))
+        for version, expected in (("0.56.0", "false\n"), ("v0.56.1", "true\n")):
+            with self.subTest(version=version):
+                stdout = io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                    result = release_roster.main(
+                        ["evidence-oid4vp-in-release", version]
+                    )
+                self.assertEqual(0, result)
+                self.assertEqual(expected, stdout.getvalue())
+
     def test_relay_is_retired_from_v0_39(self) -> None:
         self.assertEqual((0, 39, 0), release_roster.RELAY_RETIREMENT_RELEASE)
         self.assertTrue(release_roster.relay_in_release((0, 38, 0)))

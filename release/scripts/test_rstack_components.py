@@ -121,6 +121,24 @@ class ComponentManifestTests(unittest.TestCase):
                 )
                 self.assertTrue(supported["capabilities"]["runtime"])
 
+    def test_evidence_oid4vp_joins_evidence_component_from_v0_56_1(self) -> None:
+        previous = rstack_components.build_component_manifest("0.56.0", payloads("0.56.0"))
+        for platform, supported in previous["components"]["evidence"]["platforms"].items():
+            with self.subTest(version="0.56.0", platform=platform):
+                self.assertFalse(supported["capabilities"]["evidence-oid4vp"])
+                self.assertFalse(
+                    any(asset["name"].startswith("evidence-oid4vp-") for asset in supported["assets"])
+                )
+        current = rstack_components.build_component_manifest("0.56.1", payloads("0.56.1"))
+        for platform, supported in current["components"]["evidence"]["platforms"].items():
+            with self.subTest(version="0.56.1", platform=platform):
+                suffix = ".tar.gz" if platform == "macos-arm64" else ""
+                self.assertTrue(supported["capabilities"]["evidence-oid4vp"])
+                self.assertIn(
+                    f"evidence-oid4vp-v0.56.1-{platform}{suffix}",
+                    [asset["name"] for asset in supported["assets"]],
+                )
+
     def test_rstack_validator_exempts_the_same_distribution_only_binaries(self) -> None:
         model = (
             Path(__file__).resolve().parents[2] / "crates/registry-rstack/src/model.rs"

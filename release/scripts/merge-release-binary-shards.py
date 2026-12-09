@@ -132,6 +132,8 @@ def rosters(
         )
     if parsed >= MINT_RETIREMENT_VERSION:
         common.remove(f"mint-{tag}-linux-amd64")
+    if nightly_tag is None and release_roster.evidence_oid4vp_in_release(parsed):
+        common.append(f"evidence-oid4vp-{tag}-linux-amd64")
     if release_roster.render_in_release(parsed):
         common.append(f"registry-render-{tag}-linux-amd64")
     if release_roster.coordinator_binaries_in_release(parsed):
@@ -163,6 +165,10 @@ def rosters(
     if release_roster.evidence_oid4vci_image_in_release(parsed):
         image_bins.append(
             ("evidence-oid4vci", f"evidence-oid4vci-{tag}-linux-amd64")
+        )
+    if nightly_tag is None and release_roster.evidence_oid4vp_in_release(parsed):
+        image_bins.append(
+            ("evidence-oid4vp", f"evidence-oid4vp-{tag}-linux-amd64")
         )
     if release_roster.render_in_release(parsed):
         image_bins.append(

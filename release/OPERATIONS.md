@@ -152,9 +152,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, coordinator, registry-session, or functions-host}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, evidence-oid4vp, coordinator, registry-session, or functions-host}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|coordinator|registry-session|functions-host) ;;
+  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|evidence-oid4vp|coordinator|registry-session|functions-host) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -229,7 +229,12 @@ Node, its shared libraries, and the locked production dependencies when
 onboarding this image. The scratch runtime ships no shell or package manager.
 For the v0.56.1 candidate, the cleanup allowlist includes the existing private
 `functions-host-candidate` package. The public `functions-host` package is
-protected from cleanup.
+protected from cleanup. The Evidence OpenID4VP verifier (`evidence-oid4vp`)
+binary and image join the numbered roster from `v0.56.1`, gated by
+`EVIDENCE_OID4VP_FIRST_RELEASE`. Its image uses `base-nossl-debian13:nonroot`,
+requires its own package onboarding and reviewed advisory baseline, protects the
+public `evidence-oid4vp` package from cleanup, and allows cleanup of the
+bootstrapped private `evidence-oid4vp-candidate` package.
 The existing OID4VCI binary stays in earlier inventories. v0.38.0 also adds the Linux amd64
 `discoveryctl` asset beside the existing Discovery runtime asset, completing
 the released authoring and runtime pair. Earlier releases require operators to
@@ -1318,7 +1323,7 @@ evidence with the scanner versions pinned in the candidate workflow:
 ```sh
 run_id=<failed-run-id>
 run_attempt=<failed-run-attempt>
-name=evidence # or discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, or evidence-oid4vci
+name=evidence # or discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, or evidence-oid4vp
 candidate_tag="ghcr.io/registrystack/${name}-candidate:candidate-${run_id}-${run_attempt}"
 digest="$(crane digest "${candidate_tag}")"
 candidate_ref="ghcr.io/registrystack/${name}-candidate@${digest}"

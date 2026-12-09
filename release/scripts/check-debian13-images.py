@@ -161,6 +161,7 @@ DISTROLESS_BASE_NOSSL = (
 )
 BASE_NOSSL_DOCKERFILES = {
     Path("release/docker/Dockerfile.coordinator"),
+    Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
 }
 DOCKERFILE_FRONTEND = (
@@ -177,6 +178,7 @@ DOCKERFILES = (
     Path("release/docker/Dockerfile.discovery"),
     Path("release/docker/Dockerfile.evidence"),
     Path("release/docker/Dockerfile.evidence-oid4vci"),
+    Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-render"),
     Path("release/docker/Dockerfile.breg"),
     Path("release/docker/Dockerfile.breg-mcp"),
@@ -235,6 +237,11 @@ HTTP_PROBE_DOCKERFILES = {
         "binary": "evidence-oid4vci",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/evidence-oid4vci"]',
         "command": 'CMD ["serve", "--runtime-config", "/etc/registry-evidence-oid4vci/runtime.yaml"]',
+    },
+    Path("release/docker/Dockerfile.evidence-oid4vp"): {
+        "binary": "evidence-oid4vp",
+        "entrypoint": 'ENTRYPOINT ["/usr/local/bin/evidence-oid4vp"]',
+        "command": 'CMD ["serve", "--runtime-config", "/etc/registry-evidence-oid4vp/runtime.yaml"]',
     },
     Path("release/docker/Dockerfile.registry-render"): {
         "binary": "registry-render",
@@ -434,7 +441,10 @@ def check_base_nossl_recipe(text: str, relative: Path, failures: list[str]) -> N
     service = f"registry-{binary.removeprefix('registry-')}"
     workdir = f"/var/lib/{service}"
     licenses = f"{root}/licenses/{binary}"
-    exposed_ports = ("EXPOSE 8108",) if binary == "coordinator" else ()
+    exposed_ports = {
+        "coordinator": ("EXPOSE 8108",),
+        "evidence-oid4vp": ("EXPOSE 8095",),
+    }.get(binary, ())
 
     package_adds = tuple(line for line in preparation if line.startswith("ADD "))
     if package_adds != BASE_NOSSL_PACKAGE_ADDS:

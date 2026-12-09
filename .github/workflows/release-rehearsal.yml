@@ -471,6 +471,12 @@ jobs:
             test "$(dist/image-bin/evidence-oid4vci --version)" = \
               "evidence-oid4vci ${REHEARSAL_VERSION}"
           fi
+          oid4vp_in_release="$(python3 release/scripts/release_roster.py \
+            evidence-oid4vp-in-release "${REHEARSAL_VERSION}")"
+          if [[ "${oid4vp_in_release}" == true ]]; then
+            test "$(dist/image-bin/evidence-oid4vp --version)" = \
+              "evidence-oid4vp ${REHEARSAL_VERSION}"
+          fi
 
       - name: Set up Docker Buildx for canonical image or advisory evidence
         if: ${{ inputs.unit == 'discovery' || inputs.advisory_evidence }}

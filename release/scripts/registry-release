@@ -297,6 +297,8 @@ def artifact_inventory_errors(version: str, artifacts: dict[Any, Any]) -> list[s
             expected_inventory.update({"coordinator", "coordinatorctl"})
         if release_roster.session_in_release(parsed_version):
             expected_inventory.add("registry-session")
+        if release_roster.evidence_oid4vp_in_release(parsed_version):
+            expected_inventory.add("evidence-oid4vp")
         if release_roster.adapter_in_release(parsed_version):
             expected_inventory.update({"adapter", "adapterctl"})
         if release_roster.rstack_in_release(parsed_version):

@@ -36,6 +36,7 @@ class ReleaseUnitsTest(TestCase):
                 "coordinator",
                 "discovery",
                 "evidence-oid4vci",
+                "evidence-oid4vp",
                 "language-server",
                 "manifest",
                 "messaging",
@@ -69,6 +70,18 @@ class ReleaseUnitsTest(TestCase):
                 "registry-language-server-v0.46.1-macos-arm64.tar.gz"
             ),
         )
+
+    def test_evidence_oid4vp_owns_only_its_native_platform_artifacts(self) -> None:
+        registry = self.module.load_registry()
+        unit = registry.get("evidence-oid4vp")
+        self.assertEqual(("evidence-oid4vp",), unit.members)
+        for name in (
+            "evidence-oid4vp-v0.56.1-linux-amd64",
+            "evidence-oid4vp-v0.56.1-linux-arm64",
+            "evidence-oid4vp-v0.56.1-macos-arm64.tar.gz",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual("evidence-oid4vp", registry.artifact_owner(name))
 
     def test_session_owns_only_its_native_platform_artifacts(self) -> None:
         registry = self.module.load_registry()

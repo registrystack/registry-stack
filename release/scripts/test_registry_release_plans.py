@@ -179,6 +179,8 @@ def manifest(version: str, release_id: str, source_ref: str, status: str) -> dic
         inventory += ("registry-language-server",)
     if REGISTRY_RELEASE.release_roster.session_in_release(version_tuple):
         inventory += ("registry-session",)
+    if REGISTRY_RELEASE.release_roster.evidence_oid4vp_in_release(version_tuple):
+        inventory += ("evidence-oid4vp",)
     if REGISTRY_RELEASE.release_roster.scheduling_installer_in_release(version_tuple):
         inventory += ("scheduling-installer",)
     if version_tuple >= (0, 39, 0):
