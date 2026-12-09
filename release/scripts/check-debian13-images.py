@@ -74,7 +74,7 @@ RUNTIME_PACKAGES = {
     },
 }
 
-# These two Rust runtimes use the vendor's base without OpenSSL. Keep the GCC
+# These Rust runtimes use the vendor's base without OpenSSL. Keep the GCC
 # unwinder from stable Debian, including its exact gcc-14-base dependency.
 BASE_NOSSL_GCC_PACKAGES = {
     "gcc-14-base": {
@@ -163,6 +163,7 @@ BASE_NOSSL_DOCKERFILES = {
     Path("release/docker/Dockerfile.coordinator"),
     Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
+    Path("release/docker/Dockerfile.documents"),
 }
 DOCKERFILE_FRONTEND = (
     "docker/dockerfile:1.7@sha256:"
@@ -189,6 +190,7 @@ DOCKERFILES = (
     Path("release/docker/Dockerfile.coordinator"),
     Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.adapter"),
+    Path("release/docker/Dockerfile.documents"),
 )
 
 # Adopter and development images. They build from source like the per-product
@@ -242,6 +244,7 @@ HTTP_PROBE_DOCKERFILES = {
         "binary": "evidence-oid4vp",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/evidence-oid4vp"]',
         "command": 'CMD ["serve", "--runtime-config", "/etc/registry-evidence-oid4vp/runtime.yaml"]',
+        "expose": "EXPOSE 8095",
     },
     Path("release/docker/Dockerfile.registry-render"): {
         "binary": "registry-render",
@@ -287,6 +290,7 @@ HTTP_PROBE_DOCKERFILES = {
         "tool": "coordinatorctl",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/coordinator"]',
         "command": 'CMD ["--runtime-config", "/etc/registry-coordinator/runtime.yaml"]',
+        "expose": "EXPOSE 8108",
     },
     Path("release/docker/Dockerfile.registry-session"): {
         "binary": "registry-session",
@@ -298,6 +302,13 @@ HTTP_PROBE_DOCKERFILES = {
         "tool": "adapterctl",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/adapter"]',
         "command": 'CMD ["serve", "--runtime-config", "/etc/registry-adapter/runtime.yaml", "--project", "/etc/registry-adapter/project"]',
+    },
+    Path("release/docker/Dockerfile.documents"): {
+        "binary": "documents",
+        "tool": "documentsctl",
+        "entrypoint": 'ENTRYPOINT ["/usr/local/bin/documents"]',
+        "command": 'CMD ["--runtime-config", "/etc/registry-documents/runtime.yaml", "serve"]',
+        "expose": "EXPOSE 8116",
     },
 }
 
@@ -441,10 +452,7 @@ def check_base_nossl_recipe(text: str, relative: Path, failures: list[str]) -> N
     service = f"registry-{binary.removeprefix('registry-')}"
     workdir = f"/var/lib/{service}"
     licenses = f"{root}/licenses/{binary}"
-    exposed_ports = {
-        "coordinator": ("EXPOSE 8108",),
-        "evidence-oid4vp": ("EXPOSE 8095",),
-    }.get(binary, ())
+    exposed_ports = (contract["expose"],) if "expose" in contract else ()
 
     package_adds = tuple(line for line in preparation if line.startswith("ADD "))
     if package_adds != BASE_NOSSL_PACKAGE_ADDS:

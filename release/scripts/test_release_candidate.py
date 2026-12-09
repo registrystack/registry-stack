@@ -1543,6 +1543,75 @@ class ReleaseCandidateTest(TestCase):
                 )
             recipe.write_text(original, encoding="utf-8")
 
+    def test_document_store_joins_the_payload_from_its_first_release_without_an_image(
+        self,
+    ) -> None:
+        roster = self.module.release_roster
+
+        def surface(version: str) -> tuple:
+            return (
+                self.module._release_payload_inventory(version),
+                self.module._release_payload_inventory(version, nightly=True),
+                self.module._candidate_image_names(version),
+                self.module.image_operator_tools(version),
+            )
+
+        with (
+            mock.patch.object(roster, "DOCUMENTS_FIRST_RELEASE", None),
+            mock.patch.object(roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", None),
+        ):
+            held = {version: surface(version) for version in ("0.56.0", "0.57.0")}
+        added = {
+            f"{binary}-v0.57.0-{platform}": "binary"
+            for binary in ("documents", "documentsctl")
+            for platform in ("linux-amd64", "linux-arm64", "macos-arm64.tar.gz")
+        } | {
+            "documents-v0.57.0-install.sh": "installer",
+            "documents-install.sh": "installer",
+        }
+        with (
+            mock.patch.object(roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)),
+            mock.patch.object(roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", None),
+        ):
+            # An earlier release keeps its candidate roster unchanged.
+            self.assertEqual(held["0.56.0"], surface("0.56.0"))
+            inventory, nightly, images, tools = surface("0.57.0")
+            self.assertEqual(held["0.57.0"][0] | added, inventory)
+            self.assertEqual(held["0.57.0"][1] | added, nightly)
+            self.assertEqual(held["0.57.0"][2], images)
+            self.assertEqual(held["0.57.0"][3], tools)
+            with mock.patch.object(roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", (0, 57, 0)):
+                self.assertEqual(
+                    held["0.57.0"][2] | {"documents"},
+                    self.module._candidate_image_names("0.57.0"),
+                )
+                self.assertEqual(
+                    "documentsctl", self.module.image_operator_tools("0.57.0")["documents"]
+                )
+                self.assertEqual(held["0.56.0"][2], self.module._candidate_image_names("0.56.0"))
+
+    def test_document_store_image_cannot_join_before_its_packages_are_bootstrapped(
+        self,
+    ) -> None:
+        # The Dockerfile, the staged binaries and the image recipe are ready;
+        # the private candidate package identity is an operator prerequisite.
+        roster = self.module.release_roster
+        with (
+            mock.patch.object(roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)),
+            mock.patch.object(roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", (0, 57, 0)),
+        ):
+            with self.assertRaisesRegex(
+                self.module.CandidateError,
+                "CANDIDATE_PACKAGES must contain documents-candidate",
+            ):
+                self.module.check_image_onboarding(
+                    ROOT, "0.57.0", allow_missing_baseline=True
+                )
+            with self.assertRaisesRegex(
+                self.module.CandidateError, "documents advisory baseline is missing"
+            ):
+                self.module.check_image_onboarding(ROOT, "0.57.0")
+
     def test_no_version_ships_the_document_store_while_it_is_held_out(
         self,
     ) -> None:

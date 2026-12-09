@@ -1094,6 +1094,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             'set -euo pipefail\nversion="0.44.0"\n'
             'destination="${RUNNER_TEMP}/rstack-install-smoke"\n'
             'coordinator_in_release=false\n'
+            'documents_component=false\n'
             + 'test -L '
             + smoke.split("test -L ", 1)[1]
         )
@@ -2059,6 +2060,56 @@ class MessagingClientWorkflowStructureTest(unittest.TestCase):
                     adapter,
                 )
                 self.assertNotIn("dist/image-bin/adapter", adapter)
+
+    def test_document_store_smokes_follow_the_shared_release_roster(self) -> None:
+        for name, job in (
+            ("release-candidate.yml", "build-canonical"),
+            ("release-rehearsal.yml", "canonical-linux"),
+        ):
+            with self.subTest(workflow=name):
+                _, document = workflow(name)
+                smoke = step_run(document, job, "Merge and smoke the canonical Linux payload")
+                self.assertIn("documents-in-release", smoke)
+                documents = smoke.split("documents-in-release", 1)[1].split("\nfi\n", 1)[0]
+                self.assertIn('if [[ "${documents_in_release}" == true ]]; then', documents)
+                self.assertIn("for documents_binary in documents documentsctl; do", documents)
+                self.assertIn("--version", documents)
+                self.assertIn("--project products/documents/examples/starter", documents)
+                self.assertIn(
+                    "--runtime-config products/documents/examples/starter/runtime.example.yaml",
+                    documents,
+                )
+                # The staged image binaries are smoked only when the held
+                # image joins the roster.
+                image = documents.split("documents-image-in-release", 1)[1]
+                self.assertIn(
+                    'if [[ "${documents_image_in_release}" == true ]]; then', image
+                )
+                self.assertIn('"dist/image-bin/${documents_binary}" --version', image)
+                self.assertNotIn(
+                    "dist/image-bin", documents.split("documents-image-in-release", 1)[0]
+                )
+
+    def test_rstack_smoke_installs_the_document_store_only_when_released(self) -> None:
+        _, document = workflow("release-candidate.yml")
+        smoke = step_run(
+            document,
+            "assemble",
+            "Smoke release-pinned rstack installation from verified local assets",
+        )
+        self.assertIn(
+            """if jq -e '.components.components | has("documents")' """
+            "candidate/release-candidate-manifest.json >/dev/null; then\n"
+            "  documents_component=true\n"
+            "  components+=(documents)\n",
+            smoke,
+        )
+        verified = smoke.split('if [[ "${documents_component}" == true ]]; then', 1)[1]
+        self.assertIn('any(.name == "documents" and .installed == true)', verified)
+        self.assertIn(
+            'test "$("${rstack[@]}" documents --version)" = "documentsctl ${version}"',
+            verified,
+        )
 
     def test_release_client_jobs_select_messaging_from_the_shared_roster(self) -> None:
         for name, job, steps in (

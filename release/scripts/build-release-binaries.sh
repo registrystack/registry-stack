@@ -207,6 +207,20 @@ adapter_image_in_release="$(python3 "${script_dir}/release_roster.py" \
 if [[ "${adapter_image_in_release}" == true ]]; then
   include_adapter_image=1
 fi
+# Document Store binaries have an independent boundary from image publication,
+# and a nightly never carries the image.
+include_documents=0
+documents_in_release="$(python3 "${script_dir}/release_roster.py" \
+  documents-in-release "${version}")"
+if [[ "${documents_in_release}" == true ]]; then
+  include_documents=1
+fi
+include_documents_image=0
+documents_image_in_release="$(python3 "${script_dir}/release_roster.py" \
+  documents-image-in-release "${version}")"
+if [[ -z "${nightly_tag}" && "${documents_image_in_release}" == true ]]; then
+  include_documents_image=1
+fi
 
 if [[ "${group}" == discovery ]]; then
   include_discovery=1
@@ -418,6 +432,19 @@ build_payload() {
       if [[ "${include_adapter_image}" -eq 1 ]]; then
         cp target/release/adapter dist/image-bin/adapter
         cp target/release/adapterctl dist/image-bin/adapterctl
+      fi
+    fi
+
+    if [[ "${include_documents}" -eq 1 ]]; then
+      cargo build --release --locked \
+        -p registry-documents --bin documents
+      cp target/release/documents "dist/bin/documents-${RELEASE_TAG}-linux-amd64"
+      cargo build --release --locked \
+        -p registry-documentsctl --bin documentsctl
+      cp target/release/documentsctl "dist/bin/documentsctl-${RELEASE_TAG}-linux-amd64"
+      if [[ "${include_documents_image}" -eq 1 ]]; then
+        cp target/release/documents dist/image-bin/documents
+        cp target/release/documentsctl dist/image-bin/documentsctl
       fi
     fi
 
@@ -656,6 +683,8 @@ docker run --rm \
   --env RELEASE_INCLUDE_COORDINATOR_IMAGE="${include_coordinator_image}" \
   --env RELEASE_INCLUDE_ADAPTER="${include_adapter}" \
   --env RELEASE_INCLUDE_ADAPTER_IMAGE="${include_adapter_image}" \
+  --env RELEASE_INCLUDE_DOCUMENTS="${include_documents}" \
+  --env RELEASE_INCLUDE_DOCUMENTS_IMAGE="${include_documents_image}" \
   --env RELEASE_INCLUDE_LANGUAGE_SERVER="${include_language_server}" \
   --env RELEASE_INCLUDE_EVIDENCE_OID4VCI_IMAGE="${include_evidence_oid4vci_image}" \
   --env RELEASE_TAG="${tag}" \
@@ -795,6 +824,15 @@ if [[ "${group}" == all || "${group}" == core ]]; then
     )
     if [[ "${include_adapter_image}" -eq 1 ]]; then
       image_bin_binaries+=(adapter adapterctl)
+    fi
+  fi
+  if [[ "${include_documents}" -eq 1 ]]; then
+    bin_assets+=(
+      "documents-${tag}-linux-amd64"
+      "documentsctl-${tag}-linux-amd64"
+    )
+    if [[ "${include_documents_image}" -eq 1 ]]; then
+      image_bin_binaries+=(documents documentsctl)
     fi
   fi
 fi

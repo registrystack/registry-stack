@@ -63,9 +63,13 @@ Coordinator image, but nightlies keep it out while
 `COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE` is `None`, until the Coordinator
 release advisory baseline is reviewed. Until then, nightlies from base version
 v0.52.0 use v2.6, which carries the Coordinator binaries without the image.
-No profile carries the Registry Document Store, which stays held out while
-`DOCUMENTS_FIRST_RELEASE` is `None`. No profile carries the Session binary or
-image. Numbered releases add the binary in v0.51.0 and the image in v0.52.0.
+`registry-stack.nightly-roster.v2.8` and `registry-stack.nightly-roster.v2.9`
+add the Registry Document Store `documents` and `documentsctl` binaries on all
+three platforms and the `documents` installer to v2.6 and v2.7 respectively,
+from the base version that `DOCUMENTS_FIRST_RELEASE` names. No nightly carries
+them while it is `None`, and no profile carries the Document Store image.
+No profile carries the Session binary or image. Numbered releases add the
+binary in v0.51.0 and the image in v0.52.0.
 An incompatible inventory requires a new schema and profile. The reader still accepts frozen
 `registry-stack.nightly.v1` manifests, including historical v0.39.0 nightlies
 that carried Relay, so an existing channel head can be reconciled and advanced

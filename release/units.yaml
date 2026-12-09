@@ -94,6 +94,16 @@
         "images": ["discovery"]
       }
     },
+    "documents": {
+      "display_name": "Registry Document Store",
+      "status": "held",
+      "tag_prefix": "documents/",
+      "asset_prefix": "registry-documents",
+      "members": ["documents", "documentsctl"],
+      "artifact_patterns": ["documents-v*-*", "documents-install.sh", "documentsctl-v*-*"],
+      "dependencies": [],
+      "candidate": null
+    },
     "evidence-oid4vci": {
       "display_name": "Registry Evidence OID4VCI",
       "status": "held",

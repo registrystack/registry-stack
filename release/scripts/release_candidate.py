@@ -82,6 +82,7 @@ IMAGE_OPERATOR_TOOLS = {
     "messaging": "messagingctl",
     "coordinator": "coordinatorctl",
     "adapter": "adapterctl",
+    "documents": "documentsctl",
 }
 # Registry Messaging joins the release set from the release that
 # release_roster.MESSAGING_FIRST_RELEASE names.
@@ -102,6 +103,9 @@ SESSION_RUNTIME_IMAGE_NAMES = {"registry-session"}
 # The Registry Adapter facade image joins the release set from the release that
 # release_roster.ADAPTER_IMAGE_FIRST_RELEASE names.
 ADAPTER_RUNTIME_IMAGE_NAMES = {"adapter"}
+# The Registry Document Store image joins the release set from the release that
+# release_roster.DOCUMENTS_IMAGE_FIRST_RELEASE names.
+DOCUMENTS_RUNTIME_IMAGE_NAMES = {"documents"}
 V2_TOP_LEVEL_FIELDS = {
     "schema_version",
     "repository",
@@ -153,6 +157,7 @@ SECURITY_EVIDENCE_REQUIRED_FILES = SECURITY_EVIDENCE_COMMON_REQUIRED_FILES | {
         | SESSION_RUNTIME_IMAGE_NAMES
         | ADAPTER_RUNTIME_IMAGE_NAMES
         | {"functions-host"}
+        | DOCUMENTS_RUNTIME_IMAGE_NAMES
     )
     for directory, suffix in (
         ("image-sbom", "spdx"),
@@ -204,6 +209,8 @@ def _candidate_image_names(version: str) -> set[str]:
         image_names = image_names | ADAPTER_RUNTIME_IMAGE_NAMES
     if parsed >= release_roster.FUNCTIONS_HOST_IMAGE_FIRST_RELEASE:
         image_names = image_names | {"functions-host"}
+    if release_roster.documents_image_in_release(parsed):
+        image_names = image_names | DOCUMENTS_RUNTIME_IMAGE_NAMES
     if not release_roster.relay_in_release(parsed):
         image_names = image_names - {"relay"}
     return image_names

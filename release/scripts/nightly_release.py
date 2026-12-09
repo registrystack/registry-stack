@@ -172,6 +172,24 @@ V2_6_PAYLOAD_TEMPLATES = tuple(
     )
 )
 V2_7_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.7"
+# Document Store binaries and their installer join from the base version that
+# release_roster.DOCUMENTS_FIRST_RELEASE names. Nightlies never carry its image.
+V2_8_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.8"
+V2_8_INSTALLERS = tuple(sorted((*V2_4_INSTALLERS, "documents")))
+V2_8_PAYLOAD_TEMPLATES = tuple(
+    sorted(
+        (
+            *V2_6_PAYLOAD_TEMPLATES,
+            "documents-{tag}-linux-amd64",
+            "documents-{tag}-linux-arm64",
+            "documents-{tag}-macos-arm64.tar.gz",
+            "documentsctl-{tag}-linux-amd64",
+            "documentsctl-{tag}-linux-arm64",
+            "documentsctl-{tag}-macos-arm64.tar.gz",
+        )
+    )
+)
+V2_9_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.9"
 V2_ROSTER_PROFILES = {
     V2_ROSTER_PROFILE: (V2_IMAGES, V2_INSTALLERS, V2_PAYLOAD_TEMPLATES),
     V2_1_ROSTER_PROFILE: (V2_1_IMAGES, V2_INSTALLERS, V2_1_PAYLOAD_TEMPLATES),
@@ -181,6 +199,8 @@ V2_ROSTER_PROFILES = {
     V2_5_ROSTER_PROFILE: (V2_1_IMAGES, V2_4_INSTALLERS, V2_4_PAYLOAD_TEMPLATES),
     V2_6_ROSTER_PROFILE: (V2_IMAGES, V2_4_INSTALLERS, V2_6_PAYLOAD_TEMPLATES),
     V2_7_ROSTER_PROFILE: (V2_1_IMAGES, V2_4_INSTALLERS, V2_6_PAYLOAD_TEMPLATES),
+    V2_8_ROSTER_PROFILE: (V2_IMAGES, V2_8_INSTALLERS, V2_8_PAYLOAD_TEMPLATES),
+    V2_9_ROSTER_PROFILE: (V2_1_IMAGES, V2_8_INSTALLERS, V2_8_PAYLOAD_TEMPLATES),
 }
 INSTALLERS.update(release_roster.ADDITIONAL_INSTALLERS)
 
@@ -336,13 +356,14 @@ def read_manifest(path: Path) -> dict:
 
 
 def image_names(version: str) -> list[str]:
-    # Session, Functions host, and Evidence OID4VP ship only in numbered
+    # Session, Functions host, Evidence OID4VP and Document Store ship only in numbered
     # releases. Nightlies keep their frozen roster.
     names = (
         release_candidate._candidate_image_names(version)
         - release_candidate.SESSION_RUNTIME_IMAGE_NAMES
         - release_candidate.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
         - {"functions-host"}
+        - release_candidate.DOCUMENTS_RUNTIME_IMAGE_NAMES
     )
     parsed = tuple(int(part) for part in version.split("."))
     if not release_roster.coordinator_nightly_image_in_release(parsed):
@@ -377,6 +398,11 @@ def current_roster(version: str, tag: str) -> dict:
     parsed = tuple(int(part) for part in version.split("."))
     if parsed >= release_roster.ALL_PLATFORMS_FIRST_RELEASE:
         coordinator_image = release_roster.coordinator_nightly_image_in_release(parsed)
+        if release_roster.documents_in_release(parsed):
+            return frozen_roster(
+                V2_9_ROSTER_PROFILE if coordinator_image else V2_8_ROSTER_PROFILE,
+                tag,
+            )
         if release_roster.language_server_in_release(parsed):
             return frozen_roster(
                 V2_7_ROSTER_PROFILE if coordinator_image else V2_6_ROSTER_PROFILE,

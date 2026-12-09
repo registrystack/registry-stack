@@ -25,6 +25,7 @@ TITLES = {
     "registry-manifest": "Manifest",
     "coordinator": "Coordinator",
     "adapter": "Adapter",
+    "documents": "Document Store",
 }
 
 

@@ -445,6 +445,25 @@ jobs:
               --profile products/adapter/profiles/breg-records/profile.yaml \
               --pack products/adapter/packs/dhis2-tracker/pack.yaml >/dev/null
           fi
+          documents_in_release="$(python3 release/scripts/release_roster.py \
+            documents-in-release "${REHEARSAL_VERSION}")"
+          if [[ "${documents_in_release}" == true ]]; then
+            for documents_binary in documents documentsctl; do
+              test "$("dist/bin/${documents_binary}-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
+                "${documents_binary} ${REHEARSAL_VERSION}"
+            done
+            "dist/bin/documentsctl-v${REHEARSAL_VERSION}-linux-amd64" check \
+              --project products/documents/examples/starter \
+              --runtime-config products/documents/examples/starter/runtime.example.yaml >/dev/null
+            documents_image_in_release="$(python3 release/scripts/release_roster.py \
+              documents-image-in-release "${REHEARSAL_VERSION}")"
+            if [[ "${documents_image_in_release}" == true ]]; then
+              for documents_binary in documents documentsctl; do
+                test "$("dist/image-bin/${documents_binary}" --version)" = \
+                  "${documents_binary} ${REHEARSAL_VERSION}"
+              done
+            fi
+          fi
 
           render_in_release="$(python3 release/scripts/release_roster.py \
             render-in-release "${REHEARSAL_VERSION}")"

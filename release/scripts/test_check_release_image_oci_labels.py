@@ -649,7 +649,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
             build_calls = [
                 call for call in read_calls(docker_log) if call[:2] == ["buildx", "build"]
             ]
-            self.assertEqual(30, len(build_calls))
+            self.assertEqual(32, len(build_calls))
             dockerfiles = []
             for call in build_calls:
                 self.assertEqual(["buildx", "build"], call[:2])
@@ -687,6 +687,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                     str(ROOT / "release/docker/Dockerfile.messaging"),
                     str(ROOT / "release/docker/Dockerfile.coordinator"),
                     str(ROOT / "release/docker/Dockerfile.adapter"),
+                    str(ROOT / "release/docker/Dockerfile.documents"),
                     str(ROOT / "release/docker/Dockerfile.registry-session"),
                 },
                 set(dockerfiles),
@@ -710,6 +711,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 "messaging",
                 "coordinator",
                 "adapter",
+                "documents",
                 "registry-session",
             ):
                 self.assertEqual(
@@ -749,6 +751,8 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                                 "coordinatorctl",
                                 "adapter",
                                 "adapterctl",
+                                "documents",
+                                "documentsctl",
                                 "registry-session",
                             )
                         )
@@ -779,6 +783,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                     "correct-messaging-first",
                     "correct-coordinator-first",
                     "correct-adapter-first",
+                    "correct-documents-first",
                     "correct-registry-session-first",
                 },
                 {
@@ -802,7 +807,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 for call in python_calls
                 if call and call[0].endswith("compare-release-image-layouts.py")
             ]
-            self.assertEqual(15, len(comparisons))
+            self.assertEqual(16, len(comparisons))
             self.assertEqual(1, sum("--rootfs-only" in call for call in comparisons))
 
 

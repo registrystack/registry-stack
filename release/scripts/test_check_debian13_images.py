@@ -21,6 +21,7 @@ BASE_NOSSL_IMAGES = (
     Path("release/docker/Dockerfile.coordinator"),
     Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
+    Path("release/docker/Dockerfile.documents"),
 )
 BASE_NOSSL = (
     "gcr.io/distroless/base-nossl-debian13:nonroot@sha256:"
@@ -133,6 +134,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.coordinator"),
                 Path("release/docker/Dockerfile.registry-session"),
                 Path("release/docker/Dockerfile.adapter"),
+                Path("release/docker/Dockerfile.documents"),
             },
             set(POLICY.DOCKERFILES),
         )
@@ -152,6 +154,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.coordinator"),
                 Path("release/docker/Dockerfile.registry-session"),
                 Path("release/docker/Dockerfile.adapter"),
+                Path("release/docker/Dockerfile.documents"),
             },
             set(POLICY.HTTP_PROBE_DOCKERFILES),
         )
@@ -584,7 +587,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn("<runtime-root> <package-dir> [cc|base-nossl]", result.stderr)
 
-    def test_base_nossl_is_bound_to_coordinator_and_session(self) -> None:
+    def test_base_nossl_is_bound_to_coordinator_session_and_documents(self) -> None:
         for relative in POLICY.DOCKERFILES + POLICY.ADOPTER_DOCKERFILES:
             with self.subTest(relative=relative):
                 text = (POLICY.ROOT / relative).read_text(encoding="utf-8")
@@ -650,6 +653,36 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                         ),
                         failures,
                     )
+
+    def test_base_nossl_images_bind_their_exposed_port(self) -> None:
+        for relative, exposed in (
+            (Path("release/docker/Dockerfile.coordinator"), "EXPOSE 8108"),
+            (Path("release/docker/Dockerfile.documents"), "EXPOSE 8116"),
+        ):
+            self.assertEqual(exposed, POLICY.HTTP_PROBE_DOCKERFILES[relative]["expose"])
+            source = (POLICY.ROOT / relative).read_text(encoding="utf-8")
+            for replacement in ("", "EXPOSE 8080\n"):
+                with (
+                    self.subTest(relative=relative, replacement=replacement),
+                    tempfile.TemporaryDirectory() as temporary,
+                ):
+                    root = Path(temporary)
+                    self.repository_copy(root)
+                    self.assertIn(f"{exposed}\n", source)
+                    (root / relative).write_text(
+                        source.replace(f"{exposed}\n", replacement, 1), encoding="utf-8"
+                    )
+                    failures = POLICY.check_repository(root)
+                    self.assertTrue(
+                        any(
+                            str(relative) in failure
+                            and "fixed runtime instructions" in failure
+                            for failure in failures
+                        ),
+                        failures,
+                    )
+        session = POLICY.HTTP_PROBE_DOCKERFILES[Path("release/docker/Dockerfile.registry-session")]
+        self.assertNotIn("expose", session)
 
     def test_release_images_pin_dated_runtime_package_inputs(self) -> None:
         relative = Path("release/docker/Dockerfile.evidence")
@@ -838,6 +871,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.messaging"): "messagingctl",
                 Path("release/docker/Dockerfile.coordinator"): "coordinatorctl",
                 Path("release/docker/Dockerfile.adapter"): "adapterctl",
+                Path("release/docker/Dockerfile.documents"): "documentsctl",
             },
             {
                 relative: contract["tool"]
