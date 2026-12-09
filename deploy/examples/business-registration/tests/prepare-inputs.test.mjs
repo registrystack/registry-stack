@@ -218,6 +218,12 @@ test('claim staging gives the comparison client only its own scoped Lookup', { s
     id: 'business-claim-proof-reader', publicJwksFile: 'claim-authorization/proof-reader.jwks.json', roles: ['claim-proof-reader'],
     claims: { registry_office: 'central' },
   }])
+  assert.deepEqual(read('identity-deployment.yaml').sessionExchangeClients, [{
+    id: 'business-claimant',
+    identityProvider: 'https://claimant.reference.test:9543',
+    products: ['breg'],
+    roles: [],
+  }])
   const [publicKey] = read('claim-authorization/proof-reader.jwks.json', JSON.parse).keys
   assert.equal(publicKey.d, undefined)
   const { d, ...privateKeyPublicFields } = read('claim-authorization/proof-reader.jwk', JSON.parse)

@@ -253,7 +253,7 @@ fn external_session_identity_projects_exchange_only() {
     assert_eq!(
         generated.summary.exchange_grants,
         vec![
-            "People who sign in through `citizen` at its identity provider reach breg, casework, documents without scopes."
+            "People who sign in through `citizen` at its identity provider reach breg, casework and documents without scopes."
         ]
     );
 }
@@ -678,7 +678,7 @@ fn external_session_exchange_grants_enforce_all_seven_agreement_checks_g1_throug
     assert_eq!(
         generated.summary.exchange_grants,
         vec![
-            "People who sign in through `citizen` at its identity provider receive `resident-applicant` on casework, documents, and reach breg without scopes."
+            "People who sign in through `citizen` at its identity provider receive `resident-applicant` on casework and documents, and reach breg without scopes."
         ]
     );
     let receipt = session_receipt::read("receipt.json", &generated.files[RECEIPT_FILE])

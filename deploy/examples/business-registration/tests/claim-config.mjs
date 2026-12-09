@@ -35,9 +35,11 @@ export function applyClaimSession(session) {
   }
 }
 
-// The identity generator provisions the exchange client but only emits
-// sessionApps metadata for native ThunderID apps. Describe the external fixture
-// app to the function generator without registering it as a native login.
+// The identity generator provisions the exchange client with roles: [] while
+// ThunderID 1.0.3 does not enforce exchange grants and the client-bound
+// claimant profile stays out of product facts. Attach the claimant page role to
+// the exchange client entry for the function generator without registering it
+// as a native login.
 export function issuerService(declaration) {
   const claimant = declaration.roles.claimant
   if (claimant?.actorKind !== 'human' ||
@@ -53,20 +55,23 @@ const digest = value => 'sha256:' + createHash('sha256').update(value).digest('h
 
 export function claimFunctionIdentity(receipt, session, declaration, projected, parse) {
   const signIn = session.signIns[claimantExchangeClient]
+  const exchange = receipt.sessionExchangeClients?.[claimantExchangeClient]
   if (receipt.inputs.service.digest !== digest(projected) ||
       JSON.stringify(parse(projected)) !== JSON.stringify(issuerService(parse(declaration)))) {
     throw new Error('The issuer receipt must bind the native identity projection of the exact service.')
   }
   if (receipt.sessionApps[signIn.clientId] || receipt.clients[signIn.clientId] ||
-      receipt.clients[claimantExchangeClient]?.signingKeyRef !== signIn.productTokens.signingKeyRef) {
+      receipt.clients[claimantExchangeClient]?.signingKeyRef !== signIn.productTokens.signingKeyRef ||
+      !exchange || !Array.isArray(exchange.roles) || exchange.roles.length !== 0 ||
+      JSON.stringify(exchange.audiences) !== JSON.stringify([session.personAudience])) {
     throw new Error('Generated identities do not match the claimant exchange.')
   }
   return {
     ...receipt,
     inputs: { ...receipt.inputs, service: { ...receipt.inputs.service, digest: digest(declaration) } },
-    sessionApps: {
-      ...receipt.sessionApps,
-      [signIn.clientId]: { roles: ['claimant'], products: ['breg'], audiences: [session.personAudience] },
+    sessionExchangeClients: {
+      ...receipt.sessionExchangeClients,
+      [claimantExchangeClient]: { ...exchange, roles: ['claimant'] },
     },
   }
 }

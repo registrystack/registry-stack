@@ -123,8 +123,9 @@ If profiles reach the same Record, the same subject string can match its owner u
 
 A scoped product token is issued for an external sign-in kind only under a `sessionExchangeClients` grant in `identity-deployment.yaml`. No claim from the external provider selects or widens that grant.
 The grant applies to every person the external provider authenticates through that sign-in kind. Grant only access profiles whose row boundaries bind records to the person's own `sub`.
-Session refuses the whole sign-in if any exchange fails or returns a response `scope` parameter or JWT `scope` claim carrying a scope Session did not request for that audience.
+Session refuses the whole sign-in if any exchange fails or returns a response `scope` parameter or JWT `scope` or `scp` claim carrying a scope Session did not request for that audience.
 On ThunderID 1.0.3, the identity generator refuses any grant that resolves to non-empty scopes (`identity.session.exchange-grant-unenforced`), and the sign-in kind stays scope-free.
+While that 1.0.3 hold is active, generated receipts keep `roles: []` for external sign-in kinds, and scoped page roles take effect once the issuer enforces exchange grants.
 The existing delegation residual still holds: a registry-side client with the exchange grant and a live person token can obtain another token in its own client name.
 With a scoped grant, a stolen exchange signing key plus a live provider ID token yields the granted scopes. Keep the exchange signing key in Session custody.
 

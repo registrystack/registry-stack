@@ -584,7 +584,7 @@ Session verifies the ID token for `citizen-pages` after one browser round trip a
 Use a list in `productTokens.scopes` to request the same scopes for every admitted audience.
 For different requests, key the map by the exact audience URIs. Include every admitted audience, including any Casework source audience. Write `[]` where the exchange should omit the scope parameter.
 The Session check names any missing or unexpected audience in the map.
-Session refuses the whole sign-in if any exchange is refused or returns a response `scope` parameter or JWT `scope` claim carrying a scope Session did not request for that audience.
+Session refuses the whole sign-in if any exchange is refused or returns a response `scope` parameter or JWT `scope` or `scp` claim carrying a scope Session did not request for that audience.
 
 In `identity-deployment.yaml`, add a `sessionExchangeClients` entry for every external sign-in kind with `id`, `identityProvider`, `products`, and `roles`:
 
@@ -600,6 +600,7 @@ Each entry pairs one external sign-in kind's `productTokens.clientId` and `ident
 Use `roles: []` for a scope-free sign-in kind.
 When you run the [identity generator](../../operate/advanced/generate-identity-configuration/) with `--session-runtime-config FILE`, it checks exact agreement on pairing, provider, audiences, human claim-free roles, and per-audience scopes in one run, records `sessionExchangeClients` in `identity-receipt.json`, and prints a plain-language summary line for each entry.
 With the pinned ThunderID 1.0.3 issuer, the generator refuses any grant that resolves to non-empty scopes (`identity.session.exchange-grant-unenforced`), so keep `roles: []` and every requested scope list empty until a proven issuer enforces exchange grants.
+While that 1.0.3 hold is active, generated receipts keep `roles: []` for external sign-in kinds, so scoped page roles take effect once the issuer enforces exchange grants.
 Register each product audience as a ThunderID resource server.
 
 {/* Evidence: crates/registry-session/src/config.rs product_token_scope_findings, audience_set;
