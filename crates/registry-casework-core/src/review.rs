@@ -4892,10 +4892,31 @@ mod tests {
             original_digest
         );
         let asks: ReviewStageAsksPolicy = serde_json::from_value(json!({
-            "pauseClocks": false, "onDue": "return-to-reviewer"
+            "pauseClocks": false,
+            "onDue": "return-to-reviewer",
+            "requireAnswerBeforeApproval": false
         }))
         .unwrap();
+        assert_eq!(asks, ReviewStageAsksPolicy::default());
         assert_eq!(serde_json::to_value(asks).unwrap(), json!({}));
+
+        let mut omitted_asks = original_bytes.clone();
+        omitted_asks["stages"][0]["asks"] = json!({});
+        let omitted_asks: ReviewPolicy = serde_json::from_value(omitted_asks).unwrap();
+        let mut explicit_false_asks = original_bytes;
+        explicit_false_asks["stages"][0]["asks"] = json!({
+            "requireAnswerBeforeApproval": false
+        });
+        let explicit_false_asks: ReviewPolicy =
+            serde_json::from_value(explicit_false_asks).unwrap();
+        assert_eq!(
+            serde_json::to_value(&explicit_false_asks).unwrap(),
+            serde_json::to_value(&omitted_asks).unwrap()
+        );
+        assert_eq!(
+            explicit_false_asks.digest_with(&dependencies).unwrap(),
+            omitted_asks.digest_with(&dependencies).unwrap()
+        );
     }
 
     #[test]

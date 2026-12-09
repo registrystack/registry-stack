@@ -75,6 +75,48 @@ const AUTHORIZATION_STYLE: &str = concat!(
 );
 const AUTHORIZATION_STYLE_SOURCE: &str = "'sha256-i3mi5pWBOKbHzl4SKLXncpP9LxCxqcnrWUa8Byx/DVs='";
 
+struct PickerPage<'a> {
+    kicker: &'a str,
+    intro: &'a str,
+    action: &'a str,
+    transaction: &'a str,
+    choices: &'a str,
+    callback_origin: &'a str,
+    referrer_policy: &'static str,
+}
+
+fn render_person_choice(alias: &str, display_name: Option<&str>) -> String {
+    format!(
+        "<label class=\"choice\"><input type=\"radio\" name=\"identity\" value=\"{}\" required><span>{}</span></label>",
+        escape_html(alias),
+        escape_html(display_name.unwrap_or(alias)),
+    )
+}
+
+fn authorization_picker_response(picker: PickerPage<'_>) -> Response {
+    let page = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Choose a test person</title><style>{AUTHORIZATION_STYLE}</style></head><body><main class=\"card\"><p class=\"kicker\">{}</p><h1>Choose a test person</h1><p class=\"intro\">{}</p><form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"transaction\" value=\"{}\"><fieldset><legend>Available identities</legend><div class=\"choices\">{}</div><button type=\"submit\">Sign in</button></fieldset></form></main></body></html>",
+        escape_html(picker.kicker),
+        escape_html(picker.intro),
+        escape_html(picker.action),
+        escape_html(picker.transaction),
+        picker.choices,
+    );
+    let content_security_policy = format!(
+        "default-src 'none'; style-src {AUTHORIZATION_STYLE_SOURCE}; form-action 'self' {}; base-uri 'none'; frame-ancestors 'none'",
+        picker.callback_origin,
+    );
+    (
+        [
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::CONTENT_SECURITY_POLICY, content_security_policy),
+            (header::REFERRER_POLICY, picker.referrer_policy.to_owned()),
+        ],
+        Html(page),
+    )
+        .into_response()
+}
+
 #[derive(Clone)]
 pub(super) struct BrowserClient {
     pub(super) id: String,
@@ -986,13 +1028,7 @@ async fn esignet_authorize(
             state.allowed_actors.contains(*alias)
                 && state.input.plan.browser_eligible(alias, person)
         })
-        .map(|(alias, person)| {
-            format!(
-                "<label><input type=\"radio\" name=\"identity\" value=\"{}\" required> {}</label><br>",
-                escape_html(alias),
-                escape_html(person.display_name.as_deref().unwrap_or(alias)),
-            )
-        })
+        .map(|(alias, person)| render_person_choice(alias, person.display_name.as_deref()))
         .collect::<String>();
     if choices.is_empty() {
         return esignet_refusal("person selection", StatusCode::BAD_REQUEST, "access_denied");
@@ -1015,24 +1051,16 @@ async fn esignet_authorize(
         },
     );
     drop(pending);
-    let page = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Choose a test person</title><h1>Choose a test person</h1><p>Local eSignet stand-in. Synthetic development identities only.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"transaction\" value=\"{}\">{}<button type=\"submit\">Sign in</button></form></html>",
-        escape_html(&transaction),
-        choices,
-    );
     let callback_origin = authorization.redirect.origin().ascii_serialization();
-    let content_security_policy = format!(
-        "default-src 'none'; form-action 'self' {callback_origin}; base-uri 'none'; frame-ancestors 'none'"
-    );
-    (
-        [
-            (header::CACHE_CONTROL, "no-store".to_owned()),
-            (header::CONTENT_SECURITY_POLICY, content_security_policy),
-            (header::REFERRER_POLICY, "no-referrer".to_owned()),
-        ],
-        Html(page),
-    )
-        .into_response()
+    authorization_picker_response(PickerPage {
+        kicker: "Local eSignet stand-in",
+        intro: "Synthetic development identities only.",
+        action: "/authorize",
+        transaction: &transaction,
+        choices: &choices,
+        callback_origin: &callback_origin,
+        referrer_policy: "no-referrer",
+    })
 }
 
 async fn esignet_select_person(
@@ -1522,9 +1550,13 @@ async fn authorize(
             }
         }
     }
-    let choices = state.input.plan.people.iter()
+    let choices = state
+        .input
+        .plan
+        .people
+        .iter()
         .filter(|(name, _)| person_can_use(&state, name, &authorization))
-        .map(|(name, person)| format!("<label class=\"choice\"><input type=\"radio\" name=\"identity\" value=\"{}\" required><span>{}</span></label>", escape_html(name), escape_html(person.display_name.as_deref().unwrap_or(name))))
+        .map(|(name, person)| render_person_choice(name, person.display_name.as_deref()))
         .collect::<String>();
     if choices.is_empty() {
         return oauth_error(StatusCode::BAD_REQUEST, "access_denied");
@@ -1554,20 +1586,17 @@ async fn authorize(
     } else {
         ("", "no-referrer")
     };
-    let page = format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Choose a test person</title><style>{AUTHORIZATION_STYLE}</style></head><body><main class=\"card\"><p class=\"kicker\">Development preview</p><h1>Choose a test person</h1><p class=\"intro\">Use a synthetic identity to explore this local application.</p><form method=\"post\" action=\"{prefix}/authorize\"><input type=\"hidden\" name=\"transaction\" value=\"{}\"><fieldset><legend>Available identities</legend><div class=\"choices\">{}</div><button type=\"submit\">Sign in</button></fieldset></form></main></body></html>", escape_html(&transaction), choices);
+    let action = format!("{prefix}/authorize");
     let callback_origin = authorization.redirect.origin().ascii_serialization();
-    let content_security_policy = format!(
-        "default-src 'none'; style-src {AUTHORIZATION_STYLE_SOURCE}; form-action 'self' {callback_origin}; base-uri 'none'; frame-ancestors 'none'"
-    );
-    (
-        [
-            (header::CACHE_CONTROL, "no-store".to_owned()),
-            (header::CONTENT_SECURITY_POLICY, content_security_policy),
-            (header::REFERRER_POLICY, referrer_policy.to_owned()),
-        ],
-        Html(page),
-    )
-        .into_response()
+    authorization_picker_response(PickerPage {
+        kicker: "Development preview",
+        intro: "Use a synthetic identity to explore this local application.",
+        action: &action,
+        transaction: &transaction,
+        choices: &choices,
+        callback_origin: &callback_origin,
+        referrer_policy,
+    })
 }
 
 async fn select_person(
@@ -3977,6 +4006,9 @@ mod tests {
                     "person": {"subject": "synthetic-person", "client": "person-client",
                         "displayName": "External Person",
                         "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"]}}},
+                    "other": {"subject": "synthetic-other", "client": "other-client",
+                        "displayName": "Other <Person>",
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"]}}},
                     "machine": {"subject": "synthetic-machine", "client": "machine-client",
                         "client_credentials": true,
                         "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"]}}}
@@ -4001,7 +4033,11 @@ mod tests {
                 public_key: client_key.public(),
                 redirect_uri: "http://127.0.0.1:4000/session/callback".to_owned(),
             },
-            BTreeSet::from(["person".to_owned(), "machine".to_owned()]),
+            BTreeSet::from([
+                "person".to_owned(),
+                "other".to_owned(),
+                "machine".to_owned(),
+            ]),
         )
         .unwrap();
         server.activate(clock().unwrap() + 1800);
@@ -4049,10 +4085,35 @@ mod tests {
             let page = http.get(&authorize).send().await.unwrap();
             assert_eq!(page.status(), StatusCode::OK);
             assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(page.headers()[header::REFERRER_POLICY], "no-referrer");
+            assert_eq!(
+                page.headers()[header::CONTENT_SECURITY_POLICY]
+                    .to_str()
+                    .unwrap(),
+                format!(
+                    "default-src 'none'; style-src {AUTHORIZATION_STYLE_SOURCE}; form-action 'self' http://127.0.0.1:4000; base-uri 'none'; frame-ancestors 'none'"
+                )
+            );
             let page = page.text().await.unwrap();
-            assert!(page.contains("Local eSignet stand-in"));
-            assert!(page.contains("External Person"));
+            assert!(page.contains(&format!("<style>{AUTHORIZATION_STYLE}</style>")));
+            assert!(page.contains("<main class=\"card\">"));
+            assert!(page.contains("<p class=\"kicker\">Local eSignet stand-in</p>"));
+            assert!(page.contains("<h1>Choose a test person</h1>"));
+            assert!(page.contains("<p class=\"intro\">Synthetic development identities only.</p>"));
+            assert!(page.contains("<form method=\"post\" action=\"/authorize\">"));
+            assert!(page.contains("<fieldset><legend>Available identities</legend>"));
+            assert!(page.contains("<div class=\"choices\">"));
+            assert!(page.contains(
+                "<label class=\"choice\"><input type=\"radio\" name=\"identity\" value=\"person\" required><span>External Person</span></label>"
+            ));
+            assert!(page.contains(
+                "<label class=\"choice\"><input type=\"radio\" name=\"identity\" value=\"other\" required><span>Other &lt;Person&gt;</span></label>"
+            ));
+            assert!(page.contains("<button type=\"submit\">Sign in</button></fieldset></form>"));
+            assert!(!page.contains("Other <Person>"));
             assert!(!page.contains("value=\"machine\""));
+            assert!(!page.contains("<script"));
+            assert!(!page.contains(" style="));
             let transaction = page
                 .split("name=\"transaction\" value=\"")
                 .nth(1)
