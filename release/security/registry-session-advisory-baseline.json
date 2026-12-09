@@ -20,7 +20,7 @@
       "sha256:eb7b5a19da3099c4f80908ddbf7078de1af8539077af1101c19e1eb587795ca4"
     ],
     "application_layer_ids": [
-      "sha256:2cf2a68dd1a610ca8f8ef572e1b5de10db54163b37c87aab314eb9f6467188d3",
+      "sha256:5b874225948cc3e902fc0df0c901eeb91d96fb6c2676d59db38be1360d23f85d",
       "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
     ],
     "config": {
@@ -42,7 +42,7 @@
       "exposed_ports": [],
       "stop_signal": ""
     },
-    "definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50"
+    "definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904"
   },
   "policies": [
     {
@@ -83,22 +83,22 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50",
-      "component_layer_id": "sha256:2cf2a68dd1a610ca8f8ef572e1b5de10db54163b37c87aab314eb9f6467188d3",
+      "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
+      "component_layer_id": "sha256:5b874225948cc3e902fc0df0c901eeb91d96fb6c2676d59db38be1360d23f85d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:330b75f8b2ac75d95f2600da6ea24dd981283d429dd493dc6172ea29d60e767e",
-        "reference_source_revision": "b8c0889167b409545cdfb8e2e6689122e6475af1",
+        "reference_image_digest": "sha256:611a5524393279aa26e410be664586aac14e10806784d8a83677db467de616f9",
+        "reference_source_revision": "692e0eb997557fcfe8b37e72d8920f511982b0f4",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50",
+        "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
-            "sha256": "sha256:8642358c60bdf4579911381070c69cc7b1a447809b73d483ce799c4421609d21"
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
           },
           {
             "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
-            "sha256": "sha256:cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662"
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
           },
           {
             "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
@@ -114,10 +114,10 @@
           },
           {
             "path": "/usr/local/bin/registry-session",
-            "sha256": "sha256:342a433776e234b040b51b603fde178e0030826d210f6b0a0ee816f779263b30"
+            "sha256": "sha256:b4e471ca4bdfa14f506df11d8b0713fab43a98a00ea353226288b76e416c166e"
           }
         ],
-        "definition_digest": "sha256:5f0e17cdee118e684556aa7634c4cdfcaea489632b12999ed946cf325abac08c"
+        "definition_digest": "sha256:a7dfe3f4283784dc6fd5da982b34c5d9b5239a2710abfbfc61d2d205ed1af683"
       }
     },
     {
@@ -145,22 +145,22 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50",
-      "component_layer_id": "sha256:2cf2a68dd1a610ca8f8ef572e1b5de10db54163b37c87aab314eb9f6467188d3",
+      "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
+      "component_layer_id": "sha256:5b874225948cc3e902fc0df0c901eeb91d96fb6c2676d59db38be1360d23f85d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:330b75f8b2ac75d95f2600da6ea24dd981283d429dd493dc6172ea29d60e767e",
-        "reference_source_revision": "b8c0889167b409545cdfb8e2e6689122e6475af1",
+        "reference_image_digest": "sha256:611a5524393279aa26e410be664586aac14e10806784d8a83677db467de616f9",
+        "reference_source_revision": "692e0eb997557fcfe8b37e72d8920f511982b0f4",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50",
+        "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
-            "sha256": "sha256:8642358c60bdf4579911381070c69cc7b1a447809b73d483ce799c4421609d21"
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
           },
           {
             "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
-            "sha256": "sha256:cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662"
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
           },
           {
             "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
@@ -176,22 +176,22 @@
           },
           {
             "path": "/usr/local/bin/registry-session",
-            "sha256": "sha256:342a433776e234b040b51b603fde178e0030826d210f6b0a0ee816f779263b30"
+            "sha256": "sha256:b4e471ca4bdfa14f506df11d8b0713fab43a98a00ea353226288b76e416c166e"
           }
         ],
-        "definition_digest": "sha256:5f0e17cdee118e684556aa7634c4cdfcaea489632b12999ed946cf325abac08c"
+        "definition_digest": "sha256:a7dfe3f4283784dc6fd5da982b34c5d9b5239a2710abfbfc61d2d205ed1af683"
       }
     },
     {
-      "vulnerability_id": "CVE-2026-84243",
+      "vulnerability_id": "CVE-2026-146837",
       "package": "libc6",
-      "installed_version": "2.41-12+deb13u5",
+      "installed_version": "2.41-12+deb13u6",
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-09, the Linux amd64 image at sha256:330b75f8b2ac75d95f2600da6ea24dd981283d429dd493dc6172ea29d60e767e was reviewed using v0.56.0 advisory evidence rehearsal 48196673864/1, job 147964211683, at source b8c0889167b409545cdfb8e2e6689122e6475af1. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.55.1 rehearsal 47969992200/1, the changed root filesystem entries are the shipped executable bytes at /usr/local/bin/registry-session. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and loader lookup semantics match the preceding review. Every exposure report lists no review-required entry. Previous review evidence. On 2026-12-08, the Linux amd64 image at sha256:4a4554402c5242241789bf4c652b448953eca580ccb25550aa49397f9d3ffa6f was reviewed using v0.55.1 advisory evidence rehearsal 47969992200/1, job 147174334968, at source f9e220038b7d83707f45367a87b6fc4c66d55ae8. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. The comparison used earlier v0.55.1 rehearsal 47924064828/1. All compared root filesystem entries match. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and loader lookup semantics match the preceding review. Previous review evidence. On 2026-12-07, the Linux amd64 image at sha256:4339b93e3ed223f8507ecfe80b6ee50672b7270584260d0a575e33a9a834db6f was reviewed using v0.55.0 advisory evidence rehearsal 47838174603/1, job 146721971271, at source bc71ab56b89b67ae5d3591ee18befdf6688d2b2d. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.54.0 rehearsal 47677335182/1, the changed root filesystem entries are the shipped executable bytes at /usr/local/bin/registry-session. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and loader lookup semantics match the preceding review. Previous review evidence. On 2026-12-06, the Linux amd64 image at sha256:d0f0fccb159f4424b35db5f69503dfd846bdfe18a6efac90ecc8b71dfb1cd93b was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/registry-session. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is glibc gettext LANGUAGE catalog selection. Glibc can reach gettext internally during ordinary error reporting. The reviewed executables retain their startup C message locale. Their imports and resolved lookups contain no locale setter or gettext entry point, and the shipped process has no locale overrides or message catalogs. The C message locale prevents selection of the affected LANGUAGE catalog path. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-08",
-      "expires_at": "2026-12-17",
+      "rationale": "On 2026-12-09, the Linux amd64 image at sha256:611a5524393279aa26e410be664586aac14e10806784d8a83677db467de616f9 was reviewed using v0.56.0 advisory evidence rehearsal 48284178096/1, job 148258089530, at source 692e0eb997557fcfe8b37e72d8920f511982b0f4. Decided by @jeremi on 2026-12-09T12:39Z. Both are local only, marked no-dsa (minor issue) by Debian and unfixed upstream. CVE-2026-146837 needs an attacker-controlled LANG containing a slash; CVE-2026-146838 is reachable only through the yi_US locale. The image runs as nonroot on distroless with no locales installed and an operator-controlled environment. v0.56.0 already ships the same libc6.",
+      "reviewed_at": "2026-12-09",
+      "expires_at": "2027-01-26",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
         "candidate_rootfs_changed",
@@ -207,22 +207,22 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50",
-      "component_layer_id": "sha256:2cf2a68dd1a610ca8f8ef572e1b5de10db54163b37c87aab314eb9f6467188d3",
+      "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
+      "component_layer_id": "sha256:5b874225948cc3e902fc0df0c901eeb91d96fb6c2676d59db38be1360d23f85d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:330b75f8b2ac75d95f2600da6ea24dd981283d429dd493dc6172ea29d60e767e",
-        "reference_source_revision": "b8c0889167b409545cdfb8e2e6689122e6475af1",
+        "reference_image_digest": "sha256:611a5524393279aa26e410be664586aac14e10806784d8a83677db467de616f9",
+        "reference_source_revision": "692e0eb997557fcfe8b37e72d8920f511982b0f4",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50",
+        "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
-            "sha256": "sha256:8642358c60bdf4579911381070c69cc7b1a447809b73d483ce799c4421609d21"
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
           },
           {
             "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
-            "sha256": "sha256:cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662"
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
           },
           {
             "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
@@ -238,10 +238,72 @@
           },
           {
             "path": "/usr/local/bin/registry-session",
-            "sha256": "sha256:342a433776e234b040b51b603fde178e0030826d210f6b0a0ee816f779263b30"
+            "sha256": "sha256:b4e471ca4bdfa14f506df11d8b0713fab43a98a00ea353226288b76e416c166e"
           }
         ],
-        "definition_digest": "sha256:5f0e17cdee118e684556aa7634c4cdfcaea489632b12999ed946cf325abac08c"
+        "definition_digest": "sha256:a7dfe3f4283784dc6fd5da982b34c5d9b5239a2710abfbfc61d2d205ed1af683"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-146838",
+      "package": "libc6",
+      "installed_version": "2.41-12+deb13u6",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "On 2026-12-09, the Linux amd64 image at sha256:611a5524393279aa26e410be664586aac14e10806784d8a83677db467de616f9 was reviewed using v0.56.0 advisory evidence rehearsal 48284178096/1, job 148258089530, at source 692e0eb997557fcfe8b37e72d8920f511982b0f4. Decided by @jeremi on 2026-12-09T12:39Z. Both are local only, marked no-dsa (minor issue) by Debian and unfixed upstream. CVE-2026-146837 needs an attacker-controlled LANG containing a slash; CVE-2026-146838 is reachable only through the yi_US locale. The image runs as nonroot on distroless with no locales installed and an operator-controlled environment. v0.56.0 already ships the same libc6.",
+      "reviewed_at": "2026-12-09",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
+      "component_layer_id": "sha256:5b874225948cc3e902fc0df0c901eeb91d96fb6c2676d59db38be1360d23f85d",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:611a5524393279aa26e410be664586aac14e10806784d8a83677db467de616f9",
+        "reference_source_revision": "692e0eb997557fcfe8b37e72d8920f511982b0f4",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/registry-session",
+            "sha256": "sha256:b4e471ca4bdfa14f506df11d8b0713fab43a98a00ea353226288b76e416c166e"
+          }
+        ],
+        "definition_digest": "sha256:a7dfe3f4283784dc6fd5da982b34c5d9b5239a2710abfbfc61d2d205ed1af683"
       }
     },
     {
@@ -269,22 +331,22 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50",
-      "component_layer_id": "sha256:2cf2a68dd1a610ca8f8ef572e1b5de10db54163b37c87aab314eb9f6467188d3",
+      "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
+      "component_layer_id": "sha256:5b874225948cc3e902fc0df0c901eeb91d96fb6c2676d59db38be1360d23f85d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:330b75f8b2ac75d95f2600da6ea24dd981283d429dd493dc6172ea29d60e767e",
-        "reference_source_revision": "b8c0889167b409545cdfb8e2e6689122e6475af1",
+        "reference_image_digest": "sha256:611a5524393279aa26e410be664586aac14e10806784d8a83677db467de616f9",
+        "reference_source_revision": "692e0eb997557fcfe8b37e72d8920f511982b0f4",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50",
+        "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
-            "sha256": "sha256:8642358c60bdf4579911381070c69cc7b1a447809b73d483ce799c4421609d21"
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
           },
           {
             "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
-            "sha256": "sha256:cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662"
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
           },
           {
             "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
@@ -300,10 +362,10 @@
           },
           {
             "path": "/usr/local/bin/registry-session",
-            "sha256": "sha256:342a433776e234b040b51b603fde178e0030826d210f6b0a0ee816f779263b30"
+            "sha256": "sha256:b4e471ca4bdfa14f506df11d8b0713fab43a98a00ea353226288b76e416c166e"
           }
         ],
-        "definition_digest": "sha256:5f0e17cdee118e684556aa7634c4cdfcaea489632b12999ed946cf325abac08c"
+        "definition_digest": "sha256:a7dfe3f4283784dc6fd5da982b34c5d9b5239a2710abfbfc61d2d205ed1af683"
       }
     },
     {
@@ -331,22 +393,22 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50",
-      "component_layer_id": "sha256:2cf2a68dd1a610ca8f8ef572e1b5de10db54163b37c87aab314eb9f6467188d3",
+      "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
+      "component_layer_id": "sha256:5b874225948cc3e902fc0df0c901eeb91d96fb6c2676d59db38be1360d23f85d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:330b75f8b2ac75d95f2600da6ea24dd981283d429dd493dc6172ea29d60e767e",
-        "reference_source_revision": "b8c0889167b409545cdfb8e2e6689122e6475af1",
+        "reference_image_digest": "sha256:611a5524393279aa26e410be664586aac14e10806784d8a83677db467de616f9",
+        "reference_source_revision": "692e0eb997557fcfe8b37e72d8920f511982b0f4",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:ed2d6065019a1f0fcf33598458683d694a9c60f8dba446ce86b6417d543d1d50",
+        "runtime_definition_digest": "sha256:f9aad1fad1d51f0062a7a65e837056d6e580edda6a3c6ac47e9e1d1f88783904",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
-            "sha256": "sha256:8642358c60bdf4579911381070c69cc7b1a447809b73d483ce799c4421609d21"
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
           },
           {
             "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
-            "sha256": "sha256:cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662"
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
           },
           {
             "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
@@ -362,10 +424,10 @@
           },
           {
             "path": "/usr/local/bin/registry-session",
-            "sha256": "sha256:342a433776e234b040b51b603fde178e0030826d210f6b0a0ee816f779263b30"
+            "sha256": "sha256:b4e471ca4bdfa14f506df11d8b0713fab43a98a00ea353226288b76e416c166e"
           }
         ],
-        "definition_digest": "sha256:5f0e17cdee118e684556aa7634c4cdfcaea489632b12999ed946cf325abac08c"
+        "definition_digest": "sha256:a7dfe3f4283784dc6fd5da982b34c5d9b5239a2710abfbfc61d2d205ed1af683"
       }
     }
   ]
