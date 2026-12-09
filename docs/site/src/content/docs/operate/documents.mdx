@@ -82,16 +82,14 @@ lists the supported hosts.
     and ADDITIONAL_INSTALLERS; release/scripts/rstack_components.py, documents;
     crates/registry-documents/install.sh, DOCUMENTS_INSTALL_DIR. */}
 
-Releases do not publish a Document Store container image yet. The image follows under its own
-release gate. Until then, build it from the recipe `release/docker/Dockerfile.documents` in a
-checkout of your release tag, with that tag's Linux `documents` and `documentsctl` binaries in
-`dist/image-bin/`, push it to a registry your platform can pull from, and pin it by digest. The
-image carries both binaries in `/usr/local/bin`, runs as UID and GID 65532, exposes port 8116,
-and runs `documents --runtime-config /etc/registry-documents/runtime.yaml serve`. Mount the
-package, the runtime file, and the secrets read-only, give the audit path writable storage, and
-deploy by digest. The image has no shell or HTTP client, so your platform probes `/health` and `/ready`.
+From v0.57.0, each release also publishes the image `ghcr.io/registrystack/documents:<tag>` for
+linux/amd64. It carries both binaries in `/usr/local/bin`, runs as UID and GID 65532, exposes
+port 8116, and runs `documents --runtime-config /etc/registry-documents/runtime.yaml serve`. Mount
+the package, the runtime file, and the secrets read-only, give the audit path writable storage,
+and deploy by digest. The image has no shell or HTTP client, so your platform probes `/health`
+and `/ready`.
 
-{/* Evidence: release/docker/Dockerfile.documents, dist/image-bin, ENTRYPOINT, CMD, EXPOSE and
+{/* Evidence: release/docker/Dockerfile.documents, ENTRYPOINT, CMD, EXPOSE and
     org.registrystack.runtime.uid; release/scripts/release_roster.py,
     DOCUMENTS_IMAGE_FIRST_RELEASE; release/scripts/release_candidate.py,
     DOCUMENTS_RUNTIME_IMAGE_NAMES. */}
@@ -100,7 +98,7 @@ deploy by digest. The image has no shell or HTTP client, so your platform probes
 
 The source tree carries an unsupported reference Helm chart, `deploy/helm/registry-stack`, for a
 single-server K3s installation. It is not part of any release. Its `documents` entry is off by
-default and runs one replica from the image you built, pinned by digest:
+default and runs one replica from the release image, pinned by digest:
 
 - `documents.enabled` renders the entry, and `documents.serve` starts serving. Both default to
   `false`.

@@ -457,7 +457,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 self.assertEqual(
                     (module._candidate_image_names("0.37.0") - ({"relay"} if version == "1.0.0" else set()))
                     | {"registry-render", "evidence-oid4vci", "breg-mcp", "breg-review", "messaging"}
-                    | ({"coordinator", "evidence-oid4vp", "registry-session", "functions-host"} if version == "1.0.0" else set()),
+                    | ({"coordinator", "evidence-oid4vp", "registry-session", "functions-host", "documents"} if version == "1.0.0" else set()),
                     module._candidate_image_names(version),
                 )
         # Coordinator joins a release only from the one release_roster names.
@@ -3426,7 +3426,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                     self.assertNotEqual(0, rejected.returncode)
 
         self.assertIn(
-            "breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-render|registry-session|relay|scheduling)",
+            "breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-render|registry-session|relay|scheduling)",
             verify,
         )
         self.assertIn("Registry Coordinator binaries join", verify)
@@ -3434,7 +3434,10 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         self.assertIn("`COORDINATOR_CLIENT_FIRST_RELEASE`", verify)
         self.assertIn("`COORDINATOR_FIRST_RELEASE`", verify)
         self.assertIn("from `v0.57.0` under `DOCUMENTS_FIRST_RELEASE`", verify)
-        self.assertIn("`DOCUMENTS_IMAGE_FIRST_RELEASE` is unset", verify)
+        self.assertIn(
+            "joins the numbered roster in `v0.57.0` under `DOCUMENTS_IMAGE_FIRST_RELEASE`",
+            " ".join(verify.split()),
+        )
         self.assertIn("Registry Casework joins at `v0.30.0`", verify)
         self.assertIn("Registry Scheduling joins at `v0.33.0`", verify)
         self.assertIn("Registry Messaging", verify)

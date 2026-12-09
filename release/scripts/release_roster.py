@@ -72,8 +72,9 @@ first ships the Registry Document Store binaries, ``documents`` and
 version.
 ``DOCUMENTS_IMAGE_FIRST_RELEASE`` independently decides when the Document Store
 image and its image-specific security evidence join, never ahead of the
-binaries. The image stays held until its package identities are bootstrapped
-and its advisory baseline is reviewed, and nightlies never carry it.
+binaries. It ships with the binaries from v0.57.0, after its package
+identities were bootstrapped and its advisory baseline reviewed. Nightlies
+never carry it.
 
 ``SESSION_FIRST_RELEASE`` decides which numbered release first includes the
 ``registry-session`` binary in the native platform builds, from v0.51.0. It is
@@ -129,8 +130,7 @@ COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 52, 0)
 COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = (0, 57, 0)
-# Held until the image's package identities and advisory baseline exist.
-DOCUMENTS_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
+DOCUMENTS_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = (0, 57, 0)
 
 SESSION_FIRST_RELEASE: tuple[int, int, int] | None = (0, 51, 0)
 SESSION_IMAGE_FIRST_RELEASE: tuple[int, int, int] = (0, 52, 0)

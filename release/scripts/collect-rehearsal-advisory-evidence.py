@@ -34,6 +34,7 @@ IMAGE_NAMES = frozenset(
         "casework",
         "coordinator",
         "discovery",
+        "documents",
         "evidence",
         "evidence-oid4vci",
         "evidence-oid4vp",
@@ -51,6 +52,7 @@ OPERATOR_TOOLS = {
     "scheduling": "schedulingctl",
     "messaging": "messagingctl",
     "coordinator": "coordinatorctl",
+    "documents": "documentsctl",
 }
 SEMVER_RE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 SHA256_RE = re.compile(r"sha256:[0-9a-f]{64}")

@@ -174,13 +174,18 @@ class ReleaseRosterTest(TestCase):
                 set(held[first][2]) | {"documents"}, set(installers)
             )
 
-    def test_document_store_image_is_held_and_never_ahead_of_its_binaries(
+    def test_document_store_image_joins_at_v0_57_0_and_never_ahead_of_its_binaries(
         self,
     ) -> None:
-        self.assertIsNone(release_roster.DOCUMENTS_IMAGE_FIRST_RELEASE)
+        self.assertEqual((0, 57, 0), release_roster.DOCUMENTS_IMAGE_FIRST_RELEASE)
+        for version in ((0, 44, 0), (0, 56, 0), (0, 56, 99)):
+            self.assertFalse(release_roster.documents_image_in_release(version))
+        for version in ((0, 57, 0), (1, 0, 0)):
+            self.assertTrue(release_roster.documents_image_in_release(version))
         with mock.patch.object(release_roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)):
-            for version in ((0, 57, 0), (1, 0, 0)):
-                self.assertFalse(release_roster.documents_image_in_release(version))
+            with mock.patch.object(release_roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", None):
+                for version in ((0, 57, 0), (1, 0, 0)):
+                    self.assertFalse(release_roster.documents_image_in_release(version))
             with mock.patch.object(
                 release_roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", (0, 58, 0)
             ):
