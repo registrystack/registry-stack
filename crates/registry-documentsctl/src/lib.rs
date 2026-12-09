@@ -450,8 +450,8 @@ struct ReplayArgs {
     idempotency_key: Option<String>,
 }
 
-/// Why the operator acts. The journal records both in clear, so neither
-/// takes free text.
+/// Why the operator acts. The journal records both in clear, so neither is
+/// a free-text field.
 #[derive(Debug, Args)]
 struct ReasonArgs {
     /// Why the operator acts, from the closed list of reason codes.

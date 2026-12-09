@@ -15,8 +15,8 @@
 //! anything, and is refused as unavailable when that entry cannot be
 //! written. Its response entry follows the commit and names the reason code
 //! and operator reference again. The code is chosen from a closed list and
-//! the reference is a bounded token with no whitespace, which refuses prose
-//! but not an identifier, so the journal records both in clear and
+//! the reference is a bounded token with no whitespace, which refuses a
+//! sentence but not separator-joined words or an identifier, so the journal records both in clear and
 //! operators name a ticket or change with the reference, never a person. A replay runs through the dispatcher's or the
 //! shared hook delivery's generation-checked replay, which journals its own
 //! change, so a job is replayed under the same refusals as the

@@ -222,10 +222,11 @@ Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-59` hold the enforcement points and te
   It names the operator's keyed reference, the action, the item, the expected generation, the
   reason code, and the operator reference when one is given.
   When it cannot be written, the action answers `503 service.unavailable` and changes nothing.
-- Invariant: the action takes no free text.
+- Invariant: the action has no free-text field.
   The reason code comes from a closed list, and an operator reference is a bounded token of 1 to
   64 ASCII letters, digits, and `.` `_` `:` `/` `#` `-`, with no whitespace.
-  That refuses prose, but not an identifier, so a reference can still name a person
+  That refuses a sentence written with spaces, but not words joined by separators or an
+  identifier, so a reference can still name a person
   (DOCUMENTS-RES-23).
   The codes `incident` and `other` require an operator reference.
   The journal records both in clear, so an auditor reads why each action was taken.
