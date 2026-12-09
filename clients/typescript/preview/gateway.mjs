@@ -34,14 +34,18 @@ function holdsPrefix(prefix, path) {
   return path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : prefix + '/')
 }
 
+function holdsPage(page, path) {
+  return page.match === 'exact' ? path === page.prefix : holdsPrefix(page.prefix, path)
+}
+
 function devUiRoute(target) {
   const rawPath = devUiRequestPath(target)
   if (rawPath === undefined || /%2f/iu.test(rawPath)) return undefined
   try {
-    // Match route ownership after decoding. Refuse ambiguous separators and
-    // dot segments before the frontend can interpret them differently.
+    // Match route ownership after decoding. Refuse ambiguous separators,
+    // path parameters, and dot segments before the frontend can interpret them differently.
     const path = decodeURIComponent(rawPath)
-    if (/[\\%?#\p{Cc}]/u.test(path) || path.includes('//')
+    if (/[;\\%?#\p{Cc}]/u.test(path) || path.includes('//')
       || path.split('/').some(part => part === '.' || part === '..')) return undefined
     return { path, target: path === rawPath ? target : encodeURI(path) + target.slice(rawPath.length) }
   } catch {
@@ -642,15 +646,57 @@ export async function startPreviewGateway({
   const signedIn = actor ?? preview.actor ?? null
   const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts, sessionProducts })
   const moduleRoutes = sessionRoutes?.slice().sort((first, second) => second.prefix.length - first.prefix.length)
-  const scopedSessionPage = path => sessionPages.some(prefix => prefix !== '/' && holdsPrefix(prefix, path))
+  const pages = sessionPages.map(page => typeof page === 'string'
+    ? { prefix: page, match: 'prefix', signIn: null, public: false }
+    : page)
+  const hasPublicPage = pages.some(page => page.public)
+  const signedProbePrefixes = (() => {
+    const ordered = [
+      ...pages.filter(page => !page.public && page.prefix === '/'),
+      ...pages.filter(page => !page.public && page.prefix !== '/'),
+    ]
+    const seenKinds = new Set()
+    const seenPrefixes = new Set()
+    const prefixes = []
+    for (const page of ordered) {
+      if (page.signIn !== null) {
+        if (seenKinds.has(page.signIn)) continue
+        seenKinds.add(page.signIn)
+      } else {
+        if (seenPrefixes.has(page.prefix)) continue
+        seenPrefixes.add(page.prefix)
+      }
+      prefixes.push(page.prefix)
+    }
+    return prefixes
+  })()
+  const scopedSessionPage = path => pages.some(page => page.prefix !== '/' && holdsPage(page, path))
   const privateDevUiPath = path => (session !== undefined && (holdsPrefix('/session', path) || holdsPrefix(releasePath, path)))
     || (privateSourceRelay && holdsPrefix('/source/v1', path))
   function moduleRoute(path) {
     const module = moduleRoutes?.find(route => holdsPrefix(route.prefix, path))
-    if (module === undefined || sessionPages.some(prefix => prefix.length > module.prefix.length && holdsPrefix(prefix, path))) {
+    if (module === undefined || pages.some(page => page.prefix.length > module.prefix.length && holdsPage(page, path))) {
       return undefined
     }
     return module
+  }
+  async function checkLiveDevRoute(request, path, options) {
+    if (pages.length === 0 || pages.some(page => holdsPage(page, path))) {
+      return await session.check(request, options)
+    }
+    if (hasPublicPage) {
+      return { kind: 'allow', headers: new Headers() }
+    }
+    let firstAnswer
+    for (const prefix of signedProbePrefixes) {
+      const decision = typeof session.checkAs === 'function'
+        ? await session.checkAs(prefix, request, options)
+        : await session.check({ ...request, target: prefix }, options)
+      if (decision.kind === 'allow' || decision.kind === 'expired') return decision
+      firstAnswer ??= decision
+      if (decision.kind === 'answer' && decision.response.status >= 500) return decision
+    }
+    return firstAnswer ?? { kind: 'answer', response: new Response(null, { status: 403 }) }
   }
   const policy = previewPolicy(preview)
   if (session === undefined && policy.publicFunctions.size) {
@@ -1184,7 +1230,10 @@ export async function startPreviewGateway({
     }
     const sessionChecked = session === undefined || publicAsset
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')
-      ? undefined : await session.check(check, { deadline: pageDeadline })
+      ? undefined
+      : liveRoute !== undefined
+        ? await checkLiveDevRoute(check, liveRoute.path, { deadline: pageDeadline })
+        : await session.check(check, { deadline: pageDeadline })
     if (sessionChecked?.kind === 'expired') {
       sendAdmissionTimeout()
       return
@@ -1442,9 +1491,12 @@ export async function startPreviewGateway({
           return
         }
         if (session !== undefined) {
-          const decision = await session.check({ method: request.method, target: route.target, headers: new Headers(request.headers) })
-          if (decision.kind === 'answer') {
-            rejectUpgrade(socket, decision.response.status)
+          const decision = await checkLiveDevRoute(
+            { method: request.method, target: route.target, headers: new Headers(request.headers) },
+            route.path,
+          )
+          if (decision.kind !== 'allow') {
+            rejectUpgrade(socket, decision.kind === 'answer' ? decision.response.status : 504)
             return
           }
         }

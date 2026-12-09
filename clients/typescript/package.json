@@ -78,7 +78,8 @@
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "playwright-core": "1.63.0",
-    "undici": "8.14.1"
+    "undici": "8.14.1",
+    "vite": "7.3.8"
   },
   "engines": {
     "node": ">=24"

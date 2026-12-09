@@ -2703,12 +2703,7 @@ impl<'a> ProductRunner<'a> {
             }
             run_config["moduleRoutes"] = json!(external.routes);
             run_config["callerActors"] = json!(external.caller_actors);
-            run_config["pagePrefixes"] = json!(document["pages"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|page| page["prefix"].as_str())
-                .collect::<Vec<_>>());
+            run_config["pages"] = json!(session_pages_run_config(&document));
         }
         write_private(&config, &serde_json::to_vec(&document)?)?;
         Ok((
@@ -7308,6 +7303,33 @@ fn has_run_source(plan: &Plan) -> bool {
     plan.bindings.binds_run_issuer()
 }
 
+fn session_pages_run_config(document: &Value) -> Vec<Value> {
+    document["pages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|page| {
+            let prefix = page["prefix"].as_str()?;
+            let public = page["public"].as_bool().unwrap_or(false);
+            let match_mode = page["match"].as_str().unwrap_or("prefix");
+            let sign_in = if public {
+                Value::Null
+            } else {
+                page["signIn"]
+                    .as_str()
+                    .map(Value::from)
+                    .unwrap_or(Value::Null)
+            };
+            Some(json!({
+                "prefix": prefix,
+                "match": match_mode,
+                "signIn": sign_in,
+                "public": public,
+            }))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11497,5 +11519,24 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         }
         reader.join().unwrap();
         assert_eq!(eof.unwrap().unwrap(), 0);
+    }
+
+    #[test]
+    fn session_pages_run_config_projects_match_kind_and_public_mode() {
+        let document = json!({
+            "pages": [
+                {"prefix": "/", "match": "exact", "signIn": "applicant"},
+                {"prefix": "/review/", "signIn": "reviewer"},
+                {"prefix": "/public/", "public": true}
+            ]
+        });
+        assert_eq!(
+            session_pages_run_config(&document),
+            vec![
+                json!({"prefix": "/", "match": "exact", "signIn": "applicant", "public": false}),
+                json!({"prefix": "/review/", "match": "prefix", "signIn": "reviewer", "public": false}),
+                json!({"prefix": "/public/", "match": "prefix", "signIn": null, "public": true}),
+            ]
+        );
     }
 }

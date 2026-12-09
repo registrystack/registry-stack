@@ -253,7 +253,7 @@ async function run() {
         breg: config.breg.baseUrl,
         sessionProducts,
         sessionRoutes: sessionConfig.moduleRoutes,
-        sessionPages: sessionConfig.pagePrefixes,
+        sessionPages: sessionConfig.pages,
         privateSourceRelay: reviewRelay !== undefined,
       }))
     } else if (actors === undefined) {

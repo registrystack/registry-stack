@@ -206,10 +206,12 @@ pages:
 
 The page's sign-in kind applies to `/` and requests such as `/?view=home`.
 Assets, Session endpoints, product modules and function paths follow their own routes.
+Live `rstack dev` previews with more than one sign-in kind also require `match: exact` on `/` so development server files outside every page prefix can be shared across the file's signed-in kinds.
 `rstack service session-functions --check` refuses an overlapping root prefix and names `match: exact` as the fix.
 
 {/* Evidence: crates/registry-platform-config/src/session_functions.rs PageMatch;
     crates/registry-rstack/tests/session_functions.rs hosted_functions_accept_an_exact_root_page_and_refuse_conflicts;
+    crates/registry-rstack-dev/src/preview.rs check_session_ui_pages;
     crates/registry-session/tests/binary.rs pinned_envoy_serves_an_exact_root_page_and_functions_on_one_origin. */}
 
 Store the client secret and audit hash key in the files their references name.

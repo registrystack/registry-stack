@@ -622,3 +622,39 @@ test('cookie filtering removes every run namespace and the fixed legacy names wi
     'application=ordinary; Path=/',
   ])
 })
+
+test('checkAs checks a representative page prefix while keeping the method and Session check headers', async t => {
+  const { session, peer } = await gateway(t, (incoming, response) => {
+    if (incoming.url === '/check/review/') {
+      response.writeHead(200, {
+        'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+      }).end()
+      return
+    }
+    response.writeHead(302, {
+      location: '/session/sign-in?return=' + encodeURIComponent(incoming.url.slice('/check'.length)),
+      'registry-session-answer': '1',
+      'cache-control': 'no-store',
+    }).end()
+  })
+  const probe = request('/@vite/client', {
+    method: 'HEAD',
+    headers: {
+      cookie: 'registry-session-' + runNamespace + '=reviewer',
+      'x-private': 'ignored',
+    },
+  })
+  const denied = await session.checkAs('/', probe)
+  assert.equal(denied.kind, 'answer')
+  assert.equal(denied.response.status, 302)
+  assert.equal(denied.response.headers.get('location'), '/session/sign-in?return=%2F')
+
+  const allowed = await session.checkAs('/review/', probe)
+  assert.equal(allowed.kind, 'allow')
+  assert.deepEqual(peer.calls.map(call => [call.method, call.url]), [
+    ['HEAD', '/check/'],
+    ['HEAD', '/check/review/'],
+  ])
+  assert.equal(peer.calls[0].headers.cookie, 'registry-session-' + runNamespace + '=reviewer')
+  assert.equal(peer.calls[0].headers['x-private'], undefined)
+})

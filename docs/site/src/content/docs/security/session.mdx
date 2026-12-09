@@ -91,10 +91,13 @@ Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header.
 If the browser omits the header after you click **Sign out**, your Session has already ended.
 The browser shows a 403 error at the issuer step.
 The issuer's cookie stays in place until it expires or you complete sign-out in a browser that sends the header.
+In a live `ui.dev` preview with more than one sign-in kind, anyone signed in under any kind in the Session file can read unrouted files that the development server serves, including `/@fs/` paths inside Vite's `server.fs.allow` (and anonymous visitors can read them when the Session file declares a public page).
+Keep `server.fs.allow` restricted to the UI project directory when exposing a live preview with `--public-origin`.
 
 {/* Evidence: crates/registry-session/src/config.rs endpoint_findings;
     crates/registry-session/src/cookies.rs BrowserCookie;
     clients/typescript/preview/gateway.mjs startPreviewGateway;
+    crates/registry-rstack-dev/src/preview.rs check_session_ui_pages;
     crates/registry-rstack-dev/src/browser.rs authorize, discovery. */}
 
 ### External identity providers

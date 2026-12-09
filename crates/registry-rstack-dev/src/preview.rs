@@ -324,7 +324,9 @@ impl BuildPlan {
         let Some(authored) = &self.authored_session else {
             return Ok(());
         };
-        let document = super::esignet_run::read_authored(&authored.file, Some(&authored.digest))?;
+        let source =
+            super::esignet_run::read_authored_document(&authored.file, Some(&authored.digest))?;
+        let document = source.to_json_value();
         if document["signIns"].as_object().is_some_and(|kinds| {
             kinds
                 .values()
@@ -337,7 +339,7 @@ impl BuildPlan {
             self.page_functions()
                 .map(|function| (function.id.as_str(), self.is_public_function(&function.id))),
         )?;
-        check_session_ui_pages(&document, use_dev_ui && self.ui.dev.is_some()).map_err(Into::into)
+        check_session_ui_pages(&source, use_dev_ui && self.ui.dev.is_some())
     }
 
     pub(super) fn check_authored_review_source(&self, runs_review_relay: bool) -> Result<()> {
@@ -1464,26 +1466,39 @@ fn capture_authored_session(file: &Path) -> Result<Option<AuthoredSession>> {
     )
 }
 
-fn check_session_ui_pages(document: &Value, use_dev_ui: bool) -> plan::SemanticResult<()> {
+fn check_session_ui_pages(
+    source: &registry_platform_yaml::Document,
+    use_dev_ui: bool,
+) -> Result<()> {
     if !use_dev_ui {
         return Ok(());
     }
+    let document = source.to_json_value();
     let pages = document["pages"].as_array().into_iter().flatten();
-    let root_kind = pages
-        .clone()
-        .find(|page| page["prefix"].as_str() == Some("/"))
-        .and_then(|page| page["signIn"].as_str());
-    let mixed_root = root_kind.is_some_and(|root_kind| {
-        pages
-            .filter_map(|page| page["signIn"].as_str())
-            .any(|kind| kind != root_kind)
+    let root = pages.clone().enumerate().find(|(_, page)| {
+        page["prefix"].as_str() == Some("/") && page["match"].as_str() != Some("exact")
     });
-    plan::require(
-        !mixed_root,
-        "/preview",
-        "A live development UI cannot combine a root Session page with pages of another sign-in kind.",
-        "Use the built preview, or give each sign-in kind its own non-root prefix and keep its page, asset, module, and WebSocket URLs under that prefix.",
-    )
+    let Some((index, root_page)) = root else {
+        return Ok(());
+    };
+    let Some(root_kind) = root_page["signIn"].as_str() else {
+        return Ok(());
+    };
+    let mixed_root = pages
+        .filter_map(|page| page["signIn"].as_str())
+        .any(|kind| kind != root_kind);
+    if !mixed_root {
+        return Ok(());
+    }
+    let pointer = format!("/pages/{index}/match");
+    let diagnostic = source.diagnostic_at_value(
+        Severity::Error,
+        "rstack.dev.invalid-plan",
+        &pointer,
+        "A live development UI cannot share a root page that holds every path with pages of another sign-in kind.",
+        "Set match: exact on the root page so / belongs to that page and the development server's files are shared by the signed-in pages, or remove ui.dev to start the built preview.",
+    );
+    Err(source.report_with([diagnostic]).into())
 }
 
 /// Bounded literal /v1/ paths with at most one product ID placeholder.
@@ -2407,45 +2422,117 @@ functions:
         );
     }
 
+    fn session_doc(yaml: &str) -> registry_platform_yaml::Document {
+        let full = format!(
+            "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\nkind: PlatformSessionRuntimeConfig\n{yaml}"
+        );
+        Reader::new("session.yaml")
+            .read(
+                full.as_bytes(),
+                &registry_platform_yaml::Expect::one(
+                    &registry_platform_config::session_functions::SESSION_RUNTIME_FORMAT,
+                ),
+            )
+            .unwrap()
+    }
+
     #[test]
     fn live_ui_refuses_a_root_session_page_shared_with_another_sign_in_kind() {
-        let document = json!({"pages": [
-            {"prefix": "/", "signIn": "applicant"},
-            {"prefix": "/review/", "signIn": "reviewer"}
-        ]});
+        let document = session_doc(concat!(
+            "pages:\n",
+            "  - prefix: /\n",
+            "    signIn: applicant\n",
+            "  - prefix: /review/\n",
+            "    signIn: reviewer\n",
+        ));
         let error = check_session_ui_pages(&document, true)
-            .expect_err("a root owner cannot safely share live UI assets with another kind")
+            .expect_err("a prefix root owner cannot share live UI assets with another kind")
             .to_string();
-        assert!(error.contains("/preview"), "{error}");
+        assert!(error.contains("session.yaml"), "{error}");
+        assert!(error.contains("/pages/0/match"), "{error}");
         assert!(
             error.contains(
-                "Use the built preview, or give each sign-in kind its own non-root prefix and keep its page, asset, module, and WebSocket URLs under that prefix."
+                "A live development UI cannot share a root page that holds every path with pages of another sign-in kind."
             ),
             "{error}"
         );
+        assert!(
+            error.contains(
+                "Set match: exact on the root page so / belongs to that page and the development server's files are shared by the signed-in pages, or remove ui.dev to start the built preview."
+            ),
+            "{error}"
+        );
+
+        let second_index = session_doc(concat!(
+            "pages:\n",
+            "  - prefix: /review/\n",
+            "    signIn: reviewer\n",
+            "  - prefix: /\n",
+            "    match: prefix\n",
+            "    signIn: applicant\n",
+        ));
+        let second_error = check_session_ui_pages(&second_index, true)
+            .expect_err("explicit match: prefix on a mixed root is refused")
+            .to_string();
+        assert!(second_error.contains("session.yaml"), "{second_error}");
+        assert!(second_error.contains("/pages/1/match"), "{second_error}");
+    }
+
+    #[test]
+    fn live_ui_accepts_an_exact_root_session_page_with_another_sign_in_kind() {
+        let document = session_doc(concat!(
+            "pages:\n",
+            "  - prefix: /\n",
+            "    match: exact\n",
+            "    signIn: applicant\n",
+            "  - prefix: /review/\n",
+            "    signIn: reviewer\n",
+        ));
+        check_session_ui_pages(&document, true).unwrap();
+    }
+
+    #[test]
+    fn live_ui_accepts_a_public_prefix_root_session_page_with_a_signed_page() {
+        let document = session_doc(concat!(
+            "pages:\n",
+            "  - prefix: /\n",
+            "    public: true\n",
+            "  - prefix: /review/\n",
+            "    signIn: reviewer\n",
+        ));
+        check_session_ui_pages(&document, true).unwrap();
     }
 
     #[test]
     fn one_kind_live_and_built_multi_kind_session_pages_are_allowed() {
-        let one_kind = json!({"pages": [
-            {"prefix": "/", "signIn": "applicant"},
-            {"prefix": "/apply/", "signIn": "applicant"}
-        ]});
+        let one_kind = session_doc(concat!(
+            "pages:\n",
+            "  - prefix: /\n",
+            "    signIn: applicant\n",
+            "  - prefix: /apply/\n",
+            "    signIn: applicant\n",
+        ));
         check_session_ui_pages(&one_kind, true).unwrap();
 
-        let multi_kind = json!({"pages": [
-            {"prefix": "/", "signIn": "applicant"},
-            {"prefix": "/review/", "signIn": "reviewer"}
-        ]});
+        let multi_kind = session_doc(concat!(
+            "pages:\n",
+            "  - prefix: /\n",
+            "    signIn: applicant\n",
+            "  - prefix: /review/\n",
+            "    signIn: reviewer\n",
+        ));
         check_session_ui_pages(&multi_kind, false).unwrap();
     }
 
     #[test]
     fn live_ui_preflight_allows_different_kinds_with_disjoint_non_root_prefixes() {
-        let document = json!({"pages": [
-            {"prefix": "/apply/", "signIn": "applicant"},
-            {"prefix": "/review/", "signIn": "reviewer"}
-        ]});
+        let document = session_doc(concat!(
+            "pages:\n",
+            "  - prefix: /apply/\n",
+            "    signIn: applicant\n",
+            "  - prefix: /review/\n",
+            "    signIn: reviewer\n",
+        ));
         check_session_ui_pages(&document, true).unwrap();
     }
 
