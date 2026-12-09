@@ -2,6 +2,7 @@
 // probe that cannot tell a refusal from a connection, or that sends a request the door
 // should refuse in another shape, cannot pass the proof by mistake.
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { addressOptions, answer, cookieLines, doorChecks, reach, reviewChecks } from './door-probe.mjs'
@@ -96,18 +97,20 @@ test('the probe answers with what it found and every cookie line, the pass from 
     body: JSON.stringify({ readPath, accessProfile: 'business-registrar' }),
   })
   const server = createServer()
+  const checksAtReach = once(server, 'connection').then(() => seen.length)
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const free = server.address().port
-  await new Promise(resolve => server.close(resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const reachPort = server.address().port
   const response = await answer(request, {
     door: '127.0.0.1:' + port, route, declared: 'businesses', undeclared: 'casework', ...digests,
-    targets: [['127.0.0.1', free]],
+    targets: [['127.0.0.1', reachPort]],
   })
   assert.deepEqual(response.headers.getSetCookie(), cookieLines(route))
   const found = await response.json()
   assert.equal(found.door.declared, '200')
   assert.equal(found.door['after release'], '403 session.call-ended')
-  assert.deepEqual(found.reach, { ['127.0.0.1:' + free]: 'refused' })
+  assert.deepEqual(found.reach, { ['127.0.0.1:' + reachPort]: 'connected' })
+  assert.equal(await checksAtReach, seen.length, 'The call pass checks must finish before the address probes.')
 })
 
 test('a door address is unix:<path> or <host>:<port>', () => {

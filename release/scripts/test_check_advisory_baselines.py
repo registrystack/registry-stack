@@ -1305,6 +1305,21 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
             ),
         )
 
+    def test_scratch_runtime_has_no_base_layers(self):
+        runtime = {**self.runtime(), "image": "scratch", "layer_ids": []}
+        self.module.validate_runtime(self.with_digest(runtime))
+        for image, layer_ids in (
+            ("scratch", [self.BASE_LAYER_1]),
+            (self.runtime()["image"], []),
+        ):
+            with self.subTest(image=image, layer_ids=layer_ids):
+                with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    with self.assertRaises(SystemExit):
+                        self.module.validate_runtime(
+                            self.with_digest({**runtime, "image": image, "layer_ids": layer_ids})
+                        )
+                self.assertIn("base layer", stderr.getvalue())
+
     def test_candidate_layer_change_invalidates_exception(self):
         finding = self.finding()
         baseline = self.load_baseline(self.baseline(finding))
@@ -1360,6 +1375,16 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
             normalized["healthcheck"],
         )
         self.assertTrue(normalized["args_escaped"])
+
+    def test_absent_oci_command_and_args_escaped_use_oci_defaults(self):
+        image = self.oci_image_config()
+        del image["config"]["Cmd"]
+        del image["config"]["ArgsEscaped"]
+        evidence = self.module.normalize_oci_image_config(
+            image, self.REVIEWED_REVISION
+        )
+        self.assertEqual([], evidence.runtime_config["command"])
+        self.assertFalse(evidence.runtime_config["args_escaped"])
 
     def test_runtime_ports_and_stop_signal_are_normalized(self):
         image = self.oci_image_config()

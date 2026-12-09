@@ -138,7 +138,7 @@ class SupportingReleaseImageTests(unittest.TestCase):
         supported = next(
             line.strip()
             for line in builder.splitlines()
-            if line.strip().startswith("discovery|evidence|")
+            if line.replace(" ", "").startswith("discovery|evidence|")
         )
         collector = (ROOT / "release/scripts/collect-rehearsal-advisory-evidence.py").read_text(
             encoding="utf-8"

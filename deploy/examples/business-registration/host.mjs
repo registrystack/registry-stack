@@ -1082,7 +1082,9 @@ export async function startHost(directory, expectedDigest, {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (process.argv[2] === '--digest') {
+  if (process.argv[2] === '--version') {
+    console.log(`functions-host ${process.env.REGISTRY_FUNCTIONS_VERSION || 'development'}`)
+  } else if (process.argv[2] === '--digest') {
     console.log(await bundleDigest(process.argv[3]))
   } else {
     try {

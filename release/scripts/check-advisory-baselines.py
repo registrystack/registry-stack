@@ -175,15 +175,19 @@ OCI_RUNTIME_IDENTITY_LABELS = {
     "org.registrystack.runtime.gid": "65532",
 }
 REQUIRED_OCI_RUNTIME_CONFIG_FIELDS = {
-    "ArgsEscaped",
-    "Cmd",
     "Entrypoint",
     "Env",
     "Labels",
     "User",
     "WorkingDir",
 }
-OPTIONAL_OCI_RUNTIME_CONFIG_FIELDS = {"ExposedPorts", "Healthcheck", "StopSignal"}
+OPTIONAL_OCI_RUNTIME_CONFIG_FIELDS = {
+    "ArgsEscaped",
+    "Cmd",
+    "ExposedPorts",
+    "Healthcheck",
+    "StopSignal",
+}
 OCI_HEALTHCHECK_FIELDS = {
     "Test",
     "Interval",
@@ -799,16 +803,17 @@ def validate_runtime(runtime: Any) -> None:
     if not isinstance(runtime, dict) or set(runtime) != V4_RUNTIME_FIELDS:
         fail("v4 runtime must have the exact stable field set")
     image = runtime["image"]
-    if (
+    if image != "scratch" and (
         not isinstance(image, str)
         or "@" not in image
         or SHA256_DIGEST_RE.fullmatch(image.rsplit("@", 1)[1]) is None
     ):
-        fail("v4 runtime image must be pinned by sha256 digest")
+        fail("v4 runtime image must be scratch or pinned by sha256 digest")
     layer_ids = runtime["layer_ids"]
+    if isinstance(layer_ids, list) and bool(layer_ids) == (image == "scratch"):
+        fail("v4 runtime scratch requires no base layers and a pinned image requires base layers")
     if (
         not isinstance(layer_ids, list)
-        or not layer_ids
         or len(layer_ids) != len(set(layer_ids))
         or any(
             not isinstance(layer, str) or SHA256_DIGEST_RE.fullmatch(layer) is None
@@ -1659,7 +1664,7 @@ def normalize_runtime_config(
             "candidate OCI config contains unsupported loader environment: "
             f"{loader_environment}"
         )
-    args_escaped = config["ArgsEscaped"]
+    args_escaped = config.get("ArgsEscaped", False)
     if not isinstance(args_escaped, bool):
         fail("candidate OCI config ArgsEscaped must be boolean")
     raw_ports = config.get("ExposedPorts")

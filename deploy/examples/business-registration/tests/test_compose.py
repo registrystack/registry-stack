@@ -14,11 +14,23 @@ SESSION_DIGEST = "sha256:" + "a" * 64
 
 
 class HostImageContext(unittest.TestCase):
+    def test_final_host_stage_runs_node_without_a_shell(self):
+        stages = (EXAMPLE / "Dockerfile").read_text().split("\nFROM ")
+        final = stages[-1].splitlines()
+        self.assertEqual("scratch", final[0])
+        self.assertIn("USER 65532", final)
+        self.assertIn(
+            'ENTRYPOINT ["/usr/local/bin/node", "--import", "/app/egress-fetch.mjs", "/app/host.mjs"]',
+            final,
+        )
+        self.assertIn("CMD []", final)
+        self.assertFalse(any("function-node.sh" in line for line in final))
+
     def test_host_image_context_includes_every_copy_input(self):
         ignore = (EXAMPLE / ".dockerignore").read_text().splitlines()
         dockerfile = (EXAMPLE / "Dockerfile").read_text().splitlines()
         for line in dockerfile:
-            if line.startswith("COPY "):
+            if line.startswith("COPY ") and not line.startswith("COPY --from="):
                 for source in line.split()[1:-1]:
                     with self.subTest(source=source):
                         self.assertIn("!" + source, ignore)

@@ -8,8 +8,9 @@ for path in egress.conf egress.sh function-node.sh egress-fetch.mjs; do
     exit 1
   fi
 done
-read -r _ node_image <"$recipe/Dockerfile"
+node_image=$(awk '$0 == "  issuer-ready:" { service=1 } service && $1 == "image:" { print $2; exit }' "$recipe/compose.yaml")
 proxy_image=$(awk '$0 == "  egress:" { service=1 } service && $1 == "image:" { print $2; exit }' "$recipe/compose.yaml")
+[[ "$node_image" == *@sha256:* ]]
 [[ "$proxy_image" == *@sha256:* ]]
 
 name="w-doors-egress-$(openssl rand -hex 5)"

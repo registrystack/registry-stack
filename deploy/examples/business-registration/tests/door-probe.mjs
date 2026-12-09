@@ -144,12 +144,14 @@ export const cookieLines = route => [
 // One page call: the pass comes from the gateway's check, the record to read from the page.
 export async function answer(request, { door, route, declared, undeclared, declarationDigest, bundleDigest, targets = forbidden }) {
   const { readPath, accessProfile } = JSON.parse(await request.text())
+  // Use the pass before probing addresses whose DNS resolution can time out.
+  const checks = await doorChecks({
+    door, pass: request.headers.get('registry-call-pass'), declared, undeclared, readPath,
+    declarationDigest, bundleDigest, headers: { 'registry-access-profile': accessProfile },
+  })
   const found = {
     reach: await reachAll(targets),
-    door: await doorChecks({
-      door, pass: request.headers.get('registry-call-pass'), declared, undeclared, readPath,
-      declarationDigest, bundleDigest, headers: { 'registry-access-profile': accessProfile },
-    }),
+    door: checks,
   }
   const headers = new Headers({ 'content-type': 'application/json' })
   for (const line of cookieLines(route)) headers.append('set-cookie', line)
