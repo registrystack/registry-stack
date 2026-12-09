@@ -2,8 +2,8 @@
   "version": 4,
   "service": "functions-host",
   "bootstrap_evidence": {
-    "run_id": 48295958070,
-    "request_id": "functions-host-minimal-ba1954ab2bf6ebc4"
+    "run_id": 48322019319,
+    "request_id": "functions-host-version-file-261f445e41f4480f"
   },
   "runtime": {
     "image": "scratch",
@@ -15,7 +15,8 @@
       "sha256:4e82655512ced54e28acdd9629556e5ddb7ec6e809f4f371ad9b1076e8cd593b",
       "sha256:3a5438af8369d10035c01ea65b0370a85ec0257d087eb8737806b0d8bd7164f5",
       "sha256:23a22087b079ddaa8e203f8458f0216c7f0620d1aee4a98f96f769b6e02c94c5",
-      "sha256:fd485e7af309b07229da717e41584cba5083bba4335d4624b8b2b6eea9367b43"
+      "sha256:ef487beeaa0c801613fa814c99184210f1f8d5ee72ba7496b4305f1277091d0f",
+      "sha256:6372b53ceefbb5cf17f0e499a2c0e85ddc6c42a13d279f09a6e621cb1a5d0967"
     ],
     "config": {
       "user": "65532",
@@ -29,7 +30,6 @@
       "working_dir": "/app",
       "environment": [
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        "REGISTRY_FUNCTIONS_VERSION=0.57.0",
         "REGISTRY_FUNCTIONS_BUNDLE=/run/bundle",
         "REGISTRY_FUNCTIONS_LISTEN=127.0.0.1:8300"
       ],
@@ -38,7 +38,7 @@
       "exposed_ports": [],
       "stop_signal": ""
     },
-    "definition_digest": "sha256:6c7d47e9a0c465b40d8a450472d16e9b90d52b17a190ebe6500b01fa48c93434"
+    "definition_digest": "sha256:876b784c844908dbb7d6b858cf0fb99ab04e57246faaf225e2df6c6f77bd5a35"
   },
   "policies": [
     {
