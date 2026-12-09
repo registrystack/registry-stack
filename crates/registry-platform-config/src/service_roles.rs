@@ -46,7 +46,9 @@ pub struct ServiceRole {
 }
 
 #[cfg(feature = "schema")]
-fn access_profiles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(crate) fn access_profiles_schema(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
     schemars::json_schema!({
         "type": "object",
         "minProperties": 1,

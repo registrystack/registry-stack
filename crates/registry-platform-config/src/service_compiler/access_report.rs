@@ -6,6 +6,7 @@ use super::{
     compile_products, declaration_digest, decode_service, deployment_digest, host_name,
     manifest_connections, resolve_connections, resolve_functions, CompiledConnection,
     CompiledFunction, CompiledLimits, ConnectionKind, ManifestConnection, ProductRef, ServicePlan,
+    ServiceRoles,
 };
 use registry_platform_yaml::{
     ApiVersion, Diagnostic, Digest, Document, EnvelopeRule, Expect, FormatSpec, LocalId, Reader,
@@ -63,7 +64,14 @@ pub struct AccessReport {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ServiceIdentityAccess {
     role: LocalId,
+    #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
     products: UniqueList<LocalId>,
+    /// Access profiles this service role carries for each product its functions reach.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "crate::service_roles::access_profiles_schema")
+    )]
+    access_profiles: BTreeMap<LocalId, UniqueList<LocalId>>,
     functions: UniqueList<LocalId>,
 }
 
@@ -76,6 +84,7 @@ pub struct FunctionAccess {
     as_caller: UniqueList<LocalId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     as_service: Option<ServiceAuthority>,
+    /// Whether a person can start a call that this function makes as the service, either from a signed-in page or from a public page without sign-in.
     person_can_start_service_call: bool,
     secrets: UniqueList<LocalId>,
     /// Connections declared for this function, with one row per name.
@@ -107,10 +116,17 @@ struct RoleCallers {
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ServiceAuthority {
     role: LocalId,
+    #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
     products: UniqueList<LocalId>,
+    /// Access profiles the selected service role carries for each listed product.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "crate::service_roles::access_profiles_schema")
+    )]
+    access_profiles: BTreeMap<LocalId, UniqueList<LocalId>>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -141,6 +157,7 @@ impl From<&ServicePlan> for AccessReport {
             plan.deployment_declaration_digest(),
             &plan.compiled_functions,
             &plan.connections,
+            &plan.roles,
         )
     }
 }
@@ -171,22 +188,42 @@ impl AccessReport {
             &connections,
         )?;
         let digest = deployment_digest(bytes, document, &declaration_digest(bytes))?;
-        Ok(Self::from_functions(&digest, &functions, &connections))
+        Ok(Self::from_functions(
+            &digest,
+            &functions,
+            &connections,
+            &roles,
+        ))
     }
 
     fn from_functions(
         declaration_digest: &str,
         compiled: &[CompiledFunction],
         connections: &BTreeMap<LocalId, CompiledConnection>,
+        roles: &ServiceRoles,
     ) -> Self {
-        let mut identities = BTreeMap::<LocalId, (BTreeSet<LocalId>, BTreeSet<LocalId>)>::new();
+        #[derive(Default)]
+        struct IdentitySummary {
+            products: BTreeSet<LocalId>,
+            access_profiles: BTreeMap<LocalId, BTreeSet<LocalId>>,
+            functions: BTreeSet<LocalId>,
+        }
+
+        let mut identities = BTreeMap::<LocalId, IdentitySummary>::new();
         let mut functions = Vec::with_capacity(compiled.len());
         for function in compiled {
-            let access = FunctionAccess::from_function(function, connections);
+            let access = FunctionAccess::from_function(function, connections, roles);
             if let Some(authority) = &access.as_service {
-                let (products, functions) = identities.entry(authority.role.clone()).or_default();
-                products.extend(authority.products.iter().cloned());
-                functions.insert(access.id.clone());
+                let entry = identities.entry(authority.role.clone()).or_default();
+                entry.products.extend(authority.products.iter().cloned());
+                for (product, profiles) in &authority.access_profiles {
+                    entry
+                        .access_profiles
+                        .entry(product.clone())
+                        .or_default()
+                        .extend(profiles.iter().cloned());
+                }
+                entry.functions.insert(access.id.clone());
             }
             functions.push(access);
         }
@@ -198,10 +235,15 @@ impl AccessReport {
                 .expect("the compiler returns a SHA-256 digest"),
             identities: identities
                 .into_iter()
-                .map(|(role, (products, functions))| ServiceIdentityAccess {
+                .map(|(role, summary)| ServiceIdentityAccess {
                     role,
-                    products: list_from_set(products),
-                    functions: list_from_set(functions),
+                    products: list_from_set(summary.products),
+                    access_profiles: summary
+                        .access_profiles
+                        .into_iter()
+                        .map(|(product, profiles)| (product, list_from_set(profiles)))
+                        .collect(),
+                    functions: list_from_set(summary.functions),
                 })
                 .collect(),
             functions,
@@ -252,16 +294,6 @@ impl AccessReport {
         let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
         serde_json::from_slice::<IgnoredAny>(json).map_err(|_| invalid())?;
         let report = decoded.value;
-        let ids = report.functions.iter().map(|function| &function.id);
-        if report.report_version != REPORT_VERSION
-            || ids.collect::<BTreeSet<_>>().len() != report.functions.len()
-            || report.functions.iter().any(|function| {
-                function.outbound.enforced
-                    || !function.outbound.hosts.iter().all(|host| host_name(host))
-            })
-        {
-            return Err(invalid());
-        }
         check_unique_row_keys(
             &decoded.document,
             "/identities",
@@ -278,6 +310,25 @@ impl AccessReport {
                     .iter()
                     .map(|connection| &connection.name),
             )?;
+        }
+        let ids = report.functions.iter().map(|function| &function.id);
+        if report.report_version != REPORT_VERSION
+            || ids.collect::<BTreeSet<_>>().len() != report.functions.len()
+            || report.identities.iter().any(|identity| {
+                !valid_service_profiles(&identity.products, &identity.access_profiles)
+            })
+            || report.functions.iter().any(|function| {
+                let person_start = (function.callers.page.is_some() || function.callers.public)
+                    && function.as_service.is_some();
+                function.person_can_start_service_call != person_start
+                    || function.as_service.as_ref().is_some_and(|authority| {
+                        !valid_service_profiles(&authority.products, &authority.access_profiles)
+                    })
+                    || function.outbound.enforced
+                    || !function.outbound.hosts.iter().all(|host| host_name(host))
+            })
+        {
+            return Err(invalid());
         }
         Ok(report)
     }
@@ -411,7 +462,7 @@ impl fmt::Display for AccessReport {
                 output,
                 "Service identity {} (products: {} | functions: {})",
                 identity.role,
-                list(&identity.products),
+                service_products(&identity.products, &identity.access_profiles),
                 list(&identity.functions)
             )?;
         }
@@ -433,10 +484,11 @@ impl FunctionAccess {
     fn from_function(
         function: &CompiledFunction,
         inventory: &BTreeMap<LocalId, CompiledConnection>,
+        roles: &ServiceRoles,
     ) -> Self {
         let mut connections = manifest_connections(inventory, function);
         connections.sort_by(|left, right| left.name.cmp(&right.name));
-        let roles = |ids: &[LocalId]| RoleCallers {
+        let roles_list = |ids: &[LocalId]| RoleCallers {
             roles: list_from_set(ids.iter().cloned().collect()),
         };
         Self {
@@ -446,12 +498,12 @@ impl FunctionAccess {
                     .callers
                     .page
                     .as_ref()
-                    .map(|page| roles(&page.roles)),
+                    .map(|page| roles_list(&page.roles)),
                 machine: function
                     .callers
                     .machine
                     .as_ref()
-                    .map(|machine| roles(&machine.roles)),
+                    .map(|machine| roles_list(&machine.roles)),
                 coordinator: function.callers.coordinator,
                 public: function.callers.public,
             },
@@ -462,8 +514,14 @@ impl FunctionAccess {
                 .map(|service| ServiceAuthority {
                     role: service.role.clone(),
                     products: product_names(&service.products),
+                    access_profiles: service_access_profiles(
+                        &service.role,
+                        &service.products,
+                        roles,
+                    ),
                 }),
-            person_can_start_service_call: function.callers.page.is_some()
+            person_can_start_service_call: (function.callers.page.is_some()
+                || function.callers.public)
                 && function.as_service.is_some(),
             secrets: list_from_set(function.secrets.iter().cloned().collect()),
             connections,
@@ -476,18 +534,18 @@ impl FunctionAccess {
     }
 
     fn facts(&self) -> [String; 13] {
+        let person_call = if self.person_can_start_service_call {
+            "yes"
+        } else {
+            "no"
+        };
         let (page_callers, service_initiation) = if self.callers.public {
             (
                 "Public callers: anyone without sign-in".into(),
-                "An unsigned visitor can start a call made as the service: yes".into(),
+                format!("An unsigned visitor can start a call made as the service: {person_call}"),
             )
         } else {
             let page = caller_names(self.callers.page.as_ref(), "any signed-in person");
-            let person_call = if self.person_can_start_service_call {
-                "yes"
-            } else {
-                "no"
-            };
             (
                 format!("Page callers: {page}"),
                 format!("A person can start a call made as the service: {person_call}"),
@@ -504,7 +562,13 @@ impl FunctionAccess {
         };
         let service = self.as_service.as_ref().map_or_else(
             || "none".into(),
-            |service| format!("{} ({})", service.role, list(&service.products)),
+            |service| {
+                format!(
+                    "{} ({})",
+                    service.role,
+                    service_products(&service.products, &service.access_profiles)
+                )
+            },
         );
         let connections = self.connections.iter().map(connection_name);
         [
@@ -596,6 +660,20 @@ impl FunctionAccess {
             new_products,
             changes,
         );
+        let old_profiles = service_profiles(earlier.as_service.as_ref());
+        let new_profiles = service_profiles(self.as_service.as_ref());
+        for (product, profile) in new_profiles.difference(&old_profiles) {
+            changes.push(Change::widened(format!(
+                "{} adds service access profile {profile} for {product}",
+                self.id
+            )));
+        }
+        for (product, profile) in old_profiles.difference(&new_profiles) {
+            changes.push(Change::narrowed(format!(
+                "{} removes service access profile {profile} for {product}",
+                self.id
+            )));
+        }
         compare_flag(
             &self.id,
             "person-started service calls",
@@ -649,6 +727,73 @@ fn product_names(products: &[ProductRef]) -> UniqueList<LocalId> {
             .iter()
             .map(|product| product.name.clone())
             .collect(),
+    )
+}
+
+fn service_access_profiles(
+    role: &LocalId,
+    products: &[ProductRef],
+    roles: &ServiceRoles,
+) -> BTreeMap<LocalId, UniqueList<LocalId>> {
+    let role_profiles = &roles
+        .get(role.as_str())
+        .expect("resolved service role exists in service roles")
+        .access_profiles;
+    products
+        .iter()
+        .map(|product| {
+            let profiles = role_profiles
+                .get(product.kind.as_str())
+                .expect("resolved service role declares access profiles for each product kind")
+                .iter()
+                .map(|profile| {
+                    LocalId::new(profile)
+                        .expect("validated service role access profile is a local identifier")
+                })
+                .collect();
+            (product.name.clone(), list_from_set(profiles))
+        })
+        .collect()
+}
+
+fn valid_service_profiles(
+    products: &UniqueList<LocalId>,
+    access_profiles: &BTreeMap<LocalId, UniqueList<LocalId>>,
+) -> bool {
+    !products.is_empty()
+        && products.len() == access_profiles.len()
+        && products.iter().all(|product| {
+            access_profiles
+                .get(product)
+                .is_some_and(|profiles| !profiles.is_empty())
+        })
+}
+
+fn service_profiles(authority: Option<&ServiceAuthority>) -> BTreeSet<(&LocalId, &LocalId)> {
+    authority
+        .into_iter()
+        .flat_map(|authority| {
+            authority
+                .access_profiles
+                .iter()
+                .flat_map(|(product, profiles)| {
+                    profiles.iter().map(move |profile| (product, profile))
+                })
+        })
+        .collect()
+}
+
+fn service_products(
+    products: &UniqueList<LocalId>,
+    access_profiles: &BTreeMap<LocalId, UniqueList<LocalId>>,
+) -> String {
+    list(
+        products
+            .iter()
+            .map(|product| match access_profiles.get(product) {
+                Some(profiles) => format!("{product} [{}]", list(profiles)),
+                None => product.to_string(),
+            }),
     )
 }
 
