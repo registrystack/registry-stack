@@ -471,6 +471,7 @@ fn access_report_compares_json_and_historical_declarations() {
     assert_eq!(from_json, from_git);
     for expected in [
         "widened: renewal adds service product coordinator",
+        "widened: renewal adds service access profile run for coordinator",
         "narrowed: renewal removes secret sms-api-key",
         "narrowed: function visit removed",
     ] {
@@ -557,24 +558,442 @@ fn access_report_shows_public_authority_and_compares_signed_and_public_baselines
     assert!(entry["callers"]["page"].is_null());
     assert_eq!(entry["asCaller"], serde_json::json!([]));
     assert_eq!(entry["asService"]["role"], "directory-reader");
+    assert_eq!(
+        entry["asService"]["accessProfiles"],
+        serde_json::json!({"permits": ["read"]})
+    );
+    assert_eq!(entry["personCanStartServiceCall"], true);
     fs::write(root.join("public.json"), json).unwrap();
 
     let widened = stdout(report(root, &["--against", "signed.json"]));
-    assert!(
-        widened
-            .lines()
-            .any(|line| line == "widened: visit admits public callers"),
-        "{widened}"
-    );
+    for expected in [
+        "widened: visit admits public callers",
+        "widened: visit adds service access profile read for permits",
+        "widened: visit admits person-started service calls",
+    ] {
+        assert!(
+            widened.lines().any(|line| line == expected),
+            "{expected} missing from:\n{widened}"
+        );
+    }
 
     fs::write(root.join("service.yaml"), SERVICE).unwrap();
     let narrowed = stdout(report(root, &["--against", "public.json"]));
+    for expected in [
+        "narrowed: visit no longer admits public callers",
+        "narrowed: visit removes service access profile read for permits",
+        "narrowed: visit no longer admits person-started service calls",
+    ] {
+        assert!(
+            narrowed.lines().any(|line| line == expected),
+            "{expected} missing from:\n{narrowed}"
+        );
+    }
+}
+
+#[test]
+fn access_report_shows_service_access_profiles_and_diffs_profile_only_changes() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let git = |args: &[&str]| {
+        let outcome = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(outcome.status.success(), "{outcome:?}");
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "service.yaml"]);
+    git(&[
+        "-c",
+        "user.name=Access Report Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-s",
+        "-m",
+        "test: record baseline service declaration",
+    ]);
+
+    let baseline_json = stdout(report(root, &["--format", "json"]));
+    let baseline: Value = serde_json::from_str(&baseline_json).unwrap();
+    assert_eq!(
+        baseline["identities"][0]["accessProfiles"],
+        serde_json::json!({"coordinator": ["run"], "permits": ["read"]})
+    );
+    assert_eq!(
+        baseline["functions"][0]["asService"]["accessProfiles"],
+        serde_json::json!({"coordinator": ["run"]})
+    );
+    assert_eq!(
+        baseline["functions"][1]["asService"]["accessProfiles"],
+        serde_json::json!({"permits": ["read"]})
+    );
+    fs::write(root.join("baseline.json"), &baseline_json).unwrap();
+    stdout(report(root, &["--write"]));
+
+    // Profile-only widening: add write to reader's breg accessProfiles (order reversed to test sorting).
+    let widened_service = SERVICE.replace(
+        "accessProfiles: {breg: [read], coordinator: [run]}",
+        "accessProfiles: {breg: [write, read], coordinator: [run]}",
+    );
+    fs::write(root.join("service.yaml"), &widened_service).unwrap();
+
+    let human = stdout(report(root, &[]));
     assert!(
-        narrowed
+        human.contains("Service identity reader (products: coordinator [run], permits [read, write] | functions: daily, renewal)"),
+        "{human}"
+    );
+    assert!(
+        human.contains("As the service: reader (permits [read, write])"),
+        "{human}"
+    );
+    assert!(
+        human.contains("As the service: reader (coordinator [run])"),
+        "{human}"
+    );
+
+    let stale = report(root, &["--check", "--format", "json"]);
+    assert_eq!(stale.status.code(), Some(1), "{stale:?}");
+    assert!(String::from_utf8(stale.stdout)
+        .unwrap()
+        .contains("rstack.service.access-report-stale"));
+
+    let from_json = stdout(report(root, &["--against", "baseline.json"]));
+    let from_git = stdout(report(root, &["--since", "HEAD"]));
+    assert_eq!(from_json, from_git);
+    assert_eq!(
+        from_git,
+        "widened: renewal adds service access profile write for permits\n"
+    );
+
+    let widened_json_report: Value = serde_json::from_str(&stdout(report(
+        root,
+        &["--against", "baseline.json", "--format", "json"],
+    )))
+    .unwrap();
+    assert_eq!(
+        widened_json_report["changes"],
+        serde_json::json!([
+            {"direction": "widened", "detail": "renewal adds service access profile write for permits"}
+        ])
+    );
+
+    // Save the widened state as baseline and Git commit, then narrow back by removing write.
+    let widened_saved = stdout(report(root, &["--format", "json"]));
+    fs::write(root.join("widened.json"), &widened_saved).unwrap();
+    git(&["add", "service.yaml"]);
+    git(&[
+        "-c",
+        "user.name=Access Report Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-s",
+        "-m",
+        "test: widen reader breg access profiles",
+    ]);
+
+    fs::write(root.join("service.yaml"), SERVICE).unwrap();
+    let narrowed_from_json = stdout(report(root, &["--against", "widened.json"]));
+    let narrowed_from_git = stdout(report(root, &["--since", "HEAD"]));
+    assert_eq!(narrowed_from_json, narrowed_from_git);
+    assert_eq!(
+        narrowed_from_git,
+        "narrowed: renewal removes service access profile write for permits\n"
+    );
+
+    // Profile-only replacement reports both widening and narrowing.
+    let replaced_service = SERVICE.replace(
+        "accessProfiles: {breg: [read], coordinator: [run]}",
+        "accessProfiles: {breg: [issue], coordinator: [run]}",
+    );
+    fs::write(root.join("service.yaml"), replaced_service).unwrap();
+    let replaced_from_json = stdout(report(root, &["--against", "baseline.json"]));
+    let replaced_from_git = stdout(report(root, &["--since", "HEAD~1"]));
+    assert_eq!(replaced_from_json, replaced_from_git);
+    assert_eq!(
+        replaced_from_git,
+        concat!(
+            "widened: renewal adds service access profile issue for permits\n",
+            "narrowed: renewal removes service access profile read for permits\n",
+        )
+    );
+
+    // Two projects of the same product kind each receive the role's profiles for that kind.
+    fs::create_dir_all(root.join("licences-register")).unwrap();
+    fs::write(
+        root.join("licences-register/registry.yaml"),
+        "synthetic-implementation-not-in-report",
+    )
+    .unwrap();
+    let two_breg = SERVICE
+        .replace(
+            "      permits: {path: register}\n",
+            "      permits: {path: register}\n      licences: {path: licences-register}\n",
+        )
+        .replace("products: [permits]", "products: [licences, permits]");
+    fs::write(root.join("service.yaml"), &two_breg).unwrap();
+    let two_breg_json: Value =
+        serde_json::from_str(&stdout(report(root, &["--format", "json"]))).unwrap();
+    assert_eq!(
+        two_breg_json["functions"][1]["asService"]["accessProfiles"],
+        serde_json::json!({"licences": ["read"], "permits": ["read"]})
+    );
+    fs::write(root.join("two-breg.json"), two_breg_json.to_string()).unwrap();
+
+    let two_breg_widened = two_breg.replace(
+        "accessProfiles: {breg: [read], coordinator: [run]}",
+        "accessProfiles: {breg: [read, write], coordinator: [run]}",
+    );
+    fs::write(root.join("service.yaml"), two_breg_widened).unwrap();
+    assert_eq!(
+        stdout(report(root, &["--against", "two-breg.json"])),
+        concat!(
+            "widened: renewal adds service access profile write for licences\n",
+            "widened: renewal adds service access profile write for permits\n",
+        )
+    );
+}
+
+#[test]
+fn access_report_tracks_person_started_service_calls_across_caller_kind_changes() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let base_service = SERVICE
+        .replace(
+            "  scheduler:\n",
+            "  public-reader:\n    actorKind: service\n    accessProfiles: {breg: [read]}\n  scheduler:\n",
+        )
+        .replace(
+            "  visit: {}\n",
+            concat!(
+                "  visit:\n",
+                "    callers: {page: {roles: [clerk]}}\n",
+                "    asService: {role: reader, products: [permits]}\n",
+            ),
+        );
+    fs::write(root.join("service.yaml"), &base_service).unwrap();
+
+    let git = |args: &[&str]| {
+        let outcome = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(outcome.status.success(), "{outcome:?}");
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "service.yaml"]);
+    git(&[
+        "-c",
+        "user.name=Access Report Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-s",
+        "-m",
+        "test: page function with service authority",
+    ]);
+    let page_json = stdout(report(root, &["--format", "json"]));
+    let page_report: Value = serde_json::from_str(&page_json).unwrap();
+    assert_eq!(
+        page_report["functions"][2]["personCanStartServiceCall"],
+        true
+    );
+    fs::write(root.join("page.json"), &page_json).unwrap();
+
+    // Switch page (with asService) -> public (with asService): personCanStartServiceCall stays true.
+    let public_service = base_service.replace(
+        concat!(
+            "  visit:\n",
+            "    callers: {page: {roles: [clerk]}}\n",
+            "    asService: {role: reader, products: [permits]}\n",
+        ),
+        concat!(
+            "  visit:\n",
+            "    callers: {public: {}}\n",
+            "    asService: {role: public-reader, products: [permits]}\n",
+        ),
+    );
+    fs::write(root.join("service.yaml"), &public_service).unwrap();
+    let public_json = stdout(report(root, &["--format", "json"]));
+    let public_report: Value = serde_json::from_str(&public_json).unwrap();
+    assert_eq!(
+        public_report["functions"][2]["personCanStartServiceCall"],
+        true
+    );
+    fs::write(root.join("public.json"), &public_json).unwrap();
+
+    let page_to_public_json = stdout(report(root, &["--against", "page.json"]));
+    let page_to_public_git = stdout(report(root, &["--since", "HEAD"]));
+    assert_eq!(page_to_public_json, page_to_public_git);
+    assert!(
+        page_to_public_git
+            .lines()
+            .any(|line| line == "widened: visit admits public callers"),
+        "{page_to_public_git}"
+    );
+    assert!(
+        !page_to_public_git.contains("person-started service calls"),
+        "switching page -> public must not claim narrowing of person-started service calls:\n{page_to_public_git}"
+    );
+
+    // Switch public (with asService) -> page (with asService): personCanStartServiceCall stays true.
+    fs::write(root.join("service.yaml"), &base_service).unwrap();
+    let public_to_page = stdout(report(root, &["--against", "public.json"]));
+    assert!(
+        public_to_page
             .lines()
             .any(|line| line == "narrowed: visit no longer admits public callers"),
-        "{narrowed}"
+        "{public_to_page}"
     );
+    assert!(
+        !public_to_page.contains("person-started service calls"),
+        "switching public -> page must not claim a change in person-started service calls:\n{public_to_page}"
+    );
+
+    // Switch machine (with asService) -> public (with asService): personCanStartServiceCall widens false -> true.
+    let machine_service = base_service.replace(
+        "callers: {page: {roles: [clerk]}}",
+        "callers: {machine: {roles: [scheduler]}}",
+    );
+    fs::write(root.join("service.yaml"), &machine_service).unwrap();
+    let machine_json = stdout(report(root, &["--format", "json"]));
+    let machine_report: Value = serde_json::from_str(&machine_json).unwrap();
+    assert_eq!(
+        machine_report["functions"][2]["personCanStartServiceCall"],
+        false
+    );
+    fs::write(root.join("machine.json"), &machine_json).unwrap();
+
+    fs::write(root.join("service.yaml"), &public_service).unwrap();
+    let machine_to_public = stdout(report(root, &["--against", "machine.json"]));
+    assert!(
+        machine_to_public
+            .lines()
+            .any(|line| line == "widened: visit admits person-started service calls"),
+        "{machine_to_public}"
+    );
+
+    // Switch public (with asService) -> machine (with asService): personCanStartServiceCall narrows true -> false.
+    fs::write(root.join("service.yaml"), &machine_service).unwrap();
+    let public_to_machine = stdout(report(root, &["--against", "public.json"]));
+    assert!(
+        public_to_machine
+            .lines()
+            .any(|line| line == "narrowed: visit no longer admits person-started service calls"),
+        "{public_to_machine}"
+    );
+}
+
+#[test]
+fn against_refuses_malformed_access_profiles_and_inconsistent_baselines() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let schema = access_report_schema();
+    let saved: Value = serde_json::from_str(&stdout(report(root, &["--format", "json"]))).unwrap();
+    assert!(schema.is_valid(&saved));
+
+    // Schema and reader both reject malformed accessProfiles values.
+    for (pointer, replacement) in [
+        ("/identities/0/accessProfiles", serde_json::json!({})),
+        (
+            "/identities/0/accessProfiles",
+            serde_json::json!({"coordinator": [], "permits": ["read"]}),
+        ),
+        (
+            "/identities/0/accessProfiles",
+            serde_json::json!({"coordinator": ["run", "run"], "permits": ["read"]}),
+        ),
+        (
+            "/identities/0/accessProfiles",
+            serde_json::json!({"Bad Product": ["run"], "permits": ["read"]}),
+        ),
+        (
+            "/identities/0/accessProfiles",
+            serde_json::json!({"coordinator": ["Bad Profile"], "permits": ["read"]}),
+        ),
+        (
+            "/functions/1/asService/accessProfiles",
+            serde_json::json!({}),
+        ),
+        (
+            "/functions/1/asService/accessProfiles",
+            serde_json::json!({"permits": []}),
+        ),
+        (
+            "/functions/1/asService/accessProfiles",
+            serde_json::json!({"permits": ["read", "read"]}),
+        ),
+        (
+            "/functions/1/asService/accessProfiles",
+            serde_json::json!({"permits": ["Bad Profile"]}),
+        ),
+        ("/functions/1/asService/products", serde_json::json!([])),
+        ("/identities/0/products", serde_json::json!([])),
+    ] {
+        let mut malformed = saved.clone();
+        *malformed.pointer_mut(pointer).unwrap() = replacement;
+        assert!(!schema.is_valid(&malformed), "{pointer}");
+        fs::write(root.join("previous.json"), malformed.to_string()).unwrap();
+        let result = report(root, &["--against", "previous.json", "--format", "json"]);
+        assert_eq!(result.status.code(), Some(1), "{pointer}: {result:?}");
+    }
+
+    // Missing accessProfiles is rejected by both schema and reader.
+    for parent in ["/identities/0", "/functions/1/asService"] {
+        let mut malformed = saved.clone();
+        malformed
+            .pointer_mut(parent)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("accessProfiles");
+        assert!(!schema.is_valid(&malformed), "{parent}");
+        fs::write(root.join("previous.json"), malformed.to_string()).unwrap();
+        let result = report(root, &["--against", "previous.json", "--format", "json"]);
+        assert_eq!(result.status.code(), Some(1), "{parent}: {result:?}");
+    }
+
+    // Cross-field mismatches (accessProfiles keys != products, or wrong personCanStartServiceCall)
+    // are rejected by read_baseline.
+    for (pointer, replacement) in [
+        (
+            "/identities/0/accessProfiles",
+            serde_json::json!({"coordinator": ["run"]}),
+        ),
+        (
+            "/identities/0/accessProfiles",
+            serde_json::json!({"coordinator": ["run"], "permits": ["read"], "extra": ["read"]}),
+        ),
+        (
+            "/functions/1/asService/accessProfiles",
+            serde_json::json!({"coordinator": ["run"]}),
+        ),
+        (
+            "/functions/1/asService/accessProfiles",
+            serde_json::json!({"permits": ["read"], "coordinator": ["run"]}),
+        ),
+        ("/functions/0/personCanStartServiceCall", Value::Bool(true)),
+        ("/functions/1/personCanStartServiceCall", Value::Bool(false)),
+    ] {
+        let mut inconsistent = saved.clone();
+        *inconsistent.pointer_mut(pointer).unwrap() = replacement;
+        fs::write(root.join("previous.json"), inconsistent.to_string()).unwrap();
+        let result = report(root, &["--against", "previous.json", "--format", "json"]);
+        assert_eq!(result.status.code(), Some(1), "{pointer}: {result:?}");
+    }
 }
 
 #[test]
@@ -608,7 +1027,9 @@ fn a_kept_report_is_optional_until_written_and_fails_closed_when_stale() {
             "{refusal}"
         );
         assert!(
-            refusal.to_string().contains("coordinator, permits"),
+            refusal
+                .to_string()
+                .contains("coordinator [run], permits [read]"),
             "{refusal}"
         );
     }

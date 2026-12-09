@@ -131,6 +131,7 @@
           "$ref": "#/$defs/Outbound"
         },
         "personCanStartServiceCall": {
+          "description": "Whether a person can start a call that this function makes as the service, either from a signed-in page or from a public page without sign-in.",
           "type": "boolean"
         },
         "secrets": {
@@ -217,10 +218,27 @@
     "ServiceAuthority": {
       "additionalProperties": false,
       "properties": {
+        "accessProfiles": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "description": "Access profiles the selected service role carries for each listed product.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "products": {
           "items": {
             "$ref": "#/$defs/LocalId"
           },
+          "minItems": 1,
           "type": "array",
           "uniqueItems": true
         },
@@ -230,13 +248,30 @@
       },
       "required": [
         "role",
-        "products"
+        "products",
+        "accessProfiles"
       ],
       "type": "object"
     },
     "ServiceIdentityAccess": {
       "additionalProperties": false,
       "properties": {
+        "accessProfiles": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "description": "Access profiles this service role carries for each product its functions reach.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "functions": {
           "items": {
             "$ref": "#/$defs/LocalId"
@@ -248,6 +283,7 @@
           "items": {
             "$ref": "#/$defs/LocalId"
           },
+          "minItems": 1,
           "type": "array",
           "uniqueItems": true
         },
@@ -258,6 +294,7 @@
       "required": [
         "role",
         "products",
+        "accessProfiles",
         "functions"
       ],
       "type": "object"

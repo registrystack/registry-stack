@@ -1,14 +1,14 @@
 Function access report v1
 Declaration digest: e64b351d62df51aa7741721fa5e120e4214cfd65de19073eab243bd244e05d14
 
-Service identity reader (products: coordinator, permits | functions: daily, renewal)
+Service identity reader (products: coordinator [run], permits [read] | functions: daily, renewal)
 
 Function daily
   Page callers: (none)
   Machine callers: default service caller client
   Coordinator callers: none
   As the person: (none)
-  As the service: reader (coordinator)
+  As the service: reader (coordinator [run])
   A person can start a call made as the service: no
   Secrets: (none)
   Connections: (none)
@@ -23,7 +23,7 @@ Function renewal
   Machine callers: scheduler
   Coordinator callers: any declared Coordinator project
   As the person: permits
-  As the service: reader (permits)
+  As the service: reader (permits [read])
   A person can start a call made as the service: yes
   Secrets: sms-api-key
   Connections: address-book (postgres)

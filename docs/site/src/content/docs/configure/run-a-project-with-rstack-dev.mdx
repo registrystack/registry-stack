@@ -904,9 +904,9 @@ Run the access report from the directory containing your service declaration.
 rstack service access-report service.yaml
 ```
 
-The report lists each service identity, the products it reaches, and the functions that share it.
-For each function it shows who may call it and what it can reach as the person or as the service.
-For a public function, it states that callers can invoke it without sign-in and names its dedicated service role.
+The report lists each service identity, the products and access profiles it reaches, and the functions that share it.
+For each function it shows who may call it and what it can reach as the person or as the service, including each product's access profiles for the selected service role.
+For a public function, it states that callers can invoke it without sign-in, marks it as a person-started service call, and names its dedicated service role and access profiles.
 It lists secret and connection names, effective call limits, and outbound hosts marked
 `declared, not enforced`. `rstack dev check` summarises each function on one line.
 
@@ -935,6 +935,9 @@ the kept report after you approve them.
 {/* Evidence: crates/registry-rstack/tests/access_report.rs
     access_report_has_stable_text_and_json_and_filters_by_function,
     access_report_compares_json_and_historical_declarations,
+    access_report_shows_service_access_profiles_and_diffs_profile_only_changes,
+    access_report_tracks_person_started_service_calls_across_caller_kind_changes,
+    against_refuses_malformed_access_profiles_and_inconsistent_baselines,
     saved_access_report_has_the_envelope_that_against_requires,
     an_expanded_access_report_over_the_read_limit_cannot_be_saved_as_json,
     a_kept_report_is_optional_until_written_and_fails_closed_when_stale;

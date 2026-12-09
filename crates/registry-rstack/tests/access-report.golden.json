@@ -10,6 +10,14 @@
         "coordinator",
         "permits"
       ],
+      "accessProfiles": {
+        "coordinator": [
+          "run"
+        ],
+        "permits": [
+          "read"
+        ]
+      },
       "functions": [
         "daily",
         "renewal"
@@ -30,7 +38,12 @@
         "role": "reader",
         "products": [
           "coordinator"
-        ]
+        ],
+        "accessProfiles": {
+          "coordinator": [
+            "run"
+          ]
+        }
       },
       "personCanStartServiceCall": false,
       "secrets": [],
@@ -68,7 +81,12 @@
         "role": "reader",
         "products": [
           "permits"
-        ]
+        ],
+        "accessProfiles": {
+          "permits": [
+            "read"
+          ]
+        }
       },
       "personCanStartServiceCall": true,
       "secrets": [
