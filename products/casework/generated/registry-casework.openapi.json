@@ -6665,7 +6665,7 @@
       "name": "Apache-2.0"
     },
     "title": "Registry Casework API",
-    "version": "0.56.0"
+    "version": "0.56.1"
   },
   "openapi": "3.1.0",
   "paths": {
