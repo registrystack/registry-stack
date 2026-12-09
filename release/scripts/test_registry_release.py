@@ -3574,14 +3574,14 @@ class RegistryReleaseTest(TestCase):
         )
         self.assertEqual(
             [
-                "ADD --checksum=sha256:b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf "
-                + "https://snapshot.debian.org/archive/debian/20261114T144101Z/"
-                + "pool/main/g/glibc/libc6_2.41-12+deb13u5_amd64.deb "
-                + "/workspace/runtime-packages/libc6_2.41-12+deb13u5_amd64.deb",
-                "ADD --checksum=sha256:0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5 "
-                + "https://snapshot.debian.org/archive/debian/20261114T144101Z/"
-                + "pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb "
-                + "/workspace/runtime-packages/libc6_2.41-12+deb13u5_arm64.deb",
+                "ADD --checksum=sha256:e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e "
+                + "https://snapshot.debian.org/archive/debian-security/20261208T173612Z/"
+                + "pool/updates/main/g/glibc/libc6_2.41-12+deb13u6_amd64.deb "
+                + "/workspace/runtime-packages/libc6_2.41-12+deb13u6_amd64.deb",
+                "ADD --checksum=sha256:ebcfd639bfc151e63d4826ea573aebc2a1cda2e0558b544fe712ea0fbd58ac30 "
+                + "https://snapshot.debian.org/archive/debian-security/20261208T173612Z/"
+                + "pool/updates/main/g/glibc/libc6_2.41-12+deb13u6_arm64.deb "
+                + "/workspace/runtime-packages/libc6_2.41-12+deb13u6_arm64.deb",
                 "ADD --checksum=sha256:0637cf06d62cb22ef7b285b2e9b43a2ad6c27efcd6cc477e4b17115ded573031 "
                 + "https://snapshot.debian.org/archive/debian-security/20261204T051318Z/"
                 + "pool/updates/main/o/openssl/libssl3t64_3.5.10-1~deb13u1_amd64.deb "

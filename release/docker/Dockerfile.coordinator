@@ -5,8 +5,8 @@ ARG SOURCE_DATE_EPOCH=0
 FROM docker.io/library/debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime-root
 ARG SOURCE_DATE_EPOCH
 
-ADD --checksum=sha256:b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/glibc/libc6_2.41-12+deb13u5_amd64.deb /workspace/runtime-packages/libc6_2.41-12+deb13u5_amd64.deb
-ADD --checksum=sha256:0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5 https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb /workspace/runtime-packages/libc6_2.41-12+deb13u5_arm64.deb
+ADD --checksum=sha256:e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e https://snapshot.debian.org/archive/debian-security/20261208T173612Z/pool/updates/main/g/glibc/libc6_2.41-12+deb13u6_amd64.deb /workspace/runtime-packages/libc6_2.41-12+deb13u6_amd64.deb
+ADD --checksum=sha256:ebcfd639bfc151e63d4826ea573aebc2a1cda2e0558b544fe712ea0fbd58ac30 https://snapshot.debian.org/archive/debian-security/20261208T173612Z/pool/updates/main/g/glibc/libc6_2.41-12+deb13u6_arm64.deb /workspace/runtime-packages/libc6_2.41-12+deb13u6_arm64.deb
 ADD --checksum=sha256:5b6825de4263824b78c4c51f6476414f3b4e89c2ab63e81dc8b9b5501e867cf6 https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/gcc-14/gcc-14-base_14.2.0-19_amd64.deb /workspace/runtime-packages/gcc-14-base_14.2.0-19_amd64.deb
 ADD --checksum=sha256:34ee90679b018c0e64234747a4c4c0ae6b7f63541115037465a8627c2dfbc594 https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/gcc-14/gcc-14-base_14.2.0-19_arm64.deb /workspace/runtime-packages/gcc-14-base_14.2.0-19_arm64.deb
 ADD --checksum=sha256:3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150 https://snapshot.debian.org/archive/debian/20261114T144101Z/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_amd64.deb /workspace/runtime-packages/libgcc-s1_14.2.0-19_amd64.deb
