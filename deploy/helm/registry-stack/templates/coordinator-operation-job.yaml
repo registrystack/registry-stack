@@ -1,4 +1,6 @@
 {{- if .Values.coordinator.operation.enabled }}
+{{- $initial := eq .Values.coordinator.operation.kind "apply-initial" }}
+{{- $applies := or $initial (eq .Values.coordinator.operation.kind "apply") }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -47,7 +49,7 @@ spec:
                 cp "$source" "$target"
                 chmod 0400 "$target"
               done
-              {{- if eq .Values.coordinator.operation.kind "apply" }}
+              {{- if $applies }}
               for source in /staging/migration-secrets/*; do
                 [ -f "$source" ] || continue
                 target="/work/secrets/private/${source##*/}"
@@ -69,7 +71,7 @@ spec:
             - name: runtime-secret-source
               mountPath: /staging/runtime-secrets
               readOnly: true
-            {{- if eq .Values.coordinator.operation.kind "apply" }}
+            {{- if $applies }}
             - name: migration-secret-source
               mountPath: /staging/migration-secrets
               readOnly: true
@@ -89,7 +91,12 @@ spec:
             - json
             - --runtime-config
             - /etc/registry-coordinator/runtime.yaml
+            {{- if $initial }}
+            - apply
+            - --initial-only
+            {{- else }}
             - {{ .Values.coordinator.operation.kind }}
+            {{- end }}
           env:
             - name: REGISTRY_STACK_OPERATION_KIND
               value: {{ .Values.coordinator.operation.kind | quote }}
@@ -127,7 +134,7 @@ spec:
           secret:
             secretName: {{ .Values.coordinator.runtimeSecrets.secretName }}
             defaultMode: 0444
-        {{- if eq .Values.coordinator.operation.kind "apply" }}
+        {{- if $applies }}
         - name: migration-secret-source
           secret:
             secretName: {{ .Values.coordinator.migrationSecrets.secretName }}

@@ -36,6 +36,8 @@ FAKE_TOOL = textwrap.dedent("""\
         print("apiVersion: v1\\nkind: List\\nitems: []")
     elif tool == "yq" and pathlib.Path(args[-1]).name == "Chart.yaml":
         print(json.dumps({"apiVersion": "v2", "name": "registry-stack", "version": "0.1.0"}))
+    elif tool == "yq" and ".deployment" in args:
+        print(json.dumps(json.load(sys.stdin)["deployment"]))
     elif tool == "yq":
         print(json.dumps({
             "modules": [{"id": "businesses", "product": "breg", "upstream": {"cluster": "registry"}}],
@@ -135,7 +137,7 @@ class HelmServiceBundleTest(unittest.TestCase):
             "products": self.products, "functions": {SERVICE: f"functions/{SERVICE}/index.ts"},
         }), encoding="utf-8")
 
-    def generate(self, *, refuse=None):
+    def generate(self, *, refuse=None, coordinator=None):
         self.values_file.write_text(json.dumps(self.values), encoding="utf-8")
         env = {**os.environ, "HELM_BUNDLE_TEST_LOG": str(self.log),
                "HELM_BUNDLE_TEST_PLAN": str(self.plan), "FAKE_SESSION_LOG": str(self.scratch / "session-log")}
@@ -151,6 +153,7 @@ class HelmServiceBundleTest(unittest.TestCase):
             "--output", str(self.output), "--rstack-bin", str(self.scratch / "rstack"),
             "--session-bin", str(self.scratch / "registry-session"), "--helm-bin", str(self.scratch / "helm"),
             "--yq-bin", str(self.scratch / "yq"),
+            *(["--coordinator-runtime", str(coordinator)] if coordinator else []),
         ], env=env, capture_output=True, text=True, check=False)
 
     def test_materializes_the_checked_application_and_separates_breg_operations(self):
@@ -287,6 +290,37 @@ class HelmServiceBundleTest(unittest.TestCase):
             with self.subTest(product=product, source="deployment values"):
                 self.assert_rejected(message)
             del self.values[product]
+
+    def test_coordinator_bundle_reviews_private_stages_runtime_and_operations(self):
+        self.products.append({"id": "workflow", "product": "coordinator", "project": "/opaque/workflow"})
+        self.write_plan()
+        pin = "sha256:" + "b" * 64
+        digest = "sha256:" + sha256(json.dumps([pin], separators=(",", ":")).encode())
+        self.values["coordinator"] = {
+            "package": {"existingClaim": "workflows"},
+            "runtimeConfig": {"configMapName": "coordinator-runtime"},
+        }
+        runtime = self.scratch / "coordinator.json"
+        runtime.write_text(json.dumps({"deployment": {
+            "databaseId": "workflows-db",
+            "packages": [{"root": "/var/lib/registry-coordinator/package/workflow", "expectedDigest": pin}],
+        }}))
+        result = self.generate(coordinator=runtime)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = json.loads((self.output / "values.json").read_text())
+        self.assertEqual(values["coordinator"]["package"]["expectedDigest"], digest)
+        manifest = json.loads((self.output / "bundle.json").read_text())
+        self.assertEqual(manifest["coordinatorDatabaseId"], "workflows-db")
+        self.assertIn("workloads-without-coordinator.yaml", manifest["files"])
+        self.assertTrue({
+            "operations/coordinator-plan.yaml", "operations/coordinator-apply-initial.yaml",
+            "operations/coordinator-deployment-status.yaml",
+        } <= manifest["files"].keys())
+        maps = json.loads((self.output / "configmaps.json").read_text())
+        coordinator = next(item for item in maps["items"]
+                           if item["metadata"]["name"] == "coordinator-runtime")
+        self.assertTrue(coordinator["immutable"])
+        self.assertEqual(coordinator["data"], {"runtime.yaml": runtime.read_text()})
 
     def test_refuses_product_ingress_for_a_session_service(self):
         self.values["breg"]["ingress"] = {"enabled": True}

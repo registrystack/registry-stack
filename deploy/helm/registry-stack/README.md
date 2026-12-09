@@ -389,8 +389,8 @@ target component must be served by the same release. A Session module with
 `product: coordinator` uses its own Coordinator audience and the loopback
 host and port matching the entry. Keep the Coordinator Service private and
 enable its NetworkPolicy so only the configured callers can reach its Pod
-port. Use the chart deployment procedure for this route. Reviewed Helm
-bundles cannot manage the Coordinator workload yet.
+port. The chart supports this route with a reviewed service bundle or
+ordinary chart deployment.
 
 `pages` and `functions` both reach the
 application Pod, which runs the host on its own loopback ports 8200 and 8300
