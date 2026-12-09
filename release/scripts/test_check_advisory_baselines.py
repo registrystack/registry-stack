@@ -33,7 +33,7 @@ LIVE_BASELINES = (
     ROOT / "release/security/registry-session-advisory-baseline.json",
 )
 LIVE_REFERENCE_IMAGE_DIGESTS = {
-    "functions-host": "sha256:ae54398332aa139c124939a1ec3f9fea10eea54c8046263d63c4f1fa466d854a",
+    "functions-host": "sha256:7bc73c52753ede4883373ca5ad62a744dc8696e08e1cef1adad3cd786f22effb",
     "breg": "sha256:a925801ba016ab8f71db1ab4d5f2706c07a2455e3bc8cc0c06847d2b48731edd",
     "casework": "sha256:fbec1a5e7506308d996584fcd67c0744863ca3ce488a5909d1bcd0d602daa044",
     "discovery": "sha256:88e7edd316874c79e4446fcc5633601cdc890918dd154176ec253cfb9e83ca92",
@@ -1557,8 +1557,8 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
         )
         self.assertEqual(baseline["service"], "functions-host")
         self.assertEqual(baseline["bootstrap_evidence"], {
-            "run_id": 48295958070,
-            "request_id": "functions-host-minimal-ba1954ab2bf6ebc4",
+            "run_id": 48322019319,
+            "request_id": "functions-host-version-file-261f445e41f4480f",
         })
         self.assertEqual(baseline["exceptions"], [])
         runtime = baseline["runtime"]
@@ -1568,6 +1568,10 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
         self.assertEqual(runtime["config"]["entrypoint"][0], "/usr/local/bin/node")
         self.assertEqual(runtime["config"]["command"], [])
         self.assertTrue(runtime["config"]["args_escaped"])
+        self.assertFalse(any(
+            entry.startswith("REGISTRY_FUNCTIONS_VERSION=")
+            for entry in runtime["config"]["environment"]
+        ))
 
     def test_all_live_baselines_use_evaluable_whole_image_fingerprints(self):
         for path in LIVE_BASELINES:
