@@ -444,16 +444,25 @@ def name_reviewed_operation(job, policy, kind, operation_id, reference, *, produ
         if policy["metadata"]["name"] != job["metadata"]["name"]:
             raise OperationError("The reviewed NetworkPolicy must name the reviewed Job.")
         labels.extend([policy["metadata"]["labels"], policy["spec"]["podSelector"]["matchLabels"]])
-    if product == "coordinator":
-        # The chart may truncate the reviewed Job name. Labels retain its full identity.
-        prefix = job["metadata"]["name"][:40].rstrip("-") + "-"
     if (product == "breg" and (not found or suffix)) or any(
         item.get(OPERATION_ID) != reviewed_id or item.get("registry.stack/operation") != kind for item in labels
     ):
         raise OperationError("The reviewed Job and policy must match their operation and review name.")
+    name = prefix + operation_id
+    if product == "coordinator":
+        metadata = job["metadata"]
+        stem = prefix.rstrip("-") if found and not suffix else metadata["name"]
+        name = f"{stem}-{operation_id}"
+        if len(name) > 63:
+            # The rendered name may already be truncated. Include the release
+            # identity so two releases with the same visible prefix stay distinct.
+            identity = [metadata["namespace"], labels[0]["app.kubernetes.io/instance"], name]
+            digest = json_sha256(identity)[:16]
+            stem = stem[:63 - len(digest) - 1].rstrip("-")
+            name = f"{stem}-{digest}"
     for resource in (job, policy):
         if resource is not None:
-            resource["metadata"]["name"] = prefix + operation_id
+            resource["metadata"]["name"] = name
     for item in labels:
         item[OPERATION_ID] = operation_id
     if product == "breg" and kind == "apply-initial":
@@ -735,7 +744,8 @@ class Installation:
             )
 
     def require_no_ordinary_coordinator(self, values):
-        if not self.coordinator_database_id and values.get("coordinator", {}).get("enabled"):
+        coordinator = values.get("coordinator", {})
+        if not self.coordinator_database_id and coordinator.get("enabled") and coordinator.get("serve"):
             raise OperationError(
                 "Coordinator requires its reviewed bundle for operator mutations. "
                 "Use the reviewed bundle or the ordinary chart and Coordinator procedure."

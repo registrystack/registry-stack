@@ -276,6 +276,14 @@ class InstallReferenceTest(unittest.TestCase):
         installation.apply_release.assert_called_once_with(serve=True)
         self.assertNotIn("apply-initial", [call.args[0] for call in installation.job.call_args_list])
 
+    def test_ordinary_install_accepts_enabled_coordinator_held_stopped(self):
+        coordinator = {"enabled": True, "serve": False}
+        self.target["coordinator"] = coordinator
+        installation = self.installation(release_values(self.target, serve=False), DIGEST)
+        self.assertEqual(installation.apply()["activationId"], "applied-activation")
+        installation.apply_release.assert_called_once_with(serve=True)
+        self.assertEqual(installation.target["coordinator"], coordinator)
+
     def test_initial_activation_without_a_reference_refuses_before_any_change(self):
         installation = self.installation(None, None)
         with self.assertRaisesRegex(OperationError, "--operator-reference"):
@@ -1202,6 +1210,13 @@ class StopTest(unittest.TestCase):
         # An interrupted install or reopen can resume from the stopped release.
         require_install_retry(self.target, self.recorded)
 
+    def test_ordinary_stop_accepts_enabled_coordinator_held_stopped(self):
+        self.target["coordinator"] = {"enabled": True, "serve": False}
+        self.recorded = release_values(self.target, serve=True)
+        self.installation().stop()
+        self.assertEqual(self.recorded, release_values(self.target, serve=False))
+        self.assertTrue(self.helm_calls)
+
     def test_stop_keeps_the_recorded_inputs_of_the_active_package(self):
         self.recorded = release_values({**self.target, "breg": {**self.target["breg"], "runtimeConfig": {"configMapName": "active"}}}, serve=True)
         self.installation().stop()
@@ -1849,6 +1864,17 @@ class UpgradeRetryTest(unittest.TestCase):
         self.assertEqual(len(self.status["ledger"]), 1)
         self.assertIsNone(self.record)
 
+    def test_ordinary_upgrade_accepts_enabled_coordinator_held_stopped(self):
+        coordinator = {"enabled": True, "serve": False}
+        self.target["coordinator"] = coordinator.copy()
+        self.deployed["coordinator"] = coordinator.copy()
+        self.args.operator_reference = None
+        self.fail_helm = False
+        self.target["breg"]["package"] = copy.deepcopy(self.deployed["breg"]["package"])
+        status = self.installation().apply()
+        self.assertEqual(status["activePackageDigest"], OTHER_DIGEST)
+        self.assertEqual(self.deployed, release_values(self.target, serve=True))
+
     def test_retry_after_the_backup_window_resumes_with_the_original_receipt(self):
         self.backup_receipt(OTHER_DIGEST, "previous-activation", captured_at=datetime.now(timezone.utc) - timedelta(hours=2))
         self.interrupt()
@@ -2176,6 +2202,14 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(json.loads(stdout), self.report("status"))
         self.assertEqual(self.deployed, release_values(self.target, serve=True))
         self.assertEqual(self.policies, {})
+
+    def test_ordinary_adopt_accepts_enabled_coordinator_held_stopped(self):
+        self.target["coordinator"] = {"enabled": True, "serve": False}
+        code, stdout, stderr = self.adopt_restored()
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertIn("job claim-adopt", self.events)
+        self.assertEqual(json.loads(stdout), self.report("status"))
+        self.assertEqual(self.deployed, release_values(self.target, serve=True))
 
     def test_adopt_restored_resumes_an_adopted_copy_without_adopting_again(self):
         self.claim["matches"] = True
