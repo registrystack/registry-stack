@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises'
+import { chmod, copyFile, mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { request as httpRequest } from 'node:http'
@@ -1352,4 +1352,27 @@ test('the reference host refuses a legacy Coordinator key setting at startup', a
   })
   assert.equal(result.status, 1, result.error)
   assert.match(result.stderr, /FUNCTION_HOST_KEY_FILE.*machine door/u)
+})
+
+test('the reference host reads --version from a sibling VERSION file and ignores REGISTRY_FUNCTIONS_VERSION', async t => {
+  const cli = fileURLToPath(new URL('../host.mjs', import.meta.url))
+  const fromSource = spawnSync(process.execPath, [cli, '--version'], {
+    env: { TMPDIR: tmpdir(), REGISTRY_FUNCTIONS_VERSION: '9.9.9' },
+    encoding: 'utf8', timeout: 3_000,
+  })
+  assert.equal(fromSource.status, 0, fromSource.error || fromSource.stderr)
+  assert.equal(fromSource.stdout, 'functions-host development\n')
+
+  const staged = await mkdtemp(join(tmpdir(), 'host-version-'))
+  t.after(() => rm(staged, { recursive: true, force: true }))
+  await copyFile(cli, join(staged, 'host.mjs'))
+  await copyFile(fileURLToPath(new URL('../static-types.json', import.meta.url)), join(staged, 'static-types.json'))
+  await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(staged, 'node_modules'))
+  await writeFile(join(staged, 'VERSION'), '0.56.1\n')
+  const fromImage = spawnSync(process.execPath, [join(staged, 'host.mjs'), '--version'], {
+    env: { TMPDIR: tmpdir(), REGISTRY_FUNCTIONS_VERSION: '9.9.9' },
+    encoding: 'utf8', timeout: 3_000,
+  })
+  assert.equal(fromImage.status, 0, fromImage.error || fromImage.stderr)
+  assert.equal(fromImage.stdout, 'functions-host 0.56.1\n')
 })

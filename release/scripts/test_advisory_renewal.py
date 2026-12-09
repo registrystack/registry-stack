@@ -725,6 +725,151 @@ class AdvisoryRenewalTest(TestCase):
         self.assertEqual(others, {path: path.read_bytes() for path in others})
         self.assertFalse(self.baseline_path("casework").exists())
 
+    def test_scratch_functions_host_renews_across_release_versions(self) -> None:
+        host_config = {
+            "user": "65532",
+            "entrypoint": [
+                "/usr/local/bin/node",
+                "--import",
+                "/app/egress-fetch.mjs",
+                "/app/host.mjs",
+            ],
+            "command": [],
+            "working_dir": "/app",
+            "environment": [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "REGISTRY_FUNCTIONS_BUNDLE=/run/bundle",
+                "REGISTRY_FUNCTIONS_LISTEN=127.0.0.1:8300",
+            ],
+            "healthcheck": None,
+            "args_escaped": True,
+            "exposed_ports": [],
+            "stop_signal": "",
+        }
+        old_layers = [sha256(b"host-runtime"), sha256(b"version-0.56.1")]
+        new_layers = [sha256(b"host-runtime"), sha256(b"version-0.57.0")]
+        runtime = with_digest(
+            {
+                "image": "scratch",
+                "layer_ids": [],
+                "application_layer_ids": old_layers,
+                "config": copy.deepcopy(host_config),
+            }
+        )
+        baseline = {
+            "version": 4,
+            "service": "functions-host",
+            "runtime": runtime,
+            "policies": [
+                {"tool": "zizmor", "minimum_severity": "high", "action": "block_unreviewed"},
+                {
+                    "tool": "grype",
+                    "minimum_severity": "high",
+                    "action": "block_unreviewed",
+                    "block_fixable": True,
+                },
+            ],
+            "exceptions": [],
+        }
+        self.write_json(self.baseline_path("functions-host"), baseline)
+
+        digest = image_digest("functions-host", "0.57.0")
+        target = {
+            "userInput": f"localhost:5000/functions-host@{digest}",
+            "repoDigests": [f"localhost:5000/functions-host@{digest}"],
+            "architecture": "amd64",
+            "os": "linux",
+            "layers": [{"digest": layer} for layer in new_layers],
+        }
+        self.write_json(
+            self.evidence / "grype/functions-host.grype.json",
+            {
+                "descriptor": {"name": "grype", "version": "0.104.0"},
+                "source": {"type": "image", "target": copy.deepcopy(target)},
+                "matches": [],
+            },
+        )
+        version_bytes = b"0.57.0\n"
+        self.write_json(
+            self.evidence / "syft/functions-host.syft.json",
+            {
+                "descriptor": {"name": "syft", "version": "1.45.1"},
+                "schema": {"version": "16.1.3"},
+                "source": {"type": "image", "metadata": copy.deepcopy(target)},
+                "artifacts": [],
+                "files": [
+                    {
+                        "id": "file-0",
+                        "location": {"path": "/app/VERSION", "layerID": new_layers[-1]},
+                        "digests": [
+                            {
+                                "algorithm": "sha256",
+                                "value": hashlib.sha256(version_bytes).hexdigest(),
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+        self.write_json(
+            self.evidence / "oci-config/functions-host.json",
+            {
+                "architecture": "amd64",
+                "os": "linux",
+                "rootfs": {"type": "layers", "diff_ids": new_layers},
+                "config": {
+                    "User": "65532",
+                    "Entrypoint": list(host_config["entrypoint"]),
+                    "Cmd": [],
+                    "WorkingDir": "/app",
+                    "Env": list(host_config["environment"]),
+                    "ArgsEscaped": True,
+                    "Labels": {
+                        "org.opencontainers.image.source": SOURCE,
+                        "org.opencontainers.image.revision": NEW_REVISION,
+                        "org.opencontainers.image.version": "0.57.0",
+                        "org.registrystack.runtime.uid": "65532",
+                        "org.registrystack.runtime.gid": "65532",
+                    },
+                },
+            },
+        )
+        self.write_rootfs("functions-host", {"/app/VERSION": b"0.57.0\n"})
+
+        renewed = renewal.renew_image(
+            self.repo,
+            self.evidence,
+            "functions-host",
+            digest,
+            NEW_REVISION,
+            "2026-09-15",
+            TODAY,
+        )
+        self.assertEqual(new_layers, renewed.after["runtime"]["application_layer_ids"])
+        self.assertEqual(host_config, renewed.after["runtime"]["config"])
+        self.assertEqual(
+            checker.definition_digest(renewed.after["runtime"]),
+            renewed.after["runtime"]["definition_digest"],
+        )
+
+        self.edit_json(
+            self.evidence / "oci-config/functions-host.json",
+            lambda value: value["config"]["Env"].append("REGISTRY_FUNCTIONS_VERSION=0.57.0"),
+        )
+        with self.assertRaisesRegex(
+            renewal.RenewalError,
+            "functions-host: OCI process configuration changed: environment",
+        ):
+            renewal.renew_image(
+                self.repo,
+                self.evidence,
+                "functions-host",
+                digest,
+                NEW_REVISION,
+                "2026-09-15",
+                TODAY,
+            )
+
 
 if __name__ == "__main__":
     main()
