@@ -19,10 +19,8 @@ Where a product gives you no way to clear something, it says so.
 
 ## Two kinds of access
 
-Only Coordinator offers operator actions over HTTP with an operator token.
-`coordinatorctl` calls that API with `--url` and `--token-file`, so you can run it from any machine that can reach the service.
-
-{/* pass 2: Document Store operator routes and documentsctl commands */}
+Coordinator and the Document Store offer operator actions over HTTP with an operator token.
+`coordinatorctl` and `documentsctl` call those APIs with `--url` and `--token-file`, so you can run them from any machine that can reach the service.
 
 Every other product clears work with its own control command on the host.
 These commands open PostgreSQL directly with `--runtime-config`, so they run where the runtime file and the database credentials are.
@@ -303,14 +301,14 @@ The operate page has the full table.
 
 ## Registry Documents
 
-{/* pass 2: Document Store operator routes and documentsctl commands */}
-
-**Signal.** `documentsctl verification list`, `documentsctl erasure status`, and `documentsctl erasure list` show pending verification and erasure jobs.
-All take `--runtime-config`.
+**Signal.** An operator token reads the stuck work of the policies that list its profile in `operatorProfiles`.
+`documentsctl verification list`, `documentsctl erasure list`, and `documentsctl hook list` take `--url` and `--token-file` and filter with `--state`.
+On the host, `documentsctl verification list`, `documentsctl erasure list`, and `documentsctl erasure status` take `--runtime-config` instead.
 Its probes are `/health` and `/ready`.
-With the optional `metricsListener` turned on, Documents also publishes these series on that private socket:
+With the optional `metricsListener` turned on, the Document Store also publishes these series on that private socket:
 
-- `documents_verification_jobs{state}` and `documents_erasure_jobs{state}` count jobs by stored state, and `documents_verification_oldest_overdue_age_seconds` and `documents_erasure_oldest_overdue_age_seconds` are how far the oldest pending one is past its due time.
+- `documents_verification_jobs{state}` counts content verification jobs under each version's current verifier binding, and `documents_erasure_jobs{state}` counts erasure jobs, by state. They count what the operator lists show.
+  `documents_verification_oldest_overdue_age_seconds` and `documents_erasure_oldest_overdue_age_seconds` are how far the oldest pending one is past its due time.
 - `documents_hook_deliveries{state}` counts observer-hook deliveries by state, and `documents_hook_oldest_overdue_age_seconds` is how far the oldest pending one is past its due time.
 - `documents_worker_last_success_age_seconds{worker}` is the age of the last completed pass of the `cleanup` worker. The other workers have no age, so watch their overdue ages.
 - `documents_metrics_sample_failures_total{sample}` counts scrapes where a queue could not be read.
@@ -319,20 +317,25 @@ With the optional `metricsListener` turned on, Documents also publishes these se
 
 The operate page has the full table.
 
-**Clear.** `documentsctl verification replay` and `documentsctl erasure replay` rerun a job.
-They take `--version-id` and `--expected-generation`.
-No HTTP route lists or replays jobs.
+**Clear.**
 
-Hook deliveries have no command.
-A pending delivery pins its destination binding, so moving a hook needs the steps in the operate guide.
+- `documentsctl verification replay`, `documentsctl erasure replay`, and `documentsctl hook replay` return a dead-lettered item to pending.
+- `documentsctl verification discard` and `documentsctl hook discard` end one for good. An erasure job cannot be discarded.
+- Each action takes `--expected-generation` and `--reason`, with an optional `--idempotency-key`, and needs a profile the policy lists in `recoveryProfiles`.
+- On the host, `verification replay` and `erasure replay` also run with `--runtime-config` and no token.
 
-**Access.** Host.
+A dead-lettered hook delivery holds its destination binding until it is replayed, discarded, or its payload retention ends.
+Moving a hook therefore needs the steps in the operate guide.
 
-**Read more.** [Deploy and operate the Document Store](../documents/) covers replaying a stuck verification, removal and erasure, moving a hook, and watching the metrics.
+**Access.** HTTP with an operator token for every list, read, replay, and discard. Host for the `--runtime-config` commands and `erasure status`.
 
-{/* Evidence: crates/registry-documentsctl/src/lib.rs, verification and erasure commands;
+**Read more.** [Recover stuck work](../documents/#recover-stuck-work), [Removal and erasure](../documents/#removal-and-erasure), [Move a hook](../documents/#move-a-hook), [Watch the metrics](../documents/#watch-the-metrics).
+
+{/* Evidence: crates/registry-documentsctl/src/lib.rs, verification, erasure and hook commands;
+    crates/registry-documentsctl/src/remote.rs, list and act;
     crates/registry-documents-core/src/naming.rs, HEALTH_PATH and READY_PATH;
-    crates/registry-documents/src/metrics.rs, Metrics and render. */}
+    crates/registry-documents/src/metrics.rs, Metrics and render;
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-42 and DOCUMENTS-DEC-45. */}
 
 ## Registry Discovery
 
@@ -820,7 +823,7 @@ groups:
         labels:
           severity: warn
         annotations:
-          summary: An observer-hook delivery was dead-lettered. Documents has no command to retry it.
+          summary: An observer-hook delivery was dead-lettered. List it with documentsctl hook list, then replay or discard it.
       - alert: DocumentsVerificationOverdue
         expr: documents_verification_oldest_overdue_age_seconds > 900
         for: 10m

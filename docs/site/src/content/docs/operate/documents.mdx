@@ -1,6 +1,6 @@
 ---
 title: Deploy and operate the Document Store
-description: Install the Registry Document Store, provide PostgreSQL, an issuer, and a content verifier, apply and serve its package, replay stuck verifications, and handle removal, erasure, events, backups, and restores.
+description: Install the Registry Document Store, provide PostgreSQL, an issuer, and a content verifier, apply and serve its package, recover stuck work, and handle removal, erasure, events, backups, and restores.
 status: current
 owner: registry-docs
 source_repos:
@@ -223,6 +223,20 @@ it and can reach about twice the budget (about 512 MiB at the default budget), s
 that much document memory beyond the process's own needs. An upload or download
 that finds no room is refused at once with `service.unavailable` and `Retry-After`, and never
 waits. A verification attempt waits for room within its attempt timeout, then is retried later.
+
+The content verifier has no certificate authority setting of its own: its HTTPS client trusts the
+system roots. When a private certificate authority signs the verifier's certificate, add that
+authority to the host's trust store, or set `SSL_CERT_FILE` to a PEM bundle. The variable replaces
+the system roots for the whole process, so the bundle must also hold every other root the runtime
+needs. In the reference Helm chart, `documents.caBundleKey` sets it.
+[Trust an internal certificate authority](../advanced/connect-an-oidc-issuer/#trust-an-internal-certificate-authority)
+gives the details.
+
+{/* Evidence: crates/registry-platform-objectstore/src/verifier.rs, HttpVerifierSettings, whose
+    OutboundClientBuilder adds no root certificate of its own;
+    crates/registry-platform-httputil/src/destination.rs, destination_native_roots
+    (rustls_native_certs::load_native_certs, which reads SSL_CERT_FILE);
+    deploy/helm/registry-stack/templates/documents-deployment.yaml, SSL_CERT_FILE. */}
 
 The [configuration reference](../../reference/documents-configuration/) lists every key.
 
@@ -501,10 +515,274 @@ change for a quiet period.
     crates/registry-platform-config/src/package.rs, an existing output directory is refused; observed
     with documentsctl 0.43.0-dev on 2026-10-22. */}
 
-## Replay a stuck verification
+## Recover stuck work
 
-A verifier that cannot answer is retried for about seven days, then the job is dead-lettered and
-its version stays `pending`. List the stuck jobs, oldest first, with their generation:
+Three kinds of background work can stop and wait for you:
+
+- A content verification job, when the verifier never answered. It retries for about seven days,
+  then is dead-lettered, and its version stays `pending` and is never released.
+- An erasure job, when the storage never confirmed a deletion. It retries for about seven days,
+  then is dead-lettered, and its version stays `erasure-pending` with its bytes held.
+- A hook delivery, when the receiver never acknowledged an event. It is dead-lettered once the
+  destination's `maximumAttempts` are spent, as [Events](#events) describes.
+
+Nothing retries dead-lettered work on its own. You list it, then replay or discard one
+item at a time. Over HTTP, an operator token reaches all three kinds from any machine that can
+reach the service. From the host, `documentsctl` with the runtime file lists and replays
+verification and erasure jobs, as [Recover from the host](#recover-from-the-host) describes.
+
+### Declare an operator profile
+
+An operator is an access profile with `actsAs: operator`. Each document policy names the
+operator profiles that may read its stuck work in `operatorProfiles`, and the ones that may also
+replay or discard it in `recoveryProfiles`. The starter declares one operator, `operations`, and
+lists it in both keys of every policy:
+
+```yaml
+accessProfiles:
+  operations:
+    principalClaim: sub
+    requiredScopes: [documents:operate]
+    requesterClients: [operations-console]
+    actorKind: human
+    actsAs: operator
+
+documentPolicies:
+  citizen-delivery:
+    operatorProfiles: [operations]
+    recoveryProfiles: [operations]
+```
+
+Both keys are required on every policy, and an empty list grants nobody. A recovery profile must
+also be an operator profile. An operator profile may appear in no other list of a policy, and it
+names no `institution`. It never holds custody, issues a grant, or receives a document. `documentsctl check`
+refuses a project that breaks these rules, at the member that breaks them. Changing either key is
+a project change: package and apply it as [Change the project](#change-the-project) describes.
+
+Issue the operator a token for a client the profile lists, here `operations-console`, carrying
+its required scope and actor kind, and admit that client in `allowedClients`.
+[Access tokens](#access-tokens) lists the rest of what the token must carry.
+
+{/* Evidence: products/documents/examples/starter/documents.yaml, operations;
+    crates/registry-documents-core/src/project.rs, ActsAs::Operator, operator_profiles,
+    recovery_profiles, documents.project.recovery-profile-not-operator and
+    documents.project.operator-institution;
+    products/documents/contracts/security-invariant-matrix.yaml, DOCUMENTS-SEC-57. */}
+
+### List and read stuck work
+
+An operator reads the work of the policies that list its profile in `operatorProfiles`, and
+nothing else. `documentsctl` calls the operator routes when you pass `--url` and a file that
+holds the access token:
+
+```sh test-skip="needs a served Document Store and an operator token"
+documentsctl verification list --url https://documents.example.org \
+  --token-file operator-token --state dead-lettered
+```
+
+The command prints one line per job: the version id, state, generation, attempt count, and when
+it was dead-lettered or is next due. It prints `next page: --cursor <cursor>` while more jobs
+remain. Pass `--format json` for the items as the service returned them.
+
+- `--url` is the service's base URL, including any path prefix your edge adds.
+- `--token-file` names a regular file that holds one access token. The command never prints it.
+- `--ca-file` names a PEM bundle, when a private certificate authority signs the service's
+  certificate.
+- `--state` keeps one state: `pending`, `leased`, `delivered`, `dead-lettered`, `expired`,
+  `unknown`, or `cancelled`. Without it, the page holds every state.
+- `--limit` sets the page size, from 1 to 100 and 50 by default, and `--cursor` reads the next page.
+
+`documentsctl erasure list` and `documentsctl hook list` take the same options. `show` reads one
+item: `--version-id` for a job, and `--event-id` with `--delivery-id` for a hook delivery. Over
+HTTP, the routes are:
+
+- `GET /v1/operator/verification-jobs` and `GET /v1/operator/verification-jobs/{versionId}`
+- `GET /v1/operator/erasure-jobs` and `GET /v1/operator/erasure-jobs/{versionId}`
+- `GET /v1/operator/hook-deliveries` and
+  `GET /v1/operator/hook-deliveries/{eventId}/{deliveryId}`
+
+The lists take `cursor`, `limit`, and `state` in the query, and answer `items` with a
+`nextCursor` while more remain. Jobs come in the order their versions were reserved, and
+deliveries in the order their events were captured. A dead-lettered verification job has these
+members, with identifiers and times as placeholders:
+
+```json
+{
+  "versionId": "<version-id>",
+  "documentId": "<document-id>",
+  "policyId": "citizen-delivery",
+  "state": "dead-lettered",
+  "generation": 1,
+  "attempt": 231,
+  "failureClass": "attempts-exhausted",
+  "updatedAt": "<time>",
+  "deadLetteredAt": "<time>"
+}
+```
+
+- `generation` advances on every replay or discard. An action names the generation you read.
+- `attempt` counts the attempts of this generation.
+- `failureClass` appears only while the item is dead-lettered. For a job it is
+  `attempts-exhausted` when every attempt was used, and `failed-permanently` when a permanent
+  failure ended it sooner.
+- `nextAttemptAt` appears while a job is pending.
+- An erasure job adds `dueAt`, when its version's erasure fell due.
+
+A verification job is listed only under its version's current verifier binding, the one a replay
+reaches. A hook delivery names its hook and destination by id, and its `failureClass` is the
+reason the delivery stopped, such as `http-non-success`:
+
+```json
+{
+  "eventId": "<event-id>",
+  "deliveryId": "document-version-ready",
+  "hookId": "document-version-ready",
+  "trigger": "document-version.ready",
+  "destinationId": "owning-system-events",
+  "policyId": "citizen-delivery",
+  "state": "dead-lettered",
+  "generation": 1,
+  "attempt": 8,
+  "failureClass": "http-non-success",
+  "createdAt": "<time>",
+  "updatedAt": "<time>",
+  "deadLetteredAt": "<time>"
+}
+```
+
+The `deliveryId` is the hook's id. A delivery belongs to the policy of the document its event is
+about. No view carries content, a label, a custodian, a grant recipient, a digest, an event
+payload, or a URL.
+
+These all answer `404 resource.not-found`, with the same body:
+
+- A token whose profile operates no policy
+- An item under a policy the profile does not operate
+- An unknown item, or a malformed id
+
+Reads change nothing and write no audit entry.
+
+{/* Evidence: crates/registry-documents-core/src/wire.rs, WorkState, JobFailureClass,
+    VerificationJobView, ErasureJobView, HookDeliveryView, operator_views_are_closed;
+    crates/registry-documents-core/src/naming.rs, OPERATOR_*_PATH;
+    crates/registry-documents/src/service/operator.rs, module documentation and failure_class;
+    crates/registry-documents/src/http.rs, WorkQuery;
+    crates/registry-documentsctl/src/remote.rs, list, show, item_line and read_token;
+    crates/registry-documents/tests/postgres_operator_reads.rs,
+    an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page and
+    every_operator_view_carries_exactly_its_closed_field_set;
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-38 and DOCUMENTS-DEC-39.
+    The JSON blocks show the view types' members with placeholder values; they are not captured
+    responses. */}
+
+### Replay or discard an item
+
+A recovery operator acts on one dead-lettered item at a time. Replay returns it to `pending` at
+attempt zero under the next generation, and the worker takes it again. Replay a verification job
+once the verifier answers again, and an erasure job once the storage answers:
+
+```sh test-skip="needs a dead-lettered job on a served Document Store"
+documentsctl verification replay --url https://documents.example.org \
+  --token-file operator-token --version-id "<version-id>" \
+  --expected-generation "<generation>" --reason "<why you act>"
+```
+
+The command prints `replayed: <version-id> is pending at generation <generation>`, then the
+idempotency key it sent. Each action takes:
+
+- `--expected-generation`: the generation the list or `show` reported. Another generation is
+  refused, so when two operators act on one item, only the first succeeds.
+- `--reason`: why you act, 1 to 500 characters with no control characters.
+- `--idempotency-key`: optional. Without it, the command generates a key and prints it.
+
+If the command reports that the outcome is unknown, run it again with the key it printed. A repeat
+under the same key and body changes nothing and answers the item as it stands. Over HTTP, send
+`POST` to the item's path followed by `/replay` or `/discard`, with an `Idempotency-Key` header of
+1 to 128 visible ASCII characters and this body:
+
+```json
+{
+  "expectedGeneration": 1,
+  "reason": "<why you act>"
+}
+```
+
+The answer is the item as it stands after the action.
+
+The audit journal records each action as `documents.operator-action`, before anything changes. The
+entry names your keyed reference, the action, the item, the generation, and a keyed reference to
+the reason. It never holds the reason's text, so the journal cannot give the reason back to you.
+Keep the text in your own change record. When the journal cannot be written, the action is
+refused with `503 service.unavailable` and nothing changes.
+
+Discard ends an item for good, and what it leaves depends on the kind of work:
+
+- A verification job becomes `expired`. Its version is never verified or released, even under a
+  later verifier. The custodian can still remove the document, and a new reservation and upload is
+  the way to have the content verified.
+- An erasure job cannot be discarded, because an owed erasure is never abandoned. The route
+  answers `409 operator.erasure-discard-refused` and changes nothing. Replay the job once the
+  storage answers, or pause erasure while it does not.
+- A hook delivery becomes `expired`, keeps its attempt count, and is never sent again. Its event
+  payload is erased once no other delivery of that event needs it.
+
+:::danger
+Discarding a verification job or a hook delivery cannot be undone. The version stays unreleased
+for good, and the event is never delivered.
+:::
+
+```sh test-skip="needs a dead-lettered delivery on a served Document Store"
+documentsctl hook discard --url https://documents.example.org \
+  --token-file operator-token --event-id "<event-id>" \
+  --delivery-id document-version-ready --expected-generation "<generation>" \
+  --reason "<why you act>"
+```
+
+A hook replay sends the event exactly as it was captured, with the same `webhook-id`. A receiver
+that already recorded that id treats the delivery as a repeat. Either way, the receiver reads the
+document's current state through the API, because it may have changed since the event was captured.
+
+{/* Evidence: crates/registry-documents/src/service/recovery.rs, module documentation, act,
+    act_inner and OperatorAction;
+    crates/registry-documents-core/src/wire.rs, OperatorActionRequest and
+    MAXIMUM_OPERATOR_REASON_CHARS;
+    crates/registry-documents/src/audit.rs, OPERATOR_ACTION_EVENT and reason_reference;
+    crates/registry-documentsctl/src/remote.rs, act and acted;
+    crates/registry-documentsctl/src/lib.rs, View::Acted;
+    crates/registry-documents/tests/postgres_operator_actions.rs,
+    a_discarded_verification_never_releases_its_version,
+    an_owed_erasure_is_never_discarded,
+    a_discarded_hook_delivery_is_never_sent_again_and_keeps_its_attempts,
+    an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing;
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-40 to DOCUMENTS-DEC-44. */}
+
+### When an action is refused
+
+`documentsctl` prints the code and the next step. Over HTTP, the problem's `code` says what to do:
+
+- `404 resource.not-found`: your profile does not operate the item's policy, or the id is wrong.
+  List again with the same token.
+- `403 profile.not-authorized`: your profile reads the item but is not in the policy's
+  `recoveryProfiles`. Use a token for a recovery profile.
+- `409 operator.generation-mismatch`: the item moved since you read it. The problem carries
+  `currentGeneration`. Read the item, and act on that generation only if it still needs it.
+- `409 operator.not-dead-lettered`: only a dead-lettered item can be replayed or discarded. Read
+  the item for its state.
+- `409 operator.not-recoverable`: the document's removal was requested or its erasure began, or
+  the hook delivery no longer holds its payload. Leave the item.
+- `409 operator.erasure-discard-refused`: replay the erasure job, or pause erasure.
+- `409 idempotency.key-reused`: the key was sent with another body. Use a new key for a new
+  action.
+
+{/* Evidence: crates/registry-documents-core/src/problem.rs, Operator* codes and their detail;
+    crates/registry-documents/src/service/recovery.rs, conflict and replay_refusal;
+    crates/registry-documentsctl/src/lib.rs, guidance. */}
+
+### Recover from the host
+
+On the host that holds the runtime file, `documentsctl` lists and replays verification and erasure
+jobs over the database, with no token. List the stuck verification jobs, oldest first, with their
+generation:
 
 ```sh
 documentsctl verification list --runtime-config /etc/registry-documents/runtime.yaml
@@ -527,19 +805,17 @@ replayed: b5631893-0b76-4871-97e6-e0934e60b1ab is pending at generation 2
 ```
 
 A generation other than the current one is refused, so two operators cannot replay the same job
-twice; a second replay of the same job is refused with
+twice. A second replay of the same job is refused with
 `error[documents.verification.not-dead-lettered]` and exits 1. A version whose removal was
-requested, or whose bytes are being or have been erased, is refused too. No HTTP route lists or
-replays a job.
+requested, or whose bytes are being or have been erased, is refused too. The replay is written to
+the `documentsctl` companion audit journal. `show`, `discard`, and the `hook` commands run only
+over HTTP. [Removal and erasure](#removal-and-erasure) shows the same list and replay for erasure
+jobs.
 
 {/* Evidence: crates/registry-documents/src/verification.rs, dead_letters, replay, and
     ReplayRefusal; crates/registry-documentsctl/src/lib.rs, View::DeadLetters and View::Replayed;
     observed with documentsctl 0.43.0-dev on 2026-10-22 against a job dead-lettered for the
     capture. */}
-
-## Recover stuck work
-
-{/* pass 2: operator routes and documentsctl commands */}
 
 ## Removal and erasure
 
@@ -597,7 +873,8 @@ documentsctl erasure replay --runtime-config /etc/registry-documents/runtime.yam
 
 A replay prints `replayed: <version-id> is pending at generation <generation>`. A version with no
 dead-lettered erasure is refused with `error[documents.erasure.not-found]`, and a stale generation
-is refused, as for a verification.
+is refused, as for a verification. An operator token reaches the same jobs over HTTP, as
+[Recover stuck work](#recover-stuck-work) describes. An erasure job cannot be discarded.
 
 To halt erasure without stopping the service, set `cleanup.erasure: paused` and restart. The
 service still serves, still takes removal requests, and logs a warning at startup. Due versions
@@ -681,8 +958,9 @@ then dead-lettered. Each attempt is recorded in the audit journal as `documents.
 Production applies the [shared peer policy](../deployment-posture/) before acknowledging the
 response. A development-marked receiver produces a `destination-policy-refused` audit outcome.
 Restore the correctly configured receiver before attempts run out, and deduplicate retries by
-event ID. The receiver may already have accepted the request. No `documentsctl` command lists,
-replays, or discards an observer delivery.
+event ID. The receiver may already have accepted the request. A dead-lettered delivery keeps its
+payload until `retention.hookPayloadRetentionDays` ends, so an operator can replay or discard it,
+as [Recover stuck work](#recover-stuck-work) describes.
 
 {/* Evidence: crates/registry-documents/tests/postgres_hooks.rs,
     a_posture_transition_updates_hook_response_policy_with_the_database_fence_intact. */}
@@ -722,11 +1000,13 @@ own; the Document Store refuses every proposal, records it as
 Hooks are part of the package: adding, removing, or changing one is a project change, applied with
 a new package as [Change the project](#change-the-project) describes.
 
-Each pending or leased delivery keeps the identity of its captured destination binding.
+Each delivery keeps the identity of the destination binding it was captured under.
 That identity includes the destination id, URL, current HMAC key reference, attempt timeout,
 attempt budget, and any selected `private-network-plaintext` transport and configured
-`allowedPrivateCidrs`. `documents serve` checks retained bindings at startup and exits with
-status 1 if a retained delivery's binding has changed or disappeared:
+`allowedPrivateCidrs`. A delivery is retained while it is pending or leased, and while it is
+dead-lettered with its payload still held, because an operator can replay it.
+`documents serve` checks retained bindings at startup and exits with status 1 if a retained
+delivery's binding has changed or disappeared:
 
 ```text
 documents: a retained hook delivery no longer matches its destination binding in destinations.hooks, or the hook delivery tables are unavailable
@@ -741,11 +1021,16 @@ To change a hook's URL, current key reference, transport, private ranges, timeou
    acknowledgement requirements against the [security model](../../security/documents/#scope-and-trust-boundaries).
 2. Point the hook's `handler.destinationId` at the new id, package and apply the project, and
    restart. New events go to the new destination. Events already captured keep the old one.
-3. Remove the old entry once nothing waits on it: every event captured for it has been delivered,
-   has been dead-lettered, or has outlived `retention.hookPayloadRetentionDays`.
-
-No command abandons pending deliveries, so a receiver that will never answer again still holds the
-old entry until its events are dead-lettered or expire.
+3. Wait for the deliveries still pending under the old id to finish. List them with
+   `documentsctl hook list` and look for the old `destinationId`. A pending delivery cannot be
+   discarded, so a receiver that will never answer again holds the entry until its deliveries
+   are dead-lettered.
+4. Replay or discard each dead-lettered delivery under the old id, as
+   [Replay or discard an item](#replay-or-discard-an-item) describes. Replay sends to the old
+   destination, so replay only while the old receiver answers. Otherwise discard the delivery, or
+   leave it until `retention.hookPayloadRetentionDays` ends.
+5. Remove the old entry once none of its deliveries is pending, leased, or dead-lettered with its
+   payload held, and restart. If startup still refuses, list the deliveries again.
 
 {/* Evidence: products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-31;
     crates/registry-platform-hooks/src/delivery/service.rs, verify_retained_bindings;
@@ -753,7 +1038,8 @@ old entry until its events are dead-lettered or expire.
     crates/registry-documents/src/config.rs, private_hook_settings_have_positioned_offline_diagnostics;
     crates/registry-documents/tests/postgres_hooks.rs,
     a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains; observed with
-    documents 0.43.0-dev on 2026-10-22. */}
+    documents 0.43.0-dev on 2026-10-22;
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-42. */}
 
 ## Watch the metrics
 
@@ -765,8 +1051,8 @@ answers the series below and nothing else. The document listener does not route 
 | Series | Labels | Meaning |
 | --- | --- | --- |
 | `documents_http_requests_total` | `route`, `method`, `status`: `1xx`, `2xx`, `3xx`, `4xx`, `5xx`, `other` | Answered HTTP requests, by route template and status class |
-| `documents_verification_jobs` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired`, `unknown`, `cancelled` | Gauge of content verification jobs by stored state, read from the database at each scrape |
-| `documents_verification_oldest_overdue_age_seconds` | none | Gauge of how many seconds the oldest pending verification job is past its due time. A job that is waiting out a retry back-off is not counted. Zero when none is overdue |
+| `documents_verification_jobs` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired`, `unknown`, `cancelled` | Gauge of content verification jobs under each version's current verifier binding, by state, read from the database at each scrape |
+| `documents_verification_oldest_overdue_age_seconds` | none | Gauge of how many seconds the oldest pending verification job under its current binding is past its due time. A job waiting out a retry back-off is not counted. Zero when none is overdue |
 | `documents_erasure_jobs` | `state`: the seven states above | Gauge of erasure jobs by stored state, read at each scrape |
 | `documents_erasure_oldest_overdue_age_seconds` | none | Gauge of how many seconds the oldest pending erasure job is past its due time, with the same rule as verification |
 | `documents_hook_deliveries` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired` | Gauge of observer-hook deliveries by stored state, read at each scrape |
@@ -776,9 +1062,10 @@ answers the series below and nothing else. The document listener does not route 
 | `documents_request_refusals_total` | `check`: the closed set of 45 failed checks, every value published at zero | Requests refused, by the check that failed. Each refusal also writes one `request refused` log line with `failed_check`, at most five per check per minute, with `suppressed` counting what a window held back. Neither carries a token, claim, client, subject or identifier |
 
 Every state is listed, with a zero when no row is in it. Watch the `dead-lettered` state of each
-gauge, the work that gave up and needs a person. Replay a verification or erasure job as
-[described above](#replay-a-stuck-verification). A hook delivery has no command. A growing oldest
-overdue age means work is due and nothing is taking it.
+gauge, the work that gave up and needs a person, and clear it as
+[Recover stuck work](#recover-stuck-work) describes. The gauges count what the operator lists
+show to an operator of every policy, so a job a later verifier binding superseded is not counted.
+A growing oldest overdue age means work is due and nothing is taking it.
 
 The queue gauges are read from PostgreSQL in a read-only transaction. All reads of one scrape share
 a single deadline of five seconds, enforced as a statement timeout. When a read fails, the runtime
@@ -799,7 +1086,9 @@ never delays the document listener or changes the exit status.
 
 {/* Evidence: crates/registry-documents/src/metrics.rs, Metrics, Sampler and render;
     crates/registry-documents/src/runtime.rs, serve_metrics_until_stopped and Cleanup;
-    crates/registry-documents/tests/postgres_metrics.rs. */}
+    crates/registry-documents/tests/postgres_metrics.rs,
+    every_queue_gauge_counts_what_the_operator_lists_show_state_by_state;
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-45. */}
 
 ## Back up the Document Store
 

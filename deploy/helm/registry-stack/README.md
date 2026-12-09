@@ -22,8 +22,7 @@ This chart deploys nine independently controlled workloads:
 - Registry Evidence from the same Registry Stack release.
 - Registry Coordinator from the same Registry Stack release.
 - Registry Messaging from the same Registry Stack release.
-- Registry Document Store, held out of releases, from an image built from
-  the commit that carries this chart.
+- Registry Document Store, in Beta, from the same Registry Stack release.
 - One prebuilt Registry App Kit image supplied by the adopter.
 - Registry Session and its Envoy gateway, the one public front of a service
   project, from the same Registry Stack release.
@@ -74,8 +73,8 @@ Every image is `repository@sha256:<digest>`. Tags are not accepted. Supply:
 - `casework.image.repository` and `casework.image.digest` from that manifest.
 - `coordinator.image.repository` and `.digest`, and
   `messaging.image.repository` and `.digest`, from that manifest.
-- `documents.image.repository` and `.digest` for the Document Store image
-  you build, because no release manifest names one yet.
+- `documents.image.repository` and `.digest` from that manifest (Document
+  Store images start with v0.57.0).
 - `evidence.image.repository` and `evidence.image.digest` from that manifest.
 - `evidence.transitProxy.image.repository` and `.digest` for the reviewed
   workload-local Vault/OpenBao proxy image.
@@ -428,8 +427,8 @@ Messaging's also admits the mail relay.
 
 The Document Store holds document bytes in custody for an owning system and
 releases an exact, verified version to the recipient a document grant names.
-It is held out of releases, so build its image from the commit that carries
-this chart: `documents` is the entrypoint and `documentsctl` sits beside it in
+It is in Beta. Pin its release image by digest from the release manifest:
+`documents` is the entrypoint and `documentsctl` sits beside it in
 `/usr/local/bin`, as `messagingctl` does in the Messaging image. It serves one
 replica and has its own database roles. The inputs follow the Messaging
 contract:
@@ -476,8 +475,13 @@ erasure or object-storage lock an old Pod still holds, then fails without
 activating. Set `serve: true` again once the report shows the package active.
 Delete the Job and its NetworkPolicy by their labels, as for Casework.
 
-The dead-letter commands, `documentsctl verification` and `documentsctl
-erasure`, are not chart operations.
+The dead-letter commands, `documentsctl verification`, `erasure` and `hook`,
+are not chart operations. Run them over HTTP with `--url` and an operator
+token. If a private CA signs a native HTTPS dependency such as the content
+verifier, set `documents.caBundleKey` to its key in the runtime Secret.
+Serving and operation containers then receive
+`SSL_CERT_FILE=/etc/registry-documents/secrets/<key>`, which replaces the
+system roots for the whole process.
 
 ## Session, gateway and application input contract
 

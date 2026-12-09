@@ -14,7 +14,7 @@ standards_referenced: []
 This page states what the Document Store guarantees, what it does not, and what you must do for the
 guarantees to hold.
 The enforced invariants, with threats, enforcement points and test names, are rows
-`DOCUMENTS-SEC-01` to `DOCUMENTS-SEC-56` in the
+`DOCUMENTS-SEC-01` to `DOCUMENTS-SEC-59` in the
 [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/documents/contracts/security-invariant-matrix.yaml).
 This page does not repeat them.
 Configuration is in the [Document Store configuration reference](../../reference/documents-configuration/),
@@ -97,6 +97,10 @@ and the restore drill is in
   Package authority is checked against the activation ledger on every authenticated request.
 - The runtime credential holder serves requests and, through `documentsctl`, lists and replays
   dead-lettered jobs.
+- An operator profile (`actsAs: operator`) reads the stuck work of the policies that list it in
+  `operatorProfiles`, and replays or discards it only where `recoveryProfiles` also lists it.
+  It never reads content and holds no custody, grant, or release authority.
+  [Operator routes](#operator-routes) states the threats and invariants.
 - The database superuser and object storage are trusted completely.
   The storage binding is pinned at the first write; a start under another backend, bucket or scope
   is refused.
@@ -181,6 +185,64 @@ The worker checks the stored envelope before signing or sending those same bytes
     crates/registry-documents/tests/postgres_startup.rs
     a_prepared_runtime_serves_documents_only_to_a_verified_caller. */}
 
+## Operator routes
+
+The `/v1/operator` routes let an operator token list, read, replay, and discard dead-lettered
+verification jobs, erasure jobs, and hook deliveries.
+Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-59` hold the enforcement points and tests.
+
+**Reads** (`GET` on the three lists and their one-item paths).
+
+- Threat: an operator token, or a stolen one, maps who holds which documents.
+  It could list another policy's work or read content or personal data from a view.
+  It could also infer that an item exists from a page length or a status code.
+- Invariant: the caller's policies come from its access profile alone, never from the request.
+  Every query filters on them before the page is cut, so a page never carries, counts, or skips
+  another policy's item.
+  A hook delivery belongs to the policy of the document its event is about.
+- Invariant: a caller that operates no policy, an item under another policy, an unknown item, and
+  a malformed id all answer the same `404 resource.not-found`.
+- Invariant: a view holds identifiers, states, generations, attempt counts, failure classes, and
+  times.
+  It never holds content, a label, a custodian, a grant recipient, a digest, an event payload, or
+  a URL.
+  Reads change nothing and are not audited, like every other metadata read.
+
+**Actions** (`POST` to `/replay` or `/discard` on an item's path).
+
+- Threat: an operator acts on work it may only read, or an action leaves no journal entry.
+  A stale or racing command acts twice, or a retried command repeats its effect.
+- Invariant: only a profile the item's policy lists in `recoveryProfiles` acts.
+  An item the caller cannot read answers like a missing one.
+- Invariant: the request names the generation the operator read, and the change applies only at
+  that generation, so of two racing commands exactly one commits.
+- Invariant: the `Idempotency-Key` is scoped to the caller, the action, and the item.
+  A repeat with the same body changes nothing, and another body under the key is refused.
+- Invariant: the journal request entry is written before anything changes.
+  It names the operator's keyed reference, the action, the item, the expected generation, and a
+  keyed reference to the reason, never its text.
+  When it cannot be written, the action answers `503 service.unavailable` and changes nothing.
+- Threat: a discard is used to release an unverified version, abandon an owed erasure, or stop a
+  delivery that is then sent anyway.
+- Invariant: a discarded verification job never releases its version, including under a later
+  verifier binding.
+  An erasure discard is always refused.
+  A discarded hook delivery is never sent again and keeps its attempt count.
+  A verification replay keeps every refusal of the `documentsctl` replay, including removal
+  requested and erasure begun.
+
+{/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-57,
+    DOCUMENTS-SEC-58, DOCUMENTS-SEC-59;
+    crates/registry-documents/src/service/operator.rs, OperatorScope;
+    crates/registry-documents/src/service/recovery.rs, act and act_inner;
+    crates/registry-documents/tests/postgres_operator_reads.rs,
+    an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page;
+    crates/registry-documents/tests/postgres_operator_actions.rs,
+    an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing,
+    a_discarded_verification_never_releases_its_version, an_owed_erasure_is_never_discarded;
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-38 and DOCUMENTS-DEC-40
+    to DOCUMENTS-DEC-44. */}
+
 ## Operator obligations
 
 The guarantees hold only when you meet these obligations.
@@ -201,8 +263,8 @@ The guarantees hold only when you meet these obligations.
 6. Replay dead letters deliberately.
    A dead-lettered verification leaves the version pending and unservable; a dead-lettered erasure
    leaves it pending; the sweep re-arms neither.
-   Use `documentsctl verification list` and `replay`, and `documentsctl erasure status`, `list`
-   and `replay`.
+   Use the operator routes or `documentsctl verification`, `erasure`, and `hook`, as
+   [Recover stuck work](../../operate/documents/#recover-stuck-work) describes.
 7. Alarm on `storage-integrity` audit entries (digest or length mismatch, 503, no byte sent).
    Outages write `storage-unavailable` instead.
 8. Bind hook destinations only for observers entitled to the timing of document and grant events
@@ -216,6 +278,10 @@ The guarantees hold only when you meet these obligations.
 12. Do not reuse a subject for another person at the issuer (DOCUMENTS-RES-07).
 13. Use an HTTPS issuer and leave `allowInsecureHttp` unset.
     Declare only issuer and JWKS addresses you intend the Store to reach (DOCUMENTS-RES-17).
+14. List in `recoveryProfiles` only the operators who must replay or discard.
+    A profile in `operatorProfiles` alone reads stuck work and cannot change it.
+15. Keep the reason for each operator action in your own change record.
+    The journal holds a keyed reference to the reason, so it cannot give the text back.
 
 {/* Evidence: crates/registry-documents/tests/postgres_operator.rs
     apply_requires_the_migration_credential,
@@ -307,9 +373,9 @@ Related rows are the neighbouring enforced behaviour, not the residual itself.
   load, no disclosure).
   An erasure replay re-queues an erasure already armed by a custodian or a rejection; it cannot
   choose what is erased.
-  No HTTP route lists or replays a job.
+  Over HTTP, the same replays need an operator token under a recovery profile.
 - Mitigation: keep the runtime credential on the serving host.
-- Related: DOCUMENTS-SEC-34 to DOCUMENTS-SEC-36.
+- Related: DOCUMENTS-SEC-34 to DOCUMENTS-SEC-36, DOCUMENTS-SEC-58.
 
 {/* Evidence: crates/registry-documents/tests/postgres_operator.rs
     replay_refuses_an_unknown_version_and_an_unactivated_database;
@@ -470,6 +536,57 @@ The window needs write access to the parent directory and loses no content.
     a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
     cloud_metadata_is_refused_for_declared_and_discovered_key_endpoints;
     products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-10. */}
+
+### DOCUMENTS-RES-18: an operator learns that it may not act
+
+- Condition: an operator profile that reads an item, but is not in its policy's
+  `recoveryProfiles`, replays or discards it.
+- Consequence: the action answers `403 profile.not-authorized`, not `404`.
+  The operator already reads the item, so the answer discloses nothing it could not list.
+- Mitigation: none needed.
+- Related: DOCUMENTS-SEC-57, DOCUMENTS-SEC-58.
+
+{/* Evidence: crates/registry-documents/src/service/recovery.rs, act_inner (recovery_profiles);
+    products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-58. */}
+
+### DOCUMENTS-RES-19: a replayed event reports the state at capture
+
+- Condition: an operator replays a dead-lettered hook delivery.
+- Consequence: the receiver gets the event exactly as it was captured, with the same id.
+  The document or grant may have changed since.
+- Mitigation: receivers deduplicate by event id and read current state through the API on every
+  event.
+- Related: DOCUMENTS-SEC-48 to DOCUMENTS-SEC-53, DOCUMENTS-SEC-58.
+
+{/* Evidence: crates/registry-documents/src/service/recovery.rs, act_inner (hook replay);
+    crates/registry-documents/tests/postgres_operator_actions.rs,
+    a_replay_returns_each_family_to_pending_under_the_next_generation_and_it_completes. */}
+
+### DOCUMENTS-RES-20: a dead letter pins its destination binding
+
+- Condition: a hook delivery is dead-lettered while its payload is retained, and its destination
+  entry is then removed or changed.
+- Consequence: the runtime refuses to start until the delivery is replayed, discarded, or its
+  payload retention ends, because an operator may still replay it.
+- Mitigation: move a destination as
+  [Move a hook](../../operate/documents/#move-a-hook) describes.
+- Related: DOCUMENTS-SEC-48 to DOCUMENTS-SEC-53.
+
+{/* Evidence: products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-42;
+    crates/registry-platform-hooks/src/delivery/service.rs, verify_retained_bindings;
+    crates/registry-documents/tests/postgres_hooks.rs,
+    a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains. */}
+
+### DOCUMENTS-RES-21: operator lists scan a policy's history
+
+- Condition: an operator lists stuck work on a deployment that holds many documents.
+- Consequence: the list queries filter on the operator's policies without a dedicated index.
+  Their cost grows with the documents and deliveries those policies hold.
+- Mitigation: use `state` and `limit`, and watch the queue gauges rather than polling the lists.
+- Related: DOCUMENTS-SEC-57.
+
+{/* Evidence: crates/registry-documents/src/service/operator.rs, verification_jobs and
+    hook_deliveries; crates/registry-documents/migrations/0100_documents.sql. */}
 
 ## Report a vulnerability
 

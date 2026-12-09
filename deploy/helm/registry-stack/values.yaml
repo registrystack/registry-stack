@@ -367,8 +367,8 @@ messaging:
   tolerations: []
   affinity: {}
 
-# Registry Document Store. Held out of releases: build the image yourself and
-# pin it by digest. Storage is whatever the runtime file declares: PostgreSQL
+# Registry Document Store, in Beta. Pin the release image by digest from the
+# release manifest. Storage is whatever the runtime file declares: PostgreSQL
 # by default, or S3-compatible storage the operator admits in dependencyEgress.
 documents:
   enabled: false

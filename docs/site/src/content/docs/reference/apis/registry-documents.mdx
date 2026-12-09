@@ -86,8 +86,9 @@ download.
 Read `GET /v1/documents/{documentId}` to observe the version's status.
 Only `ready` content approved under the current verifier binding can be released.
 A pending or suspended version remains unavailable, and a rejected version cannot be downloaded.
-Verifier outages retry in the background; exhausted jobs require operator recovery through
-`documentsctl`, with no public route to supply a verdict or replay a job.
+Verifier outages retry in the background, and an exhausted job waits for an operator to replay
+or discard it through the [operator routes](#operator-routes).
+No route supplies a verdict.
 
 Download the full bytes with
 `GET /v1/documents/{documentId}/versions/{versionId}/content`.
@@ -208,6 +209,36 @@ and those storage limits.
     no_delete_cascades_through_custody_records;
     products/documents/README.md, Retention and erasure. */}
 
+## Operator routes
+
+An access profile with `actsAs: operator` reads the stuck work of the policies that list it in
+`operatorProfiles`:
+
+- `GET /v1/operator/verification-jobs` and `GET /v1/operator/verification-jobs/{versionId}`
+- `GET /v1/operator/erasure-jobs` and `GET /v1/operator/erasure-jobs/{versionId}`
+- `GET /v1/operator/hook-deliveries` and
+  `GET /v1/operator/hook-deliveries/{eventId}/{deliveryId}`
+
+The lists page like the document lists and also take `state`, one of `pending`, `leased`,
+`delivered`, `dead-lettered`, `expired`, `unknown`, or `cancelled`.
+A caller that operates no policy, an item under another policy, and an unknown item answer
+`404 resource.not-found`.
+
+A profile the policy also lists in `recoveryProfiles` acts on one dead-lettered item with `POST`
+to the item's path followed by `/replay` or `/discard`.
+Each action needs an `Idempotency-Key` and the body `{"expectedGeneration": <generation>,
+"reason": "<text>"}`, with a reason of 1 to 500 characters.
+The response is the item as it stands after the action.
+An erasure job is never discarded: its discard route answers `409 operator.erasure-discard-refused`.
+[Recover stuck work](../../../operate/documents/#recover-stuck-work) describes each action, its
+consequences, and its refusals.
+
+{/* Evidence: crates/registry-documents-core/src/naming.rs, OPERATOR_VERIFICATION_JOBS_PATH,
+    OPERATOR_HOOK_DELIVERY_REPLAY_PATH;
+    crates/registry-documents-core/src/wire.rs, WorkState and OperatorActionRequest;
+    crates/registry-documents/src/http.rs, WorkQuery and operator_action;
+    crates/registry-documents/src/schema.rs, OPERATIONS. */}
+
 ## Errors and current limits
 
 Failures use `application/problem+json` with `type`, `title`, `status`, `detail`, `code`, and
@@ -218,6 +249,8 @@ request values.
 resolved profile cannot perform the operation.
 For `422`, correct the request according to the named problem, including the grant-expiry bounds.
 `503 service.unavailable` carries `Retry-After: 5`; creation retries must still retain their key.
+`409 operator.generation-mismatch` alone also carries `currentGeneration`, the generation the
+item has reached.
 The generated operations list the complete closed problem vocabulary for each route.
 
 The runtime defaults to 16 MiB per document.

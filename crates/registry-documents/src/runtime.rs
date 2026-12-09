@@ -651,11 +651,12 @@ pub async fn dead_lettered_verifications(
 }
 
 /// Return the dead-lettered content verification job of `version_id` to
-/// pending, when its generation is `expected_generation`. Only an operator
-/// reaches this: it runs over the runtime credential against an activated
-/// database, and the dispatcher records the replay in the operator's
-/// companion audit journal before and after it commits. No HTTP route
-/// replays a job. `path` is the file `config` was read from: a hook
+/// pending, when its generation is `expected_generation`. This is the host
+/// path `documentsctl` takes with `--runtime-config`: it runs over the
+/// runtime credential against an activated database, and the dispatcher
+/// records the replay in the operator's companion audit journal before and
+/// after it commits. The HTTP operator routes reach the same replay through
+/// the served runtime instead. `path` is the file `config` was read from: a hook
 /// destination `config` does not bind is refused at its position there, as
 /// `serve` refuses it.
 pub async fn replay_verification(

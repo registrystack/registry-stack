@@ -49,6 +49,8 @@ guide states every rule.
 | `DELETE /v1/document-grants/{grantId}` | Revoke a grant |
 | `POST /v1/documents/{documentId}/erasure` | Remove a document from custody; only its custodian may. Takes no `Idempotency-Key`: a repeat moves nothing and answers the same view |
 | `GET /v1/document-policies` | List the policies the caller may reserve under, with their bounds |
+| `GET /v1/operator/verification-jobs`, `/v1/operator/erasure-jobs`, `/v1/operator/hook-deliveries` | List stuck work of the policies whose `operatorProfiles` list the caller; each has a one-item read |
+| `POST .../replay`, `POST .../discard` on an operator item path | Replay or discard one dead-lettered item; only a `recoveryProfiles` operator may, with an `Idempotency-Key`. An erasure job is never discarded |
 | `GET /health` | No token; `200` while the process serves |
 | `GET /ready` | No token; `200` while the database carries this release's schema, its activation ledger names the served package active for the configured database identity under the current runtime role, and the audit journal accepts writes; `503 service.unavailable` otherwise |
 
