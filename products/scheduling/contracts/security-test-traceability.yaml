@@ -27,6 +27,7 @@ entries:
   - id: SCHEDULING-SEC-41
     tests:
       - {path: crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, name: authored_window_order_decides_reservations_and_reverse_rolls_back}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, name: mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows}
       - {path: crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, name: a_window_cannot_reserve_a_resource_an_exact_booking_holds}
       - {path: crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, name: window_resources_are_reserved_once_and_bookings_carry_only_units}
       - {path: crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, name: a_window_cannot_take_a_room_another_window_holds_or_an_unavailable_room}

@@ -369,6 +369,20 @@ pool, member, window, or closure the document leaves out is gone. It refuses onl
 or shrink a window below its live holds and appointments, and names the window and the deficit.
 :::
 
+On a reapply that mixes previously activated windows with new or revised ones, every unchanged
+window at its recorded `revision` keeps its existing physical resource allocations ahead of new
+and revised windows, regardless of its position in `windows`. Removed and revised windows release
+their prior allocations first, and new and revised windows then reserve `resources` in authored
+`windows` list order from the remaining supply. Reordering `windows` without advancing a window's
+`revision` does not move its existing allocation. To change or recompute an existing window's
+allocation, advance that window's `revision` above its recorded revision head in `records.yaml`
+and place overlapping windows in the intended authored order. Run `schedulingctl explain PROJECT`
+to inspect the authored `windows` order offline before applying.
+
+{/* Evidence: crates/registry-schedulingctl/src/project.rs, explain();
+    crates/registry-scheduling/src/store.rs, replace_facts_in_transaction, replace_window_resource_claims, StoreError::WindowRevision;
+    crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows. */}
+
 ### Publish resource availability and absences
 
 Individual pool members may add `availability` with dated `openings` and `closures`, each a

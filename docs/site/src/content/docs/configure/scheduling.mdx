@@ -286,17 +286,23 @@ Nothing in the grammar reserves capacity for a channel.
 A records window may also list `resources`.
 Each names an exact-time requirement offering at the window's location with `partyCounts: optional` that sells the window's whole span, an optional resource, and physical units.
 The window reserves them once for its whole span through a parent claim in the allocation ledger, so the reservation conflicts with exact-time bookings and other windows that need the same resource.
-`records apply` reserves resources for new and changed windows in `windows` list order.
-If overlapping windows draw from the same pool, place a window that needs a specific resource
-before one that can use another member. The whole apply rolls back when any reservation fails,
-including when a resource is unavailable, busy, or lacks fresh coverage from a configured busy source.
+`schedulingctl explain` lists `windows` in their authored list order.
+During `records apply`, a previously activated window whose record and `revision` did not change keeps its existing parent claim and retained physical allocations regardless of where it sits in `windows`.
+Removed windows and windows whose `revision` advanced release their prior allocations first, and `records apply` then reserves physical `resources` for new and revised windows in authored `windows` list order from the remaining supply.
+If overlapping new or revised windows draw from the same pool, place a window that needs a specific resource before one that can use another member.
+Reordering `windows` alone does not release or move an unchanged window's existing allocation.
+When you intend to change or recompute an existing window's allocation (whether changing its `resources` or allowing an earlier window in the revised list to take the resource it previously held), advance that window's `revision` above its recorded revision head in `records.yaml` before running `records apply`.
+Changing a window's fields without advancing its `revision` is refused.
+The whole apply rolls back when any reservation fails, including when a resource is unavailable, busy, already held by an unchanged window, or lacks fresh coverage from a configured busy source.
 `records apply` and a policy publication both refuse a requirement the deployed policy cannot reserve that way with `mismatched-reference`.
 A window whose record is unchanged keeps what it holds across later records applies and policy publications, and a later absence of its resource shows in `resourceImpacts` instead.
 Bookings in the window consume only the window's units.
 
 {/* Evidence: crates/registry-schedulingctl/src/templates.rs, standalone-arrival-window;
+    crates/registry-schedulingctl/src/project.rs, explain();
     crates/registry-scheduling-core/src/policy.rs, PublishedWindow and WindowSubquota;
-    crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, authored_window_order_decides_reservations_and_reverse_rolls_back;
+    crates/registry-scheduling/src/store.rs, replace_facts_in_transaction, replace_window_resource_claims, StoreError::WindowRevision;
+    crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, authored_window_order_decides_reservations_and_reverse_rolls_back, mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows;
     products/scheduling/generated/records/records.schema.json. */}
 
 ## Send reminders and appointment events

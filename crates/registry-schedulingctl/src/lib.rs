@@ -2109,6 +2109,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn explain_cli_reports_authored_window_order_in_json_and_human_output() {
+        let (_root, project) = initialized("standalone-arrival-window");
+        let records_path = project.join(registry_scheduling_core::SCHEDULING_RECORDS_FILE);
+        let original = std::fs::read_to_string(&records_path).unwrap();
+        let (header, rest) = original
+            .split_once("  - id: household-morning-window\n")
+            .unwrap();
+        let (morning_body, afternoon_body) = rest
+            .split_once("  - id: household-afternoon-window\n")
+            .unwrap();
+        let reordered = format!(
+            "{header}  - id: household-afternoon-window\n{afternoon_body}\n  - id: household-morning-window\n{morning_body}"
+        );
+        std::fs::write(&records_path, reordered).unwrap();
+        let project_string = project.to_str().unwrap();
+
+        let (exit, report, stderr) = run_json(&["explain", project_string]);
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(stderr.is_empty());
+        let ids: Vec<&str> = report["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|window| window["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            ["household-afternoon-window", "household-morning-window"]
+        );
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = main_entry_from(
+            ["schedulingctl", "explain", project_string],
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(stderr.is_empty());
+        let text = String::from_utf8(stdout).unwrap();
+        let windows_line = text
+            .lines()
+            .find(|line| line.starts_with("windows: "))
+            .unwrap_or_else(|| panic!("missing windows line: {text}"));
+        let afternoon_pos = windows_line
+            .find("household-afternoon-window")
+            .expect("afternoon window in human explain");
+        let morning_pos = windows_line
+            .find("household-morning-window")
+            .expect("morning window in human explain");
+        assert!(
+            afternoon_pos < morning_pos,
+            "human explain should preserve authored window order: {windows_line}"
+        );
+    }
+
     /// Break the exact-time template's first opening clock, a value outside
     /// its `HH:MM` grammar.
     fn malformed_clock(project: &Path) {

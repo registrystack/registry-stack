@@ -29,7 +29,10 @@ policy, and hooks. `records.yaml` holds the runtime records the policy names by 
 locations, resource pools and their members, published windows, and dated exceptions.
 Write `locations`, `pools`, and `exceptions` as maps keyed by record ID. A pool's `members`
 map uses the member's `resourceId` as its key. Write `windows` as an ordered list with an `id`
-in each entry. A window's `subquotas` map uses each quota's ID as its key.
+in each entry. `schedulingctl explain` lists `windows` in that authored order, and `records apply`
+reserves physical `resources` for new and revised windows in authored list order while unchanged
+windows at the same `revision` keep their retained allocations until their `revision` advances.
+A window's `subquotas` map uses each quota's ID as its key.
 Use the same shapes under `facts` in files under `fixtures/`.
 `runtime.yaml` is the operator's
 deployment file: listener, database, package, identity, task-grant status, audit, retention, and hook
@@ -41,9 +44,10 @@ fields or files.
 substitution that apply when the runtime reads `runtime.yaml`.
 
 {/* Evidence: crates/registry-scheduling/src/config.rs, SchedulingRuntimeConfig;
+    crates/registry-scheduling/src/store.rs, replace_window_resource_claims;
     products/scheduling/generated/records/records.schema.json;
     products/scheduling/generated/fixture/fixture.schema.json;
-    crates/registry-schedulingctl/src/project.rs, check() and check_runtime_config();
+    crates/registry-schedulingctl/src/project.rs, check(), explain(), and check_runtime_config();
     docs/site/scripts/generate-scheduling-configuration.mjs. */}
 
 ## Read the tables

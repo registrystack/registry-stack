@@ -164,8 +164,11 @@ decisions:
       a claim written a moment later is seen by the guard. Exact, bundle,
       and window transactions lock their supply anchors in order before the
       revision guard, and the swap reserves window resources while it holds
-      every anchor. The swap reserves resources for new and changed windows
-      in authored list order.
+      every anchor. The swap keeps retained physical allocations for unchanged
+      windows at their recorded revision regardless of list position, releases
+      removed and revised windows first, and reserves resources for new and
+      revised windows in authored list order. Changing or recomputing an
+      existing window's allocation requires advancing that window's revision.
     residual: >-
       Applying physical loss does not resolve its operational impact. The
       institution still arranges replacement resources or explicitly changes
@@ -175,6 +178,7 @@ decisions:
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_records_swap_waits_for_the_capacity_transaction_holding_the_pool}
       - {path: crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, name: window_admission_and_records_publication_follow_one_lock_order}
       - {path: crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, name: authored_window_order_decides_reservations_and_reverse_rolls_back}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/multi_window.rs, name: mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_records_swap_refuses_to_move_an_occupied_resource_between_pools}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: records_replacement_refuses_to_move_a_window_with_standing_commitments}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_records_swap_waits_for_the_capacity_transaction_holding_the_pool}
