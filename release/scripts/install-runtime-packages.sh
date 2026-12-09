@@ -63,9 +63,9 @@ install_package() {
 	dpkg-deb --field "$archive" >"$runtime_root/var/lib/dpkg/status.d/${package}"
 }
 
-install_package libc6 2.41-12+deb13u5 \
-	b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf \
-	0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5
+install_package libc6 2.41-12+deb13u6 \
+	e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e \
+	ebcfd639bfc151e63d4826ea573aebc2a1cda2e0558b544fe712ea0fbd58ac30
 case "$profile" in
 cc)
 	install_package libssl3t64 3.5.10-1~deb13u1 \
