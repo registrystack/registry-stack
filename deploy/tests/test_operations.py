@@ -559,6 +559,15 @@ class CoordinatorLifecycleTest(unittest.TestCase):
         with self.assertRaisesRegex(OperationError, "recorded Coordinator activation"):
             evidence(OTHER_DIGEST, dict(active, activationId="independent"))
 
+    def test_existing_initial_job_preserves_recovery_evidence_without_creating_resources(self):
+        installation, _ = self.coordinator_installation()
+        installation.render_job = Mock(return_value=({"metadata": {"name": "initial"}}, {}, OTHER_DIGEST))
+        installation.kubectl = Mock(return_value="job.batch/initial")
+        with self.assertRaisesRegex(OperationError, "Job initial already exists"):
+            Installation.job(installation, "apply-initial", OTHER_DIGEST, product="coordinator")
+        installation.kubectl.assert_called_once_with("get", "job", "initial", "--ignore-not-found", "-o", "name")
+        self.assertIsNone(installation.active_job)
+
     def test_partial_stop_retains_dependencies_until_coordinator_terminates(self):
         installation, attempts = self.coordinator_installation(deployed=self.target)
         installation.releases.return_value = [{"revision": "2"}]
