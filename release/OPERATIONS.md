@@ -227,6 +227,9 @@ from `v0.52.0`. The reference page and Functions host is selected from
 requires its own package onboarding and reviewed advisory baseline. Review
 Node, its shared libraries, and the locked production dependencies when
 onboarding this image. The scratch runtime ships no shell or package manager.
+For the v0.56.1 candidate, the cleanup allowlist includes the existing private
+`functions-host-candidate` package. The public `functions-host` package is
+protected from cleanup.
 The existing OID4VCI binary stays in earlier inventories. v0.38.0 also adds the Linux amd64
 `discoveryctl` asset beside the existing Discovery runtime asset, completing
 the released authoring and runtime pair. Earlier releases require operators to
