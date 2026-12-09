@@ -7672,7 +7672,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/access-report.v1alpha1.schema.json",
-        "sha256": "f7c316f07a111f1e0c23de5abc61348dd745dcd198624eb77202ce11be6438e8",
+        "sha256": "b62e60ff9d59f77c8c2c02f9597ce4d81b017253d1ebb56b21ce3f5265816584",
         "mediaType": "application/schema+json"
       }
     },

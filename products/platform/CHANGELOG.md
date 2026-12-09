@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- BREAKING: `rstack service access-report` now includes each reached product's
+  `accessProfiles` for the selected service role on both `identities[]` and
+  `functions[].asService`, reports added or removed profiles in `--since` and
+  `--against` comparisons, and sets `personCanStartServiceCall` to `true` for
+  public functions that act as a service. Regenerate kept `access-report.txt`
+  files with `rstack service access-report --write`, and regenerate saved JSON
+  baselines from earlier releases (or compare with `--since`).
+
 ## 0.56.1
 
 - From v0.56.1, the Stack release inventory includes the reference Functions
