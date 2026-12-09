@@ -1043,6 +1043,15 @@ The residuals refer to them by number.
     Register the function host resource only for the function host at the authorization server.
     Run the function host so that the function forwards the `Idempotency-Key` it receives to any
     effect it makes, as obligation 1 asks of an external provider (COORDINATOR-INV-17).
+16. When you install Coordinator through a reviewed Helm service bundle, retain its immutable
+    activation receipt. Keep the successful initial activation Job and its Pod logs until the
+    receipt exists. If the receipt is missing, the operator can recover it from that Job only if
+    its activation matches the live deployment. If the evidence is missing or does not match,
+    the operator keeps the Session front closed. Follow the
+    [reviewed bundle recovery procedure](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md#include-coordinator-in-a-reviewed-service-bundle).
+
+{/* Evidence: deploy/stack_operator.py coordinator_activation_evidence;
+    deploy/OPERATIONS.md. */}
 
 {/* Evidence: crates/registry-coordinator/tests/external_command_postgres.rs
     a_lost_acknowledgement_holds_and_retry_same_sends_the_same_command;

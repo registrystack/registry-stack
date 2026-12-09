@@ -2434,6 +2434,43 @@ class OperatorValues(ChartTest):
 class OperatorRenderTest(OperatorValues):
     """The operator's own values render with Session and the host enabled."""
 
+    def test_reviewed_coordinator_job_names_fit_the_kubernetes_label_limit(self):
+        review = self.args.values.parent
+        operation_dir = review / "operations"
+        operation_dir.mkdir()
+        self.args.bundle_review = review
+        self.args.bundle_manifest_sha256 = "a" * 64
+        initial_names = set()
+        for release in (RELEASE, "a" * 52 + "b", "a" * 52 + "c"):
+            self.args.release = release
+            installation = self.installation()
+            for kind in self.operator.COORDINATOR_BUNDLE_OPERATIONS:
+                with self.subTest(release=release, kind=kind):
+                    result = helm_template(
+                        ["--set", "coordinator.serve=false",
+                         "--set", "coordinator.networkPolicy.enabled=true",
+                         *operation("coordinator", "review-" + kind, kind)],
+                        "templates/coordinator-operation-job.yaml",
+                        values=(FIXTURE, WORKFLOW), release=release,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    (operation_dir / f"coordinator-{kind}.yaml").write_text(result.stdout)
+                    job, policy, _ = installation.render_job(kind, product="coordinator")
+                    name = job["metadata"]["name"]
+                    self.assertRegex(name, r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
+                    self.assertLessEqual(len(name), 63)
+                    self.assertEqual(policy["metadata"]["name"], name)
+                    operation_id = job["metadata"]["labels"][self.operator.OPERATION_ID]
+                    self.assertEqual(
+                        policy["spec"]["podSelector"]["matchLabels"][self.operator.OPERATION_ID],
+                        operation_id,
+                    )
+                    if kind == "apply-initial":
+                        retry, _, _ = installation.render_job(kind, product="coordinator")
+                        self.assertEqual(retry["metadata"]["name"], name)
+                        initial_names.add(name)
+        self.assertEqual(len(initial_names), 3)
+
     def installation(self):
         installation = self.operator.Installation(self.args)
 
