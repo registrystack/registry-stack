@@ -358,6 +358,59 @@ spec:
   {{- end }}
 ---
 {{- end }}
+{{- if and .Values.documents.enabled .Values.documents.serve .Values.documents.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "registry-stack.documentsName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: documents
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "documents") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- if .Values.documents.networkPolicy.ingress }}
+  ingress:
+    - from:
+      {{- range .Values.documents.networkPolicy.ingress }}
+        - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: 8116
+  {{- else }}
+  ingress: []
+  {{- end }}
+  {{- if or .Values.documents.networkPolicy.dns.enabled .Values.documents.networkPolicy.dependencyEgress }}
+  egress:
+    {{- if .Values.documents.networkPolicy.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.documents.networkPolicy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.documents.networkPolicy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- range .Values.documents.networkPolicy.dependencyEgress }}
+    - to:
+        - {{- toYaml .to | nindent 10 }}
+      ports:
+        {{- toYaml .ports | nindent 8 }}
+    {{- end }}
+  {{- else }}
+  egress: []
+  {{- end }}
+---
+{{- end }}
 {{- if and .Values.evidence.enabled .Values.evidence.serve .Values.evidence.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

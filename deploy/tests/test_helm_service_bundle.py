@@ -274,9 +274,9 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.write_plan()
         self.assert_rejected("scheduling")
 
-    def test_refuses_coordinator_and_messaging_without_a_reviewed_shutdown(self):
+    def test_refuses_coordinator_messaging_and_documents_without_a_reviewed_shutdown(self):
         baseline = self.products
-        for product in ("coordinator", "messaging"):
+        for product in ("coordinator", "messaging", "documents"):
             message = f"Reviewed Helm service bundles do not support {product}."
             self.values[product] = {"enabled": True, "serve": True}
             self.output = self.scratch / f"declared-{product}"
@@ -386,8 +386,8 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.assertIn("file hashes differ", result.stderr)
         self.assertNotIn("Lease", result.stderr)
 
-    def test_operator_refuses_reviewed_coordinator_and_messaging_values_before_accessing_kubernetes(self):
-        for product in ("coordinator", "messaging"):
+    def test_operator_refuses_reviewed_coordinator_messaging_and_documents_values_before_accessing_kubernetes(self):
+        for product in ("coordinator", "messaging", "documents"):
             self.output = self.scratch / product
             operator = self.operator_with_reviewed_input(
                 "values.json", lambda values: values.update({product: {"enabled": True, "serve": True}}),

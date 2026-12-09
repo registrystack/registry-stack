@@ -1,0 +1,33 @@
+{{- if and .Values.documents.enabled .Values.documents.serve .Values.documents.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "registry-stack.documentsName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: documents
+  {{- with .Values.documents.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.documents.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ .Values.documents.ingress.host | quote }}
+      secretName: {{ .Values.documents.ingress.tls.secretName }}
+  rules:
+    - host: {{ .Values.documents.ingress.host | quote }}
+      http:
+        paths:
+          - path: {{ .Values.documents.ingress.path }}
+            pathType: {{ .Values.documents.ingress.pathType }}
+            backend:
+              service:
+                name: {{ include "registry-stack.documentsName" . }}
+                port:
+                  name: http
+{{- end }}

@@ -21,6 +21,7 @@ EXTENSIONS = CHART / "tests" / "fixtures" / "extensions.yaml"
 ONE_HOST = CHART / "tests" / "fixtures" / "one-host.yaml"
 CASEWORK_SENDER = CHART / "tests" / "fixtures" / "casework-sender.yaml"
 WORKFLOW = CHART / "tests" / "fixtures" / "workflow.yaml"
+DOCUMENTS = CHART / "tests" / "fixtures" / "documents.yaml"
 NAMESPACE = "registry-pilot"
 RELEASE = "pilot"
 
@@ -2395,6 +2396,194 @@ class WorkflowModulesTest(ChartTest):
             (["--set", "messaging.serve=false", "--set", "messaging.operation.enabled=true",
               "--set-string", "messaging.operation.name=op1", "--set-string", "messaging.migrationSecrets.secretName=",
               "--set-string", "messaging.operation.kind=apply"], "/messaging"),
+        ]
+        for args, fragment in cases:
+            with self.subTest(args=args):
+                self.assert_refused(args, fragment, values=self.VALUES)
+
+
+class DocumentsModuleTest(ChartTest):
+    """The Document Store serving beside BReg and Casework, and its operation Jobs."""
+
+    VALUES = (FIXTURE, DOCUMENTS)
+    NAME = "pilot-registry-stack-documents"
+    JOB = "templates/documents-operation-job.yaml"
+    IMAGE = "ghcr.io/registrystack/documents@sha256:" + "6" * 64
+    RUNTIME = "/etc/registry-documents/runtime.yaml"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render(values=cls.VALUES)
+
+    def documents(self, docs):
+        return [d for d in docs if d["metadata"]["name"].startswith(self.NAME)]
+
+    def operation(self, kind, *extra):
+        args = ["--set", "documents.serve=false", *operation("documents", "op1", kind), *extra]
+        return render(args, self.JOB, values=self.VALUES)
+
+    def test_lint_and_invariants(self):
+        result = run([HELM, "lint", str(CHART), "--values", str(FIXTURE), "--values", str(DOCUMENTS)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_invariants(self.docs, "documents")
+
+    def test_off_by_default_and_adds_nothing_else(self):
+        self.assertEqual(self.documents(render()), [])
+        self.assertEqual(helm_template((), values=()).stdout.strip(), "")
+        # Enabling the Document Store leaves every other resource as it was.
+        others = [d for d in self.docs if not d["metadata"]["name"].startswith(self.NAME)]
+        self.assertEqual(others, render())
+
+    def test_resource_inventory(self):
+        self.assertEqual(
+            sorted((d["kind"], d["metadata"]["name"]) for d in self.documents(self.docs)),
+            sorted((kind, self.NAME) for kind in ("Deployment", "Ingress", "NetworkPolicy", "Service")),
+        )
+
+    def test_renders_without_the_other_products(self):
+        staging = ["--set-string", "staging.image.repository=docker.io/library/busybox",
+                   "--set-string", f"staging.image.digest={DIGEST_A}"]
+        docs = render(staging, values=(DOCUMENTS,))
+        self.assert_invariants(docs, "documents alone")
+        self.assertEqual(docs, self.documents(docs))
+        self.assertEqual(len(of_kind(docs, "Deployment")), 1)
+
+    def test_serving_pod(self):
+        deployment = named(self.docs, "Deployment", self.NAME)
+        self.assertEqual(deployment["spec"]["replicas"], 1)
+        self.assertEqual(deployment["spec"]["strategy"], {"type": "Recreate"})
+        self.assertEqual(pod_labels(deployment)["registrystack.org/database-client"], "true")
+        self.assertEqual(deployment["metadata"]["annotations"]["registrystack.org/package-digest"], "sha256:" + "7" * 64)
+        [main] = containers(deployment)
+        self.assertEqual((main["name"], main["image"]), ("documents", self.IMAGE))
+        self.assertNotIn("command", main)
+        self.assertEqual(main["args"], ["--runtime-config", self.RUNTIME, "serve"])
+        self.assertEqual(main["ports"], [{"name": "http", "containerPort": 8116, "protocol": "TCP"}])
+        self.assertEqual(main["livenessProbe"]["httpGet"], {"path": "/health", "port": "http"})
+        self.assertEqual(main["readinessProbe"]["httpGet"], {"path": "/ready", "port": "http"})
+        self.assertEqual({k: v["mountPath"] for k, v in mounts(main).items()}, {
+            "runtime-private": self.RUNTIME,
+            "secret-private": "/etc/registry-documents/secrets",
+            "package": "/var/lib/registry-documents/package",
+            "audit": "/var/lib/registry-documents/audit",
+        })
+        self.assertEqual(writable(main), {"audit"})
+        self.assertEqual(claims(deployment), {"package": "documents-package", "audit": "documents-audit"})
+        self.assertEqual(env(main), {"SSL_CERT_FILE": "/etc/registry-documents/secrets/https-ca.pem"})
+        # Serving never receives the migration credential.
+        self.assertEqual(secret_names(deployment), {"documents-runtime-inputs"})
+
+    def test_no_private_ca_by_default(self):
+        docs = render(["--set-string", "documents.caBundleKey="], values=self.VALUES)
+        self.assertNotIn("env", container(named(docs, "Deployment", self.NAME), "documents"))
+
+    def test_service_and_ingress(self):
+        service = named(self.docs, "Service", self.NAME)
+        self.assertEqual(service["spec"]["type"], "ClusterIP")
+        self.assertEqual(service["spec"]["ports"], [{"name": "http", "port": 8116, "targetPort": "http", "protocol": "TCP"}])
+        ingress = named(self.docs, "Ingress", self.NAME)
+        self.assertEqual(ingress["spec"]["tls"], [{"hosts": ["documents.registry.example"], "secretName": "documents-tls"}])
+        [rule] = ingress["spec"]["rules"]
+        self.assertEqual(rule["host"], "documents.registry.example")
+        self.assertEqual(rule["http"]["paths"][0]["backend"]["service"], {"name": self.NAME, "port": {"name": "http"}})
+        docs = render(["--set", "documents.ingress.enabled=false"], values=self.VALUES)
+        self.assertEqual(of_kind(self.documents(docs), "Ingress"), [])
+
+    def test_network_policy_admits_only_listed_peers_and_dependencies(self):
+        spec = named(self.docs, "NetworkPolicy", self.NAME)["spec"]
+        ingress_system = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-system"}}}
+        self.assertEqual(spec["ingress"], [{"from": [ingress_system], "ports": [{"protocol": "TCP", "port": 8116}]}])
+        self.assertEqual([rule["to"] for rule in spec["egress"]], [
+            [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+              "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}}],
+            [{"ipBlock": {"cidr": "198.51.100.0/24"}}],
+            [{"ipBlock": {"cidr": "203.0.113.40/32"}}],
+        ])
+        docs = render(["--set-json", "documents.networkPolicy.ingress=[]"], values=self.VALUES)
+        self.assertEqual(named(docs, "NetworkPolicy", self.NAME)["spec"]["ingress"], [])
+
+    def test_no_chart_workload_reaches_it(self):
+        # Coordinator calls the products it serves beside, but not the Document Store.
+        docs = render(values=(FIXTURE, WORKFLOW, DOCUMENTS))
+        self.assert_invariants(docs, "documents with workflow")
+        port = {"protocol": "TCP", "port": 8116}
+        for policy in of_kind(docs, "NetworkPolicy"):
+            if policy["metadata"]["name"] != self.NAME:
+                self.assertNotIn([port], [rule["ports"] for rule in policy["spec"]["egress"]], policy["metadata"]["name"])
+        peers = [peer for rule in named(docs, "NetworkPolicy", self.NAME)["spec"]["ingress"] for peer in rule["from"]]
+        self.assertEqual([peer for peer in peers if "podSelector" in peer], [])
+
+    def test_operations(self):
+        base = ["/usr/local/bin/documentsctl"]
+        cases = {
+            "plan": base + ["plan", "--runtime-config", self.RUNTIME, "--format", "json"],
+            "status": base + ["status", "--runtime-config", self.RUNTIME, "--format", "json"],
+            "apply": base + ["apply", "--runtime-config", self.RUNTIME, "--format", "json",
+                             "--operator-reference", "CHANGE-1", "--backup", "snapshot-1", "--backup", "snapshot-2"],
+        }
+        for kind, argv in cases.items():
+            with self.subTest(kind=kind):
+                docs = self.operation(
+                    kind, "--set-string", "documents.operation.operatorReference=CHANGE-1",
+                    "--set-json", 'documents.operation.backupReferences=["snapshot-1","snapshot-2"]',
+                )
+                self.assert_invariants(docs, f"documents {kind}")
+                job = named(docs, "Job", "pilot-registry-stack-documents-op1")
+                self.assertEqual(job["spec"]["backoffLimit"], 0)
+                [main] = containers(job)
+                self.assertEqual(main["image"], self.IMAGE)
+                self.assertEqual(main["command"] + main["args"], argv)
+                self.assertEqual(env(main), {
+                    "REGISTRY_STACK_OPERATION_KIND": kind,
+                    "SSL_CERT_FILE": "/etc/registry-documents/secrets/https-ca.pem",
+                })
+                self.assertEqual(writable(main), {"audit"})
+                self.assertEqual(pod_labels(job)["registrystack.org/database-client"], "true")
+                expected = {"documents-runtime-inputs"} | ({"documents-migration-inputs"} if kind == "apply" else set())
+                self.assertEqual(secret_names(job), expected)
+                policy = named(docs, "NetworkPolicy", "pilot-registry-stack-documents-op1")
+                self.assertEqual(policy["spec"]["ingress"], [])
+                self.assertEqual(len(policy["spec"]["egress"]), 3)
+
+    def test_apply_without_references_passes_none(self):
+        [main] = containers(named(self.operation("apply"), "Job", "pilot-registry-stack-documents-op1"))
+        self.assertEqual(main["args"], ["apply", "--runtime-config", self.RUNTIME, "--format", "json"])
+
+    def test_operation_renders_no_serving_resources(self):
+        docs = render(["--set", "documents.serve=false", *operation("documents", "op1", "plan")], values=self.VALUES)
+        self.assertEqual(
+            sorted((d["kind"], d["metadata"]["name"]) for d in self.documents(docs)),
+            [("Job", "pilot-registry-stack-documents-op1"), ("NetworkPolicy", "pilot-registry-stack-documents-op1")],
+        )
+
+    def test_cleanup_selector_matches_job_and_policy(self):
+        docs = self.operation("apply")
+        for resource in ("Job", "NetworkPolicy"):
+            labels = of_kind(docs, resource)[0]["metadata"]["labels"]
+            self.assertEqual(labels["registrystack.org/operation-id"], "op1")
+            self.assertEqual(labels["app.kubernetes.io/component"], "documents-operation")
+
+    def test_refusals(self):
+        op = ["--set", "documents.serve=false", "--set", "documents.operation.enabled=true",
+              "--set-string", "documents.operation.name=op1"]
+        cases = [
+            (operation("documents", "op1", "plan"), "at '/documents/serve'"),
+            (["--set", "documents.enabled=false"], "at '/documents/enabled'"),
+            (["--set-string", "documents.image.digest="], "/documents"),
+            (["--set-string", "documents.image.digest=latest"], "at '/documents/image/digest'"),
+            (["--set-string", "documents.image.repository=ghcr.io/registrystack/documents:v1"],
+             "at '/documents/image/repository'"),
+            (["--set-string", "documents.package.existingClaim="], "/documents"),
+            (["--set-string", "documents.package.expectedDigest=sha256:ABC"], "at '/documents/package/expectedDigest'"),
+            (["--set-string", "documents.audit.mountPath=/tmp"], "at '/documents/audit/mountPath'"),
+            (["--set-string", "documents.service.type=NodePort"], "/documents/service"),
+            (["--set", "documents.operation.backoffLimit=0"], "backoffLimit"),
+            (["--set", "documents.serve=false", "--set", "documents.operation.enabled=true"], "/documents"),
+            (op + ["--set-string", "documents.operation.kind=verification"], "at '/documents/operation/kind'"),
+            (op + ["--set-string", "documents.operation.kind=apply", "--set-string", "documents.migrationSecrets.secretName="],
+             "/documents"),
+            (op + ["--set-string", f"documents.operation.operatorReference={'x' * 257}"],
+             "at '/documents/operation/operatorReference'"),
         ]
         for args, fragment in cases:
             with self.subTest(args=args):

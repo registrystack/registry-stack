@@ -1,0 +1,46 @@
+# Layered over complete.yaml: the Document Store beside BReg and Casework,
+# with database storage, a content verifier and one hook destination.
+documents:
+  enabled: true
+  serve: true
+  image:
+    repository: ghcr.io/registrystack/documents
+    digest: sha256:6666666666666666666666666666666666666666666666666666666666666666
+  runtimeConfig:
+    configMapName: documents-runtime
+  runtimeSecrets:
+    secretName: documents-runtime-inputs
+  migrationSecrets:
+    secretName: documents-migration-inputs
+  caBundleKey: https-ca.pem
+  package:
+    existingClaim: documents-package
+    expectedDigest: sha256:7777777777777777777777777777777777777777777777777777777777777777
+  audit:
+    existingClaim: documents-audit
+  ingress:
+    enabled: true
+    className: traefik
+    host: documents.registry.example
+    tls:
+      secretName: documents-tls
+  networkPolicy:
+    ingress:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-system
+    dependencyEgress:
+      # PostgreSQL.
+      - to:
+          ipBlock:
+            cidr: 198.51.100.0/24
+        ports:
+          - protocol: TCP
+            port: 5432
+      # The content verifier and the owning system's hook receiver.
+      - to:
+          ipBlock:
+            cidr: 203.0.113.40/32
+        ports:
+          - protocol: TCP
+            port: 443
