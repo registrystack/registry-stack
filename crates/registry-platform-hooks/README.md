@@ -109,6 +109,11 @@ list work captured under a superseded binding and explicitly discard pending
 work, a dead letter, or an expired lease under its exact generation. Discard
 never rebinds or sends the work, refuses a live lease or recovered proposal
 receipt, and preserves the shared envelope while another delivery needs it.
+A discard whose commit fails is recorded `discard-refused` only when the
+server refused the commit at `ERROR` severity, `discard-committed` only when a
+read finds the delivery expired at the next generation, and
+`discard-unfinished` otherwise, because a commit whose session ended may
+become visible after the read.
 
 A URL delivery posts the canonical envelope with `accept: application/json`,
 `content-type: application/json`, `webhook-id`, `webhook-timestamp`, and

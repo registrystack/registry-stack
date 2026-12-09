@@ -99,6 +99,10 @@ reads and records only the fate that observation proves for this invocation.
 A lease carrying this claim's unique token proves the claim committed; an
 unchanged pre-state proves a rollback. A matching target state or replay
 generation can belong to another invocation, so it remains `unfinished`. An
+operator replay or cancellation reads nothing back: a commit the server
+refused at `ERROR` severity rolled back and is recorded `refused`, and any
+other failed commit is `unfinished`, because a session that ended while it
+committed may have committed first and become visible after the read. An
 unreadable lease request is answered with an `unknown` disposition and is
 never sent. Claim, finish, replay, and cancellation run as owned tasks, so
 cancelling their caller does not strand a transition between its durable
