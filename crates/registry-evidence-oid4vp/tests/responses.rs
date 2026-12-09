@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use axum_test::{TestResponse, TestServer};
 use common::{bearer, Harness, Options, HOST, READ_SCOPE};
 use registry_evidence_oid4vp::{
+    metrics::Event,
     response::Submission,
     service::{build_app, VerifierService},
     session::{Clock, Prior},
@@ -1434,6 +1435,7 @@ async fn service_actor_with_sub_opens_session_and_sub_less_token_is_refused() {
     let jwks_doc = json!({"keys": [public]}).to_string();
 
     let harness = Harness::new(&Options {
+        session_creation_burst: 1,
         applicant_static_jwks: Some("{}"),
         applicant_actor_kind: Some("service"),
         applicant_allowed_clients: Some("[intake-service]"),
@@ -1557,6 +1559,20 @@ async fn service_actor_with_sub_opens_session_and_sub_less_token_is_refused() {
         Some(2),
         "both missing and empty sub refusals count under token-subject"
     );
+    assert_eq!(
+        service.metrics().count(Event::SessionRefusedRate),
+        0,
+        "sub-less 403 refusals must not consume the burst-1 session rate limit"
+    );
+    assert_eq!(
+        service
+            .metrics()
+            .refusal_recorder()
+            .counter()
+            .get(&["rate-limit"]),
+        Some(0),
+        "sub-less 403 refusals must record no rate-limit refusal"
+    );
 
     // A service actor carrying `sub` opens a session, sees its own status, and Evidence reads it
     // only under that exact creating principal (a different principal gets 404).
@@ -1572,6 +1588,13 @@ async fn service_actor_with_sub_opens_session_and_sub_less_token_is_refused() {
         .json(&json!({"policy": "national-id"}))
         .await;
     created.assert_status(StatusCode::CREATED);
+    // Confirm the burst-1 session limiter is active on valid opens.
+    let limited = server
+        .post("/v1/sessions")
+        .add_header("authorization", bearer(&service_with_sub))
+        .json(&json!({"policy": "national-id"}))
+        .await;
+    limited.assert_status(StatusCode::TOO_MANY_REQUESTS);
     let created_body: Value = created.json();
     let reference = created_body["reference"].as_str().unwrap().to_owned();
     let request_id = created_body["requestUri"]

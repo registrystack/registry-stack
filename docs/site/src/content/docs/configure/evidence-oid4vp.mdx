@@ -205,17 +205,21 @@ other. The lookup carries the session reference and the presenting principal, an
 principal must be the one that created the session in `evidence-oid4vp`. `POST /v1/sessions`
 refuses a verified applicant token with a missing or empty `sub` claim with `403 forbidden` under
 the `token-subject` check. For native Registry Session sign-in kinds, declare a Session module with
-`product: evidence-oid4vp` on a dedicated audience and let the service function open sessions as
-the signed-in resident through Session `asCaller` (with `actorKind: human` and `allowedClients`
-naming the Session client in `applicantTokens.issuers`). Standalone portals without Session can
-supply a per-person or RFC 8693 delegated token whose `sub` is the resident. External Session
-sign-in kinds keep a shared service actor (`actorKind: service` with a non-empty `sub`, which binds
-no resident at the session level) until external product-token exchange grants enforce scopes. The
-caller states both the presenting principal and the session reference to Evidence. Evidence refuses
-a principal that did not create the session with `503 source.unavailable`, but it cannot tell which
-relying party a session was meant for, so run one relying party per Evidence deployment that serves
-wallet channels. The Source's route sends Evidence's read to the verifier's
-`POST /v1/presentations/read` with the Evidence service credential, whose token the
+`product: evidence-oid4vp` on a dedicated audience, add the verifier's `requiredScope` to each
+admitted sign-in kind's `scopes`, list `oid4vp-applicant` in `sessionApps[].products` in
+`PlatformIdentityDeployment` (from `--oid4vp-applicant-runtime-config` via
+`evidence-oid4vp generate identity-facts --role applicant`), and let the service function open
+sessions as the signed-in resident through Session `asCaller` (with `actorKind: human` and
+`applicantTokens.issuers.<id>.allowedClients` naming each admitted Session sign-in `clientId`).
+Standalone portals without Session can supply a per-person or RFC 8693 delegated token whose `sub`
+is the resident, with `applicantTokens.issuers.<id>.allowedClients` naming that delegated portal
+client. External Session sign-in kinds keep a shared service actor (`actorKind: service` with a
+non-empty `sub`, which binds no resident at the session level) until external product-token exchange
+grants enforce scopes. The caller states both the presenting principal and the session reference to
+Evidence. Evidence refuses a principal that did not create the session with `503 source.unavailable`,
+but it cannot tell which relying party a session was meant for, so run one relying party per
+Evidence deployment that serves wallet channels. The Source's route sends Evidence's read to the
+verifier's `POST /v1/presentations/read` with the Evidence service credential, whose token the
 `evidenceCredentials` block admits.
 
 The `wallet-presentation-v1` configuration is pinned by digest in the Adapter pack. It states the
@@ -238,7 +242,8 @@ relying party sees and decides. The `holderPresented` keys are in the generated
     crates/registry-evidence/src/wallet_channel_tests.rs, holderPresented,
     wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak;
     crates/registry-evidence-oid4vp/src/service.rs, create_session;
-    crates/registry-session/src/config.rs, ModuleProduct::EvidenceOid4vp;
+    crates/registry-session/src/config.rs, ModuleProduct::EvidenceOid4vp, receipt_product_name;
+    crates/registry-session/src/offline.rs, receipt_findings;
     products/evidence/contracts/oid4vp-profile.yaml, endpoints, evidence_read_contract. */}
 
 ## Check and serve

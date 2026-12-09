@@ -657,19 +657,31 @@ sign-in kinds allowed to reach it. Ordinary calls receive the Casework bearer.
 
 Give a module declaring `product: evidence-oid4vp` its own dedicated audience URI
 (never `person` or `personAudience`) and list the native sign-in kinds allowed to
-open presentation sessions under `signIns`. List `{product: <alias>, module: <id>}`
-under a service function's `asCaller` so the function swaps its call pass for the
-signed-in resident's own verifier-audience token (keeping `asService` for its
-Evidence call). For native sign-in kinds, the `person.subject` and `person.issuer`
-in `registry-call-caller` match the swapped verifier token's `sub` and `iss`, so
-the function can pass the resident's principal to Evidence without holding the
-token. External sign-in kinds keep a shared service actor until external
-product-token exchange grants enforce scopes.
+open presentation sessions under `signIns`. Add the verifier's
+`applicantTokens.requiredScope` to each admitted native sign-in kind's `scopes` so
+the issuer grants it on the verifier audience, and list each admitted native kind's
+`clientId` under `applicantTokens.issuers.<id>.allowedClients` in the verifier's
+runtime file. In a `PlatformIdentityDeployment`, list `oid4vp-applicant` in
+`sessionApps[].products` (generated from `--oid4vp-applicant-runtime-config` via
+`evidence-oid4vp generate identity-facts --role applicant`), which
+`registry-session check --identity-receipt` matches against `product: evidence-oid4vp`.
+List `{product: <alias>, module: <id>}` under a service function's `asCaller` so
+the function swaps its call pass for the signed-in resident's own verifier-audience
+token (keeping `asService` for its Evidence call). For native sign-in kinds, the
+`person.subject` and `person.issuer` in `registry-call-caller` match the swapped
+verifier token's `sub` and `iss`, so the function can pass the resident's principal
+to Evidence without holding the token. External sign-in kinds keep a shared service
+actor until external product-token exchange grants enforce scopes.
 
 {/* Evidence: crates/registry-session/src/config.rs ModuleProduct::EvidenceOid4vp,
+    receipt_product_name,
     evidence_oid4vp_product_serializes_with_hyphen_and_requires_dedicated_audience;
+    crates/registry-session/src/offline.rs receipt_findings,
+    evidence_oid4vp_module_matches_oid4vp_applicant_in_receipt;
     crates/registry-session/tests/functions.rs
-    evidence_oid4vp_as_caller_swap_delivers_resident_token_matching_caller_header_and_refuses_unadmitted_kind. */}
+    evidence_oid4vp_as_caller_swap_delivers_resident_token_matching_caller_header_and_refuses_unadmitted_kind;
+    crates/registry-rstack/src/identity.rs;
+    crates/registry-evidence-oid4vp/src/main.rs. */}
 
 ## Configure Casework source reads
 

@@ -360,6 +360,27 @@ impl ModuleProduct {
             Self::Scheduling => "scheduling",
         }
     }
+
+    /// The product name under which `identity-receipt.json` grants this module
+    /// to a `sessionApps` entry.
+    ///
+    /// `evidence-oid4vp` emits applicant identity facts under `oid4vp-applicant`
+    /// (`evidence-oid4vp generate identity-facts --role applicant`), distinct
+    /// from its Evidence-facing role.
+    pub(crate) const fn receipt_product_name(self) -> &'static str {
+        match self {
+            Self::EvidenceOid4vp => "oid4vp-applicant",
+            Self::Adapter
+            | Self::Breg
+            | Self::Casework
+            | Self::Coordinator
+            | Self::Documents
+            | Self::Evidence
+            | Self::Messaging
+            | Self::Render
+            | Self::Scheduling => self.as_str(),
+        }
+    }
 }
 
 /// A product or host-specific module reached under one path prefix.
@@ -2744,6 +2765,11 @@ audit:
     fn evidence_oid4vp_product_serializes_with_hyphen_and_requires_dedicated_audience() {
         assert_eq!(ModuleProduct::EvidenceOid4vp.as_str(), "evidence-oid4vp");
         assert_eq!(
+            ModuleProduct::EvidenceOid4vp.receipt_product_name(),
+            "oid4vp-applicant"
+        );
+        assert_eq!(ModuleProduct::Casework.receipt_product_name(), "casework");
+        assert_eq!(
             serde_json::to_string(&ModuleProduct::EvidenceOid4vp).expect("serializes"),
             "\"evidence-oid4vp\""
         );
@@ -2785,6 +2811,26 @@ audit:
                 "audience {audience}: expected {code} at {pointer}, got {findings:?}"
             );
         }
+
+        // A public function cannot target an evidence-oid4vp module through asService.
+        let public_verifier = super::functions::tests::with_public_function()
+            .replace(
+                "functions:\n",
+                "  - id: verifier\n    product: evidence-oid4vp\n    prefix: /api/verifier/\n    audience: https://verifier.example/api\n    signIns: []\nfunctions:\n",
+            )
+            .replace("{permits: [records:lookup]}", "{verifier: [oid4vp:session]}")
+            .replace(
+                "[{product: permits, module: breg}]",
+                "[{product: verifier, module: verifier}]",
+            );
+        let public_findings = findings_of(&public_verifier);
+        assert!(
+            public_findings.iter().any(|(found_code, found_path)| {
+                found_code == "platform.session-runtime.function-public-product"
+                    && found_path == "/functions/entries/renew/asService/products/0"
+            }),
+            "expected function-public-product for evidence-oid4vp, got {public_findings:?}"
+        );
     }
 
     #[test]
