@@ -4862,10 +4862,8 @@ def main() -> int:
         help="rehearsal source revision, resolved independently of the artifact",
     )
     renew_advisory_parser.add_argument(
-        "--reviewed-at", required=True, help="human review date, YYYY-MM-DD"
-    )
-    renew_advisory_parser.add_argument(
-        "--today", help="evaluation date for expiry checks, YYYY-MM-DD (default: today in UTC)"
+        "--today",
+        help="evaluation date for review and expiry checks, YYYY-MM-DD (default: today in UTC)",
     )
     renew_advisory_parser.add_argument("--repo", type=Path, default=ROOT)
     renew_advisory_parser.add_argument(
@@ -5014,7 +5012,6 @@ def main() -> int:
             args.evidence_dir,
             version=args.version,
             source_revision=args.source_revision,
-            reviewed_at=args.reviewed_at,
             write=args.write,
             today=args.today,
         )

@@ -700,7 +700,6 @@ class ReleaseRehearsalTest(unittest.TestCase):
             '--version "${version}"',
             '--evidence-dir "${artifact_dir}"',
             '--source-revision "${source_revision}"',
-            '--reviewed-at "${reviewed_at}"',
         )
         self.assertIn('gh workflow run release-rehearsal.yml', dispatch)
         self.assertIn('--ref "${evidence_branch}"', dispatch)
@@ -711,6 +710,8 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertIn("--json headSha", preparation)
         self.assertNotIn("collection.json", preparation)
         self.assertNotIn("--write", preparation)
+        self.assertNotIn("--reviewed-at", preparation)
+        self.assertNotIn("--reviewed-at", write)
         self.assertLess(
             preparation.index('source_revision="$('),
             preparation.index("renew-advisory-baselines"),

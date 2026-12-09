@@ -5,11 +5,11 @@
 Renewal moves the machine bindings of already-reviewed exceptions onto a new
 rehearsal image: application layers, component layers, definition digests,
 reference image identity, and reviewed file digests. It never adds, removes, or
-extends an exception, never edits a rationale, and refuses any change a human
-must review: a different runtime base or process contract, a missing, fixable,
-or new blocking finding, or assertion kinds other than whole-image fingerprints.
-Every renewed baseline must pass the strict advisory check before anything is
-written.
+extends an exception, never edits a rationale or recorded review date, and
+refuses any change a human must review: a different runtime base or process
+contract, a missing, fixable, or new blocking finding, or assertion kinds other
+than whole-image fingerprints. Every renewed baseline must pass the strict
+advisory check before anything is written.
 """
 
 from __future__ import annotations
@@ -209,7 +209,6 @@ def renew_image(
     name: str,
     digest: str,
     source_revision: str,
-    reviewed_at: str,
     today: dt.date,
 ) -> Renewal:
     path = release_candidate.advisory_baseline_path(repo, name)
@@ -261,12 +260,47 @@ def renew_image(
             "review it and renew runtime.config by hand"
         )
 
-    reviewed = _iso_date(reviewed_at, "--reviewed-at")
     after = copy.deepcopy(before)
     renewed_runtime = after["runtime"]
     renewed_runtime["application_layer_ids"] = list(oci.layer_ids[len(base) :])
     renewed_runtime["definition_digest"] = checker.definition_digest(renewed_runtime)
     findings = {finding.exception_key: finding for finding in normalized.findings}
+
+    matched: list[tuple[dict[str, Any], Any]] = []
+    for exception in after["exceptions"]:
+        key = checker.exception_key(exception)
+        label = " ".join(key)
+        assertion = exception["exposure_assertion"]
+        if assertion["kind"] != RENEWABLE_ASSERTION:
+            raise RenewalError(
+                f"{name}: renew {assertion['kind']} assertions by hand; only "
+                f"{RENEWABLE_ASSERTION} assertions are renewable"
+            )
+        finding = findings.get(key)
+        if finding is None:
+            raise RenewalError(
+                f"{name}: {label} has no matching finding in the candidate scan; "
+                "a fixed, absent, or version-changed finding needs review"
+            )
+        if finding.component_layer_error:
+            raise RenewalError(
+                f"{name}: {label}: component evidence is unevaluable: "
+                f"{finding.component_layer_error}"
+            )
+        recorded = _iso_date(exception["reviewed_at"], f"{name}: {label} reviewed_at")
+        if recorded > today:
+            raise RenewalError(
+                f"{name}: {label}: future-dated review: recorded reviewed_at "
+                f"{exception['reviewed_at']} is after the evaluation date "
+                f"{today.isoformat()}"
+            )
+        expires = _iso_date(exception["expires_at"], f"{name}: {label} expires_at")
+        if expires < today:
+            raise RenewalError(
+                f"{name}: expired exception: {label} expired on "
+                f"{exception['expires_at']}; renewal never extends expires_at"
+            )
+        matched.append((exception, finding))
 
     with extracted_rootfs(evidence_dir / f"rootfs/{name}.tar") as rootfs:
         file_digests: dict[str, str] = {}
@@ -279,39 +313,8 @@ def renew_image(
                 file_digests[image_path] = dict(syft_digests)[image_path]
             return file_digests[image_path]
 
-        for exception in after["exceptions"]:
-            key = checker.exception_key(exception)
-            label = " ".join(key)
+        for exception, finding in matched:
             assertion = exception["exposure_assertion"]
-            if assertion["kind"] != RENEWABLE_ASSERTION:
-                raise RenewalError(
-                    f"{name}: renew {assertion['kind']} assertions by hand; only "
-                    f"{RENEWABLE_ASSERTION} assertions are renewable"
-                )
-            finding = findings.get(key)
-            if finding is None:
-                raise RenewalError(
-                    f"{name}: {label} has no matching finding in the candidate scan; "
-                    "a fixed, absent, or version-changed finding needs review"
-                )
-            if finding.component_layer_error:
-                raise RenewalError(
-                    f"{name}: {label}: component evidence is unevaluable: "
-                    f"{finding.component_layer_error}"
-                )
-            recorded = _iso_date(exception["reviewed_at"], f"{name}: {label} reviewed_at")
-            if reviewed < recorded:
-                raise RenewalError(
-                    f"{name}: {label}: --reviewed-at {reviewed_at} precedes the "
-                    f"recorded reviewed_at {exception['reviewed_at']}"
-                )
-            expires = _iso_date(exception["expires_at"], f"{name}: {label} expires_at")
-            if expires < reviewed:
-                raise RenewalError(
-                    f"{name}: expired exception: {label} expired on "
-                    f"{exception['expires_at']}; renewal never extends expires_at"
-                )
-            exception["reviewed_at"] = reviewed_at
             exception["component_layer_id"] = finding.component_layer_id
             exception["runtime_definition_digest"] = renewed_runtime["definition_digest"]
             assertion["reference_image_digest"] = digest
@@ -414,13 +417,13 @@ def _replace_pin_string(text: str, name: str, value: str) -> str:
 
 
 def renew_pins(
-    text: str, digests: dict[str, str], source_revision: str, reviewed_at: str
+    text: str, digests: dict[str, str], source_revision: str, evaluated_on: str
 ) -> str:
     expected: dict[str, Any] = {
         "LIVE_REFERENCE_IMAGE_DIGESTS": digests,
         "LIVE_REFERENCE_PROVENANCE": {name: PROVENANCE for name in digests},
         "LIVE_REFERENCE_SOURCE_REVISION": source_revision,
-        "LIVE_REVIEW_EVALUATION_DATE": reviewed_at,
+        "LIVE_REVIEW_EVALUATION_DATE": evaluated_on,
     }
     for name, value in expected.items():
         if isinstance(value, dict):
@@ -450,7 +453,6 @@ def renew(
     *,
     version: str,
     source_revision: str,
-    reviewed_at: str,
     write: bool,
     today: str | None = None,
 ) -> None:
@@ -458,25 +460,17 @@ def renew(
         raise RenewalError("--version must be canonical semantic version text")
     if checker.GIT_REVISION_RE.fullmatch(source_revision) is None:
         raise RenewalError("--source-revision must be a full lowercase Git revision")
-    reviewed = _iso_date(reviewed_at, "--reviewed-at")
     evaluated_on = evaluation_date(today)
-    # Every renewed exception takes this one review date, so refuse a future
-    # date before any image is unpacked, whether or not an image has exceptions.
-    if reviewed > evaluated_on:
-        raise RenewalError(
-            f"future-dated review: --reviewed-at {reviewed_at} is after the "
-            f"evaluation date {evaluated_on.isoformat()}"
-        )
     images = load_collection(evidence_dir, version, source_revision)
     renewals = [
-        renew_image(
-            repo, evidence_dir, name, digest, source_revision, reviewed_at, evaluated_on
-        )
+        renew_image(repo, evidence_dir, name, digest, source_revision, evaluated_on)
         for name, digest in images
     ]
     pins_path = repo / PINS_PATH
     pins_before = pins_path.read_text(encoding="utf-8")
-    pins_after = renew_pins(pins_before, dict(images), source_revision, reviewed_at)
+    pins_after = renew_pins(
+        pins_before, dict(images), source_revision, evaluated_on.isoformat()
+    )
 
     changed: list[tuple[Path, str]] = []
     for renewal in renewals:
@@ -514,7 +508,6 @@ def run(
     *,
     version: str,
     source_revision: str,
-    reviewed_at: str,
     write: bool,
     today: str | None = None,
 ) -> int:
@@ -524,7 +517,6 @@ def run(
             evidence_dir.resolve(),
             version=version,
             source_revision=source_revision,
-            reviewed_at=reviewed_at,
             write=write,
             today=today,
         )

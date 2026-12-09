@@ -318,7 +318,9 @@ class AdvisoryRenewalTest(TestCase):
         edit(value)
         self.write_json(path, value)
 
-    def renew(self, *, write: bool = False, reviewed_at: str = "2026-09-15"):
+    def renew(
+        self, *, write: bool = False, today: str | None = TODAY.isoformat()
+    ):
         stdout = io.StringIO()
         stderr = io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
@@ -327,11 +329,18 @@ class AdvisoryRenewalTest(TestCase):
                 self.evidence,
                 version=VERSION,
                 source_revision=NEW_REVISION,
-                reviewed_at=reviewed_at,
                 write=write,
-                today=TODAY.isoformat(),
+                today=today,
             )
         return status, stdout.getvalue(), stderr.getvalue()
+
+    def live_pin_values(self) -> dict:
+        text = self.pins.read_text(encoding="utf-8")
+        return {
+            node.targets[0].id: ast.literal_eval(node.value)
+            for node in ast.parse(text).body
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+        }
 
     def snapshot(self) -> dict[Path, bytes]:
         paths = [self.baseline_path(name) for name in IMAGES] + [self.pins]
@@ -378,6 +387,7 @@ class AdvisoryRenewalTest(TestCase):
             stdout,
         )
         self.assertIn("runtime.application_layer_ids", stdout)
+        self.assertNotIn("reviewed_at", stdout)
         self.assertNotIn(f"files[{LIBC}]", stdout)
         self.assertIn("rationale is unchanged", stdout)
         self.assertIn("dry run", stdout)
@@ -399,7 +409,7 @@ class AdvisoryRenewalTest(TestCase):
                 self.assertEqual([NEW_APP_LAYER], runtime["application_layer_ids"])
                 self.assertEqual(BASE_LAYERS, runtime["layer_ids"])
                 exception = baseline["exceptions"][0]
-                self.assertEqual("2026-09-15", exception["reviewed_at"])
+                self.assertEqual("2026-09-01", exception["reviewed_at"])
                 self.assertEqual("2026-09-18", exception["expires_at"])
                 self.assertEqual(
                     "Reviewed v0.31.0 local reproduction evidence.",
@@ -461,6 +471,87 @@ class AdvisoryRenewalTest(TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertIn("breg: no baseline changes", stdout)
 
+    def test_mixed_per_exception_review_dates_renew_cleanly_with_zero_diff_dry_run(
+        self,
+    ) -> None:
+        def add_second_exception(baseline: dict) -> None:
+            second = copy.deepcopy(baseline["exceptions"][0])
+            second["vulnerability_id"] = "CVE-2026-0002"
+            second["package"] = "gcc-14-base"
+            second["installed_version"] = "14.2.0-19"
+            second["reviewed_at"] = "2026-09-10"
+            second["expires_at"] = "2026-09-25"
+            second["rationale"] = "Reviewed separately on 2026-09-10."
+            baseline["exceptions"].append(second)
+
+        second_artifact = {
+            "id": "gcc-14-base-artifact",
+            "name": "gcc-14-base",
+            "version": "14.2.0-19",
+            "type": "deb",
+            "locations": [
+                {"path": "/var/lib/dpkg/status.d/gcc-14-base", "layerID": NEW_APP_LAYER}
+            ],
+        }
+        self.edit_json(self.baseline_path("breg"), add_second_exception)
+        self.edit_json(
+            self.evidence / "syft/breg.syft.json",
+            lambda value: value["artifacts"].append(copy.deepcopy(second_artifact)),
+        )
+        self.edit_json(
+            self.evidence / "grype/breg.grype.json",
+            lambda value: value["matches"].append(
+                {
+                    "vulnerability": {
+                        "id": "CVE-2026-0002",
+                        "severity": "High",
+                        "fix": {"versions": [], "state": "not-fixed"},
+                    },
+                    "artifact": copy.deepcopy(second_artifact),
+                }
+            ),
+        )
+
+        status, dry_stdout, dry_stderr = self.renew(write=False, today="2026-09-15")
+        self.assertEqual(0, status, dry_stderr)
+        self.assertNotIn("reviewed_at", dry_stdout)
+        self.assertIn("exceptions[CVE-2026-0001 libc6].component_layer_id", dry_stdout)
+        self.assertIn(
+            "exceptions[CVE-2026-0002 gcc-14-base].component_layer_id", dry_stdout
+        )
+
+        status, _stdout, stderr = self.renew(write=True, today="2026-09-15")
+        self.assertEqual(0, status, stderr)
+
+        baseline = checker.load_baseline(self.baseline_path("breg"))
+        reviewed_dates = {
+            (exc["vulnerability_id"], exc["package"]): exc["reviewed_at"]
+            for exc in baseline["exceptions"]
+        }
+        self.assertEqual(
+            {
+                ("CVE-2026-0001", "libc6"): "2026-09-01",
+                ("CVE-2026-0002", "gcc-14-base"): "2026-09-10",
+            },
+            reviewed_dates,
+        )
+        for exc in baseline["exceptions"]:
+            self.assertEqual(NEW_APP_LAYER, exc["component_layer_id"])
+            self.assertEqual(
+                NEW_REVISION, exc["exposure_assertion"]["reference_source_revision"]
+            )
+        self.assertEqual(
+            "2026-09-15", self.live_pin_values()["LIVE_REVIEW_EVALUATION_DATE"]
+        )
+
+        renewed_snapshot = self.snapshot()
+        status, rerun_stdout, rerun_stderr = self.renew(write=False, today="2026-09-15")
+        self.assertEqual(0, status, rerun_stderr)
+        self.assertEqual(renewed_snapshot, self.snapshot())
+        self.assertIn("breg: no baseline changes", rerun_stdout)
+        self.assertIn("live test pins: no changes", rerun_stdout)
+        self.assertIn("dry run: 0 file(s) would change", rerun_stdout)
+
     def test_registry_release_exposes_the_subcommand(self) -> None:
         result = subprocess.run(
             [
@@ -475,8 +566,6 @@ class AdvisoryRenewalTest(TestCase):
                 VERSION,
                 "--source-revision",
                 NEW_REVISION,
-                "--reviewed-at",
-                "2026-09-15",
                 "--today",
                 TODAY.isoformat(),
                 "--write",
@@ -488,10 +577,86 @@ class AdvisoryRenewalTest(TestCase):
 
         self.assertEqual(0, result.returncode, result.stderr)
         baseline = checker.load_baseline(self.baseline_path("relay"))
+        self.assertEqual("2026-09-01", baseline["exceptions"][0]["reviewed_at"])
         self.assertEqual(
             NEW_REVISION,
             baseline["exceptions"][0]["exposure_assertion"]["reference_source_revision"],
         )
+        self.assertEqual(
+            TODAY.isoformat(), self.live_pin_values()["LIVE_REVIEW_EVALUATION_DATE"]
+        )
+
+    def test_registry_release_defaults_today_to_utc_date(self) -> None:
+        before_utc = dt.datetime.now(dt.timezone.utc).date()
+        recorded_reviewed = (before_utc - dt.timedelta(days=5)).isoformat()
+        recorded_expires = (before_utc + dt.timedelta(days=5)).isoformat()
+        for name in IMAGES:
+            self.edit_json(
+                self.baseline_path(name),
+                lambda value: (
+                    value["exceptions"][0].__setitem__("reviewed_at", recorded_reviewed),
+                    value["exceptions"][0].__setitem__("expires_at", recorded_expires),
+                ),
+            )
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(TOOL),
+                "renew-advisory-baselines",
+                "--repo",
+                str(self.repo),
+                "--evidence-dir",
+                str(self.evidence),
+                "--version",
+                VERSION,
+                "--source-revision",
+                NEW_REVISION,
+                "--write",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        after_utc = dt.datetime.now(dt.timezone.utc).date()
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        baseline = checker.load_baseline(self.baseline_path("relay"))
+        self.assertEqual(recorded_reviewed, baseline["exceptions"][0]["reviewed_at"])
+        self.assertIn(
+            self.live_pin_values()["LIVE_REVIEW_EVALUATION_DATE"],
+            {before_utc.isoformat(), after_utc.isoformat()},
+        )
+
+    def test_registry_release_refuses_removed_reviewed_at_flag(self) -> None:
+        before = self.snapshot()
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(TOOL),
+                "renew-advisory-baselines",
+                "--repo",
+                str(self.repo),
+                "--evidence-dir",
+                str(self.evidence),
+                "--version",
+                VERSION,
+                "--source-revision",
+                NEW_REVISION,
+                "--reviewed-at",
+                TODAY.isoformat(),
+                "--today",
+                TODAY.isoformat(),
+                "--write",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("unrecognized arguments: --reviewed-at", result.stderr)
+        self.assertEqual(before, self.snapshot())
 
     def test_refuses_collection_that_is_not_review_only_rehearsal_evidence(self) -> None:
         cases = {
@@ -631,37 +796,61 @@ class AdvisoryRenewalTest(TestCase):
 
         self.assert_refused("breg: renew file_digest_equals assertions by hand")
 
-    def test_refuses_review_dates_that_move_backwards_or_outlive_expiry(self) -> None:
-        self.assert_refused("precedes the recorded reviewed_at", reviewed_at="2026-08-31")
-        self.assert_refused("future-dated review", reviewed_at="2026-09-16")
-        self.assert_refused("not an ISO date", reviewed_at="15/09/2026")
+    def test_refuses_future_recorded_review_date_before_unpacking_image(self) -> None:
+        with self.subTest(case="today_before_recorded_review"):
+            with mock.patch.object(renewal, "extracted_rootfs") as unpacked:
+                stderr = self.assert_refused("future-dated review", today="2026-08-31")
+            unpacked.assert_not_called()
+            self.assertIn("recorded reviewed_at 2026-09-01", stderr)
+            self.assertIn("evaluation date 2026-08-31", stderr)
 
-    def test_future_review_date_is_refused_once_before_any_image_is_unpacked(self) -> None:
-        with mock.patch.object(renewal, "extracted_rootfs") as unpacked:
-            stderr = self.assert_refused("future-dated review", reviewed_at="2026-09-16")
-        unpacked.assert_not_called()
-        self.assertEqual(1, stderr.count("future-dated"))
-        self.assertIn("--reviewed-at 2026-09-16", stderr)
-        self.assertIn("evaluation date 2026-09-15", stderr)
+        with self.subTest(case="recorded_review_after_today"):
+            self.edit_json(
+                self.baseline_path("breg"),
+                lambda value: value["exceptions"][0].__setitem__(
+                    "reviewed_at", "2026-09-16"
+                ),
+            )
+            with mock.patch.object(renewal, "extracted_rootfs") as unpacked:
+                stderr = self.assert_refused("future-dated review", today="2026-09-15")
+            unpacked.assert_not_called()
+            self.assertIn("recorded reviewed_at 2026-09-16", stderr)
+            self.assertIn("evaluation date 2026-09-15", stderr)
 
-    def test_future_review_date_is_refused_for_images_without_exceptions(self) -> None:
+    def test_images_without_exceptions_renew_runtime_and_live_pins(self) -> None:
         for name in IMAGES:
             self.edit_json(
                 self.baseline_path(name),
                 lambda value: value.__setitem__("exceptions", []),
             )
+            self.edit_json(
+                self.evidence / f"grype/{name}.grype.json",
+                lambda value: value.__setitem__("matches", []),
+            )
 
-        self.assert_refused("future-dated review", reviewed_at="2026-09-16")
+        status, _stdout, stderr = self.renew(write=True)
 
-    def test_review_timestamps_are_refused_as_not_plain_dates(self) -> None:
-        for timestamp in (
+        self.assertEqual(0, status, stderr)
+        for name in IMAGES:
+            baseline = checker.load_baseline(self.baseline_path(name))
+            self.assertEqual([NEW_APP_LAYER], baseline["runtime"]["application_layer_ids"])
+        self.assertEqual(
+            TODAY.isoformat(), self.live_pin_values()["LIVE_REVIEW_EVALUATION_DATE"]
+        )
+
+    def test_invalid_today_dates_are_refused_before_unpacking_any_image(self) -> None:
+        for invalid in (
+            "15/09/2026",
+            "2026-02-30",
             "2026-09-15T08:00:00",
             "2026-09-15T08:00:00+00:00",
             "2026-09-15T08:00:00Z",
             "2026-09-15 08:00",
         ):
-            with self.subTest(timestamp=timestamp):
-                self.assert_refused("not an ISO date", reviewed_at=timestamp)
+            with self.subTest(today=invalid):
+                with mock.patch.object(renewal, "extracted_rootfs") as unpacked:
+                    self.assert_refused("--today is not an ISO date", today=invalid)
+                unpacked.assert_not_called()
 
     def test_default_evaluation_date_is_the_utc_date(self) -> None:
         behind_utc = dt.datetime(
@@ -685,12 +874,17 @@ class AdvisoryRenewalTest(TestCase):
             renewal.evaluation_date(None, now=dt.datetime(2026, 9, 15, 8, 0))
 
     def test_refuses_expired_exception_instead_of_extending_it(self) -> None:
-        self.edit_json(
-            self.baseline_path("evidence"),
-            lambda value: value["exceptions"][0].__setitem__("expires_at", "2026-09-14"),
-        )
+        with self.subTest(case="today_past_recorded_expiry"):
+            self.assert_refused("expired exception", today="2026-09-19")
 
-        self.assert_refused("expired exception")
+        with self.subTest(case="exception_expired_before_today"):
+            self.edit_json(
+                self.baseline_path("evidence"),
+                lambda value: value["exceptions"][0].__setitem__(
+                    "expires_at", "2026-09-14"
+                ),
+            )
+            self.assert_refused("expired exception")
 
     def test_refuses_to_write_anything_when_a_later_image_fails(self) -> None:
         self.edit_json(
@@ -842,7 +1036,6 @@ class AdvisoryRenewalTest(TestCase):
             "functions-host",
             digest,
             NEW_REVISION,
-            "2026-09-15",
             TODAY,
         )
         self.assertEqual(new_layers, renewed.after["runtime"]["application_layer_ids"])
@@ -866,7 +1059,6 @@ class AdvisoryRenewalTest(TestCase):
                 "functions-host",
                 digest,
                 NEW_REVISION,
-                "2026-09-15",
                 TODAY,
             )
 

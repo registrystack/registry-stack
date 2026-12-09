@@ -855,7 +855,6 @@ whole image roster:
 rehearsal_run=<run-id-with-successful-canonical-linux-evidence-job>
 version=<version>
 request_id=<rehearsal-request-id>
-reviewed_at="$(date -u +%F)"
 artifact_dir="rehearsal-advisory-${rehearsal_run}"
 test ! -e "${artifact_dir}"
 gh run download "${rehearsal_run}" \
@@ -870,8 +869,7 @@ source_revision="$(
 release/scripts/registry-release renew-advisory-baselines \
   --version "${version}" \
   --evidence-dir "${artifact_dir}" \
-  --source-revision "${source_revision}" \
-  --reviewed-at "${reviewed_at}"
+  --source-revision "${source_revision}"
 ```
 
 The dry run writes nothing. It refuses the whole roster unless the collection
@@ -880,18 +878,21 @@ release image roster, and unless each image's Grype, Syft, OCI configuration,
 and exported rootfs agree with its recorded digest. It also refuses a changed
 runtime base or OCI process configuration, an assertion kind other than a
 whole-image fingerprint, an exception without a matching unfixed finding, a new
-blocking finding, an expired exception, and any renewed baseline that fails the
-strict advisory check against the extracted rootfs. A missing baseline is
-refused too, so a new image's first baseline is still authored by hand. Treat a
-refusal as a review finding: fix the image, or make the deliberate baseline
-change with the procedure in "Renew an image advisory fingerprint".
+blocking finding, a future-dated `reviewed_at`, an expired exception, and any
+renewed baseline that fails the strict advisory check against the extracted
+rootfs. A missing baseline is refused too, so a new image's first baseline is
+still authored by hand. Treat a refusal as a review finding: fix the image, or
+make the deliberate baseline change with the procedure in "Renew an image
+advisory fingerprint".
 
 Otherwise the dry run prints every baseline binding it would move, whether the
 live pins in `release/scripts/test_check_advisory_baselines.py` would move, and
 the exceptions whose rationale it leaves unchanged. The subcommand moves only
-evidence bindings: application and component layers, `reviewed_at`, file and
-definition digests, and the reference image digest, source revision, and
-`local_reproduction` provenance. It never writes a rationale, extends
+evidence bindings: application and component layers, file and definition
+digests, and the reference image digest, source revision, and
+`local_reproduction` provenance, and sets `LIVE_REVIEW_EVALUATION_DATE` to the
+evaluation date (`--today`, defaulting to the current UTC date). It keeps each
+exception's recorded `reviewed_at` and never writes a rationale, extends
 `expires_at`, or accepts a new finding.
 
 Each `exposure/<name>.json` records review-only facts about the image's
@@ -922,14 +923,12 @@ release/scripts/registry-release renew-advisory-baselines \
   --version "${version}" \
   --evidence-dir "${artifact_dir}" \
   --source-revision "${source_revision}" \
-  --reviewed-at "${reviewed_at}" \
   --write
 # Update each exception rationale, then expect "0 file(s) would change".
 release/scripts/registry-release renew-advisory-baselines \
   --version "${version}" \
   --evidence-dir "${artifact_dir}" \
-  --source-revision "${source_revision}" \
-  --reviewed-at "${reviewed_at}"
+  --source-revision "${source_revision}"
 python3 -m unittest release/scripts/test_check_advisory_baselines.py
 ```
 
