@@ -3225,10 +3225,9 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         cases["v0.51.0"] = list(cases["v0.39.0"])
         cases["v0.52.0"] = sorted([*cases["v0.51.0"], "coordinator", "registry-session"])
         cases["v0.56.0"] = list(cases["v0.52.0"])
-        cases["v0.56.1"] = list(cases["v0.56.0"])
-        cases["v0.57.0"] = sorted([*cases["v0.56.1"], "functions-host"])
-        for tag in ("v0.57.1", "v1.0.0"):
-            cases[tag] = list(cases["v0.57.0"])
+        cases["v0.56.1"] = sorted([*cases["v0.56.0"], "functions-host"])
+        for tag in ("v0.56.2", "v0.57.0", "v1.0.0"):
+            cases[tag] = list(cases["v0.56.1"])
         manifests = {}
         for tag, image_names in cases.items():
             with self.subTest(tag=tag):

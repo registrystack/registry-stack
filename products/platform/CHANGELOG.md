@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- From v0.57.0, the Stack release inventory includes the reference Functions
+- From v0.56.1, the Stack release inventory includes the reference Functions
   host image, `ghcr.io/registrystack/functions-host`. Use the verified release
   digest to pin the host for a checked bundle.
 

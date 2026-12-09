@@ -933,8 +933,19 @@ def validate_v4_exception(exception: Any, runtime: dict[str, Any]) -> None:
 
 
 def validate_v4_baseline(data: dict[str, Any]) -> None:
-    if set(data) != V4_TOP_LEVEL_FIELDS:
+    if set(data) - {"bootstrap_evidence"} != V4_TOP_LEVEL_FIELDS:
         fail("v4 baseline must have the exact top-level field set")
+    if "bootstrap_evidence" in data:
+        evidence = data["bootstrap_evidence"]
+        if (
+            not isinstance(evidence, dict)
+            or set(evidence) != {"run_id", "request_id"}
+            or type(evidence["run_id"]) is not int
+            or evidence["run_id"] <= 0
+            or not isinstance(evidence["request_id"], str)
+            or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,127}", evidence["request_id"]) is None
+        ):
+            fail("v4 bootstrap evidence must name a run ID and request ID")
     nonblank(data.get("service"), "baseline service")
     validate_runtime(data.get("runtime"))
     validate_policies(data.get("policies"))
