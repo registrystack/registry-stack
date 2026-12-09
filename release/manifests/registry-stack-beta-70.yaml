@@ -2,7 +2,9 @@ stack:
   release: beta-70
   version: 0.56.1
   source_repo: registrystack/registry-stack
+  source_ref: 5d2859ef980aa2151eec2e755f4b04ddea40efd9
   source_tag: v0.56.1
+  status: released
 artifacts:
   registry-manifest: 0.56.1
   evidence: 0.56.1
