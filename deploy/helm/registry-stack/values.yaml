@@ -471,6 +471,75 @@ evidence:
   tolerations: []
   affinity: {}
 
+# Optional OpenID4VP verifier front end (evidence-oid4vp) beside Evidence.
+# Presentation sessions and held responses live in memory only, so this runs
+# one replica. Wallet-facing routes (/v1/requests/*, /v1/responses/*,
+# /.well-known/did.json, /v1/jwks) are exposed through Ingress; service-facing
+# routes (POST /v1/sessions, GET /v1/sessions/{reference},
+# POST /v1/presentations/read) stay in-cluster only.
+evidenceOid4vp:
+  enabled: false
+  serve: false
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  runtimeConfig:
+    configMapName: ""
+    key: runtime.yaml
+  # Secret name only (for example DID or X.509 signing key, certificate chain,
+  # and audit hash key). Never put secret values in values.yaml.
+  runtimeSecrets:
+    secretName: ""
+  # Optional key in runtimeSecrets holding PEM roots for issuer/JWKS HTTPS.
+  caBundleKey: ""
+  audit:
+    existingClaim: ""
+    mountPath: /var/lib/registry-evidence-oid4vp
+  service:
+    type: ClusterIP
+    port: 8095
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    # Expose /.well-known/did.json (for decentralized-identifier did:web) and
+    # /v1/jwks (for EdDSA client identifiers) on the wallet-facing edge.
+    exposeDidDocument: true
+    exposeJwks: true
+    tls:
+      secretName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  networkPolicy:
+    enabled: true
+    # Wallet-facing front / ingress controller peers.
+    ingress: []
+    # Named in-cluster callers allowed to reach service-facing routes (such as
+    # a portal Pod). In-release Evidence is admitted automatically when served.
+    serviceCallers: []
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    # Token issuer and JWKS hosts only.
+    dependencyEgress: []
+  hostAliases: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 # The Envoy image shared by the Session gateway and the one-host relays.
 envoy:
   image:
