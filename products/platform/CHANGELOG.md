@@ -2,15 +2,42 @@
 
 ## Unreleased
 
+## 0.56.1
+
 - From v0.56.1, the Stack release inventory includes the reference Functions
   host image, `ghcr.io/registrystack/functions-host`. Use the verified release
   digest to pin the host for a checked bundle.
 - Source builds use Alpine musl on a scratch base. The shell-free image defaults
-  to UID and GID 65532 and starts Node with the egress preload.
-
+  to UID and GID 65532 and starts Node with the egress preload. Running the
+  host from source needs a Node 24 release with `http.setGlobalProxyFromEnv`.
 - Experimental `rstack dev start --public-origin` serves shared development previews through a local HTTPS reverse proxy.
 - Registry Session accepts an HTTPS `publicOrigin` with `cookieNamespace` under
   `development-loopback` in development posture.
+- The public-origin preview supports shared Session previews on the built-in development issuer.
+  It refuses services with an authored Session file, and the preview host is inside the trust boundary.
+- BREAKING: The reference Helm chart serves an application whose checked
+  manifest declares no functions with its page listener only, and refuses a
+  `functions` upstream or function connections for it at render. Migration:
+  remove them, and rebuild and re-pin the reference host from this release in
+  the same upgrade. A host built from v0.56.0 exits without a functions door.
+  `deploy/one_host_config.py --chart-pages` prepares the chart's Session
+  runtime file and gateway from the service's own Session inputs.
+- The reference chart mounts a pre-staged BReg package from a relative claim
+  directory with `breg.package.subPath` and `breg.operation.candidate.subPath`.
+  The single-server `prepare_local.py` recipe refuses them.
+- The reference chart's `session.upstreams` accepts `target: coordinator`, and
+  refuses it unless both the Session and Coordinator NetworkPolicies are enabled.
+- Reviewed Helm service bundles can include Coordinator with
+  `deploy/helm_service_bundle.py --coordinator-runtime`. The Stack operator
+  activates it once with the `apply-initial` Coordinator Job kind, which needs
+  the v0.56.1 Coordinator image, and records an immutable activation receipt
+  before it opens the Session front.
+- The Stack operator's `install`, `upgrade`, `stop` and `adopt-restored`
+  refuse a release that serves Coordinator outside a reviewed Coordinator
+  bundle, before changing anything. Set `coordinator.serve` to `false` first.
+- The reference chart adds an opt-in `evidenceOid4vp` workload for the
+  Evidence OpenID4VP verifier. Its Ingress routes only the wallet-facing paths,
+  and it takes secrets by Kubernetes Secret name only.
 
 ## 0.56.0
 
