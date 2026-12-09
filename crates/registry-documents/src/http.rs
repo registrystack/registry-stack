@@ -904,13 +904,20 @@ async fn operator_action(
             let caller = routes.caller(&headers).await?;
             let scope = routes.service.operator_scope(&caller)?;
             let item = item()?;
-            let key = idempotency_key(&headers)?;
+            let key = idempotency_key(&headers)?.to_owned();
             let body: OperatorActionRequest = json_body(&headers, &buffered(request).await?)?;
             body.check()?;
-            let view = routes
-                .service
-                .act(&caller, &scope, key, &item, action, &body)
-                .await?;
+            // The action runs as its own task, so a caller that goes away
+            // cannot stop it between a committed change and its journal
+            // response and key.
+            let service = Arc::clone(&routes.service);
+            let view = tokio::spawn(async move {
+                service
+                    .act(&caller, &scope, &key, &item, action, &body)
+                    .await
+            })
+            .await
+            .map_err(|_| ServiceError::from(ProblemCode::ServiceUnavailable))??;
             Ok(Json(view).into_response())
         }
         .await,

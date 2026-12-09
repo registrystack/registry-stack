@@ -621,11 +621,16 @@ decisions:
       failed is journaled with its own outcome, its generation, and the
       problem the caller was answered with, never as refused, and its key is
       recorded when the action's transaction still commits, so a repeat
-      answers the item as it stands. A change whose commit the database did
-      not confirm is journaled unfinished and records no key. For a
-      verification discard whose commit reported an error, only the job
-      expired at the next generation is read as discarded and only a
-      rollback the database reported as refused.
+      answers the item as it stands. The action runs as its own task, so a
+      caller that goes away does not stop it between a committed change and
+      its response entry and key. A change whose commit the database did
+      not confirm is journaled unfinished and records no key. For any replay
+      or discard whose commit reported an error, only a rollback the
+      database reported at error severity is read as refused and only a job
+      or delivery expired at the next generation as discarded. Every other
+      read is unfinished, because a commit whose session ended may become
+      visible after the read. This holds in the shared dispatcher and hook
+      delivery as well as in the Document Store's own discard.
     evidence:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_repeated_command_answers_its_first_outcome_and_another_body_under_its_key_is_refused}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_that_committed_before_its_key_failed_is_journaled_as_replayed}
@@ -636,6 +641,10 @@ decisions:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_hook_discard_whose_delivery_response_failed_is_journaled_as_discarded}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_the_server_rolled_back_at_its_commit_is_journaled_as_refused}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_whose_connection_ended_at_its_commit_is_journaled_as_unfinished}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_the_server_rolled_back_at_its_commit_is_journaled_as_refused}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_whose_session_ended_at_its_commit_is_journaled_as_unfinished}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_hook_discard_whose_session_ended_at_its_commit_is_journaled_as_unfinished}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_whose_caller_went_away_after_it_committed_still_finishes_its_journal_and_key}
   - id: DOCUMENTS-DEC-45
     subject: The queue gauges count what the operator list routes show
     decision: >-
@@ -659,9 +668,11 @@ decisions:
       incident, or other) and, optionally, an operator reference of 1 to 64
       ASCII letters, digits, and . _ : / # -, starting with a letter or a
       digit, which the codes incident and other require. The wire and
-      journal members are reasonCode and operatorReference, the names BReg,
-      Casework, and Messaging use, and a meaning other products share keeps
-      the platform spelling (incident, other, receiver-recovered). The code
+      journal members are reasonCode and operatorReference, the shared
+      platform names, and a meaning other products share keeps the platform
+      spelling (incident, other, receiver-recovered). The Document Store is
+      the first product to use the shared reason; other products take the
+      same members and spellings as they adopt it. The code
       is chosen from the list, and the reference is a bounded token with no
       whitespace, which refuses prose but not an identifier: it can still
       hold one that names a person (DOCUMENTS-RES-23), so operators name a
