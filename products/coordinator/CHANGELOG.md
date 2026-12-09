@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `coordinatorctl apply --initial-only` refuses a database that already has
+  an activation, including one committed after planning, inside the same
+  activation transaction as ordinary apply. It cannot be combined with
+  `--remove-workflow`. The reviewed Helm service bundle uses it for the
+  initial activation.
+
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
   See the Platform changelog for the replacement transport and the
