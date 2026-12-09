@@ -1361,6 +1361,16 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
         )
         self.assertTrue(normalized["args_escaped"])
 
+    def test_absent_oci_command_and_args_escaped_use_oci_defaults(self):
+        image = self.oci_image_config()
+        del image["config"]["Cmd"]
+        del image["config"]["ArgsEscaped"]
+        evidence = self.module.normalize_oci_image_config(
+            image, self.REVIEWED_REVISION
+        )
+        self.assertEqual([], evidence.runtime_config["command"])
+        self.assertFalse(evidence.runtime_config["args_escaped"])
+
     def test_runtime_ports_and_stop_signal_are_normalized(self):
         image = self.oci_image_config()
         image["config"]["ExposedPorts"] = {"8443/tcp": {}, "53/udp": {}}

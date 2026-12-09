@@ -175,15 +175,19 @@ OCI_RUNTIME_IDENTITY_LABELS = {
     "org.registrystack.runtime.gid": "65532",
 }
 REQUIRED_OCI_RUNTIME_CONFIG_FIELDS = {
-    "ArgsEscaped",
-    "Cmd",
     "Entrypoint",
     "Env",
     "Labels",
     "User",
     "WorkingDir",
 }
-OPTIONAL_OCI_RUNTIME_CONFIG_FIELDS = {"ExposedPorts", "Healthcheck", "StopSignal"}
+OPTIONAL_OCI_RUNTIME_CONFIG_FIELDS = {
+    "ArgsEscaped",
+    "Cmd",
+    "ExposedPorts",
+    "Healthcheck",
+    "StopSignal",
+}
 OCI_HEALTHCHECK_FIELDS = {
     "Test",
     "Interval",
@@ -1659,7 +1663,7 @@ def normalize_runtime_config(
             "candidate OCI config contains unsupported loader environment: "
             f"{loader_environment}"
         )
-    args_escaped = config["ArgsEscaped"]
+    args_escaped = config.get("ArgsEscaped", False)
     if not isinstance(args_escaped, bool):
         fail("candidate OCI config ArgsEscaped must be boolean")
     raw_ports = config.get("ExposedPorts")
