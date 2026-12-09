@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Access profiles can pin a grant to a reviewed field value with a fixed
+  `value` row boundary, enforced in the PostgreSQL row policy.
+  `requiredFilters` alternatives accept `minimumLength`, which BReg checks
+  before Record I/O and on every cursor continuation. A public Registry
+  Session function reads under such a profile. A profile without
+  `requiredFilters` serves a pageable list of every row and field it
+  grants, so approve a browse list deliberately.
+
+- The runtime, `bregctl verify`, `bregctl check --package` and
+  `bregctl doctor` refuse a retained v0.55.x seal in the authored `display`
+  format with successor guidance: keep the database, convert the project,
+  and build a successor with the seal as `--baseline-package`. The codes are
+  `verify.package.predecessor-successor-required` and
+  `breg.package.predecessor-successor-required`. `bregctl plan` and
+  `bregctl apply` report `apply.package.predecessor-successor-required` when
+  such a package is the target. `bregctl doctor` reports
+  `startup.package.refused` with the same text.
+
+- `bregctl plan` and `bregctl apply` accept `--expected-database-id` and
+  refuse a runtime file that names another database before contacting it.
+
+- Client metadata selection returns `profile-mismatch` when an advertised
+  Proposal list or get does not grant the selected profile the read.
+
+- BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
+  v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
+  See the Platform changelog for the replacement transport and the
+  [upgrade steps](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#move-a-retained-breg-database-to-v0560).
+
 - BREAKING: BReg v0.56 refuses authored `display` blocks. Move `label`,
   `description` and supported `titleField` members onto their declaring
   objects. Move Record type and Action `purpose` and `group` under

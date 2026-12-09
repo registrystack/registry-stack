@@ -1,0 +1,66 @@
+stack:
+  release: beta-69
+  version: 0.56.0
+  source_repo: registrystack/registry-stack
+  source_tag: v0.56.0
+artifacts:
+  registry-manifest: 0.56.0
+  evidence: 0.56.0
+  evidencectl: 0.56.0
+  evidence-oid4vci: 0.56.0
+  evidencectl-installer: 0.56.0
+  registry-docs: 0.56.0
+  discovery: 0.56.0
+  discoveryctl: 0.56.0
+  discovery-installer: 0.56.0
+  breg: 0.56.0
+  bregctl: 0.56.0
+  breg-mcp: 0.56.0
+  breg-mcp-installer: 0.56.0
+  breg-review: 0.56.0
+  breg-review-installer: 0.56.0
+  breg-installer: 0.56.0
+  casework: 0.56.0
+  caseworkctl: 0.56.0
+  casework-installer: 0.56.0
+  scheduling: 0.56.0
+  schedulingctl: 0.56.0
+  scheduling-installer: 0.56.0
+  messaging: 0.56.0
+  messagingctl: 0.56.0
+  messaging-installer: 0.56.0
+  registry-render: 0.56.0
+  registry-render-installer: 0.56.0
+  registry-manifest-installer: 0.56.0
+  coordinator: 0.56.0
+  coordinatorctl: 0.56.0
+  coordinator-installer: 0.56.0
+  adapter: 0.56.0
+  adapterctl: 0.56.0
+  adapter-installer: 0.56.0
+  rstack: 0.56.0
+  rstack-installer: 0.56.0
+  registry-session: 0.56.0
+  registry-language-server: 0.56.0
+  registry-client-node: 0.56.0
+  registry-client-python: 0.56.0
+identifier_catalog:
+  path: products/identifiers/generated/catalog.v1.json
+  sha256: 553629f9034a7a8a9c3e18b14be686f8dde7ad344a61ab8e8a0ac32f6082b8b0
+  entry_count: 415
+external:
+  thunderid:
+    kind: image-pin
+    repo: thunder-id/thunderid
+    ref: 4781138cc2fad783db6a5287358a5aed4987eb53
+    version: 1.0.3
+    images:
+      thunderid: ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
+  esignet-relay-authenticator:
+    kind: image-pin
+    repo: registrystack/esignet-relay-authenticator
+    ref: 9030f38aac2c85b2e7a2980ec23e2f8e72da97ff
+    version: 0.6.1
+    images:
+      authenticator: ghcr.io/registrystack/esignet-relay-authenticator:0.6.1@sha256:826ff864a981379dbbdd9bff0f663cd4c1952a1f1fa7c84a076bccce58931dd4
+      oidc-ui: ghcr.io/registrystack/esignet-oidc-ui:0.6.1@sha256:2629150e0733ad443d1e563d48790922c88968e93bbf5989a1b9c1974bc109c7
