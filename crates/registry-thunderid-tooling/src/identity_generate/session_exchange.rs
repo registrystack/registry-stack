@@ -372,7 +372,7 @@ impl Projection {
         {
             return Err(invalid(
                 "identity.session.exchange-scopes",
-                "set productTokens.scopes to empty for unscoped generation, or use issuer generation with explicit grant enforcement",
+                "this generator validates grant agreement and refuses non-empty productTokens.scopes requests",
                 &format!("{}/productTokens/scopes", exchange.kind),
             ));
         }

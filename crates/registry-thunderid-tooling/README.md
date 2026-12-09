@@ -385,16 +385,15 @@ client, issuer and audience. Review each audience separately, including
 Casework source audiences, even when Session uses one shared scope list.
 Remove entries for requests the deployment no longer makes.
 
-Generation compares Session's requests with the reviewed declarations.
-A grant declaration records the review input. Issuer enforcement of the
-client, issuer, audience, scopes and eligible subject is required before
-scoped issuance. Product access profiles still authorize the operation and
-enforce record ownership.
+The generator validates grant agreement and refuses non-empty scope
+requests. A grant declaration records the review input. Product access
+profiles still authorize the operation and enforce record ownership.
 
-#### Pending issuance acceptance tests
+#### Scoped issuance acceptance tests
 
-Run these against the issuer and product together when an issuer with
-grant enforcement is available:
+Before enabling scoped issuance, verify exact grant enforcement, subject
+eligibility, record ownership, expiry and audit outcomes against the issuer
+and product together. The acceptance cases are as follows.
 
 - An eligible subject receives exactly the approved audience and scope set
   and can perform the approved product action.
