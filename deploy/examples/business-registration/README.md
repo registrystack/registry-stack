@@ -147,7 +147,7 @@ connection relay `host:port` bypass the proxy automatically, while inherited
 `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `http_proxy`, `https_proxy` and
 `no_proxy` values are discarded. Use a DNS name or an IPv4 address for the
 products door (PF-8).
-The door's `NO_PROXY` entry also matches names beneath that name, which only
+Each `NO_PROXY` entry also matches names beneath that name for `fetch`, which only
 the deployment's own DNS answers. Plain proxy requests must use HTTP on port 80. HTTPS uses CONNECT on
 port 443 and retains the client's certificate checks. The proxy denies Squid
 cache manager requests. Neither listener is published on the host.
