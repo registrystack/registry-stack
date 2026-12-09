@@ -571,9 +571,15 @@ decisions:
       its row and attempt count stay listed. A discarded verification leaves
       its version pending and suspended for good, including across a change
       of verifier binding; the custodian may still remove the document, and
-      a new upload is the way to have it verified.
+      a new upload is the way to have it verified. A discard and the binding
+      sweep of another instance starting under a new verifier binding each
+      lock the version row first, so they run one after the other: the sweep
+      reads a discard that committed first, and a discard that comes after
+      the sweep moved the version is refused.
     evidence:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discarded_verification_never_releases_its_version}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_committed_while_a_rebinding_sweep_waits_is_never_released}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_after_a_rebinding_sweep_read_the_job_is_refused_and_ends_nothing}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discarded_hook_delivery_is_never_sent_again_and_keeps_its_attempts}
   - id: DOCUMENTS-DEC-42
     subject: Every hook delivery is captured for operator replay
@@ -594,9 +600,14 @@ decisions:
       reference to the reason, never its text, as an activation's change
       reference is kept. The reason is free text an operator types and may
       name a person; the operator keeps the text in its own change record
-      and the reference proves which text was given.
+      and the reference proves which text was given. The action's
+      idempotency record keeps no unkeyed trace of the text either: its body
+      digest is taken over the generation and the keyed reference, so a
+      repeat with the same reason still matches and another reason under the
+      key is still refused.
     evidence:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_returns_each_family_to_pending_under_the_next_generation_and_it_completes}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_action_s_idempotency_record_keeps_neither_its_reason_nor_a_plain_digest_of_it}
       - {path: crates/registry-documents/src/audit.rs, name: a_reason_reference_is_stable_and_hides_the_text}
   - id: DOCUMENTS-DEC-44
     subject: A repeated operator command answers the item as it stands

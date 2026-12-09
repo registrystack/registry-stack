@@ -23,7 +23,10 @@
 //! The idempotency key is scoped to the caller, the action, and the item,
 //! and held under a transaction lock for the whole action, so a command
 //! repeated under its key answers the item as it stands and changes
-//! nothing, and another body under the key is refused.
+//! nothing, and another body under the key is refused. The key records a
+//! digest of the body with the reason replaced by its keyed reference, so
+//! neither the journal nor the key keeps the reason, which may name a
+//! person, other than as that reference.
 
 use registry_documents_core::{
     Caller, ErasureJobView, HookDeliveryView, OperatorActionRequest, ProblemCode,
@@ -130,6 +133,15 @@ impl OperatorAction {
     }
 }
 
+/// An action's body as its idempotency key records it: the generation and
+/// the keyed reference to the reason, never the reason text.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordedAction<'a> {
+    expected_generation: u64,
+    reason_reference: &'a str,
+}
+
 /// An item as an operator reads it after acting on it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -208,8 +220,12 @@ impl DocumentService {
         });
         item.name_in(&mut record);
         let audit = self.begin(OPERATOR_ACTION_EVENT, record).await?;
+        let recorded = RecordedAction {
+            expected_generation: request.expected_generation,
+            reason_reference: &reason,
+        };
         let result = self
-            .act_inner(caller, scope, key, item, action, request)
+            .act_inner(caller, scope, key, item, action, &recorded)
             .await;
         let success = match &result {
             Ok((view, repeated)) => json!({
@@ -231,7 +247,7 @@ impl DocumentService {
         key: &str,
         item: &WorkItem,
         action: OperatorAction,
-        request: &OperatorActionRequest,
+        request: &RecordedAction<'_>,
     ) -> Result<(WorkView, bool), ServiceError> {
         let view = self.work_view(scope, item).await?;
         let policy = self
