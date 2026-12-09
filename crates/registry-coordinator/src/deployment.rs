@@ -1033,6 +1033,25 @@ pub async fn apply(
     workflows: &Workflows,
     remove: &[String],
 ) -> Result<Applied> {
+    apply_with_initial_guard(store, runtime, workflows, remove, false).await
+}
+
+/// Activate a fresh deployment without replacing any committed activation.
+pub async fn apply_initial(
+    store: &Store,
+    runtime: &RuntimeConfig,
+    workflows: &Workflows,
+) -> Result<Applied> {
+    apply_with_initial_guard(store, runtime, workflows, &[], true).await
+}
+
+async fn apply_with_initial_guard(
+    store: &Store,
+    runtime: &RuntimeConfig,
+    workflows: &Workflows,
+    remove: &[String],
+    initial_only: bool,
+) -> Result<Applied> {
     let d = config(runtime)?;
     workflows.validate(runtime)?;
     let audit = store
@@ -1081,6 +1100,11 @@ pub async fn apply(
     let prior = activation::active_activation(&tx, &l)
         .await
         .map_err(|_| fail("restore ledger"))?;
+    if initial_only && prior.is_some() {
+        return Err(fail(
+            "Inspect coordinatorctl deployment-status. Initial-only apply requires a database without an activation.",
+        ));
+    }
     if let Some(error) = prior
         .as_ref()
         .and_then(|active| posture_mismatch(active.posture, runtime.posture()))

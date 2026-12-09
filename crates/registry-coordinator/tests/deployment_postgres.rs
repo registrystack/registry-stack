@@ -3679,6 +3679,85 @@ async fn plan_refuses_missing_and_wrong_product_bindings_before_reporting_instal
 }
 
 #[tokio::test]
+async fn initial_only_apply_refuses_an_activation_since_plan_and_keeps_ordinary_apply() {
+    let f = TwoFlowFixture::start().await;
+    let delayed = f.pin(&f.delayed_project, "delayed");
+    let (reviewed, _, _) = f.runtime("reviewed.yaml", json!([delayed]));
+    let (_, _, concurrent_flows) = f.runtime(
+        "concurrent.yaml",
+        json!([f.pin(&TwoFlowFixture::governed_project(), "governed")]),
+    );
+    let concurrent = f.root_path.join("concurrent.yaml");
+    assert!(local_cli(&reviewed, "plan", true)["active"].is_null());
+    let committed = local_cli(&concurrent, "apply", true);
+    assert_eq!(committed["workflowsDigest"], concurrent_flows.digest());
+    let refused = local_cli_args(&reviewed, &["apply", "--initial-only"], false);
+    assert_eq!(
+        refused["diagnostics"][0]["suggestedAction"],
+        "Inspect coordinatorctl deployment-status. Initial-only apply requires a database without an activation."
+    );
+    let checked = local_cli(&concurrent, "deployment-status", true);
+    assert_eq!(checked["active"], committed["activation"]);
+    assert_eq!(f.activations().await, 1);
+
+    // Ordinary apply still accepts another activation without the initial guard.
+    let reapplied = local_cli(&concurrent, "apply", true);
+    assert_eq!(reapplied["workflowsDigest"], committed["workflowsDigest"]);
+    assert_ne!(
+        reapplied["activation"]["activationId"],
+        committed["activation"]["activationId"]
+    );
+    assert_eq!(f.activations().await, 2);
+    f.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_initial_only_applies_record_one_activation() {
+    let f = TwoFlowFixture::start().await;
+    let pin = f.pin(&f.delayed_project, "delayed");
+    let (runtime, _, _) = f.runtime("initial.yaml", json!([pin]));
+    // Give each process its own audit file so audit custody cannot refuse
+    // either writer before PostgreSQL arbitrates the concurrent activations.
+    let second_runtime = f.root_path.join("parallel.yaml");
+    let mut second_doc: Value =
+        serde_norway::from_str(&fs::read_to_string(&runtime).unwrap()).unwrap();
+    second_doc["deployment"]["auditFile"] = json!(f.root_path.join("parallel-audit.jsonl"));
+    fs::write(
+        &second_runtime,
+        serde_norway::to_string(&second_doc).unwrap(),
+    )
+    .unwrap();
+    let start = |path: &std::path::Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+            .args(["--format", "json", "--runtime-config"])
+            .arg(path)
+            .args(["apply", "--initial-only"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = start(&runtime);
+    let second = start(&second_runtime);
+    let (successes, refusals): (Vec<_>, Vec<_>) = [first, second]
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap())
+        .partition(|output| output.status.success());
+    assert_eq!(successes.len(), 1);
+    assert_eq!(refusals.len(), 1);
+    let refused: Value = serde_json::from_slice(&refusals[0].stdout).unwrap();
+    assert_eq!(
+        refused["diagnostics"][0]["suggestedAction"],
+        "Inspect coordinatorctl deployment-status. Initial-only apply requires a database without an activation."
+    );
+    let applied: Value = serde_json::from_slice(&successes[0].stdout).unwrap();
+    let checked = local_cli(&runtime, "deployment-status", true);
+    assert_eq!(checked["active"], applied["activation"]);
+    assert_eq!(f.activations().await, 1);
+    f.stop().await;
+}
+
+#[tokio::test]
 async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
     let f = TwoFlowFixture::start().await;
     let delayed_v1 = f.pin(&f.delayed_project, "delayed-v1");

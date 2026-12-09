@@ -405,7 +405,7 @@
           "properties": {
             "enabled": {"type": "boolean"},
             "name": {"type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 30},
-            "kind": {"enum": ["plan", "apply", "deployment-status", "doctor"]},
+            "kind": {"enum": ["plan", "apply", "apply-initial", "deployment-status", "doctor"]},
             "ttlSecondsAfterFinished": {"type": "integer", "minimum": 60, "maximum": 604800},
             "activeDeadlineSeconds": {"type": "integer", "minimum": 60, "maximum": 7200}
           }
@@ -571,7 +571,7 @@
       "then": {"properties": {"staging": {"$ref": "#/definitions/requiredStaging"}, "coordinator": {"$ref": "#/definitions/requiredPackagedServiceOperation"}}}
     },
     {
-      "if": {"properties": {"coordinator": {"properties": {"operation": {"properties": {"enabled": {"const": true}, "kind": {"const": "apply"}}}}}}},
+      "if": {"properties": {"coordinator": {"properties": {"operation": {"properties": {"enabled": {"const": true}, "kind": {"enum": ["apply", "apply-initial"]}}}}}}},
       "then": {"properties": {"coordinator": {"properties": {"migrationSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}}}}}}
     },
     {
