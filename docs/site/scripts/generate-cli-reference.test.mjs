@@ -119,6 +119,23 @@ test('keeps the session service unreviewed with its numbered-release asset', asy
   assert.doesNotMatch(pages.get('index.mdx'), /\(\.\/registry-session\/\)/u);
 });
 
+test('keeps the OpenID4VP verifier unreviewed with its numbered-release asset', async () => {
+  const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  const docsRoot = fileURLToPath(new URL('../', import.meta.url));
+  const catalog = validateCatalog(await loadCatalog(repoRoot));
+  assert.ok(catalog.binaries.some((binary) => binary.name === 'evidence-oid4vp'));
+  const metadata = YAML.parse(await readFile(join(docsRoot, 'src/data/cli-reference.yaml'), 'utf8'));
+  assert.ok(metadata.unreviewed_binaries.includes('evidence-oid4vp'));
+  assert.ok(!metadata.source_build_only_binaries.includes('evidence-oid4vp'));
+  const pages = renderCatalog(catalog, metadata);
+  for (const name of ['evidence-oid4vp.mdx', 'evidence-oid4vp/check.mdx', 'evidence-oid4vp/serve.mdx']) {
+    assert.match(pages.get(name), /status: draft\ndraft: true/u);
+    assert.match(pages.get(name), /last_reviewed: "unreviewed"/u);
+    assert.doesNotMatch(pages.get(name), /no numbered-release asset/u);
+  }
+  assert.doesNotMatch(pages.get('index.mdx'), /\(\.\/evidence-oid4vp\/\)/u);
+});
+
 test('renders one linked page for every nested public command', () => {
   const pages = renderCatalog(fixtureCatalog(), fixtureReviewMetadata());
   assert.ok(pages.has('index.mdx'));
