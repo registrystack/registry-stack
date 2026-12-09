@@ -59,6 +59,9 @@ pub enum DocumentsClientError {
     Problem {
         status: u16,
         code: ProblemCode,
+        /// The item's generation, on `ProblemCode::OperatorGenerationMismatch`
+        /// alone: act again at it if the item still needs it.
+        current_generation: Option<u64>,
         trace_id: Option<String>,
     },
     #[error("Registry Stack Document Store returned an invalid response")]
@@ -87,7 +90,9 @@ impl DocumentsClientError {
     /// established, and every typed 4xx refusal. When it is true for a
     /// reservation or a grant, the safe recovery is the same request under
     /// the same idempotency key, which the service replays; a new key could
-    /// reserve a second document or issue a second grant. For an upload or a
+    /// reserve a second document or issue a second grant. The same holds for
+    /// an operator replay or discard: resend it under the same key, which
+    /// answers the item as it stands without acting twice. For an upload or a
     /// revocation, read the document or grant to learn where it stands.
     ///
     /// A protocol failure counts as unknown conservatively, as an oversized
@@ -114,6 +119,7 @@ mod tests {
         DocumentsClientError::Problem {
             status,
             code,
+            current_generation: None,
             trace_id: None,
         }
     }

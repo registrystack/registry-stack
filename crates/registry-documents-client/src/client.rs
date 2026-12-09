@@ -6,10 +6,17 @@ use std::time::Duration;
 
 use registry_documents_core::{
     type_uri, DocumentGrantPage, DocumentGrantView, DocumentPage, DocumentPolicyList, DocumentView,
-    IssueGrantRequest, ProblemCode, ReservationView, ReserveDocumentRequest, DOCUMENTS_PATH,
-    DOCUMENT_CONTENT_PATH, DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH, DOCUMENT_PATH, GRANTS_PATH,
-    GRANT_PATH, HEALTH_PATH, IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
-    MAXIMUM_PAGE_SIZE, POLICIES_PATH, UPLOAD_CONTENT_PATH,
+    ErasureJobPage, ErasureJobView, HookDeliveryPage, HookDeliveryView, IssueGrantRequest,
+    OperatorActionRequest, ProblemCode, ReservationView, ReserveDocumentRequest,
+    VerificationJobPage, VerificationJobView, WorkState, DOCUMENTS_PATH, DOCUMENT_CONTENT_PATH,
+    DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH, DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH,
+    HEALTH_PATH, IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES, MAXIMUM_PAGE_SIZE,
+    OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_DISCARD_PATH, OPERATOR_ERASURE_JOB_PATH,
+    OPERATOR_ERASURE_JOB_REPLAY_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
+    OPERATOR_HOOK_DELIVERY_DISCARD_PATH, OPERATOR_HOOK_DELIVERY_PATH,
+    OPERATOR_HOOK_DELIVERY_REPLAY_PATH, OPERATOR_VERIFICATION_JOBS_PATH,
+    OPERATOR_VERIFICATION_JOB_DISCARD_PATH, OPERATOR_VERIFICATION_JOB_PATH,
+    OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, READY_PATH, UPLOAD_CONTENT_PATH,
 };
 use registry_platform_httpsec::{response_trace_id, ProblemDocument};
 use registry_platform_httputil::client::{
@@ -21,7 +28,7 @@ use registry_platform_httputil::{
     read_bounded, url::append_path_segments, validate_response_headers, BoundedReadError,
     ResponseHeaderError,
 };
-use registry_platform_yaml::Digest;
+use registry_platform_yaml::{Digest, LocalId};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -285,7 +292,21 @@ impl DocumentsClient {
     /// Whether the process answers at all. The answer is 200 with an empty
     /// body or a JSON object of at most 4096 bytes whose members are ignored.
     pub async fn health(&self) -> Result<DocumentsComplete<()>, DocumentsClientError> {
-        let url = self.url(HEALTH_PATH, &[])?;
+        self.probe(HEALTH_PATH).await
+    }
+
+    /// Whether the service is ready to serve: its store and its audit
+    /// destination answer. The answer is read as `health` reads its own; a
+    /// service that is not ready answers 503 `ProblemCode::ServiceUnavailable`,
+    /// which names no cause.
+    pub async fn ready(&self) -> Result<DocumentsComplete<()>, DocumentsClientError> {
+        self.probe(READY_PATH).await
+    }
+
+    /// One unauthenticated probe: 200 with an empty body or a small JSON
+    /// object, whose members are not read.
+    async fn probe(&self, route: &str) -> Result<DocumentsComplete<()>, DocumentsClientError> {
+        let url = self.url(route, &[])?;
         let response =
             self.http
                 .get(url)
@@ -629,6 +650,254 @@ impl DocumentsClient {
             .await
     }
 
+    /// One page of the content verification jobs of the policies the caller
+    /// operates, in version reservation order, only those in `state` when
+    /// one is given. Only the job under each version's current verifier
+    /// binding is listed. A caller that operates no policy is answered 404
+    /// `ResourceNotFound`, as for a route that does not exist.
+    pub async fn verification_jobs(
+        &self,
+        token: &BearerToken,
+        state: Option<WorkState>,
+        page: &PageRequest,
+    ) -> Result<DocumentsComplete<VerificationJobPage>, DocumentsClientError> {
+        let url = self.work_url(OPERATOR_VERIFICATION_JOBS_PATH, state, page)?;
+        self.json_answer(self.authorized(self.http.get(url), token), StatusCode::OK)
+            .await
+    }
+
+    /// The content verification job of one version, under its current
+    /// verifier binding. `version_id` is checked as `document` checks a
+    /// document identifier.
+    pub async fn verification_job(
+        &self,
+        token: &BearerToken,
+        version_id: &str,
+    ) -> Result<DocumentsComplete<VerificationJobView>, DocumentsClientError> {
+        require_version_id(version_id)?;
+        let url = self.url(OPERATOR_VERIFICATION_JOB_PATH, &[version_id])?;
+        self.json_answer(self.authorized(self.http.get(url), token), StatusCode::OK)
+            .await
+    }
+
+    /// Return one dead-lettered content verification job to pending under
+    /// its next generation, and answer the job as the replay left it. The
+    /// request names the generation the caller read the job at; any other
+    /// is answered 409 `OperatorGenerationMismatch` with the job's
+    /// `current_generation`. The key is checked, and an unknown outcome is
+    /// left to the caller to recover under the same key, exactly as for
+    /// `reserve_document`: a repeat under the key answers the job as it
+    /// stands and never acts twice. `request` is checked by
+    /// `OperatorActionRequest::check` before any request is sent.
+    pub async fn replay_verification_job(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        version_id: &str,
+        request: &OperatorActionRequest,
+    ) -> Result<DocumentsComplete<VerificationJobView>, DocumentsClientError> {
+        require_version_id(version_id)?;
+        self.act(
+            token,
+            idempotency_key,
+            OPERATOR_VERIFICATION_JOB_REPLAY_PATH,
+            &[version_id],
+            request,
+        )
+        .await
+    }
+
+    /// End one dead-lettered content verification job for good: it becomes
+    /// `expired`, and its version is never verified or released. The
+    /// version's custodian may still have it removed. Checked, keyed, and
+    /// recovered as `replay_verification_job`.
+    pub async fn discard_verification_job(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        version_id: &str,
+        request: &OperatorActionRequest,
+    ) -> Result<DocumentsComplete<VerificationJobView>, DocumentsClientError> {
+        require_version_id(version_id)?;
+        self.act(
+            token,
+            idempotency_key,
+            OPERATOR_VERIFICATION_JOB_DISCARD_PATH,
+            &[version_id],
+            request,
+        )
+        .await
+    }
+
+    /// One page of the erasure jobs of the policies the caller operates,
+    /// read as `verification_jobs` reads its own.
+    pub async fn erasure_jobs(
+        &self,
+        token: &BearerToken,
+        state: Option<WorkState>,
+        page: &PageRequest,
+    ) -> Result<DocumentsComplete<ErasureJobPage>, DocumentsClientError> {
+        let url = self.work_url(OPERATOR_ERASURE_JOBS_PATH, state, page)?;
+        self.json_answer(self.authorized(self.http.get(url), token), StatusCode::OK)
+            .await
+    }
+
+    /// The erasure job of one version, checked as `verification_job`.
+    pub async fn erasure_job(
+        &self,
+        token: &BearerToken,
+        version_id: &str,
+    ) -> Result<DocumentsComplete<ErasureJobView>, DocumentsClientError> {
+        require_version_id(version_id)?;
+        let url = self.url(OPERATOR_ERASURE_JOB_PATH, &[version_id])?;
+        self.json_answer(self.authorized(self.http.get(url), token), StatusCode::OK)
+            .await
+    }
+
+    /// Return one dead-lettered erasure job to pending under its next
+    /// generation, as `replay_verification_job` does for its job.
+    pub async fn replay_erasure_job(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        version_id: &str,
+        request: &OperatorActionRequest,
+    ) -> Result<DocumentsComplete<ErasureJobView>, DocumentsClientError> {
+        require_version_id(version_id)?;
+        self.act(
+            token,
+            idempotency_key,
+            OPERATOR_ERASURE_JOB_REPLAY_PATH,
+            &[version_id],
+            request,
+        )
+        .await
+    }
+
+    /// Ask to end one erasure job. An owed erasure is never abandoned, so an
+    /// authorized caller is always answered 409
+    /// `OperatorErasureDiscardRefused` and the job is left as it is; replay
+    /// it once the storage answers. The route is offered so the refusal is
+    /// explicit, never a missing route.
+    pub async fn discard_erasure_job(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        version_id: &str,
+        request: &OperatorActionRequest,
+    ) -> Result<DocumentsComplete<ErasureJobView>, DocumentsClientError> {
+        require_version_id(version_id)?;
+        self.act(
+            token,
+            idempotency_key,
+            OPERATOR_ERASURE_JOB_DISCARD_PATH,
+            &[version_id],
+            request,
+        )
+        .await
+    }
+
+    /// One page of the hook deliveries of the policies the caller operates,
+    /// in capture order, read as `verification_jobs` reads its own.
+    pub async fn hook_deliveries(
+        &self,
+        token: &BearerToken,
+        state: Option<WorkState>,
+        page: &PageRequest,
+    ) -> Result<DocumentsComplete<HookDeliveryPage>, DocumentsClientError> {
+        let url = self.work_url(OPERATOR_HOOK_DELIVERIES_PATH, state, page)?;
+        self.json_answer(self.authorized(self.http.get(url), token), StatusCode::OK)
+            .await
+    }
+
+    /// One hook delivery. `event_id` is checked as `document` checks a
+    /// document identifier, and `delivery_id` is a hook id from
+    /// `documents.yaml`; any other value is refused before a request is
+    /// sent.
+    pub async fn hook_delivery(
+        &self,
+        token: &BearerToken,
+        event_id: &str,
+        delivery_id: &str,
+    ) -> Result<DocumentsComplete<HookDeliveryView>, DocumentsClientError> {
+        require_delivery_key(event_id, delivery_id)?;
+        let url = self.url(OPERATOR_HOOK_DELIVERY_PATH, &[event_id, delivery_id])?;
+        self.json_answer(self.authorized(self.http.get(url), token), StatusCode::OK)
+            .await
+    }
+
+    /// Return one dead-lettered hook delivery to pending under its next
+    /// generation, as `replay_verification_job` does for its job. The
+    /// delivery's destination binding must still be the one it was captured
+    /// under.
+    pub async fn replay_hook_delivery(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        event_id: &str,
+        delivery_id: &str,
+        request: &OperatorActionRequest,
+    ) -> Result<DocumentsComplete<HookDeliveryView>, DocumentsClientError> {
+        require_delivery_key(event_id, delivery_id)?;
+        self.act(
+            token,
+            idempotency_key,
+            OPERATOR_HOOK_DELIVERY_REPLAY_PATH,
+            &[event_id, delivery_id],
+            request,
+        )
+        .await
+    }
+
+    /// End one dead-lettered hook delivery for good: it becomes `expired`,
+    /// keeps its attempt count, is never sent again, and its payload is
+    /// erased. Checked, keyed, and recovered as `replay_verification_job`.
+    pub async fn discard_hook_delivery(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        event_id: &str,
+        delivery_id: &str,
+        request: &OperatorActionRequest,
+    ) -> Result<DocumentsComplete<HookDeliveryView>, DocumentsClientError> {
+        require_delivery_key(event_id, delivery_id)?;
+        self.act(
+            token,
+            idempotency_key,
+            OPERATOR_HOOK_DELIVERY_DISCARD_PATH,
+            &[event_id, delivery_id],
+            request,
+        )
+        .await
+    }
+
+    /// Send one operator action under `idempotency_key` and read the item
+    /// it answers.
+    async fn act<T: DeserializeOwned>(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        route: &str,
+        values: &[&str],
+        request: &OperatorActionRequest,
+    ) -> Result<DocumentsComplete<T>, DocumentsClientError> {
+        require_idempotency_key(idempotency_key)?;
+        request.check().map_err(|_| {
+            DocumentsClientError::invalid_request(
+                "the action needs a generation of at least 1 and a reason of 1 to 500 characters without control characters",
+            )
+        })?;
+        let body = serde_json::to_vec(request).map_err(|_| {
+            DocumentsClientError::invalid_request("the action could not be encoded")
+        })?;
+        let request = self
+            .authorized(self.http.post(self.url(route, values)?), token)
+            .header(CONTENT_TYPE, JSON_MEDIA_TYPE)
+            .header(IDEMPOTENCY_KEY_HEADER, idempotency_key)
+            .body(body);
+        self.json_answer(request, StatusCode::OK).await
+    }
+
     /// How long a transfer of `length` bytes may take: the attempt timeout
     /// plus the transfer deadline for that length.
     fn transfer_timeout(&self, length: u64) -> Duration {
@@ -686,6 +955,21 @@ impl DocumentsClient {
             if let Some(limit) = page.limit {
                 query.append_pair("limit", &limit.to_string());
             }
+        }
+        Ok(url)
+    }
+
+    /// The URL of an operator list: a page, and the state to filter on
+    /// when one is given.
+    fn work_url(
+        &self,
+        route: &str,
+        state: Option<WorkState>,
+        page: &PageRequest,
+    ) -> Result<Url, DocumentsClientError> {
+        let mut url = self.page_url(route, &[], page)?;
+        if let Some(state) = state {
+            url.query_pairs_mut().append_pair("state", state.as_str());
         }
         Ok(url)
     }
@@ -789,6 +1073,26 @@ fn require_id(value: &str, refusal: &'static str) -> Result<(), DocumentsClientE
     }
 }
 
+fn require_version_id(value: &str) -> Result<(), DocumentsClientError> {
+    require_id(
+        value,
+        "the version identifier is not a lowercase hyphenated UUID",
+    )
+}
+
+/// Refuse, before any request, a hook delivery key the service would answer
+/// as naming nothing: an event id that is not a lowercase hyphenated UUID,
+/// or a delivery id outside the hook id grammar.
+fn require_delivery_key(event_id: &str, delivery_id: &str) -> Result<(), DocumentsClientError> {
+    require_id(
+        event_id,
+        "the event identifier is not a lowercase hyphenated UUID",
+    )?;
+    LocalId::new(delivery_id).map(|_| ()).map_err(|_| {
+        DocumentsClientError::invalid_request("the delivery identifier is not a hook id")
+    })
+}
+
 fn is_id(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| match index {
@@ -874,33 +1178,53 @@ async fn problem_or_status(response: Response) -> DocumentsClientError {
     let Ok(document) = ProblemDocument::parse_exact(&body, MAXIMUM_PROBLEM_BYTES as usize) else {
         return protocol(status, DocumentsProtocolFailure::Problem, trace);
     };
-    domain_problem(status, trace, &document)
+    let Ok(generation) = serde_json::from_slice::<GenerationMember>(&body) else {
+        return protocol(status, DocumentsProtocolFailure::Problem, trace);
+    };
+    domain_problem(status, trace, &document, generation.current_generation)
+}
+
+/// The one member a problem document may carry beyond the shared envelope:
+/// the item's current generation, on a generation conflict.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerationMember {
+    current_generation: Option<u64>,
 }
 
 /// Decide between a typed product problem and a protocol failure. A product
 /// problem requires the document's status to equal the response status, its
 /// code to be in the closed vocabulary and pin that same status, the
 /// response trace to match the document's, and the type URI to equal the
-/// pinned definition. The title and detail are not compared: the caller
-/// reads its own pinned copies.
+/// pinned definition. A generation conflict must name the item's current
+/// generation, at least 1, and no other problem may name one. The title and
+/// detail are not compared: the caller reads its own pinned copies.
 fn domain_problem(
     status: StatusCode,
     header_trace: Option<String>,
     document: &ProblemDocument,
+    current_generation: Option<u64>,
 ) -> DocumentsClientError {
     let Some(code) = ProblemCode::from_code(&document.code) else {
         return protocol(status, DocumentsProtocolFailure::Problem, header_trace);
+    };
+    let generation_pinned = match (code, current_generation) {
+        (ProblemCode::OperatorGenerationMismatch, Some(generation)) => generation >= 1,
+        (ProblemCode::OperatorGenerationMismatch, None) | (_, Some(_)) => false,
+        (_, None) => true,
     };
     if document.status != status.as_u16()
         || code.http_status() != status.as_u16()
         || header_trace.as_deref() != Some(document.trace_id.as_str())
         || document.type_uri != type_uri(code.code())
+        || !generation_pinned
     {
         return protocol(status, DocumentsProtocolFailure::Problem, header_trace);
     }
     DocumentsClientError::Problem {
         status: status.as_u16(),
         code,
+        current_generation,
         trace_id: header_trace,
     }
 }

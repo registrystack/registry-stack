@@ -301,6 +301,7 @@ async fn a_typed_problem_on_a_document_route_is_its_code() {
             DocumentsClientError::Problem {
                 status: 404,
                 code: ProblemCode::ResourceNotFound,
+                current_generation: None,
                 trace_id: Some(ref trace),
             } if trace == TRACE_ID
         ),
@@ -861,6 +862,7 @@ async fn an_erasure_request_refused_is_its_typed_code_and_never_resent() {
                 DocumentsClientError::Problem {
                     status: answered,
                     code: answered_code,
+                    current_generation: None,
                     trace_id: Some(ref trace),
                 } if answered == status && answered_code == code && trace == TRACE_ID
             ),

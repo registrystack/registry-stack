@@ -10,10 +10,13 @@
 //! never depends on the Document Store runtime or its operator tooling and
 //! adds no document semantics of its own.
 //!
-//! The client covers every route the runtime serves: liveness, reserving a
-//! document, sending its content, reading and listing documents, downloading
-//! a version's content, issuing, listing, and revoking grants, asking for a
-//! document's erasure, and listing the policies a caller may use. It keeps the deployment prefix of the
+//! The client covers every route the runtime serves: liveness and
+//! readiness, reserving a document, sending its content, reading and listing
+//! documents, downloading a version's content, issuing, listing, and
+//! revoking grants, asking for a document's erasure, listing the policies a
+//! caller may use, and, for an operator, reading verification jobs, erasure
+//! jobs, and hook deliveries and replaying or discarding a dead-lettered
+//! one. It keeps the deployment prefix of the
 //! configured service URL, never follows redirects, reads every answer under
 //! a bounded byte ceiling, reads one list page per call, and lands every
 //! failure in one named shape: a configuration defect, a request refused
@@ -23,7 +26,7 @@
 //! Every call is one HTTP exchange; the client never resends a request. A
 //! caller whose reservation or grant has an unknown outcome recovers by
 //! sending the same request under its own idempotency key, which the service
-//! replays. A download is checked against the digest the caller expects
+//! replays; an operator replay or discard recovers the same way. A download is checked against the digest the caller expects
 //! before any of its bytes is returned.
 
 #![deny(unsafe_code)]
@@ -39,9 +42,12 @@ pub use error::{DocumentsClientError, DocumentsProtocolFailure};
 pub use registry_documents_core::{
     type_uri, ActorKind, ContentType, CustodianRef, DocumentAction, DocumentGrantPage,
     DocumentGrantView, DocumentLabel, DocumentPage, DocumentPolicyList, DocumentPolicyView,
-    DocumentStatus, DocumentVersionView, DocumentView, GrantState, GranteeRef, IssueGrantRequest,
-    PolicyBinding, ProblemCode, ReservationView, ReserveDocumentRequest, DEFAULT_PAGE_SIZE,
-    DOCUMENTS_PROBLEM_TYPE_BASE, HEALTH_PATH, MAXIMUM_LABEL_BYTES, MAXIMUM_PAGE_SIZE,
+    DocumentStatus, DocumentVersionView, DocumentView, ErasureJobPage, ErasureJobView, GrantState,
+    GranteeRef, HookDeliveryPage, HookDeliveryView, IssueGrantRequest, JobFailureClass,
+    OperatorActionRequest, PolicyBinding, ProblemCode, ReservationView, ReserveDocumentRequest,
+    VerificationJobPage, VerificationJobView, WorkState, DEFAULT_PAGE_SIZE,
+    DOCUMENTS_PROBLEM_TYPE_BASE, HEALTH_PATH, MAXIMUM_LABEL_BYTES, MAXIMUM_OPERATOR_REASON_CHARS,
+    MAXIMUM_PAGE_SIZE, READY_PATH,
 };
 pub use registry_platform_httputil::client::{BearerToken, TransportKind};
 pub use registry_platform_httputil::PeerPolicy;
