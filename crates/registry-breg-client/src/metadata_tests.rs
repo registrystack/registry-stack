@@ -1352,25 +1352,38 @@ fn required_filters_are_validated_and_exposed_on_the_query() {
         "pagination": {"parameter": "cursor", "responsePath": "pageInfo.nextCursor", "exclusive": true},
         "temporal": null
     });
-    value["operations"][2]["query"]["requiredFilters"] =
-        json!([{"fields": ["legalName"]}, {"fields": ["legalName", "legalName2"]}]);
+    value["operations"][2]["query"]["requiredFilters"] = json!([
+        {"fields": ["legalName"], "minimumLength": 1},
+        {"fields": ["legalName", "legalName2"], "minimumLength": 1024},
+        {"fields": ["legalName2"]}
+    ]);
     let metadata = parse(&value);
     let query = metadata
         .operation("records.company.get")
         .unwrap()
         .query()
         .unwrap();
-    assert_eq!(query.required_filters.len(), 2);
+    assert_eq!(query.required_filters.len(), 3);
+    assert_eq!(query.required_filters[0].minimum_length, Some(1));
     assert_eq!(
         query.required_filters[1].fields,
         ["legalName", "legalName2"]
     );
+    assert_eq!(query.required_filters[1].minimum_length, Some(1024));
+    assert_eq!(query.required_filters[2].minimum_length, None);
 
     for invalid in [
         json!([]),
         json!([{"fields": []}]),
         json!([{"fields": ["not an api name"]}]),
         json!({"fields": ["legalName"]}),
+        json!([{"fields": ["legalName"], "minimumLength": 0}]),
+        json!([{"fields": ["legalName"], "minimumLength": 1025}]),
+        json!([{"fields": ["legalName"], "minimumLength": -1}]),
+        json!([{"fields": ["legalName"], "minimumLength": "4"}]),
+        json!([{"fields": ["legalName"], "minimumLength": 4.5}]),
+        json!([{"fields": ["legalName"], "minimumLength": null}]),
+        json!([{"fields": ["legalName"], "minimumLength": true}]),
     ] {
         value["operations"][2]["query"]["requiredFilters"] = invalid.clone();
         let error = BRegMetadata::from_slice(&serde_json::to_vec(&value).unwrap())

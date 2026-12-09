@@ -8,7 +8,10 @@ use std::{
 use anyhow::Result;
 use registry_platform_config::{
     identity_facts::{IdentityFacts, ACTOR_KIND_CLAIM},
-    public_function_access::{check_breg_profiles, scheduling_availability_scope},
+    public_function_access::{
+        check_breg_profiles, check_public_browse, scheduling_availability_scope, BregPublicList,
+    },
+    service_compiler::ProductKind,
     service_roles::{assign_roles, decode_role_document, derive_roles_with_purposes, ServiceRoles},
 };
 use registry_platform_yaml::{escape_pointer_segment, Document, Report, Severity, UniqueList};
@@ -410,6 +413,8 @@ pub(super) fn resolve(
         }
         resolved.insert(name, person);
     }
+    let mut public_breg_lists: BTreeMap<String, BTreeMap<String, Vec<BregPublicList>>> =
+        BTreeMap::new();
     let function_identities = served_identities
         .into_iter()
         .map(|(id, role)| {
@@ -442,17 +447,22 @@ pub(super) fn resolve(
                 )
             })?;
             if public_roles.contains(id.as_str()) {
-                check_public_grants(&identity, &products, &facts).map_err(|message| {
-                    refusal(
-                        document,
-                        "/preview",
-                        &format!("Public service role {id}: {message}"),
-                    )
-                })?;
+                let lists =
+                    check_public_grants(&identity, &products, &facts).map_err(|message| {
+                        refusal(
+                            document,
+                            "/preview",
+                            &format!("Public service role {id}: {message}"),
+                        )
+                    })?;
+                public_breg_lists.insert(id.clone(), lists);
             }
             Ok::<_, Report>((id, identity))
         })
         .collect::<Result<_, _>>()?;
+    if let Some(service) = &compiled {
+        check_public_browse_parity(service, &products, &public_breg_lists)?;
+    }
     let plan = Plan {
         issuer,
         external_jwks_uri,
@@ -493,12 +503,60 @@ pub(super) fn resolve(
     Ok((plan, service_digest, review_access))
 }
 
+fn check_public_browse_parity(
+    service: &registry_platform_config::service_compiler::ServicePlan,
+    products: &[ProductPlan],
+    public_breg_lists: &BTreeMap<String, BTreeMap<String, Vec<BregPublicList>>>,
+) -> Result<(), Report> {
+    let mut browse_diagnostics = Vec::new();
+    for function in service
+        .compiled_functions
+        .iter()
+        .filter(|function| function.callers.public)
+    {
+        let Some(authority) = &function.as_service else {
+            continue;
+        };
+        let role_lists = public_breg_lists.get(authority.role.as_str());
+        let mut breg_lists = Vec::new();
+        for reference in authority
+            .products
+            .iter()
+            .filter(|reference| reference.kind == ProductKind::Breg)
+        {
+            if let Some(entry) = products.iter().find(|entry| {
+                entry.product == Product::Breg
+                    && entry
+                        .id
+                        .as_ref()
+                        .is_none_or(|id| Some(id) == reference.project.as_ref())
+            }) {
+                if let Some(lists) = role_lists.and_then(|map| map.get(entry.key())) {
+                    breg_lists.extend(lists.iter());
+                }
+            }
+        }
+        check_public_browse(
+            service.document(),
+            &function.id,
+            function.callers.public_browse,
+            &breg_lists,
+            &mut browse_diagnostics,
+        );
+    }
+    if !browse_diagnostics.is_empty() {
+        return Err(service.document().report_with(browse_diagnostics));
+    }
+    Ok(())
+}
+
 fn check_public_grants(
     identity: &TestPerson,
     products: &[ProductPlan],
     facts: &BTreeMap<String, DevFacts>,
-) -> Result<(), String> {
+) -> Result<BTreeMap<String, Vec<BregPublicList>>, String> {
     let mut audiences = BTreeSet::new();
+    let mut breg_lists = BTreeMap::new();
     for (product, grant) in products
         .iter()
         .filter_map(|product| identity.grant_for(product).map(|grant| (product, grant)))
@@ -522,11 +580,15 @@ fn check_public_grants(
                     .ok_or_else(|| {
                         "BReg did not return a checked access explanation.".to_owned()
                     })?;
-                check_breg_profiles(explanation, &profiles, &identity.client)
+                let checked = check_breg_profiles(explanation, &profiles, &identity.client)
+                    .map_err(|error| error.to_string())?;
+                breg_lists.insert(product.key().to_owned(), checked.lists);
+                checked.scopes
             }
             Product::Scheduling => {
                 scheduling_availability_scope(&facts.facts, &profiles, &identity.client)
                     .map(|scope| BTreeSet::from([scope.to_owned()]))
+                    .map_err(|error| error.to_string())?
             }
             other => {
                 return Err(format!(
@@ -534,8 +596,7 @@ fn check_public_grants(
                     other.name()
                 ))
             }
-        }
-        .map_err(|error| error.to_string())?;
+        };
         if scopes != grant.scopes.iter().cloned().collect() {
             return Err(format!(
                 "{} carries scopes outside its checked public profiles.",
@@ -543,7 +604,7 @@ fn check_public_grants(
             ));
         }
     }
-    Ok(())
+    Ok(breg_lists)
 }
 
 fn resolve_person(
@@ -977,5 +1038,158 @@ mod tests {
         )
         .is_err());
         assert_eq!(scopes, ["statistics:publish"]);
+    }
+
+    #[test]
+    fn public_breg_dev_parity_checks_browse_approval_unused_marker_and_dedicated_scope() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("registry")).unwrap();
+        std::fs::create_dir_all(root.join("functions/browse")).unwrap();
+        std::fs::create_dir_all(root.join("functions/search")).unwrap();
+        std::fs::write(root.join("registry/registry.yaml"), "").unwrap();
+        std::fs::write(root.join("manifest.yaml"), "").unwrap();
+        std::fs::write(root.join("functions/browse/index.ts"), "").unwrap();
+        std::fs::write(root.join("functions/search/index.ts"), "").unwrap();
+
+        let service_file = root.join("service.yaml");
+        let write_service = |browse_callers: &str, search_callers: &str| {
+            std::fs::write(
+                &service_file,
+                format!(
+                    "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\n\
+kind: RStackService\n\
+service: {{manifest: manifest.yaml, publicService: directory}}\n\
+products: {{breg: {{projects: {{providers: {{path: registry}}}}}}}}\n\
+roles:\n\
+\x20\x20public-browse: {{actorKind: service, accessProfiles: {{breg: [open]}}}}\n\
+\x20\x20public-search: {{actorKind: service, accessProfiles: {{breg: [search]}}}}\n\
+functions:\n\
+\x20\x20browse:\n\
+\x20\x20\x20\x20callers: {browse_callers}\n\
+\x20\x20\x20\x20asService: {{role: public-browse, products: [providers]}}\n\
+\x20\x20search:\n\
+\x20\x20\x20\x20callers: {search_callers}\n\
+\x20\x20\x20\x20asService: {{role: public-search, products: [providers]}}\n"
+                ),
+            )
+            .unwrap();
+            registry_platform_config::service_compiler::plan(
+                &service_file,
+                registry_platform_config::service_compiler::Options {
+                    workspace_root: Some(&root),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+
+        let explanation = json!({
+            "apiVersion": "id.registrystack.org/formats/breg/access-explanation/v2",
+            "kind": "BRegAccessExplanation",
+            "claimContract": {},
+            "claimContractError": null,
+            "routes": {"entries": []},
+            "recordTypes": [{
+                "recordType": "provider",
+                "profiles": [
+                    {
+                        "id": "open",
+                        "actorKind": "service",
+                        "requesterClients": ["directory-functions-public-browse"],
+                        "requiredScopes": ["providers:public-browse"],
+                        "operations": ["list"],
+                        "allowCount": false,
+                        "allowDataExport": false,
+                        "revisionAccess": false
+                    },
+                    {
+                        "id": "search",
+                        "actorKind": "service",
+                        "requesterClients": ["directory-functions-public-search"],
+                        "requiredScopes": ["providers:public-search"],
+                        "operations": ["list"],
+                        "requiredFilters": [{"fields": ["name"], "minimumLength": 4}],
+                        "allowCount": false,
+                        "allowDataExport": false,
+                        "revisionAccess": false
+                    }
+                ]
+            }],
+            "actions": {"access": [], "routes": [], "actions": []},
+            "statisticalDatasets": [],
+            "externalViews": [],
+            "refreshExternalProjections": []
+        });
+        let mut identity_facts = IdentityFacts::new(
+            "breg",
+            "https://issuer.example.test",
+            "urn:test:providers",
+            Admission::Unrestricted,
+        );
+        identity_facts.access_profiles = serde_json::from_value(json!([
+            {"id": "open", "scopes": ["providers:public-browse"]},
+            {"id": "search", "scopes": ["providers:public-search"]}
+        ]))
+        .unwrap();
+        let dev_facts = BTreeMap::from([(
+            "providers".to_owned(),
+            crate::dev_facts::DevFacts {
+                facts: identity_facts,
+                breg_access: Some(json!({"explanation": explanation})),
+                principal_claims: BTreeMap::new(),
+            },
+        )]);
+        let products = [ProductPlan {
+            id: Some(registry_platform_yaml::LocalId::new("providers").unwrap()),
+            product: Product::Breg,
+            project: root.join("registry"),
+            audience: "urn:test:providers".to_owned(),
+        }];
+
+        let mut role_lists = BTreeMap::new();
+        for (role_id, profile_id) in [("public-browse", "open"), ("public-search", "search")] {
+            let client = format!("directory-functions-{role_id}");
+            let role_map = serde_json::from_value(json!({
+                role_id: {"actorKind": "service", "accessProfiles": {"providers": [profile_id]}}
+            }))
+            .unwrap();
+            let person = AuthoredPerson {
+                subject: client.clone(),
+                client,
+                client_credentials: false,
+                display_name: None,
+                roles: vec![role_id.to_owned()],
+                claims: BTreeMap::new(),
+                purposes: BTreeMap::new(),
+                token_fixtures: BTreeMap::new(),
+            };
+            let identity = resolve_person(person, &role_map, &dev_facts, &products, true).unwrap();
+            let checked = check_public_grants(&identity, &products, &dev_facts).unwrap();
+            role_lists.insert(role_id.to_owned(), checked);
+        }
+
+        // Approved browse + search-only without browse passes.
+        let valid = write_service("{public: {browse: owner-approved}}", "{public: {}}");
+        check_public_browse_parity(&valid, &products, &role_lists).unwrap();
+
+        // Missing browse approval AND unused browse marker are both reported in one run.
+        let invalid = write_service("{public: {}}", "{public: {browse: owner-approved}}");
+        let report = check_public_browse_parity(&invalid, &products, &role_lists).unwrap_err();
+        let pairs: Vec<(&str, &str)> = report
+            .diagnostics()
+            .iter()
+            .map(|d| (d.code.as_str(), d.path.as_str()))
+            .collect();
+        assert!(
+            pairs.contains(&(
+                "rstack.service.function-public-browse",
+                "/functions/browse/callers/public"
+            )) && pairs.contains(&(
+                "rstack.service.function-public-browse-unused",
+                "/functions/search/callers/public/browse"
+            )),
+            "{report:?}"
+        );
     }
 }

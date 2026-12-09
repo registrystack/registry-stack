@@ -2553,9 +2553,18 @@ async fn each_equality_term_in_a_bounded_alternative_needs_enough_characters() {
             .await,
     )
     .await;
+    let list = metadata_operation(&metadata, "records.case.list");
+    assert_eq!(
+        list["query"]["requiredFilters"],
+        json!([
+            {"fields": ["jurisdiction", "label"], "minimumLength": 3},
+            {"fields": ["jurisdiction"], "minimumLength": 6}
+        ]),
+        "{list}"
+    );
     let checked =
         registry_breg_client::BRegMetadata::from_slice(&serde_json::to_vec(&metadata).unwrap())
-            .expect("the existing client accepts metadata for a length-bounded profile");
+            .expect("the client accepts metadata for a length-bounded profile");
     let alternatives = &checked
         .operation("records.case.list")
         .unwrap()
@@ -2563,7 +2572,9 @@ async fn each_equality_term_in_a_bounded_alternative_needs_enough_characters() {
         .unwrap()
         .required_filters;
     assert_eq!(alternatives[0].fields, ["jurisdiction", "label"]);
+    assert_eq!(alternatives[0].minimum_length, Some(3));
     assert_eq!(alternatives[1].fields, ["jurisdiction"]);
+    assert_eq!(alternatives[1].minimum_length, Some(6));
     for query in [
         "&$filter=label%20eq%20'%C3%A9%C3%A9'%20and%20jurisdiction%20eq%20'area'",
         "&$filter=label%20eq%20'Label'%20and%20jurisdiction%20eq%20'a'",

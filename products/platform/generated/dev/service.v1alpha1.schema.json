@@ -32,8 +32,8 @@
           "description": "A signed-in person on a page of this service."
         },
         "public": {
-          "$ref": "#/$defs/PublicCaller",
-          "description": "Anyone, without sign-in. Write `{}` and use a dedicated service role."
+          "$ref": "#/$defs/PublicCallersDeclaration",
+          "description": "Anyone, without sign-in. Write `{}` for search-only BReg lists or Scheduling availability, or `{browse: owner-approved}` when the registry owner approves copying reached BReg lists in full. Use a dedicated service role."
         }
       },
       "then": {
@@ -300,9 +300,21 @@
       ],
       "type": "object"
     },
-    "PublicCaller": {
+    "PublicBrowseApproval": {
+      "description": "Owner approval for public BReg browse lists.",
+      "enum": [
+        "owner-approved"
+      ],
+      "type": "string"
+    },
+    "PublicCallersDeclaration": {
       "additionalProperties": false,
-      "description": "A public caller supplies no identity.",
+      "properties": {
+        "browse": {
+          "$ref": "#/$defs/PublicBrowseApproval",
+          "description": "Write `owner-approved` once the registry owner approves copying every row admitted by a reached BReg list grant with no `requiredFilters`. Omit when every reached BReg list requires search criteria or when no BReg browse list is reached."
+        }
+      },
       "type": "object"
     },
     "ServiceIdentityDeclaration": {

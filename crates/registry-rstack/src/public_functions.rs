@@ -2,15 +2,20 @@
 
 use registry_platform_config::identity_facts::{self, IdentityFacts};
 use registry_platform_config::public_function_access::{
-    check_breg_profiles, scheduling_availability_scope,
+    check_breg_profiles, check_public_browse, scheduling_availability_scope, BregPublicList,
+    BregPublicListMode, BregPublicRequiredFilter, PublicAuthorityError,
 };
 use registry_platform_config::service_authoring::{
     breg_access_explanation, ReviewToolFailure, ReviewToolOutput,
 };
-use registry_platform_config::service_compiler::{CompiledFunction, ProductKind, ServicePlan};
+use registry_platform_config::service_compiler::{
+    CompiledFunction, ProductKind, PublicBrowseApproval, ServicePlan,
+};
 use registry_platform_config::service_roles::roles_from_document;
 use registry_platform_config::sha256_uri;
-use registry_platform_yaml::{Document, LocalId, Report, Severity, MAXIMUM_DOCUMENT_BYTES};
+use registry_platform_yaml::{
+    Diagnostic, Document, LocalId, Report, Severity, MAXIMUM_DOCUMENT_BYTES,
+};
 use registry_thunderid_tooling::identity_generate::session_receipt::{
     ServiceRoleBinding, SessionIdentityReceipt,
 };
@@ -28,6 +33,8 @@ use crate::cli::{write_stdout, CliFailure};
 pub(super) struct PublicFunction {
     function: LocalId,
     role: LocalId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    browse: Option<PublicBrowseApproval>,
     products: Vec<PublicProduct>,
 }
 
@@ -35,6 +42,8 @@ pub(super) struct PublicFunction {
 struct PublicProduct {
     product: LocalId,
     profiles: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lists: Vec<BregPublicList>,
 }
 
 pub(super) fn check_report(warnings: &Report, functions: &[PublicFunction]) -> Value {
@@ -63,8 +72,55 @@ pub(super) fn print_functions(functions: &[PublicFunction]) -> Result<(), CliFai
             "Public function {} uses role {} with {}.",
             function.function, function.role, products
         ))?;
+        for product in &function.products {
+            for list in &product.lists {
+                match list.mode {
+                    BregPublicListMode::Search => write_stdout(format_args!(
+                        "  {} {} lists {} only by search: {}.",
+                        product.product,
+                        list.profile,
+                        list.record_type,
+                        format_required_filters(&list.required_filters),
+                    ))?,
+                    BregPublicListMode::Browse => write_stdout(format_args!(
+                        "  {} {} lists {} as a browse list: every admitted row can be paged and copied. Approved by the owner (callers.public.browse).",
+                        product.product, list.profile, list.record_type,
+                    ))?,
+                }
+            }
+        }
     }
     Ok(())
+}
+
+fn format_required_filters(alternatives: &[BregPublicRequiredFilter]) -> String {
+    alternatives
+        .iter()
+        .map(|alternative| {
+            let fields = alternative
+                .fields
+                .iter()
+                .map(LocalId::as_str)
+                .collect::<Vec<_>>()
+                .join(" and ");
+            match alternative.minimum_length {
+                Some(minimum) => {
+                    let unit = if minimum == 1 {
+                        "character"
+                    } else {
+                        "characters"
+                    };
+                    if alternative.fields.len() == 1 {
+                        format!("{fields} (at least {minimum} {unit})")
+                    } else {
+                        format!("{fields} (at least {minimum} {unit} each)")
+                    }
+                }
+                None => fields,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", or ")
 }
 
 pub(super) fn check(
@@ -88,22 +144,31 @@ pub(super) fn check(
     let mut breg = BTreeMap::new();
     let mut scheduling = None;
     let mut listing = Vec::new();
+    let mut findings = Report::new(Vec::new());
     for function in public {
         let authority = function
             .as_service
             .as_ref()
             .expect("checked public functions have a role");
         let client_id = format!("{service_id}-functions-{}", authority.role);
-        let binding = identity
-            .map(|(receipt, receipt_doc)| {
-                public_binding(receipt, receipt_doc, &authority.role, &client_id)
-            })
-            .transpose()?;
+        let binding = match identity {
+            Some((receipt, receipt_doc)) => {
+                match public_binding(receipt, receipt_doc, &authority.role, &client_id) {
+                    Ok(found) => Some(found),
+                    Err(report) => {
+                        findings.extend(report);
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
         let role = &roles[authority.role.as_str()];
         let mut products = Vec::new();
+        let mut breg_complete = true;
         for product in &authority.products {
             let profiles = &role.access_profiles[product.kind.as_str()];
-            let (scopes, audience) = match product.kind {
+            let checked = match product.kind {
                 ProductKind::Breg => {
                     let project = product
                         .project
@@ -121,16 +186,46 @@ pub(super) fn check(
                                 .expect(
                                     "checked function products belong to the service inventory",
                                 );
-                            let explanation =
-                                breg_access_explanation(product, &run).map_err(|failure| {
-                                    breg_tool_failure(document, function, failure)
-                                })?;
-                            entry.insert(explanation)
+                            entry.insert(breg_access_explanation(product, &run))
                         }
                     };
-                    let scopes = check_breg_profiles(explanation, profiles, &client_id)
-                        .map_err(|error| authority_error(document, function, &error.to_string()))?;
-                    (scopes, None)
+                    match explanation {
+                        Ok(explanation) => {
+                            match check_breg_profiles(explanation, profiles, &client_id) {
+                                Ok(checked) => Some((checked.scopes, None, checked.lists)),
+                                Err(PublicAuthorityError::BregScope(profile)) => {
+                                    findings.push(document.diagnostic_at_value(
+                                    Severity::Error,
+                                    "rstack.service.function-public-authority",
+                                    &role_pointer(function),
+                                    &format!(
+                                        "BReg profile {profile} requires no scope that only public profiles require."
+                                    ),
+                                    &format!(
+                                        "Add a scope only this profile requires, such as {}:public-read, to its requiredScopes, then regenerate the deployment identity.",
+                                        product.name
+                                    ),
+                                ));
+                                    breg_complete = false;
+                                    None
+                                }
+                                Err(error) => {
+                                    findings.push(authority_diagnostic(
+                                        document,
+                                        function,
+                                        &error.to_string(),
+                                    ));
+                                    breg_complete = false;
+                                    None
+                                }
+                            }
+                        }
+                        Err(failure) => {
+                            findings.extend(breg_tool_failure(document, function, failure));
+                            breg_complete = false;
+                            None
+                        }
+                    }
                 }
                 ProductKind::Scheduling => {
                     if scheduling.is_none() {
@@ -139,25 +234,46 @@ pub(super) fn check(
                             function,
                             scheduling_facts,
                             identity,
-                        )?);
+                        ));
                     }
-                    let facts = scheduling
+                    match scheduling
                         .as_ref()
-                        .expect("checked Scheduling facts were loaded");
-                    let scope = scheduling_availability_scope(facts, profiles, &client_id)
-                        .map_err(|error| authority_error(document, function, &error.to_string()))?;
-                    (
-                        BTreeSet::from([scope.to_owned()]),
-                        Some(facts.audience.as_str()),
-                    )
+                        .expect("checked Scheduling facts were loaded")
+                    {
+                        Ok(facts) => {
+                            match scheduling_availability_scope(facts, profiles, &client_id) {
+                                Ok(scope) => Some((
+                                    BTreeSet::from([scope.to_owned()]),
+                                    Some(facts.audience.as_str()),
+                                    Vec::new(),
+                                )),
+                                Err(error) => {
+                                    findings.push(authority_diagnostic(
+                                        document,
+                                        function,
+                                        &error.to_string(),
+                                    ));
+                                    None
+                                }
+                            }
+                        }
+                        Err(report) => {
+                            findings.extend(report.clone());
+                            None
+                        }
+                    }
                 }
                 _ => {
-                    return Err(authority_error(
+                    findings.push(authority_diagnostic(
                         document,
                         function,
                         "Only BReg and Scheduling support public reads.",
-                    ))
+                    ));
+                    None
                 }
+            };
+            let Some((scopes, audience, lists)) = checked else {
+                continue;
             };
             if let Some((binding, receipt_doc)) = binding {
                 let at = format!(
@@ -166,7 +282,7 @@ pub(super) fn check(
                 );
                 let grant = &binding.products[&product.name];
                 if audience.is_some_and(|expected| grant.audience != expected) {
-                    return Err(problem(
+                    findings.extend(problem(
                         receipt_doc,
                         "function-public-audience",
                         &format!("{at}/audience"),
@@ -175,21 +291,50 @@ pub(super) fn check(
                     ));
                 }
                 if grant.scopes.iter().collect::<BTreeSet<_>>() != scopes.iter().collect() {
-                    return Err(problem(receipt_doc, "function-public-scopes", &format!("{at}/scopes"),
+                    findings.extend(problem(
+                        receipt_doc,
+                        "function-public-scopes",
+                        &format!("{at}/scopes"),
                         "The identity receipt scopes differ from the checked public profile scopes.",
-                        "Regenerate the deployment identity with the current product facts and service role."));
+                        "Regenerate the deployment identity with the current product facts and service role.",
+                    ));
                 }
             }
             products.push(PublicProduct {
                 product: product.name.clone(),
                 profiles: profiles.clone(),
+                lists,
             });
+        }
+        if breg_complete {
+            let breg_lists: Vec<&BregPublicList> = products
+                .iter()
+                .flat_map(|product| product.lists.iter())
+                .collect();
+            let mut browse_diagnostics = Vec::new();
+            check_public_browse(
+                document,
+                &function.id,
+                function.callers.public_browse,
+                &breg_lists,
+                &mut browse_diagnostics,
+            );
+            for diagnostic in browse_diagnostics {
+                findings.push(diagnostic);
+            }
         }
         listing.push(PublicFunction {
             function: function.id.clone(),
             role: authority.role.clone(),
+            browse: function
+                .callers
+                .public_browse
+                .then_some(PublicBrowseApproval::OwnerApproved),
             products,
         });
+    }
+    if findings.has_errors() {
+        return Err(findings);
     }
     Ok(listing)
 }
@@ -286,7 +431,7 @@ fn public_binding<'a>(
 fn breg_tool_failure(
     document: &Document,
     function: &CompiledFunction,
-    failure: ReviewToolFailure,
+    failure: &ReviewToolFailure,
 ) -> Report {
     let message = match failure {
         ReviewToolFailure::Unavailable => {
@@ -309,9 +454,18 @@ fn breg_tool_failure(
     )
 }
 
-fn authority_error(document: &Document, function: &CompiledFunction, message: &str) -> Report {
-    problem(document, "function-public-authority", &role_pointer(function), message,
-        "Use a dedicated public role limited to the supported read profiles in the owning products.")
+fn authority_diagnostic(
+    document: &Document,
+    function: &CompiledFunction,
+    message: &str,
+) -> Diagnostic {
+    document.diagnostic_at_value(
+        Severity::Error,
+        "rstack.service.function-public-authority",
+        &role_pointer(function),
+        message,
+        "Use a dedicated public role limited to the supported read profiles in the owning products.",
+    )
 }
 
 fn role_pointer(function: &CompiledFunction) -> String {

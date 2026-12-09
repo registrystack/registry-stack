@@ -623,8 +623,10 @@ functions:
 - `callers.machine`: with no roles listed, only the service's generated caller client may call
   the function. When roles are listed, only clients holding one of those roles may call it.
 - `callers.coordinator: {}`: every Coordinator project of the service may call the function.
-- `callers.public: {}`: anyone may call the function. Give it a dedicated `asService` role for
-  read-only access and make `public` its only caller kind.
+- `callers.public`: anyone may call the function. Write `{}` for search-only BReg lists or
+  Scheduling availability, or `{browse: owner-approved}` once the registry owner approves copying
+  reached BReg lists that have no `requiredFilters` in full. Give the function a dedicated
+  `asService` role for read-only access and make `public` its only caller kind.
 - `limits`: the bounds of one call, in the table below.
 
 `asCaller` needs a person among the callers. A function that only machines or Coordinator call
@@ -882,24 +884,38 @@ pages:
 
 Set `requesterClients` on the BReg profile to the generated client ID `<serviceId>-functions-<role>`.
 The service ID comes from `service.publicService`.
+Give each public BReg profile at least one scope in `requiredScopes` that no non-selected profile
+in the project requires.
 Grant `get`, `list`, or `lookup` only. Limit row and field disclosure in BReg because
 any visitor can make repeated calls. For search, use `requiredFilters` to require
 an equality on the search field and set its `minimumLength`.
+If a reached BReg `list` grant has no `requiredFilters` (a browse list), `rstack service check`
+and `rstack dev` refuse it (`rstack.service.function-public-browse`) until the registry owner
+approves copying the projection in full by writing `callers.public.browse: owner-approved`.
+Writing `browse: owner-approved` when every reached BReg list requires search criteria is also
+refused (`rstack.service.function-public-browse-unused`).
 
 If the role reads Scheduling availability, select the single `availability` profile
 and set `authentication.oidc.availabilityScope` in Scheduling's runtime configuration.
 Supply the Scheduling identity facts used to generate the receipt with `--facts FILE`
 when checking the service or generating or checking the Session functions block.
 
-Run `rstack service check service.yaml` to see the products and profiles checked for the public role.
-If it reports another reachable BReg profile, restrict that profile's clients or use a
-scope reserved for the public reader. In development, open `/public/index.html` at the reported
+Run `rstack service check service.yaml` to see the products, profiles, list modes (`search` or
+`browse`), required filter fields, and `minimumLength` values checked for each public role.
+Re-run `rstack service check service.yaml` and
+`rstack service session-functions --service service.yaml --session session.yaml --identity identity-receipt.json --check`
+(adding `--facts` for Scheduling) on the project revision the package is built from before
+activating a BReg package whose access changed, after regenerating the deployment identity or
+changing issuer grants to the public client, and after changing Scheduling identity facts.
+In development, open `/public/index.html` at the reported
 application address. The `staff` page on that address uses its own sign-in.
 See the [Session public admission and audit rules](../../security/session/#public-functions-and-pages).
 
-{/* Evidence: crates/registry-platform-config/src/public_function_access.rs check_breg_profiles, scheduling_availability_scope;
+{/* Evidence: crates/registry-platform-config/src/public_function_access.rs check_breg_profiles, check_public_browse, scheduling_availability_scope;
     crates/registry-rstack/src/cli.rs;
+    crates/registry-rstack/src/public_functions.rs check, print_functions;
     crates/registry-rstack/src/session_functions.rs;
+    crates/registry-rstack/tests/service_plan.rs public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together;
     crates/registry-thunderid-tooling/src/identity_generate/functions.rs bind;
     crates/registry-breg/tests/http_read_only.rs;
     products/platform/scripts/service-preview-public-functions.mjs stagePublicFunctionsPreview, publicFunctionsPreview. */}
@@ -914,7 +930,7 @@ rstack service access-report service.yaml
 
 The report lists each service identity, the products and access profiles it reaches, and the functions that share it.
 For each function it shows who may call it and what it can reach as the person or as the service, including each product's access profiles for the selected service role.
-For a public function, it states that callers can invoke it without sign-in, marks it as a person-started service call, and names its dedicated service role and access profiles.
+For a public function, it states that callers can invoke it without sign-in, records whether public browse lists are approved by the owner (`Public browse lists: approved by the owner` or `not approved`), marks it as a person-started service call, names its dedicated service role and access profiles, and labels its per-caller concurrency as `Concurrent public calls (all visitors share one caller)`.
 It lists secret and connection names, effective call limits, and outbound hosts marked
 `declared, not enforced`. `rstack dev check` summarises each function on one line.
 

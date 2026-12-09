@@ -684,6 +684,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 machine: None,
                 coordinator: false,
                 public: false,
+                public_browse: false,
             },
             limits: limits(10),
         }
@@ -706,6 +707,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 machine: None,
                 coordinator: false,
                 public: false,
+                public_browse: false,
             },
             limits: limits(10),
         }
@@ -730,6 +732,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 }),
                 coordinator: false,
                 public: false,
+                public_browse: false,
             },
             limits: limits(20),
         }
@@ -750,6 +753,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 machine: Some(MachineCallers { roles: Vec::new() }),
                 coordinator: false,
                 public: false,
+                public_browse: false,
             },
             limits: limits(900),
         }
@@ -780,6 +784,7 @@ fn an_empty_declaration_is_a_page_function_of_any_person_that_reaches_no_product
                 machine: None,
                 coordinator: false,
                 public: false,
+                public_browse: false,
             },
             limits: limits(DEFAULT_FUNCTION_TIMEOUT_SECONDS),
         }
@@ -1418,6 +1423,7 @@ fn public_mode_accepts_a_function_with_its_own_service_role() {
     .expect("a public function can use a dedicated service identity");
     let function = compiled(&plan, "review-inbox");
     assert!(function.callers.public);
+    assert!(!function.callers.public_browse);
     assert!(function.callers.page.is_none());
     assert!(function.callers.machine.is_none());
     assert!(!function.callers.coordinator);
@@ -1426,6 +1432,39 @@ fn public_mode_accepts_a_function_with_its_own_service_role() {
         function.as_service.as_ref().map(|service| &service.role),
         Some(&id("intake"))
     );
+
+    let browse = function_plan(
+        "functions:
+  review-inbox:
+    callers: {public: {browse: owner-approved}}
+    asService: {role: intake, products: [permits]}
+",
+    )
+    .expect("public browse approval is accepted by the compiler");
+    let browse_function = compiled(&browse, "review-inbox");
+    assert!(browse_function.callers.public);
+    assert!(browse_function.callers.public_browse);
+
+    for (invalid, code) in [
+        ("browse: true", "config.unknown-variant"),
+        ("browse: approved", "config.unknown-variant"),
+        ("browse: operator-approved", "config.unknown-variant"),
+        ("browse: null", "config.null-value"),
+    ] {
+        let report = function_plan(&format!(
+            "functions:\n  review-inbox:\n    callers: {{public: {{{invalid}}}}}\n    asService: {{role: intake, products: [permits]}}\n"
+        ))
+        .err()
+        .expect("invalid browse marker is refused");
+        assert!(
+            codes_and_paths(&report).contains(&(
+                code.to_owned(),
+                "/functions/review-inbox/callers/public/browse".to_owned(),
+            )),
+            "{invalid}: {:?}",
+            report.diagnostics()
+        );
+    }
 }
 
 #[test]
@@ -1651,6 +1690,7 @@ fn coordinator_and_machine_callers_need_no_roles() {
             machine: None,
             coordinator: true,
             public: false,
+            public_browse: false,
         }
     );
     assert_eq!(

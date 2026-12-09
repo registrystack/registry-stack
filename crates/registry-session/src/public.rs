@@ -36,7 +36,7 @@ pub(crate) struct App<G> {
     pub store: Arc<Store>,
     pub grants: G,
     pub journal: Arc<Journal>,
-    /// One bucket for sign-in and a separate one for unsigned public routes.
+    /// One bucket for sign-in starts.
     pub global_sign_in: Arc<TokenBucketLimiter>,
     /// Keyed by the person a session names.
     pub per_person: TokenBucketLimiter,

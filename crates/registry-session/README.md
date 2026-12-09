@@ -877,16 +877,21 @@ mind.
 
 ### Rate limits
 
-`rateLimits.globalSignIn` configures two separate buckets with the same rate
-and burst (default 900 a minute, burst 300): one bucket for everyone starting a
-sign-in, and a separate unsigned bucket shared by all public pages and public
-functions. A sign-in start is
-charged only once its return path is accepted. A callback is never charged, because it
-needs the pending sign-in a charged start created, so a person already at the issuer
-always comes back. The default is generous so a burst of real
-sign-ins is not refused. The service reads no peer address and no forwarded header.
-Limit `/session/sign-in` and unsigned public requests per client address in a
-proxy in front of this gateway. Public function passes also share
+`rateLimits.globalSignIn` (default 900 a minute, burst 300) is one bucket shared
+by everyone starting a sign-in. A sign-in start is charged only once its return
+path is accepted. A callback is never charged, because it needs the pending
+sign-in a charged start created, so a person already at the issuer always comes
+back. `session.maximumPendingSignIns` must be large enough to hold every sign-in
+`globalSignIn` can admit within `session.signInLifetimeSeconds`.
+
+`rateLimits.globalPublic` (default 900 a minute, burst 300) is a separate bucket
+shared by all unsigned visitors across public pages (every `GET` or `HEAD`,
+HTML and assets included) and public functions (every call that passes the
+method and origin checks). It is independent of `globalSignIn`, does not take
+part in the `session.maximumPendingSignIns` rule, and is accepted even when no
+public routes are configured. The service reads no peer address and no forwarded
+header. Limit `/session/sign-in` and unsigned public requests per client address
+in a proxy in front of this gateway. Public function passes also share
 `functions.passes.total` with signed-in and machine function passes (while
 `functions.serviceCallsPerPerson` applies only to signed-in person passes).
 

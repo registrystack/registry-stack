@@ -16,7 +16,12 @@ pub(super) fn breg_access(client: &str) -> Value {
         "recordTypes": [{"recordType": "contact", "profiles": [{
             "id": "read", "operations": ["list"], "principalClaim": "sub", "actorKind": "service",
             "requesterClients": [client], "requiredScopes": ["permits:read"], "requiredPurposes": [],
-            "rowBoundaries": "unrestricted", "allowCount": false, "allowDataExport": false,
+            "rowBoundaries": "unrestricted",
+            "requiredFilters": [
+                {"fields": ["code"], "minimumLength": 4},
+                {"fields": ["registration-number"]}
+            ],
+            "allowCount": false, "allowDataExport": false,
             "revisionAccess": false, "writableFields": []
         }]}],
         "actions": {"access": [], "routes": [], "actions": []},

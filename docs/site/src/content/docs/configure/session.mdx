@@ -761,15 +761,32 @@ Use only Session's generated `access-log.yaml` on that manager.
 Session generates this fragment when the runtime declares at least one function.
 Leave the manager's access logs empty if the runtime has no functions.
 The generated logs omit public requests.
-Session records public function counts per minute in its audit destination.
+Session records public function counts per minute in its audit destination: served, refused at admission (`429` responses included), refused by the product, and failed.
 An abrupt stop can lose a pending minute.
-Public pages and functions use a separate bucket with the limits configured under `rateLimits.globalSignIn`.
-Apply per-client limits, bot controls, denial-of-service protection and geographic restrictions at your ingress.
+Public page requests and page `429` responses leave no Session audit record.
+Products record each read under the public service identity.
+
+Configure the shared unsigned rate limit under `rateLimits.globalPublic` (`requestsPerMinute` and `burst`, each 1 to 1,000,000, default 900 requests per minute and burst 300).
+It is independent of `rateLimits.globalSignIn`, does not take part in the `session.maximumPendingSignIns` store-sizing rule, and is accepted even when no public routes are configured.
+
+- **Pages.** Every `GET` or `HEAD` under a `public: true` page prefix costs one token from `globalPublic`. That covers HTML, scripts, styles, images, and fonts. Other methods are refused before a token is spent.
+- **Functions.** Every call to a public function path costs one token, including a Scheduling availability read made through a function. A request that fails the method or origin rule is refused before a token is spent.
+- **Not counted here.** Sign-in starts (`globalSignIn`), signed pages (`perPerson`), and signed service calls (`functions.serviceCallsPerPerson` and passes).
+- **Concurrency.** A public function runs at most `min(limits.concurrency.perCaller, limits.concurrency.total)` calls at once because all visitors share one caller. A call over that limit is answered as not started.
+
+Apply these controls at your ingress:
+
+- per-client rate limits on each public page prefix and each public function path, especially an availability function a page may poll
+- a request timeout of at least the function's `limits.timeoutSeconds` (at most 60 for public functions) plus a gateway margin
+- a request body limit at or below `limits.bodyBytes`
+- bot, denial-of-service, and geographic controls
 
 {/* Evidence: crates/registry-session/src/gateway/verify.rs verify_manager;
     crates/registry-session/src/gateway.rs generate, internal, public_access_log;
-    crates/registry-session/src/check.rs admit_unsigned_public;
-    crates/registry-session/src/public_calls.rs PublicCalls. */}
+    crates/registry-session/src/config.rs RateLimitsConfig, global_public_does_not_constrain_pending_sign_ins_and_is_accepted_without_public_routes;
+    crates/registry-session/src/check.rs admit_unsigned_public, public_limiter, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts, exhausting_global_sign_in_does_not_throttle_public_routes;
+    crates/registry-session/src/public_calls.rs PublicCalls;
+    crates/registry-platform-config/src/service_compiler.rs resolve_functions. */}
 
 For connection managers serving only signed routes, you can configure additional access logs.
 If you enable access logs, give each listener `access_log`, connection manager `access_log`, and router `upstream_log` entry an explicit inline format.

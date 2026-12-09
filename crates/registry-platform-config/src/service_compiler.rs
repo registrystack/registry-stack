@@ -8,7 +8,6 @@ pub use crate::service_roles::{API_VERSION as SERVICE_API_VERSION, FORMAT as SER
 use crate::{
     identity_facts::ActorKind,
     service_roles::{roles_from_document, ServiceRoles},
-    session_functions::PublicCaller,
     AuthoredExpressions,
 };
 use registry_platform_yaml::{
@@ -227,8 +226,8 @@ pub struct ManifestConnection {
 struct CallersDeclaration {
     /// A signed-in person on a page of this service.
     page: Option<PageCallersDeclaration>,
-    /// Anyone, without sign-in. Write `{}` and use a dedicated service role.
-    public: Option<PublicCaller>,
+    /// Anyone, without sign-in. Write `{}` for search-only BReg lists or Scheduling availability, or `{browse: owner-approved}` when the registry owner approves copying reached BReg lists in full. Use a dedicated service role.
+    public: Option<PublicCallersDeclaration>,
     /// Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call. Use callers.coordinator for Coordinator.
     machine: Option<MachineCallersDeclaration>,
     /// Every Coordinator project of this service. Write `{}`.
@@ -236,6 +235,22 @@ struct CallersDeclaration {
     /// Reserved for webhook callers.
     #[cfg_attr(feature = "schema", schemars(skip))]
     webhook: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct PublicCallersDeclaration {
+    /// Write `owner-approved` once the registry owner approves copying every row admitted by a reached BReg list grant with no `requiredFilters`. Omit when every reached BReg list requires search criteria or when no BReg browse list is reached.
+    browse: Option<PublicBrowseApproval>,
+}
+
+/// Owner approval for public BReg browse lists.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum PublicBrowseApproval {
+    OwnerApproved,
 }
 
 #[derive(Deserialize)]
@@ -415,6 +430,8 @@ pub struct CompiledCallers {
     /// `None` when no page may call it.
     pub page: Option<PageCallers>,
     pub public: bool,
+    /// Whether `callers.public.browse: owner-approved` was declared.
+    pub public_browse: bool,
     pub machine: Option<MachineCallers>,
     /// Every Coordinator project of the service may call it.
     pub coordinator: bool,
@@ -1379,6 +1396,7 @@ fn resolve_functions(
                 CompiledCallers {
                     page: Some(PageCallers { roles: Vec::new() }),
                     public: false,
+                    public_browse: false,
                     machine: None,
                     coordinator: false,
                 }
@@ -1453,6 +1471,9 @@ fn resolve_functions(
                             .unwrap_or_default(),
                     }),
                     public: callers.public.is_some(),
+                    public_browse: callers
+                        .public
+                        .is_some_and(|public| public.browse == Some(PublicBrowseApproval::OwnerApproved)),
                     coordinator: callers.coordinator.is_some(),
                 }
             }
