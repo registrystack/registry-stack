@@ -67,6 +67,7 @@ require_path "registry-discovery Python client binding" "${stack_root}/crates/re
 require_path "registry-evidence crate" "${stack_root}/crates/registry-evidence"
 require_path "registry-evidencectl crate" "${stack_root}/crates/registry-evidencectl"
 require_path "registry-evidence-oid4vci crate" "${stack_root}/crates/registry-evidence-oid4vci"
+require_path "registry-evidence-oid4vp crate" "${stack_root}/crates/registry-evidence-oid4vp"
 require_path "registry-breg crate" "${stack_root}/crates/registry-breg"
 require_path "registry-bregctl crate" "${stack_root}/crates/registry-bregctl"
 require_path "registry-breg client crate" "${stack_root}/crates/registry-breg-client"

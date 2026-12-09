@@ -94,6 +94,7 @@ BREG_SERVICES_RUNTIME_IMAGE_NAMES = SCHEDULING_RUNTIME_IMAGE_NAMES | {
 }
 RENDER_RUNTIME_IMAGE_NAMES = {"registry-render"}
 EVIDENCE_OID4VCI_RUNTIME_IMAGE_NAMES = {"evidence-oid4vci"}
+EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES = {"evidence-oid4vp"}
 # Registry Coordinator joins the release set from the release that
 # release_roster.COORDINATOR_FIRST_RELEASE names.
 COORDINATOR_RUNTIME_IMAGE_NAMES = {"coordinator"}
@@ -147,6 +148,7 @@ SECURITY_EVIDENCE_REQUIRED_FILES = SECURITY_EVIDENCE_COMMON_REQUIRED_FILES | {
         | BREG_SERVICES_RUNTIME_IMAGE_NAMES
         | RENDER_RUNTIME_IMAGE_NAMES
         | EVIDENCE_OID4VCI_RUNTIME_IMAGE_NAMES
+        | EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
         | COORDINATOR_RUNTIME_IMAGE_NAMES
         | SESSION_RUNTIME_IMAGE_NAMES
         | ADAPTER_RUNTIME_IMAGE_NAMES
@@ -192,6 +194,8 @@ def _candidate_image_names(version: str) -> set[str]:
         image_names = image_names | RENDER_RUNTIME_IMAGE_NAMES
     if release_roster.evidence_oid4vci_image_in_release(parsed):
         image_names = image_names | EVIDENCE_OID4VCI_RUNTIME_IMAGE_NAMES
+    if release_roster.evidence_oid4vp_in_release(parsed):
+        image_names = image_names | EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
     if release_roster.coordinator_in_release(parsed):
         image_names = image_names | COORDINATOR_RUNTIME_IMAGE_NAMES
     if release_roster.session_image_in_release(parsed):

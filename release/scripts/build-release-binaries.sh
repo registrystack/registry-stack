@@ -156,6 +156,14 @@ evidence_oid4vci_image_in_release="$(python3 "${script_dir}/release_roster.py" \
 if [[ "${evidence_oid4vci_image_in_release}" == true ]]; then
   include_evidence_oid4vci_image=1
 fi
+# The Evidence OID4VP verifier binary and image join numbered releases together;
+# frozen nightly inventories stay unchanged.
+include_evidence_oid4vp=0
+evidence_oid4vp_in_release="$(python3 "${script_dir}/release_roster.py" \
+  evidence-oid4vp-in-release "${version}")"
+if [[ -z "${nightly_tag}" && "${evidence_oid4vp_in_release}" == true ]]; then
+  include_evidence_oid4vp=1
+fi
 # Coordinator binaries have an independent boundary from image publication.
 include_coordinator=0
 coordinator_in_release="$(python3 "${script_dir}/release_roster.py" \
@@ -358,6 +366,14 @@ build_payload() {
     cp target/release/evidence dist/image-bin/evidence
     if [[ "${include_evidence_oid4vci_image}" -eq 1 ]]; then
       cp target/release/evidence-oid4vci dist/image-bin/evidence-oid4vci
+    fi
+    if [[ "${include_evidence_oid4vp}" -eq 1 ]]; then
+      cargo build --release --locked \
+        -p registry-evidence-oid4vp --bin evidence-oid4vp
+      cp target/release/evidence-oid4vp "dist/bin/evidence-oid4vp-${RELEASE_TAG}-linux-amd64"
+      check_version "dist/bin/evidence-oid4vp-${RELEASE_TAG}-linux-amd64" \
+        "evidence-oid4vp ${RELEASE_TAG#v}"
+      cp target/release/evidence-oid4vp dist/image-bin/evidence-oid4vp
     fi
 
     if [[ "${include_render}" -eq 1 ]]; then
@@ -748,6 +764,10 @@ if [[ "${group}" == all || "${group}" == core ]]; then
   image_bin_binaries+=(evidence)
   if [[ "${include_evidence_oid4vci_image}" -eq 1 ]]; then
     image_bin_binaries+=(evidence-oid4vci)
+  fi
+  if [[ "${include_evidence_oid4vp}" -eq 1 ]]; then
+    bin_assets+=("evidence-oid4vp-${tag}-linux-amd64")
+    image_bin_binaries+=(evidence-oid4vp)
   fi
   if [[ "${include_render}" -eq 1 ]]; then
     bin_assets+=("registry-render-${tag}-linux-amd64")

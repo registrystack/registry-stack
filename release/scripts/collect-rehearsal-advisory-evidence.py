@@ -36,6 +36,7 @@ IMAGE_NAMES = frozenset(
         "discovery",
         "evidence",
         "evidence-oid4vci",
+        "evidence-oid4vp",
         "functions-host",
         "messaging",
         "registry-render",

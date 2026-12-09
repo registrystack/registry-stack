@@ -649,7 +649,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
             build_calls = [
                 call for call in read_calls(docker_log) if call[:2] == ["buildx", "build"]
             ]
-            self.assertEqual(28, len(build_calls))
+            self.assertEqual(30, len(build_calls))
             dockerfiles = []
             for call in build_calls:
                 self.assertEqual(["buildx", "build"], call[:2])
@@ -677,6 +677,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                     str(ROOT / "release/docker/Dockerfile.discovery"),
                     str(ROOT / "release/docker/Dockerfile.evidence"),
                     str(ROOT / "release/docker/Dockerfile.evidence-oid4vci"),
+                    str(ROOT / "release/docker/Dockerfile.evidence-oid4vp"),
                     str(ROOT / "release/docker/Dockerfile.registry-render"),
                     str(ROOT / "release/docker/Dockerfile.breg"),
                     str(ROOT / "release/docker/Dockerfile.breg-mcp"),
@@ -699,6 +700,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
             for name in (
                 "discovery",
                 "evidence-oid4vci",
+                "evidence-oid4vp",
                 "registry-render",
                 "breg",
                 "breg-mcp",
@@ -730,6 +732,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                             (
                                 "evidence",
                                 "evidence-oid4vci",
+                                "evidence-oid4vp",
                                 "registry-render",
                                 "discovery",
                                 "breg",
@@ -766,6 +769,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                     "correct-discovery-first",
                     "correct-evidence-first",
                     "correct-evidence-oid4vci-first",
+                    "correct-evidence-oid4vp-first",
                     "correct-registry-render-first",
                     "correct-breg-first",
                     "correct-breg-mcp-first",
@@ -798,7 +802,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 for call in python_calls
                 if call and call[0].endswith("compare-release-image-layouts.py")
             ]
-            self.assertEqual(14, len(comparisons))
+            self.assertEqual(15, len(comparisons))
             self.assertEqual(1, sum("--rootfs-only" in call for call in comparisons))
 
 

@@ -1276,6 +1276,10 @@ class ReleaseCandidateTest(TestCase):
                         expected_images |= {"registry-session"}
                     if version == "1.0.0":
                         expected_images.add("functions-host")
+                    if self.module.release_roster.evidence_oid4vp_in_release(parsed):
+                        expected_images |= (
+                            self.module.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
+                        )
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),
@@ -1408,7 +1412,11 @@ class ReleaseCandidateTest(TestCase):
         ):
             for version in ("0.48.0", "1.0.0"):
                 with self.subTest(version=version):
-                    expected_images = held_images | ({"registry-session", "functions-host"} if version == "1.0.0" else set())
+                    expected_images = held_images | (
+                        {"registry-session", "evidence-oid4vp", "functions-host"}
+                        if version == "1.0.0"
+                        else set()
+                    )
                     self.assertEqual(
                         expected_images, self.module._candidate_image_names(version)
                     )
@@ -1646,6 +1654,10 @@ class ReleaseCandidateTest(TestCase):
                         expected_images |= {"registry-session"}
                     if version == "1.0.0":
                         expected_images.add("functions-host")
+                    if self.module.release_roster.evidence_oid4vp_in_release(parsed):
+                        expected_images |= (
+                            self.module.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
+                        )
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),
@@ -2041,6 +2053,37 @@ class ReleaseCandidateTest(TestCase):
             with self.assertRaisesRegex(self.module.CandidateError, "egress-fetch.mjs is missing"):
                 self.module.check_image_onboarding(root, "0.56.1")
 
+    def test_evidence_oid4vp_is_selected_from_v0_56_1(self) -> None:
+        for version in ("0.55.9", "0.56.0"):
+            with self.subTest(version=version):
+                self.assertNotIn(
+                    "evidence-oid4vp", self.module._candidate_image_names(version)
+                )
+                self.assertFalse(
+                    any(
+                        name.startswith("evidence-oid4vp-")
+                        for name in self.module._release_payload_inventory(version)
+                    )
+                )
+        for version in ("0.56.1", "0.56.2", "0.57.0", "1.0.0"):
+            with self.subTest(version=version):
+                self.assertIn(
+                    "evidence-oid4vp", self.module._candidate_image_names(version)
+                )
+                inventory = self.module._release_payload_inventory(version)
+                self.assertEqual(
+                    {
+                        f"evidence-oid4vp-v{version}-linux-amd64": "binary",
+                        f"evidence-oid4vp-v{version}-linux-arm64": "binary",
+                        f"evidence-oid4vp-v{version}-macos-arm64.tar.gz": "binary",
+                    },
+                    {
+                        name: kind
+                        for name, kind in inventory.items()
+                        if name.startswith("evidence-oid4vp-")
+                    },
+                )
+
     def test_image_onboarding_rejects_a_noncanonical_version(self) -> None:
         with self.assertRaisesRegex(
             self.module.CandidateError,
@@ -2090,7 +2133,7 @@ class ReleaseCandidateTest(TestCase):
         recipe = root / "release/scripts/build-release-image.sh"
         recipe.write_text(
             recipe.read_text(encoding="utf-8").replace(
-                "discovery | evidence | evidence-oid4vci | registry-render | breg | "
+                "discovery | evidence | evidence-oid4vci | evidence-oid4vp | registry-render | breg | "
                 "breg-mcp | breg-review | casework | scheduling | messaging",
                 "discovery|evidence",
             ),

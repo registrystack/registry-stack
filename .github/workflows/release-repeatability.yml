@@ -210,6 +210,8 @@ jobs:
               binary_names["scheduling"] = "scheduling"
           if release_roster.session_image_in_release(parsed_version):
               binary_names["registry-session"] = "registry-session"
+          if release_roster.evidence_oid4vp_in_release(parsed_version):
+              binary_names["evidence-oid4vp"] = "evidence-oid4vp"
           for artifact, asset in sorted(binary_names.items()):
               if artifact in artifacts:
                   print(f"{asset}-{tag}-linux-amd64")

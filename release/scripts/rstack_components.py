@@ -40,7 +40,7 @@ PRODUCTS = {
     "evidence": {
         "entrypoint": "evidencectl",
         "baseline": ("evidencectl", "evidence"),
-        "optional": ("evidence-oid4vci",),
+        "optional": ("evidence-oid4vci", "evidence-oid4vp"),
         "runtime": "evidence",
     },
     "manifest": {
