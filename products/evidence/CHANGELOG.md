@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Delete `testOnlyPlaintext` from the `database` block of an `evidencectl` store provisioning file.
+  v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
+  See the Platform changelog for the replacement transport and the
+  [upgrade steps](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#move-a-retained-breg-database-to-v0560).
+
 - Evidence authoring names Derivation scripts outside the snapshot layout,
   shows structured fixture preflight refusals in human reports, and names the
   owner-only Source import directory and mode. Source updates handle a closing

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
+  v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
+  See the Platform changelog for the replacement transport and the
+  [upgrade steps](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#move-a-retained-breg-database-to-v0560).
+
 - Review stages can require an applicant answer before approval with `asks.requireAnswerBeforeApproval`. Casework returns `review.ask-answer-required` for a waiting or expired ask.
 
 - Current-source bindings can select `humanSourceReads.mode: session` to send

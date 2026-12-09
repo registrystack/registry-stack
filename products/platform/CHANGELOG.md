@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.56.0
+
+- Registry Session can serve public pages and functions without sign-in.
+  Public mode is opt-in. A page with `public: true` admits unsigned `GET`
+  and `HEAD`. A function with `callers.public: {}` runs under its own
+  `asService` role with an issuer client dedicated to that role. It reaches
+  only its declared BReg and Scheduling products, through a pass bound to
+  its declaration digest. A sign-in cookie adds no authority to a public
+  function, and each product still decides what the public identity may
+  read. Session admits every public request, including page assets,
+  through one bucket shared by all visitors. The bucket is separate from
+  sign-in and uses the `rateLimits.globalSignIn` limits. Enforce per-client
+  limits, connection limits and request-body timeouts at your ingress.
+  Session writes one `registry-session-public-audit/v1` record per
+  function, declaration, outcome and UTC minute, with counts and no visitor
+  data. Generated gateway configuration and the reference host omit public
+  requests from access logs. Run `rstack service check` again after you
+  activate a changed BReg package or change issuer grants.
+- Registry Session can serve an exact signed-in page at `/` with
+  `match: exact`. Session refuses `match: exact` on any other prefix with
+  `platform.session-runtime.exact-page-requires-root`.
+  `rstack service session-functions --check` refuses an overlapping root
+  prefix and names `match: exact` as the fix. It refuses two modules or
+  pages with the same prefix with `rstack.service.duplicate-prefix`.
 - Review declared function authority with `rstack service access-report`. Keep
   `access-report.txt` beside `service.yaml` to require a current report when
   checking the service or exporting its preview. Preview exports include

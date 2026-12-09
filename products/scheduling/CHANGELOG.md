@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `authentication.oidc.availabilityScope` admits `GET /v1/availability`
+  only, for a public Registry Session function. The scope reaches every
+  published offering in the deployment, so restrict at the issuer which
+  service identities receive it.
+
+- `records apply` reserves resources for new and changed windows in
+  `windows` list order and rolls back the whole apply when a reservation
+  fails. A window whose record is unchanged keeps what it already holds.
+
+- BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
+  v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
+  See the Platform changelog for the replacement transport and the
+  [upgrade steps](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#move-a-retained-breg-database-to-v0560).
+
 - BREAKING: Write `locations`, `pools`, and `exceptions` as
   id-keyed maps in `records.yaml` and fixture `facts`. Move the `id` from
   each list entry to its map key. In each pool, move each member's
