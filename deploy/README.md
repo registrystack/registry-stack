@@ -326,7 +326,11 @@ for this recipe.
 Use your service's exported preview bundle with an empty `functions` array
 in its manifest. Follow the [host build and bundle digest steps](#build-and-pin-the-reference-host)
 with your own preview project, using the reference host Dockerfile from this
-checkout. Pin the resulting host image digest.
+checkout. Pin the resulting host image digest. Upgrading an existing
+page-only deployment to v0.56.1 also needs a v0.56.1 host, the published
+`functions-host` image or one rebuilt from the v0.56.1 checkout, with its
+digest re-pinned, because a host built from v0.56.0 exits at startup without a
+functions door.
 
 Start with your service's Session runtime file. In its `listener` block,
 explicitly declare `networkExposure`. Define each page with its `signIn`,
@@ -460,6 +464,12 @@ docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$HOS
 ```
 
 The `[[ ... ]]` line fails unless the host computes the bundle digest the export reported. The last command prints `registry.example.org/directory/business-host@sha256:...`. Record that digest and `BUNDLE_SHA256` for `values.json`.
+
+From v0.56.1, `application.image` can instead be
+`ghcr.io/registrystack/functions-host` at the digest in the verified release
+manifest (Linux amd64, default UID and GID 65532), in place of the
+`docker build` and `docker push` steps, and the chart's
+`application.securityContext` still decides the workload UID.
 
 Generate the Session runtime file and its gateway from the Compose source with the matching `registry-session`, together with the chart's copies of the Compose BReg runtime file and identity deployment. The ingress controller terminates TLS, so generate without TLS and with the public HTTPS origin. If you already ran this for [Prepare and start BReg](#prepare-and-start-breg), reuse that `one-host/`: the command refuses an existing output directory.
 

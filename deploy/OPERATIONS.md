@@ -258,7 +258,8 @@ runtime ConfigMap. Keep credentials in the existing runtime and migration
 Secrets. If the browser needs the workflow API, declare the Session module
 with a dedicated Coordinator audience and include its loopback relay target.
 
-Use a Coordinator image that supports `coordinatorctl apply --initial-only`.
+Use the v0.56.1 Coordinator image or later, which supports
+`coordinatorctl apply --initial-only`.
 The operator checks the reviewed database and workflow set before it
 activates a fresh deployment. An immutable activation receipt binds the
 reviewed bundle to the precise activation ID. If initial apply committed
