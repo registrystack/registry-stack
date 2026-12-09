@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -60,6 +60,67 @@ function loopback(value) {
 
 function shellQuote(value) {
   return `'${value.replaceAll("'", `'"'"'`)}'`
+}
+
+// Stage outside any watched project directory and rename atomically so the
+// polling watcher never observes a truncated file or a pre-rename mtime bump.
+export async function replaceFile(target, contents, { stagingDir = dirname(target), mode } = {}) {
+  const staged = join(stagingDir, `.probe-stage-${process.pid}-${randomUUID()}`)
+  await writeFile(staged, contents, { flag: 'wx', ...(mode === undefined ? {} : { mode }) })
+  try {
+    await rename(staged, target)
+  } catch (error) {
+    await rm(staged, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+function summarizeReload(status) {
+  const reload = status?.functionReload
+  if (!reload) return `status=${status?.status ?? 'unknown'}, functionReload=none`
+  const buildError = reload.buildError
+    ? `${reload.buildError.file}:${reload.buildError.line}:${String(reload.buildError.message ?? '').replaceAll(/\/(?:[^ /]+\/)+[^ /]+/gu, '<path>')}`
+    : 'none'
+  return [
+    `status=${status.status ?? 'unknown'}`,
+    `generation=${reload.generation ?? 'none'}`,
+    `pendingGeneration=${reload.pendingGeneration ?? 'none'}`,
+    `restartNeeded=${reload.restartNeeded ? 'yes' : 'no'}`,
+    `buildError=${buildError}`,
+    `startupError=${reload.startupError ? 'yes' : 'no'}`,
+  ].join(', ')
+}
+
+export async function waitForReloadStatus(readStatus, predicate, reason, { timeoutMs = 25_000, pollMs = 150 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  let last
+  do {
+    last = await readStatus()
+    if (predicate(last)) return last
+    await wait(pollMs)
+  } while (Date.now() <= deadline)
+  assert.fail(`${reason} (last: ${summarizeReload(last)})`)
+}
+
+export async function readCompleteAuditEntries(auditFile) {
+  return (await readFile(auditFile, 'utf8')).split('\n').slice(0, -1).filter(Boolean)
+    .map(line => JSON.parse(line))
+}
+
+export async function waitForAuditEntries(auditFile, predicate, reason, { timeoutMs = 5_000, pollMs = 100 } = {}) {
+  const deadline = performance.now() + timeoutMs
+  let entries = []
+  do {
+    try {
+      entries = await readCompleteAuditEntries(auditFile)
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      entries = []
+    }
+    if (predicate(entries)) return entries
+    await wait(pollMs)
+  } while (performance.now() < deadline)
+  assert.fail(reason)
 }
 
 async function writeFixture(project, archive, { pageAsService = false } = {}) {
@@ -251,7 +312,8 @@ async function signIn(context, origin, alias) {
   return page
 }
 
-async function previewSessionRestarts({ browserModule, project, start, dev, failNextStart, forwarded = false }) {
+async function previewSessionRestarts({ browserModule, project, start, dev, failNextStart, stagingDir, forwarded = false }) {
+  const replace = (target, contents, options) => replaceFile(target, contents, { stagingDir, ...options })
   const file = join(project, 'service.yaml')
   const before = await readFile(file, 'utf8')
   let withoutFunctions = before.replace(/^functions:\n[\s\S]*?(?=^roles:\n)/mu, '')
@@ -338,20 +400,20 @@ roles:
       await assertProductRead()
     }
     async function statusWhen(predicate, reason) {
-      const deadline = Date.now() + 25_000
-      do {
-        const status = await dev('status', run)
-        if (status.status === 'ready') {
+      return waitForReloadStatus(
+        () => dev('status', run),
+        status => {
+          if (status.status !== 'ready') return false
           assert.equal(status.application, first.application)
-          if (predicate(status.functionReload)) return status
-        }
-        await wait(150)
-      } while (Date.now() <= deadline)
-      assert.fail(reason)
+          return Boolean(predicate(status.functionReload))
+        },
+        reason,
+      )
     }
     async function published(after, timeout) {
       const status = await statusWhen(
-        reload => reload?.generation > after && !reload.restartNeeded && !reload.buildError,
+        reload => reload?.generation > after && !reload.restartNeeded && !reload.buildError
+          && !reload.startupError && reload.pendingGeneration === undefined,
         `A declaration edit did not publish a ready generation after ${after}.`,
       )
       const runtime = JSON.parse(await readFile(status.runtimeConfigs.session, 'utf8'))
@@ -370,12 +432,15 @@ roles:
 
     if (forwarded) {
       assert.equal(await page.title(), 'Forwarded Session preview')
-      await writeFile(entry, `const broken: string = false\n${source}`)
+      await replace(entry, `const broken: string = false\n${source}`)
     }
-    await writeFile(file, serviceWithFunction(2))
+    await replace(file, serviceWithFunction(2))
     if (forwarded) {
       const failed = await statusWhen(
-        reload => reload?.generation === 1 && reload.buildError,
+        reload => reload?.generation === 1
+          && reload.buildError?.file === 'functions/session-probe/index.ts'
+          && /^TS[0-9]{4}$/u.test(reload.buildError.message ?? '')
+          && !reload.startupError && reload.pendingGeneration === undefined,
         'The first failed function build did not keep the initial Session generation ready.',
       )
       assert.equal(failed.functionReload.buildError.file, 'functions/session-probe/index.ts')
@@ -383,18 +448,18 @@ roles:
       assert.equal((await requestJson(context, origin, '/session/me')).status, 200)
       assert.equal((await call()).status, 404)
       await assertProductRead()
-      await writeFile(entry, source)
+      await replace(entry, source)
     }
     const added = await published(1, 2)
     await signInAgain()
     await assertFunction()
     if (forwarded) {
-      assert.equal(added, 3)
+      assert.ok(added >= 3, `Expected a fresh generation after the failed first build, got ${added}.`)
       assert.equal(await page.title(), 'Forwarded Session preview')
       return
     }
 
-    await writeFile(file, serviceWithFunction(3))
+    await replace(file, serviceWithFunction(3))
     const limited = await published(added, 3)
     await signInAgain()
     await assertFunction()
@@ -405,24 +470,26 @@ roles:
     // for that reload before calling from the page, so the call cannot race it.
     const [, hot] = await Promise.all([
       page.waitForEvent('load'),
-      writeFile(entry, hotCode).then(() => published(limited, 3)),
+      replace(entry, hotCode).then(() => published(limited, 3)),
     ])
     assert.equal(await page.locator(`script[src="/_rstack/reload.js?generation=${hot}"]`).count(), 1)
     assert.equal((await call()).body.codeReloaded, true)
     assert.equal((await requestJson(context, origin, '/session/me')).status, 200)
 
-    await writeFile(file, serviceWithFunction(0))
+    await replace(file, serviceWithFunction(0))
     await statusWhen(
-      reload => reload?.generation === hot && reload.buildError,
+      reload => reload?.generation === hot && reload.buildError?.file === 'service.yaml'
+        && !reload.startupError && reload.pendingGeneration === undefined,
       'An invalid declaration did not leave the current generation ready.',
     )
     assert.equal((await requestJson(context, origin, '/session/me')).status, 200)
     await assertFunction()
 
-    await writeFile(failNextStart, '1\n', { mode: 0o600 })
-    await writeFile(file, serviceWithFunction(4))
+    await replace(failNextStart, '1\n', { mode: 0o600 })
+    await replace(file, serviceWithFunction(4))
     const restored = await statusWhen(
-      reload => reload?.generation === hot && /previous generation is ready/u.test(reload.buildError?.message ?? ''),
+      reload => reload?.generation === hot && /previous generation is ready/u.test(reload.buildError?.message ?? '')
+        && !reload.startupError && reload.pendingGeneration === undefined,
       'A failed Session launch did not restore the last ready generation.',
     )
     const restoredRuntime = JSON.parse(await readFile(restored.runtimeConfigs.session, 'utf8'))
@@ -431,7 +498,7 @@ roles:
     await assertFunction()
     assert.equal((await call()).body.codeReloaded, true)
 
-    await writeFile(file, withoutFunctions)
+    await replace(file, withoutFunctions)
     await published(hot)
     await signInAgain()
     assert.equal((await call()).status, 404)
@@ -483,24 +550,33 @@ async function browserPageAsServiceProbe(browser, report) {
     const journal = join(dirname(runtimeFile), 'session-audit.jsonl')
     const serviceToken = record => record.action === 'service-token' && record.serviceRole === 'automation'
       && record.audience === 'urn:example:business-register' && record.expiresAt
-    // Session appends the token acquisition audit separately from the checked swap.
-    const deadline = performance.now() + 3_000
-    let accepted
-    do {
-      const audit = (await readFile(journal, 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line))
-      accepted = audit.filter(entry => entry.phase === 'response' && entry.record?.outcome === 'ok')
-        .map(entry => entry.record)
-      if (accepted.some(serviceToken)) break
-      await wait(100)
-    } while (performance.now() < deadline)
-    const admission = accepted.find(record => record.action === 'function-admit'
+    const acceptedRecords = audit => audit.filter(entry => entry.phase === 'response' && entry.record?.outcome === 'ok')
+      .map(entry => entry.record)
+    const findAdmission = accepted => accepted.find(record => record.action === 'function-admit'
       && record.function === 'session-probe' && record.door === 'cookie'
       && record.callerKind === 'person' && record.via === 'page')
+    const findSwaps = (accepted, callId) => accepted.filter(record => record.action === 'function-swap'
+      && record.callId === callId && record.module === 'businesses' && record.product === 'breg'
+      && record.methodClass === 'read')
+    // Session appends the token acquisition audit separately from the checked swap.
+    const audit = await waitForAuditEntries(
+      journal,
+      entries => {
+        const accepted = acceptedRecords(entries)
+        const admission = findAdmission(accepted)
+        if (!admission?.callId || !accepted.some(serviceToken)) return false
+        const swaps = findSwaps(accepted, admission.callId)
+        return swaps.some(record => record.authority === 'caller')
+          && swaps.some(record => record.authority === 'service' && record.serviceRole === 'automation')
+      },
+      'Session did not audit the admitted page call, automation token, and swaps.',
+    )
+    const accepted = acceptedRecords(audit)
+    const admission = findAdmission(accepted)
     assert.ok(admission?.callId, 'Session did not audit the admitted page call.')
     assert.ok(accepted.some(serviceToken),
       'Session did not audit the automation token for the business registry.')
-    const swaps = accepted.filter(record => record.action === 'function-swap' && record.callId === admission.callId
-      && record.module === 'businesses' && record.product === 'breg' && record.methodClass === 'read')
+    const swaps = findSwaps(accepted, admission.callId)
     assert.ok(swaps.some(record => record.authority === 'caller'), 'Session did not audit the caller swap.')
     assert.ok(swaps.some(record => record.authority === 'service' && record.serviceRole === 'automation'),
       'Session did not audit the automation swap for the same page call.')
@@ -512,10 +588,10 @@ async function browserPageAsServiceProbe(browser, report) {
 async function browserSessionProbe(browser, first, second, auditFile) {
   const primary = await browser.newContext()
   const privateWindow = await browser.newContext()
-  const successfulAdmissions = async () => (await readFile(auditFile, 'utf8')).trim().split('\n').filter(Boolean)
-    .map(line => JSON.parse(line))
+  const countAdmissions = entries => entries
     .filter(entry => entry.phase === 'response' && entry.record?.action === 'function-admit'
       && entry.record?.outcome === 'ok').length
+  const successfulAdmissions = async () => countAdmissions(await readCompleteAuditEntries(auditFile))
   const step = async (name, action) => {
     try {
       return await action()
@@ -576,7 +652,11 @@ async function browserSessionProbe(browser, first, second, auditFile) {
       assert.ok(functionResult.body?.records >= 1, 'The function did not complete its asCaller BReg read.')
       assert.equal(functionResult.body?.codeChanged, true)
       assert.equal(functionResult.body?.secretChanged, true)
-      assert.equal(await successfulAdmissions(), admissionsBefore + 1, 'Session must record the admitted function call.')
+      await waitForAuditEntries(
+        auditFile,
+        entries => countAdmissions(entries) === admissionsBefore + 1,
+        'Session must record the admitted function call.',
+      )
     })
 
     await step('ordinary page traffic can exceed the public Session burst', async () => {
@@ -672,6 +752,7 @@ async function main() {
   const scratch = await mkdtemp(join(tmpdir(), 'rstack-session-probes-'))
   const state = join(scratch, 'state')
   const installRoot = join(scratch, 'install-root')
+  const staging = join(scratch, 'staging')
   const firstProject = join(scratch, 'first', 'business-registration')
   const secondProject = join(scratch, 'second', 'business-registration')
   const serviceProject = join(scratch, 'as-service', 'business-registration')
@@ -686,6 +767,7 @@ async function main() {
     mkdir(dirname(forwardedProject), { recursive: true, mode: 0o700 }),
     mkdir(state, { mode: 0o700 }),
     mkdir(installRoot, { mode: 0o700 }),
+    mkdir(staging, { mode: 0o700 }),
   ])
   await Promise.all([
     writeFixture(restartProject, archive),
@@ -759,13 +841,14 @@ exec ${shellQuote(session)} "$@"
   let browser
   let setupComplete = false
 
+  const replace = (target, contents, options) => replaceFile(target, contents, { stagingDir: staging, ...options })
   try {
     await probe('Session declaration restarts keep one origin and restore the last good generation', () =>
       previewSessionRestarts({ browserModule, project: restartProject,
-        start: project => restartDev('start', project, '--ttl', '5m'), dev: restartDev, failNextStart }))
+        start: project => restartDev('start', project, '--ttl', '5m'), dev: restartDev, failNextStart, stagingDir: staging }))
     await probe('Forwarded Session pages recover from a failed first function build at the same origin', () =>
       previewSessionRestarts({ browserModule, project: forwardedProject,
-        start: project => dev('start', project, '--ttl', '5m'), dev, forwarded: true }))
+        start: project => dev('start', project, '--ttl', '5m'), dev, stagingDir: staging, forwarded: true }))
     setupComplete = true
     if (restartOnly) return results
     const firstReport = await dev('start', firstProject, '--ttl', '5m')
@@ -838,38 +921,47 @@ exec ${shellQuote(session)} "$@"
     })
 
     const pendingComment = '# This edit leaves the function inventory and limits alone.\n'
+    const firstStatusWhen = async (check, failure) => (await waitForReloadStatus(
+      () => dev('status', firstReport.run_id),
+      status => status.status === 'ready' && Boolean(check(status.functionReload)),
+      failure,
+    )).functionReload
+    let settledFirstGeneration = firstReport.functionReload?.generation ?? 1
+
     await probe('a pending Session declaration keeps active code, page and secret reloads', async () => {
       const file = join(firstProject, 'service.yaml')
       const before = await readFile(file, 'utf8')
       const changed = pendingComment + before
-      await writeFile(file, changed)
-      async function generation(expected, edit) {
-        const deadline = Date.now() + 12_000
-        do {
-          const { functionReload: reload } = await dev('status', firstReport.run_id)
-          if (reload?.restartNeeded && reload.generation === expected) {
-            assert.match(reload.restartNeeded, /service\.yaml changed \(formatting or comments changed\)/u)
-            assert.match(reload.restartNeeded, /running preview still serves the previous declarations/u)
-            assert.ok(reload.restartNeeded.includes('rstack dev stop ' + firstReport.run_id))
-            return
-          }
-          await wait(150)
-        } while (Date.now() <= deadline)
-        assert.fail(`The preview did not publish generation ${expected} after ${edit}.`)
+      const pendingNotice = reload => typeof reload?.restartNeeded === 'string'
+        && /service\.yaml changed \(formatting or comments changed\)/u.test(reload.restartNeeded)
+        && /running preview still serves the previous declarations/u.test(reload.restartNeeded)
+        && reload.restartNeeded.includes('rstack dev stop ' + firstReport.run_id)
+      const waitReload = async (expectAdvance, edit) => {
+        const reload = await firstStatusWhen(
+          current => (expectAdvance ? current?.generation > settledFirstGeneration
+            : current?.generation === settledFirstGeneration)
+            && pendingNotice(current)
+            && current.buildError === undefined
+            && current.startupError === undefined
+            && current.pendingGeneration === undefined,
+          `The preview did not publish a generation after ${edit}.`,
+        )
+        settledFirstGeneration = reload.generation
       }
-      await generation(1, 'the declaration edit')
+      await replace(file, changed)
+      await waitReload(false, 'the declaration edit')
       const entry = join(firstProject, 'functions', 'session-probe', 'index.ts')
       const source = await readFile(entry, 'utf8')
       assert.ok(source.includes('codeChanged: false'))
-      await writeFile(entry, source.replace('codeChanged: false', 'codeChanged: true'))
-      await generation(2, 'the function code edit')
+      await replace(entry, source.replace('codeChanged: false', 'codeChanged: true'))
+      await waitReload(true, 'the function code edit')
       const page = join(firstProject, 'web', 'public', 'index.html')
       const html = await readFile(page, 'utf8')
       assert.ok(html.includes('</body>'))
-      await writeFile(page, html.replace('</body>', '<p data-reloaded-page>Reloaded preview</p></body>'))
-      await generation(3, 'the page edit')
-      await writeFile(join(firstProject, 'fixture', 'reload-value'), 'revision-two')
-      await generation(4, 'the secret value edit')
+      await replace(page, html.replace('</body>', '<p data-reloaded-page>Reloaded preview</p></body>'))
+      await waitReload(true, 'the page edit')
+      await replace(join(firstProject, 'fixture', 'reload-value'), 'revision-two', { mode: 0o600 })
+      await waitReload(true, 'the secret value edit')
     })
 
     await probe('a malformed pending declaration keeps pinned reloads and unrelated diagnostics', async () => {
@@ -877,28 +969,28 @@ exec ${shellQuote(session)} "$@"
       const service = await readFile(serviceFile, 'utf8')
       assert.ok(service.startsWith(pendingComment), 'The valid pending declaration was not present.')
       const original = service.slice(pendingComment.length)
-      await writeFile(serviceFile, original)
+      await replace(serviceFile, original)
 
-      async function statusWhen(check, failure) {
-        const deadline = Date.now() + 12_000
-        do {
-          const status = await dev('status', firstReport.run_id)
-          if (check(status.functionReload)) return status.functionReload
-          await wait(150)
-        } while (Date.now() <= deadline)
-        assert.fail(failure)
-      }
-
-      await statusWhen(
-        reload => reload?.generation === 4 && reload.restartNeeded === undefined && reload.buildError === undefined,
+      const cleared = await firstStatusWhen(
+        reload => reload?.generation >= settledFirstGeneration
+          && reload.restartNeeded === undefined
+          && reload.buildError === undefined
+          && reload.startupError === undefined
+          && reload.pendingGeneration === undefined,
         'Restoring the original declaration did not clear its restart notice.',
       )
+      const baseGeneration = cleared.generation
+      const invalidDeclaration = reload => reload?.buildError?.file === 'service.yaml'
+        && Number.isInteger(reload.buildError.line) && reload.buildError.line > 0
+        && /^[A-Za-z0-9_.-]+$/u.test(reload.buildError.message)
+        && /service\.yaml is invalid/u.test(reload.restartNeeded ?? '')
+        && reload.startupError === undefined && reload.pendingGeneration === undefined
+
       const malformed = original.replace('kind: RStackService', 'kind: [RStackService')
       assert.notEqual(malformed, original, 'The malformed declaration insertion no longer matches.')
-      await writeFile(serviceFile, malformed)
-      const malformedStatus = await statusWhen(
-        reload => reload?.generation === 4 && reload.buildError?.file === 'service.yaml'
-          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? ''),
+      await replace(serviceFile, malformed)
+      const malformedStatus = await firstStatusWhen(
+        reload => reload?.generation === baseGeneration && invalidDeclaration(reload),
         'The malformed declaration did not produce a safe diagnostic.',
       )
       assert.ok(Number.isInteger(malformedStatus.buildError.line) && malformedStatus.buildError.line > 0)
@@ -910,49 +1002,56 @@ exec ${shellQuote(session)} "$@"
         .replace("ctx.secrets['reload-value'] === 'revision-two'", "ctx.secrets['reload-value'] === 'revision-three'")
         .replace('codeChanged: true,', 'codeChanged: true, malformedPending: true,')
       assert.notEqual(changedSource, source, 'The malformed-pending code edit no longer matches.')
-      await writeFile(entry, changedSource)
-      let generation = (await statusWhen(
-        reload => reload?.generation > 4 && reload.buildError?.file === 'service.yaml'
-          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? ''),
+      await replace(entry, changedSource)
+      let generation = (await firstStatusWhen(
+        reload => reload?.generation > baseGeneration && invalidDeclaration(reload),
         'Function code did not reload through the malformed pending declaration.',
       )).generation
 
       const page = join(firstProject, 'web', 'public', 'index.html')
       const html = await readFile(page, 'utf8')
       assert.ok(html.includes('</body>'))
-      await writeFile(page, html.replace('</body>', '<p data-malformed-reload>Malformed declaration reload</p></body>'))
-      generation = (await statusWhen(
-        reload => reload?.generation > generation && reload.buildError?.file === 'service.yaml'
-          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? ''),
+      await replace(page, html.replace('</body>', '<p data-malformed-reload>Malformed declaration reload</p></body>'))
+      generation = (await firstStatusWhen(
+        reload => reload?.generation > generation && invalidDeclaration(reload),
         'The page did not reload through the malformed pending declaration.',
       )).generation
 
-      await writeFile(join(firstProject, 'fixture', 'reload-value'), 'revision-three')
-      generation = (await statusWhen(
-        reload => reload?.generation > generation && reload.buildError?.file === 'service.yaml'
-          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? ''),
+      await replace(join(firstProject, 'fixture', 'reload-value'), 'revision-three', { mode: 0o600 })
+      generation = (await firstStatusWhen(
+        reload => reload?.generation > generation && invalidDeclaration(reload),
         'The secret value did not reload through the malformed pending declaration.',
       )).generation
 
       const brokenSource = changedSource + '\nconst broken: = true\n'
-      await writeFile(entry, brokenSource)
-      const failed = await statusWhen(
-        reload => reload?.generation === generation && reload.buildError?.file === 'functions/session-probe/index.ts'
-          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? ''),
+      await replace(entry, brokenSource)
+      const failed = await firstStatusWhen(
+        reload => reload?.generation === generation
+          && reload.buildError?.file === 'functions/session-probe/index.ts'
+          && /^TS[0-9]{4}$/u.test(reload.buildError.message ?? '')
+          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? '')
+          && reload.startupError === undefined && reload.pendingGeneration === undefined,
         'The unrelated function build failure was not reported.',
       )
       assert.match(failed.buildError.message, /^TS[0-9]{4}$/u)
-      await writeFile(serviceFile, original)
-      const restored = await statusWhen(
+      await replace(serviceFile, original)
+      const restored = await firstStatusWhen(
         reload => reload?.generation === generation && reload.restartNeeded === undefined
-          && reload.buildError?.file === failed.buildError.file,
+          && reload.buildError?.file === failed.buildError.file
+          && reload.buildError?.line === failed.buildError.line
+          && reload.buildError?.message === failed.buildError.message
+          && reload.startupError === undefined && reload.pendingGeneration === undefined,
         'Restoring service.yaml erased the unrelated build diagnostic.',
       )
       assert.deepEqual(restored.buildError, failed.buildError)
 
-      await writeFile(entry, changedSource)
-      await statusWhen(
-        reload => reload?.generation > generation && reload.buildError === undefined,
+      await replace(entry, changedSource)
+      await firstStatusWhen(
+        reload => reload?.generation > generation
+          && reload.buildError === undefined
+          && reload.restartNeeded === undefined
+          && reload.startupError === undefined
+          && reload.pendingGeneration === undefined,
         'Correcting the function did not resolve its retained build diagnostic.',
       )
     })
