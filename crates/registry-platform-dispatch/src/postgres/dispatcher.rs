@@ -7,6 +7,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use tokio_postgres::error::Severity;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
@@ -29,6 +30,16 @@ pub const LEASE_FINALIZATION_ALLOWANCE: Duration = Duration::from_secs(5);
 /// Short bounded waits between fresh reads after PostgreSQL returned a COMMIT
 /// error. A caller is already failing while these run.
 const READ_BACK_BACKOFF: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(100)];
+
+/// Whether a COMMIT that returned `error` is known to have rolled back. Only
+/// an error the server reported at `ERROR` severity proves it. A session that
+/// ended while it committed, with a `FATAL` report or none, may have
+/// committed first, and the commit may become visible after any read.
+fn rolled_back(error: &tokio_postgres::Error) -> bool {
+    error
+        .as_db_error()
+        .is_some_and(|error| error.parsed_severity() == Some(Severity::Error))
+}
 
 /// One consumer's dispatch configuration.
 #[derive(Clone, Debug)]
@@ -1098,14 +1109,13 @@ impl<S: DispatchStore> Dispatcher<S> {
             let _ = store.record_replay_audit(&refused, context).await;
             return Err(DispatchError::Unavailable);
         }
-        let outcome = if transaction.commit().await.is_ok() {
-            ReplayOutcome::Committed
-        } else {
-            match self.replay_committed(&replay).await {
-                Some(true) => ReplayOutcome::Committed,
-                Some(false) => ReplayOutcome::Refused,
-                None => ReplayOutcome::Unfinished,
-            }
+        // A replayed generation read after a failed commit does not prove
+        // this replay made it, and an unchanged one does not prove it never
+        // will, so only the server's own refusal resolves the commit.
+        let outcome = match transaction.commit().await {
+            Ok(()) => ReplayOutcome::Committed,
+            Err(error) if rolled_back(&error) => ReplayOutcome::Refused,
+            Err(_) => ReplayOutcome::Unfinished,
         };
         let mut response = replay;
         response.outcome = outcome;
@@ -1219,14 +1229,12 @@ impl<S: DispatchStore> Dispatcher<S> {
                 .await;
             return Err(DispatchError::Unavailable);
         }
-        let outcome = if transaction.commit().await.is_ok() {
-            TransitionOutcome::Committed
-        } else {
-            match self.transition_committed(&audit).await {
-                Some(true) => TransitionOutcome::Committed,
-                Some(false) => TransitionOutcome::Refused,
-                None => TransitionOutcome::Unfinished,
-            }
+        // As for a replay, only the server's own refusal resolves a failed
+        // commit: an unchanged row may still become cancelled after the read.
+        let outcome = match transaction.commit().await {
+            Ok(()) => TransitionOutcome::Committed,
+            Err(error) if rolled_back(&error) => TransitionOutcome::Refused,
+            Err(_) => TransitionOutcome::Unfinished,
         };
         store
             .record_transition_audit(&audit, outcome, context)
@@ -1615,11 +1623,6 @@ impl<S: DispatchStore> Dispatcher<S> {
                 Transition::Cancelled => observed.state == JobState::Pending,
             };
         unchanged.then_some(false)
-    }
-
-    async fn replay_committed(&self, audit: &ReplayAudit<S::Record>) -> Option<bool> {
-        let observed = self.observe(&audit.key).await?;
-        (observed.generation < audit.generation).then_some(false)
     }
 
     async fn quarantine_committed(&self, audit: &QuarantineAudit) -> Option<bool> {

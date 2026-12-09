@@ -42,6 +42,16 @@ use crate::delivery_schema;
 use crate::envelope::{EnvelopeLimits, HookEnvelope};
 use crate::{ErrorCategory, HandlerOutputLimits, HookHandlerKind, HookMessage};
 
+/// Whether a COMMIT that returned `error` is known to have rolled back. Only
+/// an error the server reported at `ERROR` severity proves it. A session that
+/// ended while it committed, with a `FATAL` report or none, may have
+/// committed first, and the commit may become visible after any read.
+fn rolled_back(error: &tokio_postgres::Error) -> bool {
+    error.as_db_error().is_some_and(|error| {
+        error.parsed_severity() == Some(tokio_postgres::error::Severity::Error)
+    })
+}
+
 impl From<tokio_postgres::Error> for DeliveryError {
     fn from(_error: tokio_postgres::Error) -> Self {
         Self::Unavailable
@@ -752,13 +762,19 @@ impl<S: DeliverySeams> DeliveryService<S> {
         }
         let commit = transaction.commit().await;
         drop(client);
-        let outcome = if commit.is_ok() {
-            Some(true)
-        } else {
-            self.discard_committed(event_id, &compiled_delivery_id, next_generation)
+        // Only the server's own refusal shows a failed commit rolled back,
+        // and only the delivery expired at the next generation shows it
+        // committed. An unchanged delivery may still expire after the read.
+        let committed = match commit {
+            Ok(()) => Some(true),
+            Err(error) if rolled_back(&error) => Some(false),
+            Err(_) => (self
+                .discard_committed(event_id, &compiled_delivery_id, next_generation)
                 .await
+                == Some(true))
+            .then_some(true),
         };
-        let (audit_outcome, disposition) = match outcome {
+        let (audit_outcome, disposition) = match committed {
             Some(true) => (
                 DeliveryAuditOutcome::DiscardCommitted,
                 DeliveryAuditDisposition::Discarded,
@@ -774,7 +790,7 @@ impl<S: DeliverySeams> DeliveryService<S> {
         };
         self.record_discard_response(&audit, audit_outcome, disposition)
             .await?;
-        if outcome == Some(true) {
+        if committed == Some(true) {
             Ok(next_generation)
         } else {
             Err(DeliveryError::Unavailable)
@@ -3079,13 +3095,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
-    async fn the_real_hook_adapter_records_attempt_and_terminal_around_committed_delivery() {
-        let schema = "hooks_dispatch_adapter_test";
-        let url = std::env::var("HOOKS_TEST_DATABASE_URL")
-            .expect("HOOKS_TEST_DATABASE_URL is required for the real PostgreSQL test");
-        let mut client = connect_test_database(&url).await;
+    const STORED_DELIVERY_ID: &str = "events.permit.granted.webhook";
+    const STORED_HANDLER_DIGEST: &str =
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// Install the delivery schema in a fresh `schema` and capture one
+    /// pending local delivery of the stored event in it.
+    async fn stored_delivery(url: &str, schema: &str) -> tokio_postgres::Client {
+        let mut client = connect_test_database(url).await;
         client
             .batch_execute(&format!(
                 "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema};"
@@ -3096,11 +3113,10 @@ mod tests {
             .await
             .expect("install the delivery schema");
         let event_id = Uuid::parse_str(STORED_EVENT_ID).expect("event id");
-        let compiled_delivery_id = "events.permit.granted.webhook";
+        let compiled_delivery_id = STORED_DELIVERY_ID;
         let package_revision =
             "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let handler_digest =
-            "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let handler_digest = STORED_HANDLER_DIGEST;
         let schema_fingerprint =
             "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
         let payload = stored_envelope_bytes();
@@ -3158,6 +3174,17 @@ mod tests {
         .await
         .expect("insert the delivery row");
         transaction.commit().await.expect("commit the delivery");
+        client
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+    async fn the_real_hook_adapter_records_attempt_and_terminal_around_committed_delivery() {
+        let schema = "hooks_dispatch_adapter_test";
+        let url = std::env::var("HOOKS_TEST_DATABASE_URL")
+            .expect("HOOKS_TEST_DATABASE_URL is required for the real PostgreSQL test");
+        let _client = stored_delivery(&url, schema).await;
+        let handler_digest = STORED_HANDLER_DIGEST;
         let audit = Arc::new(Mutex::new(Vec::new()));
         let calls = Arc::new(Mutex::new(Vec::new()));
         let service = || {
@@ -3194,5 +3221,113 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// Discard the stored pending delivery in `schema` while a deferred
+    /// trigger runs `statement` at the discard's commit, and answer what the
+    /// discard returned, its audit outcomes, and the delivery's state and
+    /// generation after it.
+    async fn discard_failing_at_commit(
+        schema: &str,
+        statement: &str,
+    ) -> (
+        Result<i64, DeliveryError>,
+        Vec<DeliveryAuditOutcome>,
+        (String, i64),
+    ) {
+        let url = std::env::var("HOOKS_TEST_DATABASE_URL")
+            .expect("HOOKS_TEST_DATABASE_URL is required for the real PostgreSQL test");
+        let client = stored_delivery(&url, schema).await;
+        client
+            .batch_execute(&format!(
+                "CREATE FUNCTION {schema}.fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN {statement}; RETURN NULL; END $$;
+                 CREATE CONSTRAINT TRIGGER fail_commit
+                 AFTER UPDATE ON {schema}.registry_webhook_delivery_state
+                 DEFERRABLE INITIALLY DEFERRED
+                 FOR EACH ROW WHEN (NEW.state = 'expired')
+                 EXECUTE FUNCTION {schema}.fail_commit();"
+            ))
+            .await
+            .expect("install the commit failure");
+        let event_id = Uuid::parse_str(STORED_EVENT_ID).expect("event id");
+        let state = format!(
+            "SELECT state, generation FROM {schema}.registry_webhook_delivery_state
+              WHERE event_id = $1 AND compiled_delivery_id = $2"
+        );
+        let generation: i64 = client
+            .query_one(&state, &[&event_id, &STORED_DELIVERY_ID])
+            .await
+            .expect("read the delivery")
+            .get(1);
+        let audit = Arc::new(Mutex::new(Vec::new()));
+        let service = DeliveryService::new(
+            RealDbSeams {
+                budgets: Arc::default(),
+                url,
+                handler_digest: STORED_HANDLER_DIGEST.to_owned(),
+                audit: Arc::clone(&audit),
+                successes: Arc::default(),
+            },
+            DeliveryConfig {
+                schema: schema.to_owned(),
+                delivery_source: STORED_SOURCE.to_owned(),
+            },
+        );
+
+        let discarded = service
+            .discard(event_id, STORED_DELIVERY_ID, generation)
+            .await;
+        let outcomes = audit
+            .lock()
+            .expect("audit lock")
+            .iter()
+            .map(|(_, outcome, _)| *outcome)
+            .collect();
+        let row = client
+            .query_one(&state, &[&event_id, &STORED_DELIVERY_ID])
+            .await
+            .expect("read the delivery again");
+        (discarded, outcomes, (row.get(0), row.get(1)))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+    async fn a_discard_whose_session_ended_at_its_commit_is_unfinished() {
+        // The read after the failed commit finds the delivery unchanged,
+        // which a commit made visible later would change.
+        let (discarded, outcomes, row) = discard_failing_at_commit(
+            "hooks_discard_session_ended_test",
+            "PERFORM pg_terminate_backend(pg_backend_pid())",
+        )
+        .await;
+        assert_eq!(discarded, Err(DeliveryError::Unavailable));
+        assert_eq!(
+            outcomes,
+            vec![
+                DeliveryAuditOutcome::DiscardRequested,
+                DeliveryAuditOutcome::DiscardUnfinished,
+            ]
+        );
+        assert_eq!(row, ("pending".to_owned(), 1));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+    async fn a_discard_the_server_rolled_back_at_its_commit_is_refused() {
+        let (discarded, outcomes, row) = discard_failing_at_commit(
+            "hooks_discard_rolled_back_test",
+            "RAISE EXCEPTION 'discard commit refused'",
+        )
+        .await;
+        assert_eq!(discarded, Err(DeliveryError::Unavailable));
+        assert_eq!(
+            outcomes,
+            vec![
+                DeliveryAuditOutcome::DiscardRequested,
+                DeliveryAuditOutcome::DiscardRefused,
+            ]
+        );
+        assert_eq!(row, ("pending".to_owned(), 1));
     }
 }

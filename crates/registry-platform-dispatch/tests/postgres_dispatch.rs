@@ -2584,7 +2584,7 @@ async fn a_replay_whose_reset_changes_no_row_is_refused() {
 }
 
 #[tokio::test]
-async fn a_replay_whose_commit_cannot_be_read_back_is_unfinished() {
+async fn a_replay_whose_session_ended_at_its_commit_is_unfinished() {
     let harness = harness().await;
     let key = enqueue_message(&harness, &Message::default()).await;
     let dispatcher = dispatcher(&harness);
@@ -2610,7 +2610,7 @@ async fn a_replay_whose_commit_cannot_be_read_back_is_unfinished() {
         .admin
         .batch_execute(&format!(
             "CREATE FUNCTION {}.refuse_replay_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN RAISE EXCEPTION 'replay commit refused'; END $$;
+             BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NULL; END $$;
              CREATE CONSTRAINT TRIGGER refuse_replay_commit
              AFTER UPDATE ON {}.{JOB_TABLE} DEFERRABLE INITIALLY DEFERRED
              FOR EACH ROW WHEN (NEW.generation > OLD.generation)
@@ -2618,8 +2618,9 @@ async fn a_replay_whose_commit_cannot_be_read_back_is_unfinished() {
             harness.schema, harness.schema, harness.schema
         ))
         .await
-        .expect("the replay commit is refused");
-    refuse_connections(&harness, &[2, 3, 4]);
+        .expect("the replay session ends at its commit");
+    // The read after the failed commit finds the job unchanged, which a
+    // commit made visible later would change.
 
     assert_eq!(
         dispatcher.replay(&key, 1).await,
@@ -2821,19 +2822,45 @@ async fn another_invocations_matching_transition_does_not_resolve_a_failed_claim
 }
 
 #[tokio::test]
-async fn another_invocations_cancel_does_not_resolve_a_failed_cancel_commit() {
+async fn a_cancel_whose_session_ended_at_its_commit_is_unfinished() {
+    let harness = harness().await;
+    let key = enqueue_message(&harness, &Message::default()).await;
+    harness
+        .admin
+        .batch_execute(&format!(
+            "CREATE FUNCTION {}.end_cancel_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NULL; END $$;
+             CREATE CONSTRAINT TRIGGER end_cancel_commit
+             AFTER UPDATE ON {}.{JOB_TABLE} DEFERRABLE INITIALLY DEFERRED
+             FOR EACH ROW WHEN (NEW.state = 'cancelled')
+             EXECUTE FUNCTION {}.end_cancel_commit();",
+            harness.schema, harness.schema, harness.schema
+        ))
+        .await
+        .expect("the cancel session ends at its commit");
+
+    assert_eq!(
+        dispatcher(&harness).cancel(&key).await,
+        Err(DispatchError::Unavailable)
+    );
+    // The job is still pending, which a commit made visible later would
+    // change, so the cancellation is not journaled refused.
+    assert_eq!(state_row(&harness, &key).await.state, "pending");
+    assert_eq!(
+        audit_trail(&harness, &key).await,
+        vec!["cancelled_unfinished:unknown:g1:a0"]
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_the_server_rolled_back_at_its_commit_is_refused_without_a_read() {
     let harness = harness().await;
     let key = enqueue_message(&harness, &Message::default()).await;
     harness
         .admin
         .batch_execute(&format!(
             "CREATE FUNCTION {}.refuse_cancel_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN
-                 IF current_setting('dispatch_test.allow_cancel', true) = 'on' THEN
-                     RETURN NEW;
-                 END IF;
-                 RAISE EXCEPTION 'cancel commit refused';
-             END $$;
+             BEGIN RAISE EXCEPTION 'cancel commit refused'; END $$;
              CREATE CONSTRAINT TRIGGER refuse_cancel_commit
              AFTER UPDATE ON {}.{JOB_TABLE} DEFERRABLE INITIALLY DEFERRED
              FOR EACH ROW WHEN (NEW.state = 'cancelled')
@@ -2842,37 +2869,21 @@ async fn another_invocations_cancel_does_not_resolve_a_failed_cancel_commit() {
         ))
         .await
         .expect("the cancel commit is refused");
-    harness.controls.connections.store(0, Ordering::SeqCst);
-    harness
-        .controls
-        .interleave
-        .lock()
-        .expect("interleave lock")
-        .insert(
-            2,
-            format!(
-                "SET dispatch_test.allow_cancel = 'on';
-                 UPDATE {}.{JOB_TABLE}
-                    SET state = 'cancelled', next_attempt_at = NULL
-                  WHERE message_id = '{}'",
-                harness.schema,
-                key.id()
-            ),
-        );
+    refuse_connections(&harness, &[2, 3, 4]);
 
     assert_eq!(
         dispatcher(&harness).cancel(&key).await,
         Err(DispatchError::Unavailable)
     );
-    assert_eq!(state_row(&harness, &key).await.state, "cancelled");
+    assert_eq!(state_row(&harness, &key).await.state, "pending");
     assert_eq!(
         audit_trail(&harness, &key).await,
-        vec!["cancelled_unfinished:unknown:g1:a0"]
+        vec!["cancelled_refused:pending:g1:a0"]
     );
 }
 
 #[tokio::test]
-async fn another_invocations_generation_does_not_resolve_a_failed_replay_commit() {
+async fn a_replay_the_server_rolled_back_at_its_commit_is_refused_without_a_read() {
     let harness = harness().await;
     let key = enqueue_message(&harness, &Message::default()).await;
     let dispatcher = dispatcher(&harness);
@@ -2897,49 +2908,28 @@ async fn another_invocations_generation_does_not_resolve_a_failed_replay_commit(
     harness
         .admin
         .batch_execute(&format!(
-            "CREATE FUNCTION {}.refuse_racing_replay_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN
-                 IF current_setting('dispatch_test.allow_replay', true) = 'on' THEN
-                     RETURN NEW;
-                 END IF;
-                 RAISE EXCEPTION 'replay commit refused';
-             END $$;
-             CREATE CONSTRAINT TRIGGER refuse_racing_replay_commit
+            "CREATE FUNCTION {}.refuse_replay_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'replay commit refused'; END $$;
+             CREATE CONSTRAINT TRIGGER refuse_replay_commit
              AFTER UPDATE ON {}.{JOB_TABLE} DEFERRABLE INITIALLY DEFERRED
              FOR EACH ROW WHEN (NEW.generation > OLD.generation)
-             EXECUTE FUNCTION {}.refuse_racing_replay_commit();",
+             EXECUTE FUNCTION {}.refuse_replay_commit();",
             harness.schema, harness.schema, harness.schema
         ))
         .await
         .expect("the replay commit is refused");
-    harness.controls.connections.store(0, Ordering::SeqCst);
-    harness
-        .controls
-        .interleave
-        .lock()
-        .expect("interleave lock")
-        .insert(
-            2,
-            format!(
-                "SET dispatch_test.allow_replay = 'on';
-                 UPDATE {}.{JOB_TABLE}
-                    SET generation = 2, state = 'pending', attempt = 0,
-                        next_attempt_at = transaction_timestamp(), dead_lettered_at = NULL
-                  WHERE message_id = '{}'",
-                harness.schema,
-                key.id()
-            ),
-        );
+    // No read is needed: the server's refusal rolled the replay back.
+    refuse_connections(&harness, &[2, 3, 4]);
 
     assert_eq!(
         dispatcher.replay(&key, 1).await,
         Err(DispatchError::Unavailable)
     );
-    assert_eq!(state_row(&harness, &key).await.generation, 2);
+    assert_eq!(state_row(&harness, &key).await.generation, 1);
     let audit = audit_trail(&harness, &key).await;
     assert!(audit.ends_with(&[
         "replay_requested:replay-pending:g2:a0".to_owned(),
-        "replay_unfinished:unknown:g2:a0".to_owned(),
+        "replay_refused:dead-lettered:g2:a0".to_owned(),
     ]));
 }
 
