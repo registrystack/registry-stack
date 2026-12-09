@@ -740,15 +740,30 @@ which one produced it. The holder-presented Source must use the
 only, and a relying party must opt in to the `holder-presented` channel through
 its channel policy. The authoring reference lists the startup refusals.
 
-The wallet presentation service (`evidence-oid4vp`) releases a received
-presentation or wallet error to Evidence once: the first successful read
-consumes it, and a later read of the same reference is a 404 (a read is not
-retried safely after delivery). Its `/ready` answers 503 once a client
-identifier certificate is past its `notAfter`, because wallets refuse the
-request objects. Its limiters for the wallet-facing request and response paths
-use one key for all wallets and bound the service as a whole, so a deployment
-must rate limit per source at its ingress in front of those two paths; without
-that, one client can exhaust the budget for every wallet.
+The wallet presentation service (`evidence-oid4vp`) runs in its release image
+as nonroot (`65532:65532`) on `base-nossl-debian13:nonroot` with no shell or
+package manager, and holds sessions, per-session encryption keys, and received
+presentations in process memory only (run one replica and expect a restart to
+end every open session). It never opens or verifies a presented credential,
+holds no Evidence signing key, and signs no assertion; its only signing keys
+sign OpenID4VP request objects. It releases a received presentation or wallet
+error to Evidence once: the first successful read consumes it, and a later read
+of the same reference is a 404 (a read is not retried safely after delivery).
+Its `/ready` answers 503 once a client identifier certificate is past its
+`notAfter`, because wallets refuse the request objects. Expose only the
+wallet-facing routes (`GET /v1/requests/{requestId}`,
+`POST /v1/responses/{requestId}`, and when configured `GET /.well-known/did.json`
+and `GET /v1/jwks`) on the public HTTPS origin, keeping the bearer-authenticated
+service routes (`POST /v1/sessions`, `GET /v1/sessions/{sessionReference}`,
+`POST /v1/presentations/read`) and operational probes (`/health`, `/ready`)
+private to authorized callers and cluster probes. Its limiters for the
+wallet-facing request and response paths use one key for all wallets and bound
+the service as a whole, so a deployment must rate limit per source at its
+ingress in front of those two paths; without that, one client can exhaust the
+budget for every wallet. Follow the same secret root and owner-only file rules
+as Evidence (`secretProviders.file.root`), restrict egress to DNS and the
+configured OIDC token issuer and JWKS hosts, and route audit entries to durable
+storage.
 
 Every source declares its acquisition posture, exactly equal to the posture in
 the digest-pinned Adapter route contract. Its requirement inherits that

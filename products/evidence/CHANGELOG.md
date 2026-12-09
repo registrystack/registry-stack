@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- From v0.56.1, `evidence-oid4vp` ships as a release binary (Linux amd64,
+  Linux arm64, and macOS arm64) and container image
+  (`ghcr.io/registrystack/evidence-oid4vp`), and the reference Helm chart
+  (`deploy/helm/registry-stack`) adds an opt-in `evidenceOid4vp` workload
+  (`enabled: false` by default).
+
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of an `evidencectl` store provisioning file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
   See the Platform changelog for the replacement transport and the

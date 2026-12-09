@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-11-27"
+last_reviewed: "2026-12-09"
 doc_type: how-to
 persona:
   - operator
@@ -40,18 +40,17 @@ decision.
 - A wallet that holds a holder-bound `dc+sd-jwt` credential and can encrypt its authorization
   response. [Check wallet interoperability](#check-wallet-interoperability) says what is and is not
   established about any wallet.
-- A build of `evidence-oid4vp` from source.
+- The `evidence-oid4vp` release binary or container image (`ghcr.io/registrystack/evidence-oid4vp`, shipped from v0.56.1), or a local build from source.
 
-:::caution
-`evidence-oid4vp` is in no release. No release script builds it, the release images and the
-`rstack` toolset do not carry it, and no install command fetches it. Build it from the repository
-with `cargo build --locked --release -p registry-evidence-oid4vp`. The `evidence` runtime that
-reads `acquisition.holderPresented` does ship in releases.
+:::note
+From v0.56.1, `evidence-oid4vp` ships as a release binary (Linux amd64, Linux arm64, and macOS arm64) and container image (`ghcr.io/registrystack/evidence-oid4vp`), and the reference Helm chart includes an opt-in `evidenceOid4vp` workload (`enabled: false` by default). Its CLI reference page stays unpublished until human review.
 :::
 
-{/* Evidence: release/scripts/release_roster.py; release/manifests/;
+{/* Evidence: release/scripts/release_roster.py, EVIDENCE_OID4VP_FIRST_RELEASE;
+    release/docker/Dockerfile.evidence-oid4vp;
+    deploy/helm/registry-stack/values.yaml, evidenceOid4vp;
     crates/registry-evidence-oid4vp/Cargo.toml;
-    docs/site/src/data/cli-reference.yaml, source_build_only_binaries. */}
+    docs/site/src/data/cli-reference.yaml, unreviewed_binaries. */}
 
 ## What the verifier does and does not do
 
