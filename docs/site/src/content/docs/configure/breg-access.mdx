@@ -467,18 +467,37 @@ bregctl check facility
 grant, such as a temporal `current` or `as-of` list and a GIS collection with `bbox`. It does not
 change lookups, a get, a read path, or a `snapshot` read. A profile that holds those grants can
 still enumerate through them, so grant them only where the caller may enumerate. The same
-metadata that lists `filterableFields` for a surface also lists its `requiredFilters`, so a client
-can ask for the right criteria before it searches. The ODRL export omits the grant's `list`
+metadata that lists `filterableFields` for a surface also lists its `requiredFilters`, including
+each alternative's `minimumLength` (1 to 1,024) when configured, so a client can ask for the right
+criteria before it searches. The ODRL export omits the grant's `list`
 permission, with the reason `required-filters`, and still exports its `get`.
 
+When a public Registry Session function reaches a BReg `list` grant with no `requiredFilters`,
+`rstack service check` and `rstack dev` refuse it (`rstack.service.function-public-browse`) unless
+the registry owner approves copying the projection in full by writing
+`callers.public.browse: owner-approved` in `service.yaml`. Writing `browse: owner-approved` when
+every reached BReg list requires search criteria is also refused
+(`rstack.service.function-public-browse-unused`). Each selected public BReg profile must require at
+least one scope that no non-selected profile in the project requires
+(`rstack.service.function-public-authority`). Run `rstack service check service.yaml` and
+`rstack service session-functions --service service.yaml --session session.yaml --identity identity-receipt.json --check`
+(adding `--facts` for Scheduling) on the revision the package is built from:
+
+- before activating a BReg package whose access changed, for any project a public role reaches
+- after regenerating the deployment identity or changing the issuer's grants to the public client
+- after changing Scheduling identity facts
+
 {/* Evidence: crates/registry-breg/src/api/mod.rs, required_filters_satisfied() and read_query();
+    crates/registry-breg/src/api/metadata.rs, query_metadata();
     crates/registry-breg/src/compiler.rs, validate_required_filters() and required_filter_alternatives();
     crates/registry-breg/src/problem.rs, QueryFilterRequired;
     crates/registry-breg/tests/http_read_only.rs, a_list_that_pins_no_alternative_is_refused_before_any_query;
     crates/registry-breg/tests/http_read_only.rs, each_equality_term_in_a_bounded_alternative_needs_enough_characters;
     crates/registry-breg/tests/required_filters_compile.rs;
     crates/registry-breg/src/odrl_export.rs, omission_reasons();
-    crates/registry-breg/tests/odrl_export.rs, a_grant_with_required_filters_omits_its_list_grant_only. */}
+    crates/registry-breg/tests/odrl_export.rs, a_grant_with_required_filters_omits_its_list_grant_only;
+    crates/registry-platform-config/src/public_function_access.rs, check_breg_profiles() and check_public_browse();
+    crates/registry-rstack/tests/service_plan.rs, public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together. */}
 
 ## Require a current membership
 

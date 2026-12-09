@@ -3,6 +3,7 @@
   "kind": "BRegAccessExplanation",
   "recordTypes": [
     {
+      "recordType": "case",
       "profiles": [
         {
           "id": "case-read",

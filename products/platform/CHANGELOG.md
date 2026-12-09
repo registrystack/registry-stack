@@ -43,13 +43,6 @@
 - The docs now state that the preview host is inside the trust boundary, that
   the gateway port is not stable across runs, and correct the proxy cookie
   wording.
-- BREAKING: `rstack service access-report` now includes each reached product's
-  `accessProfiles` for the selected service role on both `identities[]` and
-  `functions[].asService`, reports added or removed profiles in `--since` and
-  `--against` comparisons, and sets `personCanStartServiceCall` to `true` for
-  public functions that act as a service. Regenerate kept `access-report.txt`
-  files with `rstack service access-report --write`, and regenerate saved JSON
-  baselines from earlier releases (or compare with `--since`).
 - Registry Session adds `product: evidence-oid4vp` on module declarations,
   requiring a dedicated verifier audience (never `person` or `personAudience`).
   Service functions can open OpenID4VP presentation sessions as the signed-in
@@ -59,6 +52,32 @@
   until external product-token exchange grants enforce scopes.
 - `registry-platform-authcommon` adds the product-scoped `FailedCheck::TokenSubject`
   (`token-subject`, admission class, HTTP 403) refusal check.
+- Registry Session adds `rateLimits.globalPublic` (`requestsPerMinute` and
+  `burst`, bounds 1 to 1,000,000, default 900 a minute and burst 300) to size
+  the shared unsigned bucket for public pages and public functions
+  independently of `rateLimits.globalSignIn` and `session.maximumPendingSignIns`.
+  To keep today's public limit, set `globalPublic` to your current
+  `globalSignIn` values.
+- `rstack service check` and `rstack dev` now make public BReg browse and scope
+  review explicit. A public function that reaches a BReg `list` grant with no
+  `requiredFilters` is refused (`rstack.service.function-public-browse`) unless
+  `callers.public.browse: owner-approved` is written in `service.yaml`, and
+  writing `browse: owner-approved` when every reached BReg list requires search
+  criteria is refused (`rstack.service.function-public-browse-unused`). Each
+  selected public BReg profile must also require at least one scope that no
+  non-selected profile in the project requires
+  (`rstack.service.function-public-authority`). `rstack service check` reports
+  each reached list's `mode` (`search` or `browse`) and `minimumLength`.
+- BREAKING: `rstack service access-report` (`RStackAccessReport`) now includes
+  each reached product's `accessProfiles` for the selected service role on both
+  `identities[]` and `functions[].asService`, reports added or removed profiles
+  in `--since` and `--against` comparisons, sets `personCanStartServiceCall` to
+  `true` for public functions that act as a service, records public browse
+  approval (`Public browse lists: approved by the owner` or `not approved`),
+  and labels public function concurrency as `Concurrent public calls (all
+  visitors share one caller)`. Regenerate kept `access-report.txt` files with
+  `rstack service access-report --write`, and regenerate saved JSON baselines
+  from earlier releases (or compare with `--since`).
 
 ## 0.56.1
 

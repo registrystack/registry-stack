@@ -52,7 +52,10 @@ struct Coordinator {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Public {}
+struct Public {
+    #[serde(rename = "browse")]
+    _browse: Option<registry_platform_config::service_compiler::PublicBrowseApproval>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +117,7 @@ impl ServiceRole {
                     &names,
                     client_id,
                 )
+                .map(|checked| checked.scopes)
                 .map_err(|error| error.to_string())?,
                 "scheduling" => BTreeSet::from([scheduling_availability_scope(
                     scheduling

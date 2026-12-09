@@ -757,7 +757,8 @@ impl AuditConfig {
 
 /// The service's own request limits. It reads neither peer addresses nor
 /// forwarded headers, so it cannot tell one browser from another before
-/// sign-in: a per-address limit on the sign-in routes belongs at the gateway.
+/// sign-in: a per-address limit on the sign-in and public routes belongs at
+/// the gateway.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -776,6 +777,13 @@ pub struct RateLimitsConfig {
     /// 900 a minute, burst 300.
     #[serde(default = "default_global_sign_in")]
     pub global_sign_in: RateLimitConfig,
+    /// One limit shared by all unsigned visitors across public pages and public
+    /// functions. Public pages charge every `GET` or `HEAD` (HTML and assets);
+    /// public functions charge every request that passes the method and origin
+    /// checks. Independent of `globalSignIn` and ignored when no public routes
+    /// are configured. Default: 900 a minute, burst 300.
+    #[serde(default = "default_global_public")]
+    pub global_public: RateLimitConfig,
 }
 
 impl Default for RateLimitsConfig {
@@ -783,6 +791,7 @@ impl Default for RateLimitsConfig {
         Self {
             per_person: default_per_person(),
             global_sign_in: default_global_sign_in(),
+            global_public: default_global_public(),
         }
     }
 }
@@ -800,6 +809,10 @@ fn default_per_person() -> RateLimitConfig {
 }
 
 fn default_global_sign_in() -> RateLimitConfig {
+    rate(900, 300)
+}
+
+fn default_global_public() -> RateLimitConfig {
     rate(900, 300)
 }
 
@@ -3090,6 +3103,11 @@ audit:
             config.rate_limits.global_sign_in.requests_per_minute.get(),
             900
         );
+        assert_eq!(config.rate_limits.global_public.burst.get(), 300);
+        assert_eq!(
+            config.rate_limits.global_public.requests_per_minute.get(),
+            900
+        );
         assert_eq!(
             config.who_am_i.claim_names(),
             ["sub", "name", "email", "email_verified"]
@@ -3502,6 +3520,22 @@ audit:
                 "/rateLimits/perPerson/requestsPerMinute",
             ),
             (
+                "rateLimits:\n  globalPublic: { requestsPerMinute: 0, burst: 1 }\n",
+                "/rateLimits/globalPublic/requestsPerMinute",
+            ),
+            (
+                "rateLimits:\n  globalPublic: { requestsPerMinute: 1, burst: 0 }\n",
+                "/rateLimits/globalPublic/burst",
+            ),
+            (
+                "rateLimits:\n  globalPublic: { requestsPerMinute: 1000001, burst: 1 }\n",
+                "/rateLimits/globalPublic/requestsPerMinute",
+            ),
+            (
+                "rateLimits:\n  globalPublic: { requestsPerMinute: 1, burst: 1000001 }\n",
+                "/rateLimits/globalPublic/burst",
+            ),
+            (
                 "session:\n  maximumSessions: 0\n",
                 "/session/maximumSessions",
             ),
@@ -3556,6 +3590,36 @@ audit:
         let error = load(&with(6119)).expect_err("a store the cap can fill");
         assert!(!error.to_string().contains("6119"), "{error}");
         load(&with(6120)).expect("a store the cap cannot fill");
+    }
+
+    #[test]
+    fn global_public_does_not_constrain_pending_sign_ins_and_is_accepted_without_public_routes() {
+        let high_public = format!(
+            "{}rateLimits:\n  globalPublic: {{ requestsPerMinute: 600000, burst: 100000 }}\n",
+            document()
+        );
+        let loaded = load(&high_public).expect("globalPublic does not fill pending sign-ins");
+        assert_eq!(
+            loaded.rate_limits.global_public.requests_per_minute.get(),
+            600_000
+        );
+        assert_eq!(loaded.rate_limits.global_public.burst.get(), 100_000);
+        assert_eq!(
+            loaded.rate_limits.global_sign_in.requests_per_minute.get(),
+            900
+        );
+        assert_eq!(loaded.rate_limits.global_sign_in.burst.get(), 300);
+
+        let low_sign_in = format!(
+            "{}rateLimits:\n  globalSignIn: {{ requestsPerMinute: 60, burst: 10 }}\n",
+            document()
+        );
+        let loaded = load(&low_sign_in).expect("globalPublic default does not copy globalSignIn");
+        assert_eq!(
+            loaded.rate_limits.global_public.requests_per_minute.get(),
+            900
+        );
+        assert_eq!(loaded.rate_limits.global_public.burst.get(), 300);
     }
 
     #[test]

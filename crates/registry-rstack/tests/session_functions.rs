@@ -212,8 +212,88 @@ fn projects_a_public_function_without_signed_caller_authority() {
     assert_eq!(
         report["publicFunctions"],
         json!([{
-            "function": "renewal", "role": "reader", "products": [{"product": "permits", "profiles": ["read"]}]
+            "function": "renewal",
+            "role": "reader",
+            "products": [{
+                "product": "permits",
+                "profiles": ["read"],
+                "lists": [{
+                    "profile": "read",
+                    "recordType": "contact",
+                    "mode": "search",
+                    "requiredFilters": [
+                        {"fields": ["code"], "minimumLength": 4},
+                        {"fields": ["registration-number"]}
+                    ]
+                }]
+            }]
         }])
+    );
+    // Session's runtime PublicCaller stays empty even when service.yaml carries browse: owner-approved.
+    let browse_service = service.replace(
+        "callers: {public: {}}",
+        "callers: {public: {browse: owner-approved}}",
+    );
+    let mut browse_identity = receipt(&browse_service);
+    browse_identity.pointer_mut(PRODUCT_BINDING).unwrap()["accessProfiles"] = json!(["read"]);
+    browse_identity.pointer_mut(PRODUCT_BINDING).unwrap()["scopes"] = json!(["permits:read"]);
+    let browse_dir = tempfile::tempdir().unwrap();
+    let browse_root = browse_dir.path();
+    for file in [
+        "manifest.yaml",
+        "register/registry.yaml",
+        "workflow/workflow.yaml",
+        "calendar/scheduling.yaml",
+        "functions/daily/index.ts",
+        "functions/renewal/index.ts",
+        "functions/visit/index.ts",
+        "web/.keep",
+    ] {
+        let path = browse_root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+    fs::write(browse_root.join("service.yaml"), &browse_service).unwrap();
+    fs::write(
+        browse_root.join("session.yaml"),
+        serde_norway::to_string(&session()).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        browse_root.join("identity-receipt.json"),
+        browse_identity.to_string(),
+    )
+    .unwrap();
+    let mut browse_breg = public_functions::breg_access("permits-functions-reader");
+    browse_breg["recordTypes"][0]["profiles"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("requiredFilters");
+    public_functions::write_breg_tool(browse_root, &browse_breg);
+    let browse_output = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .args(["service", "session-functions", "--service"])
+        .arg(browse_root.join("service.yaml"))
+        .arg("--session")
+        .arg(browse_root.join("session.yaml"))
+        .arg("--identity")
+        .arg(browse_root.join("identity-receipt.json"))
+        .env("RSTACK_BREGCTL_BIN", browse_root.join("bregctl"))
+        .output()
+        .unwrap();
+    assert!(
+        browse_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&browse_output.stderr)
+    );
+    let browse_functions = Reader::new("functions.yaml")
+        .scan(&browse_output.stdout)
+        .unwrap()
+        .unwrap()
+        .to_json_value()["functions"]
+        .clone();
+    assert_eq!(
+        browse_functions["entries"]["renewal"]["callers"],
+        json!({"public": {}})
     );
     identity.pointer_mut(PRODUCT_BINDING).unwrap()["scopes"] =
         json!(["permits:read", "permits:write"]);

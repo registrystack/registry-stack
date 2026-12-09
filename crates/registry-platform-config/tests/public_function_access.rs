@@ -2,7 +2,8 @@
 
 use registry_platform_config::identity_facts;
 use registry_platform_config::public_function_access::{
-    check_breg_profiles, scheduling_availability_scope, PublicAuthorityError as Error,
+    check_breg_profiles, scheduling_availability_scope, BregPublicListMode,
+    CheckedBregPublicAccess, PublicAuthorityError as Error,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -26,17 +27,24 @@ fn breg() -> Value {
     report
 }
 
-fn check(explanation: &Value) -> Result<BTreeSet<String>, Error> {
+fn check(explanation: &Value) -> Result<CheckedBregPublicAccess, Error> {
     check_breg_profiles(explanation, &["facility-reader".into()], CLIENT)
 }
 
 #[test]
 fn uses_current_record_profiles_and_their_exact_scope_union() {
     let report = breg();
+    let checked = check(&report).unwrap();
     assert_eq!(
-        check(&report).unwrap(),
+        checked.scopes,
         BTreeSet::from(["registry:facility:read".into()])
     );
+    assert!(checked.has_browse_list());
+    assert!(checked
+        .lists
+        .iter()
+        .all(|list| list.profile.as_str() == "facility-reader"
+            && list.mode == BregPublicListMode::Browse));
     assert!(matches!(
         check_breg_profiles(&report, &["typo".into()], CLIENT),
         Err(Error::UnknownBregProfile(_))
@@ -101,6 +109,14 @@ fn selected_and_alternate_profiles_cannot_reach_external_authority() {
             .unwrap()
             .last_mut()
             .unwrap()["requesterClients"] = json!(["other-client"]);
+        // Sharing the only public scope is still refused even when the client differs;
+        // once alternate-reader requires its own scope, the external grant no longer blocks.
+        assert!(matches!(check(&alternate), Err(Error::BregScope(_))));
+        alternate["recordTypes"][0]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["requiredScopes"] = json!(["registry:other:read"]);
         assert!(check(&alternate).is_ok());
 
         alternate[field][0]["profileId"] = json!("unknown-profile");
@@ -151,6 +167,8 @@ fn refuses_record_caps_and_other_surfaces_reached_by_the_same_token() {
     wider["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!(["registry:facility:read"]);
     assert!(matches!(check(&wider), Err(Error::BregAlternateProfile(_))));
     wider["recordTypes"][0]["profiles"][0]["requesterClients"] = json!(["different-client"]);
+    assert!(matches!(check(&wider), Err(Error::BregScope(_))));
+    wider["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!(["registry:directory:write"]);
     assert!(check(&wider).is_ok());
 
     let mut wider = report.clone();
@@ -171,7 +189,8 @@ fn refuses_record_caps_and_other_surfaces_reached_by_the_same_token() {
 }
 
 #[test]
-fn scope_free_profiles_still_require_the_dedicated_client_and_exact_reach() {
+fn public_breg_profiles_require_a_dedicated_scope_not_held_by_non_selected_profiles() {
+    // A scope-less profile is refused even when restricted to the dedicated client.
     let mut report = breg();
     for record in report["recordTypes"].as_array_mut().unwrap() {
         for profile in record["profiles"].as_array_mut().unwrap() {
@@ -182,20 +201,89 @@ fn scope_free_profiles_still_require_the_dedicated_client_and_exact_reach() {
             }
         }
     }
-    assert_eq!(check(&report).unwrap(), BTreeSet::new());
-
-    report["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!([]);
-    report["recordTypes"][0]["profiles"][0]["requesterClients"] = json!([CLIENT]);
-    assert!(matches!(
-        check(&report),
-        Err(Error::BregAlternateProfile(_))
-    ));
-    report["recordTypes"][0]["profiles"][0]["requesterClients"] = json!(["staff"]);
-    assert!(check(&report).is_ok());
+    assert!(matches!(check(&report), Err(Error::BregScope(_))));
     assert!(matches!(
         check_breg_profiles(&report, &["facility-reader".into()], "staff"),
         Err(Error::BregClient(_))
     ));
+
+    // A profile whose only scope is also required by a non-selected staff profile is refused.
+    let mut shared = breg();
+    shared["recordTypes"][0]["profiles"][0]["requesterClients"] = json!(["staff"]);
+    shared["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!(["registry:facility:read"]);
+    assert_eq!(
+        check(&shared).unwrap_err().to_string(),
+        "BReg profile facility-reader requires no scope that only public profiles require"
+    );
+
+    // Adding a second scope only the public profile requires satisfies the rule.
+    for record in shared["recordTypes"].as_array_mut().unwrap() {
+        for profile in record["profiles"].as_array_mut().unwrap() {
+            if profile["id"] == "facility-reader" {
+                profile["requiredScopes"] =
+                    json!(["registry:facility:read", "registry:facility:public"]);
+            }
+        }
+    }
+    let checked = check(&shared).unwrap();
+    assert_eq!(
+        checked.scopes,
+        BTreeSet::from([
+            "registry:facility:read".into(),
+            "registry:facility:public".into(),
+        ])
+    );
+}
+
+#[test]
+fn public_breg_lists_distinguish_search_and_browse_grants_and_parse_minimum_length() {
+    let mut report = breg();
+    for record in report["recordTypes"].as_array_mut().unwrap() {
+        let record_type = record["recordType"].as_str().unwrap().to_owned();
+        for profile in record["profiles"].as_array_mut().unwrap() {
+            if profile["id"] == "facility-reader" && record_type == "facility" {
+                profile["requiredFilters"] = json!([
+                    {"fields": ["facility-code"], "minimumLength": 4},
+                    {"fields": ["city", "status"]}
+                ]);
+            }
+        }
+    }
+    let checked = check(&report).unwrap();
+    let facility = checked
+        .lists
+        .iter()
+        .find(|list| list.record_type.as_str() == "facility")
+        .expect("facility list");
+    assert_eq!(facility.mode, BregPublicListMode::Search);
+    assert_eq!(facility.required_filters.len(), 2);
+    assert_eq!(facility.required_filters[0].minimum_length, Some(4));
+    assert_eq!(facility.required_filters[1].minimum_length, None);
+    let operator = checked
+        .lists
+        .iter()
+        .find(|list| list.record_type.as_str() == "operator")
+        .expect("operator list");
+    assert_eq!(operator.mode, BregPublicListMode::Browse);
+    assert!(operator.required_filters.is_empty());
+
+    // Malformed requiredFilters in the explanation are refused as BregReport.
+    for invalid in [
+        json!([{"fields": []}]),
+        json!([{"fields": ["facility-code"], "minimumLength": 0}]),
+        json!([{"fields": ["facility-code"], "minimumLength": 1025}]),
+        json!([{"fields": ["facility-code", "facility-code"]}]),
+    ] {
+        let mut malformed = report.clone();
+        for record in malformed["recordTypes"].as_array_mut().unwrap() {
+            for profile in record["profiles"].as_array_mut().unwrap() {
+                if profile["id"] == "facility-reader" {
+                    profile["requiredFilters"] = invalid.clone();
+                }
+            }
+        }
+        assert_eq!(check(&malformed), Err(Error::BregReport), "{invalid}");
+    }
 }
 
 #[test]

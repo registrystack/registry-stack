@@ -7564,7 +7564,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "569f1cfa747f95243324239f8b5c3f12f138a0a4044547e50efdc42b9621c466",
+        "sha256": "73e9067bc26a0ab9c82ad5b9f79b20b5afd08ec9f54f7ae55a0e4ea4815b0d6f",
         "mediaType": "application/schema+json"
       }
     },
@@ -7672,7 +7672,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/access-report.v1alpha1.schema.json",
-        "sha256": "b62e60ff9d59f77c8c2c02f9597ce4d81b017253d1ebb56b21ce3f5265816584",
+        "sha256": "6992fc6ae827959fbca547ebeb50aa6c5ed618a19d655e4ba9ca90e63498423a",
         "mediaType": "application/schema+json"
       }
     },
@@ -7744,7 +7744,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
-        "sha256": "f2cc1bd7135597ca3939970f9a4911afb962c79c1c4c2b85a04d2d89ff35803a",
+        "sha256": "f078cee781ad34d5aa3e1d388a77f44528900d522984ce8982c28f1da3c344ba",
         "mediaType": "application/schema+json"
       }
     },

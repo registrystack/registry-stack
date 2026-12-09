@@ -299,7 +299,7 @@ struct Inner<G> {
     /// Where the end of each call's pass is written, with a journal.
     ends: Option<Arc<CallEnds>>,
     public_calls: Option<Arc<PublicCalls>>,
-    unsigned: Arc<TokenBucketLimiter>,
+    public_limiter: TokenBucketLimiter,
     /// The live call passes.
     passes: Arc<PassTable>,
     service_tokens: Option<crate::service_tokens::ServiceTokens>,
@@ -334,7 +334,7 @@ impl<G: Grants> Checker<G> {
         }
         let passes = Arc::new(passes);
         store.attach_passes(passes.clone());
-        let unsigned = Arc::new(unsigned_limiter(&config));
+        let public_limiter = public_limiter(&config);
         Self {
             inner: Arc::new(Inner {
                 config,
@@ -343,7 +343,7 @@ impl<G: Grants> Checker<G> {
                 journal: None,
                 ends: None,
                 public_calls: None,
-                unsigned,
+                public_limiter,
                 passes,
                 service_tokens: None,
                 refresh_permits: Semaphore::new(MAXIMUM_CONCURRENT_REFRESHES),
@@ -411,10 +411,6 @@ impl<G: Grants> Checker<G> {
             ends: self.inner.ends.clone(),
             public_calls: self.inner.public_calls.clone(),
         }
-    }
-
-    pub(crate) fn unsigned_limiter(&self) -> Arc<TokenBucketLimiter> {
-        self.inner.unsigned.clone()
     }
 
     /// The call passes the check mints and the pass door swaps.
@@ -789,7 +785,7 @@ impl<G: Grants> Checker<G> {
     }
 
     async fn admit_unsigned_public(&self) -> Result<(), Decision> {
-        crate::public::App::<G>::admit(&self.inner.unsigned, "public")
+        crate::public::App::<G>::admit(&self.inner.public_limiter, "public")
             .await
             .map_err(|wait| Decision::RateLimited {
                 retry_after: wait.as_secs() + u64::from(wait.subsec_nanos() > 0),
@@ -797,8 +793,8 @@ impl<G: Grants> Checker<G> {
     }
 }
 
-fn unsigned_limiter(config: &RuntimeConfig) -> TokenBucketLimiter {
-    let rate = config.rate_limits.global_sign_in;
+fn public_limiter(config: &RuntimeConfig) -> TokenBucketLimiter {
+    let rate = config.rate_limits.global_public;
     TokenBucketLimiter::new(TokenBucketConfig {
         requests_per_minute: rate.requests_per_minute.get(),
         burst: rate.burst.get(),
@@ -2910,7 +2906,7 @@ pub(crate) mod tests {
             .replace("pages:\n", "pages:\n  - prefix: /find/\n    public: true\n")
             .replace(
                 "\nsignIns:\n",
-                "\nrateLimits:\n  globalSignIn: {requestsPerMinute: 1, burst: 2}\nsignIns:\n",
+                "\nrateLimits:\n  globalSignIn: {requestsPerMinute: 1, burst: 3}\n  globalPublic: {requestsPerMinute: 1, burst: 2}\nsignIns:\n",
             );
         let harness = Harness::with_functions(&runtime, &lines);
         let route = "/check/api/functions/renew";
@@ -2948,14 +2944,22 @@ pub(crate) mod tests {
             harness.call("GET", "/check/find/page", &[]).await.status,
             StatusCode::TOO_MANY_REQUESTS,
         );
+        let sign_in_rate = harness.config.rate_limits.global_sign_in;
         let app = crate::public::App {
             config: harness.config.clone(),
             store: harness.store.clone(),
             grants: harness.issuer.clone(),
             journal: lines.journal(&harness.config),
-            global_sign_in: harness.checker.unsigned_limiter(),
-            per_person: super::unsigned_limiter(&harness.config),
+            global_sign_in: Arc::new(
+                TokenBucketLimiter::new(TokenBucketConfig {
+                    requests_per_minute: sign_in_rate.requests_per_minute.get(),
+                    burst: sign_in_rate.burst.get(),
+                })
+                .expect("validated sign-in limit"),
+            ),
+            per_person: super::public_limiter(&harness.config),
         };
+        assert!(app.admit_sign_in().await.is_ok());
         assert!(app.admit_sign_in().await.is_ok());
         assert!(app.admit_sign_in().await.is_ok());
         assert!(app.admit_sign_in().await.is_err());
@@ -3003,6 +3007,59 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(totals, [("refused-at-admission", 1), ("served", 2)].into());
+    }
+
+    #[tokio::test]
+    async fn exhausting_global_sign_in_does_not_throttle_public_routes() {
+        let lines = AuditLines::default();
+        let runtime = crate::config::functions_tests::with_public_function()
+            .replace("pages:\n", "pages:\n  - prefix: /find/\n    public: true\n")
+            .replace(
+                "\nsignIns:\n",
+                "\nrateLimits:\n  globalSignIn: {requestsPerMinute: 1, burst: 1}\nsignIns:\n",
+            );
+        let harness = Harness::with_functions(&runtime, &lines);
+        let sign_in_rate = harness.config.rate_limits.global_sign_in;
+        let app = crate::public::App {
+            config: harness.config.clone(),
+            store: harness.store.clone(),
+            grants: harness.issuer.clone(),
+            journal: lines.journal(&harness.config),
+            global_sign_in: Arc::new(
+                TokenBucketLimiter::new(TokenBucketConfig {
+                    requests_per_minute: sign_in_rate.requests_per_minute.get(),
+                    burst: sign_in_rate.burst.get(),
+                })
+                .expect("validated sign-in limit"),
+            ),
+            per_person: super::public_limiter(&harness.config),
+        };
+        assert!(app.admit_sign_in().await.is_ok());
+        assert!(app.admit_sign_in().await.is_err());
+
+        // Public pages and public functions use globalPublic (default 900/300),
+        // so exhausting globalSignIn leaves both admitted.
+        assert_eq!(
+            harness.call("GET", "/check/find/page", &[]).await.status,
+            StatusCode::OK,
+        );
+        for _ in 0..2 {
+            let reply = harness
+                .call(
+                    "GET",
+                    "/check/api/functions/renew",
+                    &[("registry-client", "page")],
+                )
+                .await;
+            assert_eq!(reply.status, StatusCode::OK);
+            harness.checker.passes().release_with(
+                pass_of(&reply),
+                crate::pass::Release {
+                    status: Some(200),
+                    ..Default::default()
+                },
+            );
+        }
     }
 
     /// A flood of anonymous or malformed function calls adds nothing to the

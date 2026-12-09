@@ -3,13 +3,62 @@
 //! still enforce their own request, row, field and response bounds.
 
 use crate::identity_facts::{valid_scope, ActorKind, IdentityFacts};
-use registry_platform_yaml::LocalId;
-use serde::{de::IgnoredAny, Deserialize};
+use registry_platform_yaml::{Diagnostic, Document, LocalId, Severity};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
 const BREG_ACCESS_EXPLANATION: &str = "id.registrystack.org/formats/breg/access-explanation/v2";
 pub const SCHEDULING_AVAILABILITY_PROFILE: &str = "availability";
+const MAX_REQUIRED_FILTER_ALTERNATIVES: usize = 8;
+const MAX_REQUIRED_FILTER_FIELDS: usize = 32;
+const MAX_REQUIRED_FILTER_MINIMUM_LENGTH: u32 = 1024;
+
+/// Checked public BReg authority: the exact scope union and every reached
+/// Record `list` grant (search or browse).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedBregPublicAccess {
+    pub scopes: BTreeSet<String>,
+    pub lists: Vec<BregPublicList>,
+}
+
+impl CheckedBregPublicAccess {
+    pub fn browse_lists(&self) -> impl Iterator<Item = &BregPublicList> {
+        self.lists
+            .iter()
+            .filter(|list| list.mode == BregPublicListMode::Browse)
+    }
+
+    pub fn has_browse_list(&self) -> bool {
+        self.browse_lists().next().is_some()
+    }
+}
+
+/// One BReg `list` grant reached by a selected public profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BregPublicList {
+    pub profile: LocalId,
+    pub record_type: LocalId,
+    pub mode: BregPublicListMode,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub required_filters: Vec<BregPublicRequiredFilter>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BregPublicListMode {
+    Search,
+    Browse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BregPublicRequiredFilter {
+    pub fields: Vec<LocalId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_length: Option<u32>,
+}
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PublicAuthorityError {
@@ -21,6 +70,8 @@ pub enum PublicAuthorityError {
     BregClient(LocalId),
     #[error("BReg profile {0} reaches outside Record list, get and lookup")]
     BregRecordCeiling(LocalId),
+    #[error("BReg profile {0} requires no scope that only public profiles require")]
+    BregScope(LocalId),
     #[error("the public service client could also reach undeclared BReg profile {0}")]
     BregAlternateProfile(LocalId),
     #[error("BReg profile {0} permits Action access")]
@@ -65,7 +116,9 @@ struct ExternalAccess {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RecordType {
+    record_type: LocalId,
     profiles: Vec<RecordProfile>,
 }
 
@@ -83,6 +136,8 @@ struct RecordProfile {
     readable_attachments: Vec<String>,
     #[serde(default)]
     read_paths: Vec<IgnoredAny>,
+    #[serde(default)]
+    required_filters: Vec<BregPublicRequiredFilter>,
 }
 
 #[derive(Deserialize)]
@@ -200,12 +255,13 @@ fn record_read(operation: &str) -> bool {
 
 /// Verify declared BReg profiles against a current `bregctl explain access`
 /// explanation. Return the scope union the issuer may grant to the dedicated
-/// client. The caller checks any deployment receipt against that union.
+/// client together with every reached Record `list` grant (search or browse).
+/// The caller checks any deployment receipt against that union.
 pub fn check_breg_profiles(
     explanation: &Value,
     profiles: &[String],
     client_id: &str,
-) -> Result<BTreeSet<String>, PublicAuthorityError> {
+) -> Result<CheckedBregPublicAccess, PublicAuthorityError> {
     use PublicAuthorityError as Error;
     let report = BregAccessExplanation::deserialize(explanation).map_err(|_| Error::BregReport)?;
     if report.api_version != BREG_ACCESS_EXPLANATION
@@ -223,25 +279,50 @@ pub fn check_breg_profiles(
         .flat_map(|record| &record.profiles);
     let mut resolved = BTreeSet::new();
     let mut scopes = BTreeSet::new();
-    for profile in records.clone().filter(|profile| selected(&profile.id)) {
-        if !profile.authorization.admits_service_client(client_id) {
-            return Err(Error::BregClient(profile.id.clone()));
-        }
-        if profile.operations.is_empty()
-            || profile
+    let mut lists = Vec::new();
+    for record in &report.record_types {
+        for profile in record
+            .profiles
+            .iter()
+            .filter(|profile| selected(&profile.id))
+        {
+            if !profile.authorization.admits_service_client(client_id) {
+                return Err(Error::BregClient(profile.id.clone()));
+            }
+            if profile.operations.is_empty()
+                || profile
+                    .operations
+                    .iter()
+                    .any(|operation| !record_read(operation))
+                || profile.allow_count
+                || profile.allow_data_export
+                || profile.revision_access
+                || !profile.readable_attachments.is_empty()
+                || !profile.read_paths.is_empty()
+            {
+                return Err(Error::BregRecordCeiling(profile.id.clone()));
+            }
+            validate_public_required_filters(&profile.required_filters)?;
+            resolved.insert(profile.id.as_str());
+            scopes.extend(profile.authorization.required_scopes.iter().cloned());
+            if profile
                 .operations
                 .iter()
-                .any(|operation| !record_read(operation))
-            || profile.allow_count
-            || profile.allow_data_export
-            || profile.revision_access
-            || !profile.readable_attachments.is_empty()
-            || !profile.read_paths.is_empty()
-        {
-            return Err(Error::BregRecordCeiling(profile.id.clone()));
+                .any(|operation| operation == "list")
+            {
+                let mode = if profile.required_filters.is_empty() {
+                    BregPublicListMode::Browse
+                } else {
+                    BregPublicListMode::Search
+                };
+                lists.push(BregPublicList {
+                    profile: profile.id.clone(),
+                    record_type: record.record_type.clone(),
+                    mode,
+                    required_filters: profile.required_filters.clone(),
+                });
+            }
         }
-        resolved.insert(profile.id.as_str());
-        scopes.extend(profile.authorization.required_scopes.iter().cloned());
     }
     for profile in profiles {
         if !resolved.contains(profile.as_str()) {
@@ -279,7 +360,7 @@ pub fn check_breg_profiles(
             }
         }
     }
-    for profile in records.filter(|profile| !selected(&profile.id)) {
+    for profile in records.clone().filter(|profile| !selected(&profile.id)) {
         if profile.authorization.token_could_reach(client_id, &scopes) {
             return Err(Error::BregAlternateProfile(profile.id.clone()));
         }
@@ -352,7 +433,114 @@ pub fn check_breg_profiles(
             return Err(Error::BregStatistics(profile.id.clone()));
         }
     }
-    Ok(scopes)
+    // Every selected public BReg profile must require at least one scope that
+    // no non-selected profile in the project requires.
+    let non_selected_scopes: BTreeSet<&str> = records
+        .clone()
+        .filter(|profile| !selected(&profile.id))
+        .flat_map(|profile| &profile.authorization.required_scopes)
+        .chain(report.actions.actions.iter().flat_map(|action| {
+            action
+                .permissions
+                .iter()
+                .chain(
+                    action
+                        .execution
+                        .proposal
+                        .iter()
+                        .flat_map(|proposal| &proposal.permissions),
+                )
+                .filter(|entry| !selected(&entry.profile_id))
+                .flat_map(|entry| &entry.authorization.required_scopes)
+        }))
+        .chain(report.statistical_datasets.iter().flat_map(|dataset| {
+            dataset
+                .access_profiles
+                .iter()
+                .filter(|profile| !selected(&profile.id))
+                .flat_map(|profile| &profile.authorization.required_scopes)
+        }))
+        .map(String::as_str)
+        .collect();
+    for profile in records.filter(|profile| selected(&profile.id)) {
+        if !profile
+            .authorization
+            .required_scopes
+            .iter()
+            .any(|scope| !non_selected_scopes.contains(scope.as_str()))
+        {
+            return Err(Error::BregScope(profile.id.clone()));
+        }
+    }
+    lists.sort_by(|left, right| {
+        left.profile
+            .cmp(&right.profile)
+            .then_with(|| left.record_type.cmp(&right.record_type))
+    });
+    Ok(CheckedBregPublicAccess { scopes, lists })
+}
+
+fn validate_public_required_filters(
+    filters: &[BregPublicRequiredFilter],
+) -> Result<(), PublicAuthorityError> {
+    if filters.len() > MAX_REQUIRED_FILTER_ALTERNATIVES {
+        return Err(PublicAuthorityError::BregReport);
+    }
+    for alternative in filters {
+        if alternative.fields.is_empty() || alternative.fields.len() > MAX_REQUIRED_FILTER_FIELDS {
+            return Err(PublicAuthorityError::BregReport);
+        }
+        let unique: BTreeSet<&str> = alternative.fields.iter().map(LocalId::as_str).collect();
+        if unique.len() != alternative.fields.len() {
+            return Err(PublicAuthorityError::BregReport);
+        }
+        if let Some(minimum) = alternative.minimum_length {
+            if !(1..=MAX_REQUIRED_FILTER_MINIMUM_LENGTH).contains(&minimum) {
+                return Err(PublicAuthorityError::BregReport);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check whether a public function's `callers.public.browse` approval matches
+/// the BReg `list` grants it reaches, appending every finding to `diagnostics`.
+pub fn check_public_browse(
+    document: &Document,
+    function_id: &LocalId,
+    browse_approved: bool,
+    breg_lists: &[&BregPublicList],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut has_browse = false;
+    for list in breg_lists
+        .iter()
+        .copied()
+        .filter(|list| list.mode == BregPublicListMode::Browse)
+    {
+        has_browse = true;
+        if !browse_approved {
+            diagnostics.push(document.diagnostic_at_value(
+                Severity::Error,
+                "rstack.service.function-public-browse",
+                &format!("/functions/{function_id}/callers/public"),
+                &format!(
+                    "BReg profile {} lets anyone page through every {} row its boundaries admit: its list grant has no requiredFilters.",
+                    list.profile, list.record_type
+                ),
+                "Add requiredFilters to that grant, or write browse: owner-approved under callers.public once the registry owner approves copying this projection in full.",
+            ));
+        }
+    }
+    if browse_approved && !has_browse {
+        diagnostics.push(document.diagnostic_at_value(
+            Severity::Error,
+            "rstack.service.function-public-browse-unused",
+            &format!("/functions/{function_id}/callers/public/browse"),
+            "browse: owner-approved is written, but every BReg list this function reaches requires search criteria.",
+            "Remove browse so the approval cannot carry over to a later browse list.",
+        ));
+    }
 }
 
 /// Return the only scope allowed for the selected Scheduling profile. Both

@@ -1084,8 +1084,16 @@
     },
     "RateLimitsConfig": {
       "additionalProperties": false,
-      "description": "The service's own request limits. It reads neither peer addresses nor\nforwarded headers, so it cannot tell one browser from another before\nsign-in: a per-address limit on the sign-in routes belongs at the gateway.",
+      "description": "The service's own request limits. It reads neither peer addresses nor\nforwarded headers, so it cannot tell one browser from another before\nsign-in: a per-address limit on the sign-in and public routes belongs at\nthe gateway.",
       "properties": {
+        "globalPublic": {
+          "$ref": "#/$defs/RateLimitConfig",
+          "default": {
+            "burst": 300,
+            "requestsPerMinute": 900
+          },
+          "description": "One limit shared by all unsigned visitors across public pages and public\nfunctions. Public pages charge every `GET` or `HEAD` (HTML and assets);\npublic functions charge every request that passes the method and origin\nchecks. Independent of `globalSignIn` and ignored when no public routes\nare configured. Default: 900 a minute, burst 300."
+        },
         "globalSignIn": {
           "$ref": "#/$defs/RateLimitConfig",
           "default": {

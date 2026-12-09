@@ -105,6 +105,9 @@ struct Callers {
     coordinator: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     public: bool,
+    /// Whether the registry owner approved full-list browsing for this public function.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    public_browse: bool,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -321,6 +324,7 @@ impl AccessReport {
                 let person_start = (function.callers.page.is_some() || function.callers.public)
                     && function.as_service.is_some();
                 function.person_can_start_service_call != person_start
+                    || (function.callers.public_browse && !function.callers.public)
                     || function.as_service.as_ref().is_some_and(|authority| {
                         !valid_service_profiles(&authority.products, &authority.access_profiles)
                     })
@@ -506,6 +510,7 @@ impl FunctionAccess {
                     .map(|machine| roles_list(&machine.roles)),
                 coordinator: function.callers.coordinator,
                 public: function.callers.public,
+                public_browse: function.callers.public_browse,
             },
             as_caller: product_names(&function.as_caller),
             as_service: function
@@ -533,22 +538,27 @@ impl FunctionAccess {
         }
     }
 
-    fn facts(&self) -> [String; 13] {
+    fn facts(&self) -> Vec<String> {
         let person_call = if self.person_can_start_service_call {
             "yes"
         } else {
             "no"
         };
-        let (page_callers, service_initiation) = if self.callers.public {
+        let (page_callers, service_initiation, per_caller_limit) = if self.callers.public {
             (
                 "Public callers: anyone without sign-in".into(),
                 format!("An unsigned visitor can start a call made as the service: {person_call}"),
+                format!(
+                    "Concurrent public calls (all visitors share one caller): {}",
+                    self.limits.per_caller
+                ),
             )
         } else {
             let page = caller_names(self.callers.page.as_ref(), "any signed-in person");
             (
                 format!("Page callers: {page}"),
                 format!("A person can start a call made as the service: {person_call}"),
+                format!("Concurrent calls per caller: {}", self.limits.per_caller),
             )
         };
         let machine = caller_names(
@@ -571,8 +581,16 @@ impl FunctionAccess {
             },
         );
         let connections = self.connections.iter().map(connection_name);
-        [
-            page_callers,
+        let mut facts = Vec::with_capacity(14);
+        facts.push(page_callers);
+        if self.callers.public {
+            facts.push(if self.callers.public_browse {
+                "Public browse lists: approved by the owner".into()
+            } else {
+                "Public browse lists: not approved".into()
+            });
+        }
+        facts.extend([
             format!("Machine callers: {machine}"),
             format!("Coordinator callers: {coordinator}"),
             format!("As the person: {}", list(&self.as_caller)),
@@ -582,13 +600,14 @@ impl FunctionAccess {
             format!("Connections: {}", list(connections)),
             format!("Timeout: {} s", self.limits.timeout_seconds),
             format!("Body limit: {} bytes", self.limits.body_bytes),
-            format!("Concurrent calls per caller: {}", self.limits.per_caller),
+            per_caller_limit,
             format!("Concurrent calls in all: {}", self.limits.total),
             format!(
                 "Outbound hosts (declared, not enforced): {}",
                 list(&self.outbound.hosts)
             ),
-        ]
+        ]);
+        facts
     }
 
     pub fn summary(&self) -> String {
@@ -622,6 +641,13 @@ impl FunctionAccess {
             "public callers",
             earlier.callers.public,
             self.callers.public,
+            changes,
+        );
+        compare_flag(
+            &self.id,
+            "public browse lists",
+            earlier.callers.public_browse,
+            self.callers.public_browse,
             changes,
         );
 

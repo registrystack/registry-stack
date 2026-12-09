@@ -217,7 +217,7 @@ impl Service {
             });
         }
         let app = Arc::new(App {
-            global_sign_in: checker.unsigned_limiter(),
+            global_sign_in: Arc::new(limiter(config.rate_limits.global_sign_in)?),
             per_person: limiter(config.rate_limits.per_person)?,
             config,
             store: store.clone(),

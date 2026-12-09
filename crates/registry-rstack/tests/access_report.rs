@@ -541,20 +541,30 @@ fn access_report_shows_public_authority_and_compares_signed_and_public_baselines
             "  visit: {}\n",
             "  visit:\n    callers: {public: {}}\n    asService: {role: directory-reader, products: [permits]}\n",
         );
-    fs::write(root.join("service.yaml"), public).unwrap();
+    fs::write(root.join("service.yaml"), &public).unwrap();
     let human = stdout(report(root, &["--function", "visit"]));
     assert!(
         human.contains("Public callers: anyone without sign-in"),
         "{human}"
     );
     assert!(
+        human.contains("Public browse lists: not approved"),
+        "{human}"
+    );
+    assert!(
         human.contains("An unsigned visitor can start a call made as the service: yes"),
         "{human}"
     );
+    assert!(
+        human.contains("Concurrent public calls (all visitors share one caller): 8"),
+        "{human}"
+    );
+    assert!(!human.contains("Concurrent calls per caller:"), "{human}");
     let json = stdout(report(root, &["--format", "json"]));
     let public_report: Value = serde_json::from_str(&json).unwrap();
     let entry = &public_report["functions"][2];
     assert_eq!(entry["callers"]["public"], true);
+    assert!(entry["callers"].get("publicBrowse").is_none());
     assert!(entry["callers"]["page"].is_null());
     assert_eq!(entry["asCaller"], serde_json::json!([]));
     assert_eq!(entry["asService"]["role"], "directory-reader");
@@ -564,6 +574,35 @@ fn access_report_shows_public_authority_and_compares_signed_and_public_baselines
     );
     assert_eq!(entry["personCanStartServiceCall"], true);
     fs::write(root.join("public.json"), json).unwrap();
+
+    // Approving public browse lists updates the human report, JSON field, and diff.
+    let browse_public = public.replace(
+        "callers: {public: {}}",
+        "callers: {public: {browse: owner-approved}}",
+    );
+    fs::write(root.join("service.yaml"), &browse_public).unwrap();
+    let browse_human = stdout(report(root, &["--function", "visit"]));
+    assert!(
+        browse_human.contains("Public browse lists: approved by the owner"),
+        "{browse_human}"
+    );
+    let browse_json = stdout(report(root, &["--format", "json"]));
+    let browse_report: Value = serde_json::from_str(&browse_json).unwrap();
+    assert!(access_report_schema().is_valid(&browse_report));
+    assert_eq!(
+        browse_report["functions"][2]["callers"]["publicBrowse"],
+        true
+    );
+    fs::write(root.join("browse-public.json"), &browse_json).unwrap();
+    assert_eq!(
+        stdout(report(root, &["--against", "public.json"])),
+        "widened: visit admits public browse lists\n"
+    );
+    fs::write(root.join("service.yaml"), &public).unwrap();
+    assert_eq!(
+        stdout(report(root, &["--against", "browse-public.json"])),
+        "narrowed: visit no longer admits public browse lists\n"
+    );
 
     let widened = stdout(report(root, &["--against", "signed.json"]));
     for expected in [
@@ -987,6 +1026,10 @@ fn against_refuses_malformed_access_profiles_and_inconsistent_baselines() {
         ),
         ("/functions/0/personCanStartServiceCall", Value::Bool(true)),
         ("/functions/1/personCanStartServiceCall", Value::Bool(false)),
+        (
+            "/functions/2/callers",
+            serde_json::json!({"page": {"roles": []}, "coordinator": false, "publicBrowse": true}),
+        ),
     ] {
         let mut inconsistent = saved.clone();
         *inconsistent.pointer_mut(pointer).unwrap() = replacement;

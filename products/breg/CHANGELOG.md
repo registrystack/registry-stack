@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Registry Metadata (`GET /v1/registry`) publishes `minimumLength` (1 to 1,024)
+  on each `query.requiredFilters` alternative when configured (omitted when
+  absent). The BReg Rust, Node.js, and Python clients validate and expose
+  `minimumLength`. The addition is additive: older clients ignore unknown
+  response members.
+
 - Access profiles can pin a grant to a reviewed field value with a fixed
   `value` row boundary, enforced in the PostgreSQL row policy.
   `requiredFilters` alternatives accept `minimumLength`, which BReg checks

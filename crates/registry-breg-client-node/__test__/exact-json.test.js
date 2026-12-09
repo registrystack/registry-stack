@@ -23,6 +23,7 @@ const query = {
   sortableFields: [], allowCount: true, defaultPageSize: 20, maximumPageSize: 100,
   maximumFilterClauses: 10, maximumInValues: 20,
   pagination: {parameter:'cursor', responsePath:'pageInfo.nextCursor', exclusive:true}, temporal:{mode:'current'},
+  requiredFilters: [{fields: ['wide'], minimumLength: 4}, {fields: ['decimal']}],
 };
 function operation(kind) {
   return {id:`records.item.${kind}`, method:kind === 'create' ? 'POST' : kind === 'patch' ? 'PATCH' : 'GET',
@@ -129,6 +130,8 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     const list = contract.operations.find(op=>op.kind === 'list');
     assert.equal(list.sourceRecordType,'item');
     assert.equal(list.query.filterableFields[0].apiName,'wide');
+    assert.deepEqual(list.query.requiredFilters, [{fields: ['wide'], minimumLength: 4}, {fields: ['decimal']}]);
+    assert.ok(!Object.hasOwn(list.query.requiredFilters[1], 'minimumLength'));
     assert.equal(list.fields[0].schemaJson,'{"type":"integer"}');
     assert.equal(list.fields[0].codeLabels.active,'Active');
     assert.equal(list.fields[0].storageValidation.pattern,'^[A-Z]+$');
@@ -159,6 +162,18 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     metadata.futureDescription.label = 'x'.repeat(65_537);
     await assert.rejects(client.registryContract(profile), error => error.kind === 'protocol');
     metadata.futureDescription.label = 'Future registry description';
+
+    for (const badMinimum of [0, 1025, '4', 1.5, null, true]) {
+      query.requiredFilters = [{fields: ['wide'], minimumLength: badMinimum}];
+      await assert.rejects(client.registryContract(profile), error => error.kind === 'protocol');
+    }
+    query.requiredFilters = [{fields: ['wide'], minimumLength: 1}, {fields: ['decimal'], minimumLength: 1024}];
+    const bounded = await client.registryContract(profile);
+    assert.deepEqual(
+      bounded.operations.find(op => op.kind === 'list').query.requiredFilters,
+      [{fields: ['wide'], minimumLength: 1}, {fields: ['decimal'], minimumLength: 1024}],
+    );
+    query.requiredFilters = [{fields: ['wide'], minimumLength: 4}, {fields: ['decimal']}];
 
     const data = `{"wide":9007199254740992,"decimal":"12.3400","date":"2026-09-08","nullable":null,"reference":"${id}"}`;
     const structuredCreateCount = requests.length;

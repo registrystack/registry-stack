@@ -294,6 +294,10 @@ client.getRecordJson('people', '9f6973f9-10b3-4c58-b41b-494cba26796f').then(resu
 client.listRecordsJson('people').then(result => result.continuation?.cursor.toUpperCase())
 client.lookupRecordJson('people', 'identifier', '{"name":"Ada"}')
 metadata.operations.map(operation => operation.query?.filterableFields.map(field => field.apiName))
+metadata.operations.map(operation => {
+  const minimumLength: number | undefined = operation.query?.requiredFilters?.[0]?.minimumLength
+  return minimumLength
+})
 metadata.operations.map(operation => operation.request.allowCreate === false)
 // @ts-expect-error Exact JSON methods require text, not already coerced JavaScript values.
 client.createRecordJson(create, { wide: 9007199254740992 }, 'exact-create')

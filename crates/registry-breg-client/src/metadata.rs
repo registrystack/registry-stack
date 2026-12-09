@@ -589,6 +589,8 @@ pub struct BRegQueryDescriptor {
 #[serde(rename_all = "camelCase")]
 pub struct BRegRequiredFilter {
     pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_length: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -3400,6 +3402,8 @@ fn validate_query(value: Value) -> Result<bool, BRegMetadataError> {
     Ok(spatial_is_supported)
 }
 
+const MAX_REQUIRED_FILTER_MINIMUM_LENGTH: u64 = 1024;
+
 fn validate_required_filters(value: Value) -> Result<(), BRegMetadataError> {
     let Value::Array(alternatives) = value else {
         return Err(metadata_error(BRegMetadataErrorKind::Shape));
@@ -3417,6 +3421,12 @@ fn validate_required_filters(value: Value) -> Result<(), BRegMetadataError> {
         }
         for field in fields {
             api_name(field)?;
+        }
+        if let Some(minimum_length) = alternative.remove("minimumLength") {
+            let minimum = positive_integer(minimum_length)?;
+            if minimum > MAX_REQUIRED_FILTER_MINIMUM_LENGTH {
+                return Err(metadata_error(BRegMetadataErrorKind::Shape));
+            }
         }
         finish(alternative)?;
     }

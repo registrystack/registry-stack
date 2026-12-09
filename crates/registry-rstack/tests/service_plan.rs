@@ -154,16 +154,34 @@ fn checks_public_functions_against_the_current_product_profiles() {
         report["publicFunctions"],
         json!([{
             "function": "renew", "role": "reader",
-            "products": [{"product": "medical-licences", "profiles": ["read"]}]
+            "products": [{
+                "product": "medical-licences",
+                "profiles": ["read"],
+                "lists": [{
+                    "profile": "read",
+                    "recordType": "contact",
+                    "mode": "search",
+                    "requiredFilters": [
+                        {"fields": ["code"], "minimumLength": 4},
+                        {"fields": ["registration-number"]}
+                    ]
+                }]
+            }]
         }])
     );
     let human = check("human");
     assert!(human.status.success(), "{human:?}");
     let human = String::from_utf8(human.stdout).unwrap();
-    assert!(human.lines().any(|line| line.contains("renew")
-        && line.contains("reader")
-        && line.contains("medical-licences")
-        && line.contains("read")));
+    assert!(
+        human.lines().any(|line| line
+            == "Public function renew uses role reader with medical-licences profiles read."),
+        "{human}"
+    );
+    assert!(
+        human.lines().any(|line| line
+            == "  medical-licences read lists contact only by search: code (at least 4 characters), or registration-number."),
+        "{human}"
+    );
 
     access["recordTypes"][0]["profiles"][0]["allowCount"] = json!(true);
     public_functions::write_breg_tool(&fixture.root, &access);
@@ -171,6 +189,179 @@ fn checks_public_functions_against_the_current_product_profiles() {
         check("json"),
         "rstack.service.function-public-authority",
         "/functions/renew/asService/role",
+    );
+}
+
+#[test]
+fn public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.root.join("functions/browse")).unwrap();
+    fs::write(fixture.root.join("functions/browse/index.ts"), "").unwrap();
+    let check = |format| {
+        Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .current_dir(&fixture.root)
+            .env("RSTACK_BREGCTL_BIN", fixture.root.join("bregctl"))
+            .args(["service", "check", "service.yaml", "--format", format])
+            .output()
+            .unwrap()
+    };
+
+    // 1. Browse list without browse: owner-approved is refused.
+    let browse_service = SERVICE.replace(
+        "functions: {renew: {asCaller: [medical-licences]}}",
+        "roles:\n  reader:\n    actorKind: service\n    accessProfiles: {breg: [read]}\nfunctions:\n  renew:\n    callers: {public: {}}\n    asService: {role: reader, products: [medical-licences]}",
+    );
+    fs::write(fixture.root.join("service.yaml"), &browse_service).unwrap();
+    let mut browse_access = public_functions::breg_access("renew-medical-licence-functions-reader");
+    browse_access["recordTypes"][0]["profiles"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("requiredFilters");
+    public_functions::write_breg_tool(&fixture.root, &browse_access);
+    assert_refusal(
+        check("json"),
+        "rstack.service.function-public-browse",
+        "/functions/renew/callers/public",
+    );
+
+    // 2. Writing browse: owner-approved accepts the browse list and reports it in JSON and human output.
+    let approved_service = browse_service.replace(
+        "callers: {public: {}}",
+        "callers: {public: {browse: owner-approved}}",
+    );
+    fs::write(fixture.root.join("service.yaml"), &approved_service).unwrap();
+    let output = check("json");
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["publicFunctions"],
+        json!([{
+            "function": "renew",
+            "role": "reader",
+            "browse": "owner-approved",
+            "products": [{
+                "product": "medical-licences",
+                "profiles": ["read"],
+                "lists": [{
+                    "profile": "read",
+                    "recordType": "contact",
+                    "mode": "browse"
+                }]
+            }]
+        }])
+    );
+    let human = check("human");
+    assert!(human.status.success(), "{human:?}");
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        human.lines().any(|line| line
+            == "  medical-licences read lists contact as a browse list: every admitted row can be paged and copied. Approved by the owner (callers.public.browse)."),
+        "{human}"
+    );
+
+    // 3. browse: owner-approved when every reached list requires search criteria is refused.
+    let search_access = public_functions::breg_access("renew-medical-licence-functions-reader");
+    public_functions::write_breg_tool(&fixture.root, &search_access);
+    assert_refusal(
+        check("json"),
+        "rstack.service.function-public-browse-unused",
+        "/functions/renew/callers/public/browse",
+    );
+
+    // 4. Scope-less public profile is refused.
+    fs::write(fixture.root.join("service.yaml"), &browse_service).unwrap();
+    let mut scopeless = search_access.clone();
+    scopeless["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!([]);
+    public_functions::write_breg_tool(&fixture.root, &scopeless);
+    let scopeless_report = assert_refusal(
+        check("json"),
+        "rstack.service.function-public-authority",
+        "/functions/renew/asService/role",
+    );
+    assert!(
+        scopeless_report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("requires no scope that only public profiles require"),
+        "{scopeless_report}"
+    );
+    assert!(
+        scopeless_report["diagnostics"][0]["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains("medical-licences:public-read"),
+        "{scopeless_report}"
+    );
+
+    // 5. Public profile whose only scope is also required by a non-selected staff profile is refused.
+    let mut shared_scope = search_access.clone();
+    shared_scope["recordTypes"][0]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "staff",
+            "operations": ["get", "list"],
+            "principalClaim": "sub",
+            "actorKind": "human",
+            "requesterClients": ["staff-app"],
+            "requiredScopes": ["permits:read"],
+            "requiredPurposes": [],
+            "rowBoundaries": "unrestricted",
+            "allowCount": false,
+            "allowDataExport": false,
+            "revisionAccess": false,
+            "writableFields": []
+        }));
+    public_functions::write_breg_tool(&fixture.root, &shared_scope);
+    assert_refusal(
+        check("json"),
+        "rstack.service.function-public-authority",
+        "/functions/renew/asService/role",
+    );
+
+    // 6. R11: multiple public-function findings are reported in one run.
+    let two_functions = SERVICE.replace(
+        "functions: {renew: {asCaller: [medical-licences]}}",
+        "roles:\n  reader:\n    actorKind: service\n    accessProfiles: {breg: [read]}\n  browser:\n    actorKind: service\n    accessProfiles: {breg: [open]}\nfunctions:\n  renew:\n    callers: {public: {browse: owner-approved}}\n    asService: {role: reader, products: [medical-licences]}\n  browse:\n    callers: {public: {}}\n    asService: {role: browser, products: [medical-licences]}",
+    );
+    fs::write(fixture.root.join("service.yaml"), two_functions).unwrap();
+    let mut combined = search_access;
+    combined["recordTypes"][0]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "open",
+            "operations": ["list"],
+            "principalClaim": "sub",
+            "actorKind": "service",
+            "requesterClients": ["renew-medical-licence-functions-browser"],
+            "requiredScopes": ["permits:open"],
+            "requiredPurposes": [],
+            "rowBoundaries": "unrestricted",
+            "allowCount": false,
+            "allowDataExport": false,
+            "revisionAccess": false,
+            "writableFields": []
+        }));
+    public_functions::write_breg_tool(&fixture.root, &combined);
+    let output = check("json");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let pairs: Vec<(&str, &str)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["code"].as_str().unwrap(), d["path"].as_str().unwrap()))
+        .collect();
+    assert!(
+        pairs.contains(&(
+            "rstack.service.function-public-browse",
+            "/functions/browse/callers/public"
+        )) && pairs.contains(&(
+            "rstack.service.function-public-browse-unused",
+            "/functions/renew/callers/public/browse"
+        )),
+        "{report}"
     );
 }
 
