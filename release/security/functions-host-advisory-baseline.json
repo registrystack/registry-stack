@@ -1,0 +1,53 @@
+{
+  "version": 4,
+  "service": "functions-host",
+  "runtime": {
+    "image": "scratch",
+    "layer_ids": [],
+    "application_layer_ids": [
+      "sha256:8b6da3bd28008659e694315022ffb9c31aa31b5840b77e8f6197872538b9473a",
+      "sha256:893636279265a22a898351edc7389f400f7263f8b9d4f38847789be79177bd1e",
+      "sha256:8c47770b64fc980e9c9dd1407c31070bf87dfdfed37ae98c5ec981384e1ac90d",
+      "sha256:4e82655512ced54e28acdd9629556e5ddb7ec6e809f4f371ad9b1076e8cd593b",
+      "sha256:3a5438af8369d10035c01ea65b0370a85ec0257d087eb8737806b0d8bd7164f5",
+      "sha256:23a22087b079ddaa8e203f8458f0216c7f0620d1aee4a98f96f769b6e02c94c5",
+      "sha256:fd485e7af309b07229da717e41584cba5083bba4335d4624b8b2b6eea9367b43"
+    ],
+    "config": {
+      "user": "65532",
+      "entrypoint": [
+        "/usr/local/bin/node",
+        "--import",
+        "/app/egress-fetch.mjs",
+        "/app/host.mjs"
+      ],
+      "command": [],
+      "working_dir": "/app",
+      "environment": [
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "REGISTRY_FUNCTIONS_VERSION=0.57.0",
+        "REGISTRY_FUNCTIONS_BUNDLE=/run/bundle",
+        "REGISTRY_FUNCTIONS_LISTEN=127.0.0.1:8300"
+      ],
+      "healthcheck": null,
+      "args_escaped": true,
+      "exposed_ports": [],
+      "stop_signal": ""
+    },
+    "definition_digest": "sha256:6c7d47e9a0c465b40d8a450472d16e9b90d52b17a190ebe6500b01fa48c93434"
+  },
+  "policies": [
+    {
+      "tool": "zizmor",
+      "minimum_severity": "high",
+      "action": "block_unreviewed"
+    },
+    {
+      "tool": "grype",
+      "minimum_severity": "high",
+      "action": "block_unreviewed",
+      "block_fixable": true
+    }
+  ],
+  "exceptions": []
+}

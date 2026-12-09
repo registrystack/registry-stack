@@ -33,6 +33,7 @@ LIVE_BASELINES = (
     ROOT / "release/security/registry-session-advisory-baseline.json",
 )
 LIVE_REFERENCE_IMAGE_DIGESTS = {
+    "functions-host": "sha256:ae54398332aa139c124939a1ec3f9fea10eea54c8046263d63c4f1fa466d854a",
     "breg": "sha256:a925801ba016ab8f71db1ab4d5f2706c07a2455e3bc8cc0c06847d2b48731edd",
     "casework": "sha256:fbec1a5e7506308d996584fcd67c0744863ca3ce488a5909d1bcd0d602daa044",
     "discovery": "sha256:88e7edd316874c79e4446fcc5633601cdc890918dd154176ec253cfb9e83ca92",
@@ -54,6 +55,7 @@ LIVE_RENEWED_SOURCE_REVISIONS = {}
 # exception. Move it forward by hand when the baselines are renewed.
 LIVE_REVIEW_EVALUATION_DATE = "2026-12-09"
 LIVE_REFERENCE_PROVENANCE = {
+    "functions-host": "local_reproduction",
     "breg": "local_reproduction",
     "casework": "local_reproduction",
     "discovery": "local_reproduction",
@@ -1548,6 +1550,20 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
                     self.assertEqual(
                         overlay["version"], exception["installed_version"]
                     )
+
+    def test_functions_host_baseline_records_scratch_and_no_exceptions(self):
+        baseline = self.module.load_baseline(
+            ROOT / "release/security/functions-host-advisory-baseline.json"
+        )
+        self.assertEqual(baseline["service"], "functions-host")
+        self.assertEqual(baseline["exceptions"], [])
+        runtime = baseline["runtime"]
+        self.assertEqual(runtime["image"], "scratch")
+        self.assertEqual(runtime["layer_ids"], [])
+        self.assertEqual(runtime["config"]["user"], "65532")
+        self.assertEqual(runtime["config"]["entrypoint"][0], "/usr/local/bin/node")
+        self.assertEqual(runtime["config"]["command"], [])
+        self.assertTrue(runtime["config"]["args_escaped"])
 
     def test_all_live_baselines_use_evaluable_whole_image_fingerprints(self):
         for path in LIVE_BASELINES:
