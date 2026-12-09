@@ -128,7 +128,7 @@ def check_upstream_targets(yq, runtime, upstreams, has_functions):
     if has_functions:
         targets.append(("functions", "functions"))
     for cluster, target in targets:
-        if target not in {"breg", "casework", "pages", "functions"}:
+        if target not in {"breg", "casework", "coordinator", "pages", "functions"}:
             raise BundleError(f"The Helm Session relay has no target for {target}.")
         if configured.get(cluster, {}).get("target") != target:
             raise BundleError(f"Session upstream {cluster} must target {target}.")

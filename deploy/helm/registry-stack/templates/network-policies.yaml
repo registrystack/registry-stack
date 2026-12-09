@@ -232,11 +232,22 @@ spec:
     - Ingress
     - Egress
   {{- $casework := and .Values.casework.enabled .Values.casework.serve }}
-  {{- if or .Values.coordinator.networkPolicy.ingress $casework }}
+  {{- $sessionReaches := false }}
+  {{- if and .Values.session.enabled .Values.session.serve }}
+    {{- range .Values.session.upstreams }}
+      {{- if eq .target "coordinator" }}{{ $sessionReaches = true }}{{ end }}
+    {{- end }}
+  {{- end }}
+  {{- if or .Values.coordinator.networkPolicy.ingress $casework $sessionReaches }}
   ingress:
     - from:
       {{- range .Values.coordinator.networkPolicy.ingress }}
         - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- if $sessionReaches }}
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "session") | nindent 14 }}
       {{- end }}
       {{- if $casework }}
         - podSelector:

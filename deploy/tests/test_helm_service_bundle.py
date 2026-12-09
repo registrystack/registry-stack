@@ -7,8 +7,12 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_one_host_config import COMPOSE_SESSION, FAKE_SESSION
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from helm_service_bundle import BundleError, check_upstream_targets
 
 DEPLOY = Path(__file__).resolve().parents[1]
 SCRIPT = DEPLOY / "helm_service_bundle.py"
@@ -287,6 +291,17 @@ class HelmServiceBundleTest(unittest.TestCase):
     def test_refuses_product_ingress_for_a_session_service(self):
         self.values["breg"]["ingress"] = {"enabled": True}
         self.assert_rejected("breg.ingress")
+
+    def test_validates_coordinator_route_target(self):
+        runtime = {"modules": [
+            {"id": "workflows", "product": "coordinator", "audience": "https://api.example/workflows",
+             "upstream": {"cluster": "workflows"}},
+        ]}
+        upstream = {"cluster": "workflows", "listenPort": 8510, "target": "coordinator"}
+        with patch("helm_service_bundle.checked_command", return_value=json.dumps(runtime)):
+            check_upstream_targets("yq", "session.yaml", [upstream], False)
+            with self.assertRaisesRegex(BundleError, "Session upstream workflows must target coordinator"):
+                check_upstream_targets("yq", "session.yaml", [dict(upstream, target="breg")], False)
 
     def test_refuses_a_session_relay_targeting_a_different_product(self):
         self.values["session"]["upstreams"][0]["target"] = "casework"
