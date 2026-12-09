@@ -490,15 +490,20 @@ pub(crate) fn receipt_findings(
             else {
                 continue;
             };
-            if !products.contains(&product.as_str()) {
+            let receipt_product = product.receipt_product_name();
+            if !products.contains(&receipt_product) {
+                let target = if receipt_product == product.as_str() {
+                    product.as_str().to_owned()
+                } else {
+                    format!("{} (receipt product {receipt_product})", product.as_str())
+                };
                 findings.push(receipt_diagnostic(
                     "platform.session-check.application-product-missing",
                     &format!("/modules/{index}/product"),
                     &format!(
-                        "the sign-in kind {} reaches {}, but the identity receipt does not grant \
-                         that product to its session application",
+                        "the sign-in kind {} reaches {target}, but the identity receipt does not \
+                         grant {receipt_product} to its session application",
                         sign_in.id.as_str(),
-                        product.as_str()
                     ),
                     "Add the product to the session application in the identity deployment, or \
                      keep the sign-in kind off the module.",
@@ -814,6 +819,50 @@ mod tests {
             .filter_map(|diagnostic| diagnostic["code"].as_str())
             .collect();
         assert_eq!(codes, ["platform.session-check.receipt-needs-environment"]);
+    }
+
+    #[test]
+    fn evidence_oid4vp_module_matches_oid4vp_applicant_in_receipt() {
+        let document = crate::config::tests::document().replace(
+            "pages:\n",
+            "  - id: verifier\n    product: evidence-oid4vp\n    prefix: /api/verifier/\n    audience: https://verifier.example/api\n    signIns: [citizen]\npages:\n",
+        );
+        let config = crate::config::tests::load(&document).expect("config");
+
+        let mut matching = receipt();
+        matching["sessionApps"]["citizen-app"]["products"] =
+            json!(["breg", "documents", "oid4vp-applicant"]);
+        matching["sessionApps"]["citizen-app"]["audiences"] =
+            json!(["https://api.example/person", "https://verifier.example/api"]);
+        let matching_findings = receipt_findings(&config, &matching);
+        assert!(
+            matching_findings.is_empty(),
+            "oid4vp-applicant in sessionApps.products satisfies product: evidence-oid4vp: {matching_findings:?}"
+        );
+
+        for (label, products) in [
+            ("omitted", json!(["breg", "documents"])),
+            (
+                "module product name instead of receipt product",
+                json!(["breg", "documents", "evidence-oid4vp"]),
+            ),
+        ] {
+            let mut missing = matching.clone();
+            missing["sessionApps"]["citizen-app"]["products"] = products;
+            let findings = receipt_findings(&config, &missing);
+            assert_eq!(findings.len(), 1, "{label}: {findings:?}");
+            assert_eq!(
+                findings[0].code,
+                "platform.session-check.application-product-missing"
+            );
+            assert_eq!(findings[0].path, "/modules/3/product");
+            assert!(
+                findings[0].message.contains("evidence-oid4vp")
+                    && findings[0].message.contains("oid4vp-applicant"),
+                "{label}: message should name both module and receipt product: {}",
+                findings[0].message
+            );
+        }
     }
 
     #[test]

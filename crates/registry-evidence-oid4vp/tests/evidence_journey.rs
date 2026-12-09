@@ -367,7 +367,12 @@ async fn wrong_resident_session_reference_is_refused_without_disclosure_or_canar
         0,
         "wrong resident refusal must emit no disclosure-release audit entry: {evidence_audit}"
     );
-    for canary in [CANARY_NAME, RESIDENT_A, RESIDENT_B] {
+    for canary in [
+        CANARY_NAME,
+        RESIDENT_A,
+        RESIDENT_B,
+        session_a.reference.as_str(),
+    ] {
         assert!(
             !error_text.contains(canary),
             "{canary} leaked into client error: {error_text}"
