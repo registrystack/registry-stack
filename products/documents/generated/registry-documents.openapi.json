@@ -564,7 +564,7 @@
           },
           "operatorReference": {
             "$ref": "#/components/schemas/OperatorReference",
-            "description": "The identifier of the operator's change or incident record in an\nexternal tracker. Required with the `incident` and `other` reason\ncodes. The journal records it in clear."
+            "description": "The identifier of the operator's change or incident record in an\nexternal tracker. Required with the `incident` and `other` reason\ncodes. The journal records it in clear, so it names a ticket or a\nchange, never a person."
           },
           "reasonCode": {
             "$ref": "#/components/schemas/OperatorReasonCode",
@@ -578,7 +578,7 @@
         "type": "object"
       },
       "OperatorReasonCode": {
-        "description": "Why an operator replays or discards an item, from a closed list. The\njournal records the code in clear, so the list holds no free text that\ncould describe a person. A meaning other products share uses the platform\nspelling from [`reason_code`].",
+        "description": "Why an operator replays or discards an item, from a closed list. The\njournal records the code in clear. The operator chooses it and writes no\ntext of its own. A meaning other products share uses the platform\nspelling from [`reason_code`].",
         "oneOf": [
           {
             "const": "dependency-restored",

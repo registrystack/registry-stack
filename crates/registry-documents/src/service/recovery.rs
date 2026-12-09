@@ -28,7 +28,11 @@
 //! nothing, and another body under the key is refused. A replay that
 //! committed when its key could not be recorded leaves the key free, so a
 //! repeat then answers `operator.generation-mismatch`, as it does when
-//! another operator acted in between. The key records a
+//! another operator acted in between. A replay or discard that committed
+//! when its own dispatcher or hook delivery audit response could not be
+//! written is journaled with its outcome, records the key, and is answered
+//! unavailable. One whose commit the database did not confirm is journaled
+//! unfinished and records no key. The key records a
 //! digest of the generation, the reason code, and the operator reference, so
 //! another reason code or operator reference under the key is another body.
 
@@ -41,6 +45,7 @@ use registry_platform_hooks::delivery::DeliveryError;
 use registry_platform_yaml::LocalId;
 use serde::Serialize;
 use serde_json::{json, Value};
+use tokio_postgres::error::Severity;
 use uuid::Uuid;
 
 use super::{
@@ -49,7 +54,8 @@ use super::{
 };
 use crate::audit::OPERATOR_ACTION_EVENT;
 use crate::erasure::ErasureStore;
-use crate::replay::{OperatorReason, ReplayError, ReplayRefusal};
+use crate::hooks::HookActionFailure;
+use crate::replay::{OperatorReason, ReplayError, ReplayFailure, ReplayRefusal, Replayed};
 use crate::verification::{Graces, VerificationStore};
 
 /// One piece of dispatched work an operator acts on.
@@ -138,6 +144,15 @@ impl OperatorAction {
     }
 }
 
+/// How an action's change ended, when it was not refused.
+enum Change {
+    /// It committed. `Some` is the problem its caller is answered with,
+    /// when the change stands but its own audit response was not written.
+    Committed(Option<ServiceError>),
+    /// The database did not confirm whether it committed.
+    Unknown(ServiceError),
+}
+
 /// What an action did, apart from what its caller is answered.
 struct Acted {
     /// `repeated`, the action's own outcome, or `unfinished` when whether
@@ -151,6 +166,16 @@ struct Acted {
 }
 
 impl Acted {
+    /// An action whose change may or may not have committed, answered with
+    /// `problem`.
+    const fn unfinished(problem: ServiceError) -> Self {
+        Self {
+            outcome: "unfinished",
+            generation: None,
+            answer: Err(problem),
+        }
+    }
+
     /// The action's journal response entry: its outcome, the generation,
     /// the reason, and the problem the caller was answered with, if any.
     fn record(&self, reason: &OperatorReason) -> Value {
@@ -308,7 +333,7 @@ impl DocumentService {
         if let Some(conflict) = view.conflict(expected) {
             return Err(conflict);
         }
-        match (item, action) {
+        let change = match (item, action) {
             (WorkItem::Verification(version_id), OperatorAction::Replay) => {
                 let replayed = crate::verification::replay(
                     &self.store,
@@ -318,9 +343,8 @@ impl DocumentService {
                     generation,
                 )
                 .await;
-                if let Err(error) = replayed {
-                    return Err(self.replay_refusal(scope, item, expected, error).await);
-                }
+                self.job_replay_change(scope, item, expected, replayed)
+                    .await?
             }
             (WorkItem::Erasure(version_id), OperatorAction::Replay) => {
                 let erasure = ErasureStore::new(
@@ -331,9 +355,8 @@ impl DocumentService {
                 .with_replay_reason(request.reason());
                 let replayed =
                     crate::erasure::replay(&self.store, erasure, *version_id, generation).await;
-                if let Err(error) = replayed {
-                    return Err(self.replay_refusal(scope, item, expected, error).await);
-                }
+                self.job_replay_change(scope, item, expected, replayed)
+                    .await?
             }
             (WorkItem::Verification(version_id), OperatorAction::Discard) => {
                 let discarded = crate::verification::discard(&transaction, *version_id, generation)
@@ -342,6 +365,7 @@ impl DocumentService {
                 if !discarded {
                     return Err(self.refusal_after(scope, item, expected, None).await);
                 }
+                Change::Committed(None)
             }
             (WorkItem::Erasure(_), OperatorAction::Discard) => {
                 return Err(ProblemCode::OperatorErasureDiscardRefused.into());
@@ -371,11 +395,27 @@ impl DocumentService {
                             .await
                     }
                 };
-                if let Err(error) = done {
-                    return Err(self.refusal_after(scope, item, expected, Some(error)).await);
+                match done {
+                    Ok(_) => Change::Committed(None),
+                    Err(failure @ HookActionFailure::Unaudited) => {
+                        Change::Committed(Some(unavailable("operator action", &failure)))
+                    }
+                    Err(failure @ HookActionFailure::OutcomeUnknown) => {
+                        Change::Unknown(unavailable("operator action", &failure))
+                    }
+                    Err(HookActionFailure::Refused(cause)) => {
+                        return Err(self.refusal_after(scope, item, expected, Some(cause)).await);
+                    }
                 }
             }
-        }
+        };
+        // A change whose commit is unknown records no key, so a repeat
+        // under it reads the item as it stands and acts again only at the
+        // generation it names.
+        let failed = match change {
+            Change::Committed(failed) => failed,
+            Change::Unknown(error) => return Ok(Acted::unfinished(error)),
+        };
         // Every change but a verification discard committed on its own
         // connection above; a verification discard commits with the key.
         let committed_alone = !matches!(
@@ -388,33 +428,42 @@ impl DocumentService {
             answer,
         };
         let recorded = record_key(&transaction, &key, &digest, item.resource(), days).await;
-        let key_failed = recorded.is_err();
         let committed = match recorded {
-            Ok(()) => transaction
-                .commit()
-                .await
-                .map_err(|error| unavailable("operator action commit", &error)),
-            Err(error) => Err(error),
+            Ok(()) => transaction.commit().await.map_err(|error| {
+                let rolled_back = error
+                    .as_db_error()
+                    .is_some_and(|error| error.parsed_severity() == Some(Severity::Error));
+                (unavailable("operator action commit", &error), rolled_back)
+            }),
+            // The key failed before the commit, so a discard rolled back
+            // with it.
+            Err(error) => Err((error, true)),
         };
         match committed {
-            Ok(()) => Ok(done(self.work_view(scope, item).await)),
-            Err(error) if committed_alone => Ok(done(Err(error))),
-            // The key failed, so the discard rolled back with it.
-            Err(error) if key_failed => Err(error),
-            Err(error) => self.probe_discard(scope, item, expected, error).await,
+            Ok(()) => Ok(done(match failed {
+                Some(problem) => Err(problem),
+                None => self.work_view(scope, item).await,
+            })),
+            Err((error, _)) if committed_alone => Ok(done(Err(failed.unwrap_or(error)))),
+            Err((error, rolled_back)) => {
+                self.probe_discard(scope, item, expected, error, rolled_back)
+                    .await
+            }
         }
     }
 
-    /// What a verification discard whose commit reported an error did, read
-    /// from the job: discarded when it is expired at the next generation,
-    /// refused when it is still dead-lettered at `expected`, and unfinished
-    /// when the read cannot tell.
+    /// What a verification discard whose commit did not succeed did. Only
+    /// the job expired at the next generation shows that it committed, and
+    /// only a rollback the database reported shows that it did not: a
+    /// commit whose connection failed may still become visible after the
+    /// read, so every other case is unfinished.
     async fn probe_discard(
         &self,
         scope: &OperatorScope,
         item: &WorkItem,
         expected: u64,
         error: ServiceError,
+        rolled_back: bool,
     ) -> Result<Acted, ServiceError> {
         match self.work_view(scope, item).await {
             Ok(view) if view.state() == WorkState::Expired && view.generation() == expected + 1 => {
@@ -424,16 +473,31 @@ impl DocumentService {
                     answer: Err(error),
                 })
             }
-            Ok(view)
-                if view.state() == WorkState::DeadLettered && view.generation() == expected =>
-            {
-                Err(error)
+            _ if rolled_back => Err(error),
+            _ => Ok(Acted::unfinished(error)),
+        }
+    }
+
+    /// How a job replay that returned `replayed` ended. It committed, with
+    /// the problem its caller is answered with when the dispatcher's audit
+    /// response was not written, or its commit is unknown, or it was refused
+    /// and changed nothing.
+    async fn job_replay_change(
+        &self,
+        scope: &OperatorScope,
+        item: &WorkItem,
+        expected: u64,
+        replayed: Result<Replayed, ReplayError>,
+    ) -> Result<Change, ServiceError> {
+        match replayed {
+            Ok(_) => Ok(Change::Committed(None)),
+            Err(ReplayError::Failed(failure @ ReplayFailure::Unaudited { .. })) => Ok(
+                Change::Committed(Some(unavailable("operator replay", &failure))),
+            ),
+            Err(ReplayError::Failed(failure @ ReplayFailure::OutcomeUnknown { .. })) => {
+                Ok(Change::Unknown(unavailable("operator replay", &failure)))
             }
-            _ => Ok(Acted {
-                outcome: "unfinished",
-                generation: None,
-                answer: Err(error),
-            }),
+            Err(error) => Err(self.replay_refusal(scope, item, expected, error).await),
         }
     }
 
@@ -493,6 +557,7 @@ impl DocumentService {
                 | ReplayRefusal::StaleGeneration { .. }
                 | ReplayRefusal::Changed,
             ) => self.refusal_after(scope, item, expected, None).await,
+            // An unaudited or unknown replay is told apart before this.
             ReplayError::Failed(failure) => unavailable("operator replay", &failure),
             ReplayError::Store(error) => unavailable("operator replay", &error),
             ReplayError::Dispatch(error) => unavailable("operator replay", &error),

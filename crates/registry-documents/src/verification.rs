@@ -1147,6 +1147,13 @@ pub async fn sweep_bindings(store: &PostgresStore, binding: &str) -> Result<u64,
 /// re-arm it as a new generation when it already finished. A job an
 /// operator discarded (`expired`) is never re-armed, so its version is
 /// never verified or released.
+///
+/// The job is armed one generation past every job the version has had under
+/// any binding, so a version's generations only grow: an operator action
+/// that names the generation of a job under an earlier binding is refused
+/// against the job that replaced it. The binding sweep arms a job while it
+/// holds the version row, so two arms of one version never read the same
+/// maximum.
 pub(crate) async fn arm_job(
     transaction: &Transaction<'_>,
     version_id: Uuid,
@@ -1154,11 +1161,15 @@ pub(crate) async fn arm_job(
 ) -> Result<(), tokio_postgres::Error> {
     transaction
         .execute(
-            "INSERT INTO documents_verification_jobs
+            "WITH next AS (
+                 SELECT COALESCE(MAX(generation), 0) + 1 AS generation
+                   FROM documents_verification_jobs WHERE version_id = $1
+             )
+             INSERT INTO documents_verification_jobs
                  (version_id, part, generation, state, attempt, next_attempt_at)
-             VALUES ($1, $2, 1, 'pending', 0, transaction_timestamp())
+             SELECT $1, $2, next.generation, 'pending', 0, transaction_timestamp() FROM next
              ON CONFLICT (version_id, part) DO UPDATE
-                SET generation = documents_verification_jobs.generation + 1,
+                SET generation = (SELECT generation FROM next),
                     state = 'pending', attempt = 0,
                     next_attempt_at = transaction_timestamp(),
                     attempt_started_at = NULL, lease_expires_at = NULL, lease_token = NULL,
