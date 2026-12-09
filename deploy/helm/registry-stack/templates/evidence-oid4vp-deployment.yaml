@@ -1,0 +1,147 @@
+{{- if and .Values.evidenceOid4vp.enabled .Values.evidenceOid4vp.serve }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "registry-stack.evidenceOid4vpName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: evidence-oid4vp
+spec:
+  # Presentation sessions and held responses live in memory in one process, and
+  # one process owns the local audit file.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "evidence-oid4vp") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "evidence-oid4vp") | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "registry-stack.podSecurityContext" . | nindent 8 }}
+      {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.evidenceOid4vp.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: stage-runtime-inputs
+          image: {{ include "registry-stack.image" .Values.staging.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              mkdir -p /work/runtime/private /work/secrets/private
+              cp /staging/runtime/runtime.yaml /work/runtime/private/runtime.yaml
+              for source in /staging/secrets/*; do
+                [ -f "$source" ] || continue
+                target="/work/secrets/private/${source##*/}"
+                [ ! -e "$target" ]
+                cp "$source" "$target"
+                chmod 0400 "$target"
+              done
+              chmod 0700 /work/runtime/private /work/secrets/private
+              chmod 0400 /work/runtime/private/runtime.yaml
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.staging.resources | nindent 12 }}
+          volumeMounts:
+            - name: runtime-source
+              mountPath: /staging/runtime
+              readOnly: true
+            - name: runtime-secret-source
+              mountPath: /staging/secrets
+              readOnly: true
+            - name: runtime-private
+              mountPath: /work/runtime
+            - name: secret-private
+              mountPath: /work/secrets
+      containers:
+        - name: evidence-oid4vp
+          image: {{ include "registry-stack.image" .Values.evidenceOid4vp.image | quote }}
+          imagePullPolicy: {{ .Values.evidenceOid4vp.image.pullPolicy }}
+          args:
+            - serve
+            - --runtime-config
+            - /etc/registry-evidence-oid4vp/runtime.yaml
+          ports:
+            - name: http
+              containerPort: 8095
+              protocol: TCP
+          {{- with .Values.evidenceOid4vp.caBundleKey }}
+          env:
+            - name: SSL_CERT_FILE
+              value: {{ printf "/run/secrets/evidence-oid4vp/%s" . | quote }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.evidenceOid4vp.resources | nindent 12 }}
+          volumeMounts:
+            - name: runtime-private
+              mountPath: /etc/registry-evidence-oid4vp/runtime.yaml
+              subPath: private/runtime.yaml
+              readOnly: true
+            - name: secret-private
+              mountPath: /run/secrets/evidence-oid4vp
+              subPath: private
+              readOnly: true
+            - name: audit
+              mountPath: {{ .Values.evidenceOid4vp.audit.mountPath }}
+      volumes:
+        - name: runtime-source
+          configMap:
+            name: {{ .Values.evidenceOid4vp.runtimeConfig.configMapName }}
+            defaultMode: 0444
+            items:
+              - key: {{ .Values.evidenceOid4vp.runtimeConfig.key }}
+                path: runtime.yaml
+        - name: runtime-secret-source
+          secret:
+            secretName: {{ .Values.evidenceOid4vp.runtimeSecrets.secretName }}
+            defaultMode: 0444
+        - name: runtime-private
+          emptyDir:
+            medium: Memory
+        - name: secret-private
+          emptyDir:
+            medium: Memory
+        - name: audit
+          persistentVolumeClaim:
+            claimName: {{ .Values.evidenceOid4vp.audit.existingClaim }}
+      {{- with .Values.evidenceOid4vp.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.evidenceOid4vp.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.evidenceOid4vp.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

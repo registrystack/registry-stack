@@ -2785,6 +2785,257 @@ class OperatorCommandTest(OperatorValues):
         self.assertEqual(self.review_ports[-2:], ["", "8131"])
 
 
+class EvidenceOid4vpChartTest(unittest.TestCase):
+    """Contract tests for the opt-in Evidence OpenID4VP verifier workload."""
+
+    def base_values(self):
+        return {
+            "staging": {
+                "image": {
+                    "repository": "busybox",
+                    "digest": DIGEST_A,
+                }
+            },
+            "evidenceOid4vp": {
+                "enabled": True,
+                "serve": True,
+                "image": {
+                    "repository": "ghcr.io/registrystack/evidence-oid4vp",
+                    "digest": "sha256:" + "9" * 64,
+                },
+                "runtimeConfig": {
+                    "configMapName": "evidence-oid4vp-runtime",
+                    "key": "runtime.yaml",
+                },
+                "runtimeSecrets": {
+                    "secretName": "evidence-oid4vp-secrets",
+                },
+                "audit": {
+                    "existingClaim": "evidence-oid4vp-audit",
+                },
+                "ingress": {
+                    "enabled": True,
+                    "className": "traefik",
+                    "host": "verifier.registry.example",
+                    "tls": {"secretName": "evidence-oid4vp-tls"},
+                },
+                "networkPolicy": {
+                    "ingress": [
+                        {
+                            "namespaceSelector": {
+                                "matchLabels": {
+                                    "kubernetes.io/metadata.name": "ingress-system"
+                                }
+                            }
+                        }
+                    ],
+                    "serviceCallers": [
+                        {
+                            "podSelector": {
+                                "matchLabels": {
+                                    "app.kubernetes.io/component": "permits-portal"
+                                }
+                            }
+                        }
+                    ],
+                    "dependencyEgress": [
+                        {
+                            "to": {"ipBlock": {"cidr": "203.0.113.10/32"}},
+                            "ports": [{"protocol": "TCP", "port": 443}],
+                        }
+                    ],
+                },
+            },
+        }
+
+    def test_evidence_oid4vp_is_off_by_default(self):
+        docs = render(values=())
+        self.assertEqual(docs, [])
+        complete_docs = render()
+        self.assertFalse(
+            any("evidence-oid4vp" in doc["metadata"]["name"] for doc in complete_docs)
+        )
+
+    def test_evidence_oid4vp_deployment_service_ingress_and_network_policy(self):
+        with tempfile_values(self.base_values()) as values_path:
+            docs = render(values=(values_path,))
+        Invariants().check(self, docs, "evidence-oid4vp")
+
+        deployment = named(docs, "Deployment", "pilot-registry-stack-evidence-oid4vp")
+        self.assertEqual(deployment["spec"]["replicas"], 1)
+        self.assertEqual(deployment["spec"]["strategy"]["type"], "Recreate")
+        self.assertEqual(claims(deployment), {"audit": "evidence-oid4vp-audit"})
+        self.assertEqual(secret_names(deployment), {"evidence-oid4vp-secrets"})
+
+        main = container(deployment, "evidence-oid4vp")
+        self.assertEqual(
+            main["args"],
+            ["serve", "--runtime-config", "/etc/registry-evidence-oid4vp/runtime.yaml"],
+        )
+        self.assertEqual(
+            main["ports"],
+            [{"name": "http", "containerPort": 8095, "protocol": "TCP"}],
+        )
+        self.assertEqual(main["livenessProbe"]["httpGet"], {"path": "/health", "port": "http"})
+        self.assertEqual(main["readinessProbe"]["httpGet"], {"path": "/ready", "port": "http"})
+        main_mounts = mounts(main)
+        self.assertEqual(
+            main_mounts["runtime-private"]["mountPath"],
+            "/etc/registry-evidence-oid4vp/runtime.yaml",
+        )
+        self.assertTrue(main_mounts["runtime-private"]["readOnly"])
+        self.assertEqual(
+            main_mounts["secret-private"]["mountPath"],
+            "/run/secrets/evidence-oid4vp",
+        )
+        self.assertTrue(main_mounts["secret-private"]["readOnly"])
+        self.assertEqual(
+            main_mounts["audit"]["mountPath"],
+            "/var/lib/registry-evidence-oid4vp",
+        )
+        self.assertEqual(writable(main), {"audit"})
+
+        service = named(docs, "Service", "pilot-registry-stack-evidence-oid4vp")
+        self.assertEqual(service["spec"]["type"], "ClusterIP")
+        self.assertEqual(
+            service["spec"]["ports"],
+            [{"name": "http", "port": 8095, "targetPort": "http", "protocol": "TCP"}],
+        )
+
+        ingress = named(docs, "Ingress", "pilot-registry-stack-evidence-oid4vp")
+        self.assertEqual(
+            ingress["spec"]["tls"],
+            [{"hosts": ["verifier.registry.example"], "secretName": "evidence-oid4vp-tls"}],
+        )
+        paths = [
+            (entry["path"], entry["pathType"])
+            for entry in ingress["spec"]["rules"][0]["http"]["paths"]
+        ]
+        self.assertEqual(
+            paths,
+            [
+                ("/v1/requests", "Prefix"),
+                ("/v1/responses", "Prefix"),
+                ("/.well-known/did.json", "Exact"),
+                ("/v1/jwks", "Exact"),
+            ],
+        )
+
+        policy = named(docs, "NetworkPolicy", "pilot-registry-stack-evidence-oid4vp")["spec"]
+        self.assertEqual(policy["policyTypes"], ["Ingress", "Egress"])
+        self.assertEqual(
+            policy["ingress"],
+            [
+                {
+                    "from": [
+                        {
+                            "namespaceSelector": {
+                                "matchLabels": {
+                                    "kubernetes.io/metadata.name": "ingress-system"
+                                }
+                            }
+                        },
+                        {
+                            "podSelector": {
+                                "matchLabels": {
+                                    "app.kubernetes.io/component": "permits-portal"
+                                }
+                            }
+                        },
+                    ],
+                    "ports": [{"protocol": "TCP", "port": 8095}],
+                }
+            ],
+        )
+        self.assertEqual(
+            policy["egress"][1],
+            {
+                "to": [{"ipBlock": {"cidr": "203.0.113.10/32"}}],
+                "ports": [{"protocol": "TCP", "port": 443}],
+            },
+        )
+
+    def test_evidence_oid4vp_optional_ca_bundle_and_ingress_toggles(self):
+        values = self.base_values()
+        values["evidenceOid4vp"]["caBundleKey"] = "issuer-ca.pem"
+        values["evidenceOid4vp"]["ingress"]["exposeDidDocument"] = False
+        values["evidenceOid4vp"]["ingress"]["exposeJwks"] = False
+        with tempfile_values(values) as values_path:
+            docs = render(values=(values_path,))
+        deployment = named(docs, "Deployment", "pilot-registry-stack-evidence-oid4vp")
+        main = container(deployment, "evidence-oid4vp")
+        self.assertEqual(
+            env(main).get("SSL_CERT_FILE"),
+            "/run/secrets/evidence-oid4vp/issuer-ca.pem",
+        )
+        ingress = named(docs, "Ingress", "pilot-registry-stack-evidence-oid4vp")
+        paths = [
+            (entry["path"], entry["pathType"])
+            for entry in ingress["spec"]["rules"][0]["http"]["paths"]
+        ]
+        self.assertEqual(
+            paths,
+            [
+                ("/v1/requests", "Prefix"),
+                ("/v1/responses", "Prefix"),
+            ],
+        )
+
+    def test_evidence_oid4vp_and_evidence_wire_mutual_network_policy(self):
+        values = self.base_values()
+        with tempfile_values(values) as values_path:
+            docs = render(values=(FIXTURE, values_path))
+        Invariants().check(self, docs, "evidence-and-oid4vp")
+
+        oid4vp_policy = named(docs, "NetworkPolicy", "pilot-registry-stack-evidence-oid4vp")["spec"]
+        evidence_selector = {
+            "podSelector": {
+                "matchLabels": {
+                    "app.kubernetes.io/name": "registry-stack",
+                    "app.kubernetes.io/instance": RELEASE,
+                    "app.kubernetes.io/component": "evidence",
+                }
+            }
+        }
+        self.assertIn(evidence_selector, oid4vp_policy["ingress"][0]["from"])
+
+        evidence_policy = named(docs, "NetworkPolicy", "pilot-registry-stack-evidence")["spec"]
+        oid4vp_egress = {
+            "to": [
+                {
+                    "podSelector": {
+                        "matchLabels": {
+                            "app.kubernetes.io/name": "registry-stack",
+                            "app.kubernetes.io/instance": RELEASE,
+                            "app.kubernetes.io/component": "evidence-oid4vp",
+                        }
+                    }
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 8095}],
+        }
+        self.assertIn(oid4vp_egress, evidence_policy["egress"])
+
+    def test_evidence_oid4vp_schema_rejects_inline_secrets_and_incomplete_serving(self):
+        values = self.base_values()
+        values["evidenceOid4vp"]["runtimeSecrets"]["inlineKey"] = "not-allowed"
+        with tempfile_values(values) as values_path:
+            result = helm_template((), values=(values_path,))
+        self.assertNotEqual(result.returncode, 0)
+
+        values = self.base_values()
+        values["evidenceOid4vp"]["enabled"] = False
+        with tempfile_values(values) as values_path:
+            result = helm_template((), values=(values_path,))
+        self.assertNotEqual(result.returncode, 0)
+
+        values = self.base_values()
+        values["evidenceOid4vp"]["runtimeSecrets"]["secretName"] = ""
+        with tempfile_values(values) as values_path:
+            result = helm_template((), values=(values_path,))
+        self.assertNotEqual(result.returncode, 0)
+
+
 class tempfile_values:
     """A JSON values file for one render."""
 

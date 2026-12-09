@@ -58,7 +58,7 @@ the same chart as a separate release in its own namespace. Its reviewed
 images get their own Services, HTTPS routes and NetworkPolicies.
 
 The default full name is `<release>-registry-stack`. Serving resources append
-`-breg`, `-app-kit`, `-casework`, `-coordinator`, `-messaging`, `-evidence`, `-session`, or `-application`. Operation resources append
+`-breg`, `-app-kit`, `-casework`, `-coordinator`, `-messaging`, `-evidence`, `-evidence-oid4vp`, `-session`, or `-application`. Operation resources append
 the component and explicit operation name.
 `fullnameOverride` replaces the full-name prefix. The chart emits resources
 into the Helm release namespace and never hard-codes one.
@@ -308,6 +308,72 @@ NetworkPolicy cannot distinguish their egress, so
 at Pod scope, while `dependencyEgress` admits Evidence issuer and source paths.
 Secret separation, the Unix socket, provider policy, and Evidence's fixed
 source bindings remain the authorisation boundaries.
+
+## Evidence OpenID4VP verifier contract
+
+`evidenceOid4vp` deploys the optional `evidence-oid4vp` verifier front end
+(`ghcr.io/registrystack/evidence-oid4vp`) beside Registry Evidence. It is off
+by default (`evidenceOid4vp.enabled: false`, `evidenceOid4vp.serve: false`).
+Presentation sessions and held responses live in memory only and one process
+owns the audit file, so the Deployment runs one replica with `Recreate`.
+
+| Value | Existing input | Pod path |
+| --- | --- | --- |
+| `evidenceOid4vp.runtimeConfig.configMapName` and `.key` | `EvidenceOid4vpRuntimeConfig` document | `/etc/registry-evidence-oid4vp/runtime.yaml` |
+| `evidenceOid4vp.runtimeSecrets.secretName` | Signing key(s), optional X.509 chain, and audit hash key (Secret name only; never values in `values.yaml`) | `/run/secrets/evidence-oid4vp/*` |
+| `evidenceOid4vp.caBundleKey` | Optional key in `runtimeSecrets` holding PEM roots for issuer/JWKS HTTPS | `SSL_CERT_FILE=/run/secrets/evidence-oid4vp/<key>` |
+| `evidenceOid4vp.audit.existingClaim` | Retained audit storage PVC | `/var/lib/registry-evidence-oid4vp` read-write |
+
+Configure the runtime file with the chart paths:
+
+- `listener.bind: 0.0.0.0:8095`.
+- `secretProviders.file.root: /run/secrets/evidence-oid4vp`.
+- `audit.destination: file` and `audit.path: /var/lib/registry-evidence-oid4vp/audit.jsonl` (or `audit.destination: stdout` if your cluster collects structured stdout; the crate supports both through `registry-platform-audit`, and the chart follows the Evidence durable-PVC pattern).
+- `audit.hashKeyRef` and `clientIdentifiers[*].signingKeyRef` (plus `certificateChainRef` for X.509 identifiers) pointing to `secret:file/<key>` files in `evidenceOid4vp.runtimeSecrets.secretName`.
+
+The init container stages the runtime ConfigMap and Secret keys into
+memory-backed `0700` directories with `0400` files owned by UID/GID 65532 so
+the service's strict file-secret root checks pass. Provision the audit PVC root
+as a real directory owned by UID/GID 65532 with mode `0700`.
+
+### Route exposure and `did:web`
+
+The single HTTP listener (`port 8095`) serves three route groups defined in
+`crates/registry-evidence-oid4vp/src/service.rs`:
+
+- **Wallet-facing (public edge; rate limit per source address at the ingress):**
+  - `GET /v1/requests/{request_id}`: signed OpenID4VP request object fetch.
+  - `POST /v1/responses/{request_id}`: encrypted `direct_post.jwt` wallet response post (or plaintext wallet error).
+  - `GET /.well-known/did.json`: served directly by `evidence-oid4vp` whenever a `decentralized-identifier` (`did:web:<host>`) client identifier is configured (`Cache-Control: public, max-age=300`). Operators do not need a separate static file server for `did:web`, provided the public HTTPS host has no port or path and the edge forwards `/.well-known/did.json` to `evidence-oid4vp`.
+  - `GET /v1/jwks`: served directly by `evidence-oid4vp` whenever at least one EdDSA client identifier (`decentralized-identifier` or `pre-registered`) is configured (`Cache-Control: public, max-age=300`).
+- **Service-facing (in-cluster only; bearer-authenticated, never expose on the public wallet edge):**
+  - `POST /v1/sessions`: applicant bearer token (`applicantTokens`); starts a presentation session.
+  - `GET /v1/sessions/{reference}`: applicant bearer token of the session creator; reads session status (`pending`, `received`, `failed`).
+  - `POST /v1/presentations/read`: Evidence service credential (`evidenceCredentials`); consumes and returns a held presentation and session context to Registry Evidence.
+- **Operational (kubelet probes only; never expose on the public edge):**
+  - `GET /health` (liveness) and `GET /ready` (readiness: tracks audit destination and X.509 certificate expiry).
+
+When `evidenceOid4vp.ingress.enabled` is true, the chart's Ingress exposes
+only `/v1/requests` (`Prefix`), `/v1/responses` (`Prefix`), and optionally
+`/.well-known/did.json` (`Exact`, controlled by `exposeDidDocument`) and
+`/v1/jwks` (`Exact`, controlled by `exposeJwks`). Apply per-source-IP rate
+limiting on the ingress in front of `/v1/requests` and `/v1/responses`, because
+the service's internal wallet limiters share one global key across all wallets.
+
+### NetworkPolicy
+
+Kubernetes `NetworkPolicy` restricts traffic at Layer 3/4, while the Ingress
+enforces Layer 7 path separation:
+
+- Ingress to TCP port `8095` admits only `evidenceOid4vp.networkPolicy.ingress`
+  (the wallet-facing ingress controller), `evidenceOid4vp.networkPolicy.serviceCallers`
+  (named in-cluster caller pods such as a portal), and automatically the
+  in-release `evidence` Pod when `evidence.enabled` and `evidence.serve` are true.
+- When both `evidence` and `evidenceOid4vp` are served in the same release, the
+  chart also adds TCP port `8095` egress from `evidence` to `evidence-oid4vp`.
+- Egress from `evidence-oid4vp` is restricted to DNS (`kube-dns` UDP/TCP 53)
+  and `evidenceOid4vp.networkPolicy.dependencyEgress` (configured token issuer
+  and JWKS endpoints only).
 
 ## Coordinator and Messaging input contract
 

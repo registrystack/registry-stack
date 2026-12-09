@@ -1,0 +1,61 @@
+{{- if and .Values.evidenceOid4vp.enabled .Values.evidenceOid4vp.serve .Values.evidenceOid4vp.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "registry-stack.evidenceOid4vpName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: evidence-oid4vp
+  {{- with .Values.evidenceOid4vp.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.evidenceOid4vp.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ .Values.evidenceOid4vp.ingress.host | quote }}
+      secretName: {{ .Values.evidenceOid4vp.ingress.tls.secretName }}
+  rules:
+    # Expose only the wallet-facing routes on the public edge. Service-facing
+    # routes (/v1/sessions, /v1/presentations/read) and operational probes
+    # (/health, /ready) stay in-cluster only.
+    - host: {{ .Values.evidenceOid4vp.ingress.host | quote }}
+      http:
+        paths:
+          - path: /v1/requests
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "registry-stack.evidenceOid4vpName" . }}
+                port:
+                  name: http
+          - path: /v1/responses
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "registry-stack.evidenceOid4vpName" . }}
+                port:
+                  name: http
+          {{- if .Values.evidenceOid4vp.ingress.exposeDidDocument }}
+          - path: /.well-known/did.json
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "registry-stack.evidenceOid4vpName" . }}
+                port:
+                  name: http
+          {{- end }}
+          {{- if .Values.evidenceOid4vp.ingress.exposeJwks }}
+          - path: /v1/jwks
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "registry-stack.evidenceOid4vpName" . }}
+                port:
+                  name: http
+          {{- end }}
+{{- end }}

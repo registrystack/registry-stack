@@ -386,7 +386,8 @@ spec:
   {{- else }}
   ingress: []
   {{- end }}
-  {{- if or .Values.evidence.networkPolicy.dns.enabled .Values.evidence.networkPolicy.dependencyEgress .Values.evidence.networkPolicy.transitEgress }}
+  {{- $oid4vp := and .Values.evidenceOid4vp.enabled .Values.evidenceOid4vp.serve }}
+  {{- if or .Values.evidence.networkPolicy.dns.enabled .Values.evidence.networkPolicy.dependencyEgress .Values.evidence.networkPolicy.transitEgress $oid4vp }}
   egress:
     {{- if .Values.evidence.networkPolicy.dns.enabled }}
     - to:
@@ -400,7 +401,78 @@ spec:
         - protocol: TCP
           port: 53
     {{- end }}
+    {{- if $oid4vp }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "evidence-oid4vp") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8095
+    {{- end }}
     {{- range concat .Values.evidence.networkPolicy.dependencyEgress .Values.evidence.networkPolicy.transitEgress }}
+    - to:
+        - {{- toYaml .to | nindent 10 }}
+      ports:
+        {{- toYaml .ports | nindent 8 }}
+    {{- end }}
+  {{- else }}
+  egress: []
+  {{- end }}
+---
+{{- end }}
+{{- if and .Values.evidenceOid4vp.enabled .Values.evidenceOid4vp.serve .Values.evidenceOid4vp.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "registry-stack.evidenceOid4vpName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: evidence-oid4vp
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "evidence-oid4vp") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- $evidence := and .Values.evidence.enabled .Values.evidence.serve }}
+  {{- if or .Values.evidenceOid4vp.networkPolicy.ingress .Values.evidenceOid4vp.networkPolicy.serviceCallers $evidence }}
+  ingress:
+    - from:
+      {{- range .Values.evidenceOid4vp.networkPolicy.ingress }}
+        - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- range .Values.evidenceOid4vp.networkPolicy.serviceCallers }}
+        - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- if $evidence }}
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "evidence") | nindent 14 }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: 8095
+  {{- else }}
+  ingress: []
+  {{- end }}
+  {{- if or .Values.evidenceOid4vp.networkPolicy.dns.enabled .Values.evidenceOid4vp.networkPolicy.dependencyEgress }}
+  egress:
+    {{- if .Values.evidenceOid4vp.networkPolicy.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.evidenceOid4vp.networkPolicy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.evidenceOid4vp.networkPolicy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- range .Values.evidenceOid4vp.networkPolicy.dependencyEgress }}
     - to:
         - {{- toYaml .to | nindent 10 }}
       ports:
