@@ -148,6 +148,7 @@ class BuildReleaseImageTest(unittest.TestCase):
             str(ROOT / "release/docker/Dockerfile.functions-host"),
             str(reference / "Dockerfile"),
         )
+        expected = expected.replace("--metadata-file", "--build-arg FUNCTIONS_HOST_VERSION=1.2.3 --metadata-file")
         self.assertEqual([expected.removesuffix(".") + str(reference)], self.build_calls())
 
     def test_adapter_is_a_recognised_image(self) -> None:

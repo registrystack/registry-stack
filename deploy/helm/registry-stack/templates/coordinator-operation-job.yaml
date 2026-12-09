@@ -15,7 +15,9 @@ metadata:
     registrystack.org/package-digest: {{ .Values.coordinator.package.expectedDigest | quote }}
 spec:
   backoffLimit: 0
+  {{- if not $initial }}
   ttlSecondsAfterFinished: {{ .Values.coordinator.operation.ttlSecondsAfterFinished }}
+  {{- end }}
   activeDeadlineSeconds: {{ .Values.coordinator.operation.activeDeadlineSeconds }}
   template:
     metadata:

@@ -346,7 +346,10 @@ EOF
 native_image breg bregctl
 native_image registry-session
 native_image casework caseworkctl
-docker build --quiet --tag "one-host-host-$suffix" "$recipe" >/dev/null
+docker build --quiet --build-arg FUNCTIONS_HOST_VERSION=0.57.0 \
+  --tag "one-host-host-$suffix" "$recipe" >/dev/null
+test "$(docker run --rm --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges "one-host-host-$suffix" --version)" = "functions-host 0.57.0"
 built_images+=("one-host-host-$suffix")
 host_digest=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$REGISTRY_FUNCTIONS_BUNDLE,target=/run/bundle,readonly" \
   "one-host-host-$suffix" --digest /run/bundle)

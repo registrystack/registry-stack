@@ -556,7 +556,9 @@ class Installation:
                     print(f"registry-stack: {message}", file=sys.stderr)
 
     def render_job(self, kind, overrides=None, *, product="breg"):
-        name = f"{kind[:12]}-{uuid.uuid4().hex[:8]}"
+        coordinator_initial = product == "coordinator" and kind == "apply-initial"
+        name = ("initial-" + self.args.bundle_manifest_sha256[:16] if coordinator_initial
+                else f"{kind[:12]}-{uuid.uuid4().hex[:8]}")
         # Only --operator-reference supplies the reference, never a values file.
         reference = None
         if product == "breg" and kind in ACTIVATION_KINDS:
@@ -576,6 +578,8 @@ class Installation:
                 self.kubectl("create", "--dry-run=client", "-f", "-", "-o", "json", data=manifest)
             )
             name_reviewed_operation(job, policy, kind, name, reference, product=product)
+            if coordinator_initial:
+                job["metadata"]["annotations"][BUNDLE_ANNOTATION] = self.args.bundle_manifest_sha256
             return job, policy, digest
         # Values travel over standard input so the reference is never parsed
         # as a Helm --set expression.
@@ -645,6 +649,59 @@ class Installation:
             raise OperationError(f"{label} {kind} failed in Job {name}{suffix}. Review the Job and product ledger.")
         return report, digest
 
+    def coordinator_receipt_name(self):
+        return self.args.release + "-coordinator-activation"
+
+    def coordinator_activation_evidence(self, digest, active):
+        """Bind reopen to an immutable receipt or the retained successful apply Job."""
+        name = self.coordinator_receipt_name()
+        expected = {
+            "apiVersion": "v1", "kind": "ConfigMap", "immutable": True,
+            "metadata": {"name": name, "namespace": self.args.namespace},
+            "data": {
+                "bundle": self.args.bundle_manifest_sha256, "databaseId": self.coordinator_database_id,
+                "workflowsDigest": digest, "activationId": active["activationId"],
+            },
+        }
+        try:
+            if self.bundle_configmap(expected) is not None:
+                return active["activationId"]
+        except OperationError as error:
+            raise OperationError("The live activation does not match the recorded Coordinator activation receipt.") from error
+        job, _, job_digest = self.render_job("apply-initial", product="coordinator")
+        job_name = job["metadata"]["name"]
+        output = self.kubectl("get", "job", job_name, "--ignore-not-found", "-o", "json")
+        retained = decode_json(output, "Reviewed Coordinator activation Job") if output.strip() else {}
+        metadata = retained.get("metadata", {})
+        if (job_digest != digest or metadata.get("name") != job_name
+                or metadata.get("namespace") != self.args.namespace or not metadata.get("uid")
+                or metadata.get("deletionTimestamp") is not None
+                or any(metadata.get("annotations", {}).get(key) != value
+                       for key, value in job["metadata"]["annotations"].items())
+                or not any(c.get("type") == "Complete" and c.get("status") == "True"
+                           for c in retained.get("status", {}).get("conditions", []))):
+            raise OperationError("No complete review-bound Job proves the recorded Coordinator activation. Keep the front closed and inspect the Job and ledger.")
+        report = decode_job_report(self.kubectl("logs", f"job/{job_name}", "--container", "coordinatorctl"),
+                                   "apply-initial", job_name, "Coordinator")
+        observed = report.get("activation")
+        if (report.get("ok") is not True or report.get("command") != "apply"
+                or report.get("workflowsDigest") != digest
+                or not coordinator_active_matches(observed, digest, self.coordinator_database_id)
+                or observed["activationId"] != active["activationId"]):
+            raise OperationError("The live activation differs from the recorded Coordinator activation in the reviewed Job.")
+        try:
+            created = decode_json(
+                self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(expected)),
+                "Coordinator activation receipt",
+            )
+        except OperationError:
+            if self.bundle_configmap(expected) is None:
+                raise
+        else:
+            if not self.bundle_configmap_matches(created, expected):
+                raise OperationError("The Coordinator activation receipt did not preserve the reviewed identity.")
+        return active["activationId"]
+
     def abandon_job(self, job, policy):
         """Release a Job's policy and lock once Kubernetes confirms it never created the Job."""
         try:
@@ -671,6 +728,13 @@ class Installation:
                 file=sys.stderr,
             )
 
+    def require_ordinary_coordinator_stop(self, recorded):
+        if not self.coordinator_database_id and recorded.get("coordinator", {}).get("enabled"):
+            raise OperationError(
+                "Coordinator requires its reviewed bundle for operator mutations. "
+                "Use the reviewed bundle or the ordinary chart and Coordinator procedure."
+            )
+
     def stop(self):
         releases = self.releases()
         if not releases:
@@ -681,6 +745,7 @@ class Installation:
             recorded = self.require_reviewed_revision(releases)
         else:
             recorded = self.values(all_values=False) or {}
+            self.require_ordinary_coordinator_stop(recorded)
         stopped = release_values(recorded, serve=False)
         if self.coordinator_database_id:
             stopped = without_coordinator(stopped)
@@ -1048,8 +1113,10 @@ class Installation:
     def upgrade(self):
         if not self.releases():
             raise OperationError("Helm has no existing release to upgrade.")
+        live_values = self.values()
+        self.require_ordinary_coordinator_stop(live_values)
         self.check_serving_render()
-        deployed = self.values()["breg"]
+        deployed = live_values["breg"]
         current = deployed["package"]["expectedDigest"]
         target = self.target["breg"]["package"]
         digest = target["expectedDigest"]
@@ -1168,6 +1235,13 @@ class Installation:
                 raise OperationError("The serving Coordinator lost its activation. Inspect deployment-status and recover it explicitly.")
             if coordinator_initial and not getattr(self.args, "operator_reference", None):
                 raise OperationError("Activating Coordinator needs --operator-reference.")
+            if coordinator_initial:
+                receipt = self.kubectl("get", "configmap", self.coordinator_receipt_name(),
+                                       "--ignore-not-found", "-o", "name")
+                if receipt.strip():
+                    raise OperationError("The recorded Coordinator activation is missing from the database. Use its recovery procedure.")
+            else:
+                recorded_activation = self.coordinator_activation_evidence(coordinator_digest, coordinator_plan["active"])
         if existing and action:
             self.stop()
         elif not existing:
@@ -1183,8 +1257,9 @@ class Installation:
                 if (report.get("workflowsDigest") != coordinator_digest
                         or not coordinator_active_matches(active, coordinator_digest, self.coordinator_database_id)):
                     raise OperationError("Coordinator initial apply did not verify the reviewed activation.")
+                recorded_activation = self.coordinator_activation_evidence(coordinator_digest, active)
             coordinator = self.coordinator_status()
-            if coordinator["active"]["activationId"] != active["activationId"]:
+            if coordinator["active"]["activationId"] != recorded_activation:
                 raise OperationError("The reviewed Coordinator activation changed before serving. Inspect deployment-status.")
             status = {**status, "coordinator": coordinator}
         self.apply_release(serve=True)

@@ -1519,6 +1519,18 @@ class OneHostTest(ChartTest):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("targets coordinator, which this release does not serve", refused.stderr)
 
+    def test_coordinator_route_requires_both_network_policies(self):
+        for component in ("session", "coordinator"):
+            with self.subTest(component=component):
+                result = helm_template([
+                    "--set-json", 'session.upstreams=[{"cluster":"workflow","listenPort":8510,"target":"coordinator"}]',
+                    "--set", "application.enabled=false",
+                    "--set", "application.serve=false",
+                    "--set", f"{component}.networkPolicy.enabled=false",
+                ], values=(FIXTURE, WORKFLOW, ONE_HOST))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{component}.networkPolicy.enabled", result.stderr)
+
     def test_coordinator_initial_job_uses_guard_and_separate_migration_inputs(self):
         docs = render(
             ["--set", "coordinator.serve=false",
@@ -1528,6 +1540,7 @@ class OneHostTest(ChartTest):
         )
         job = of_kind(docs, "Job")[0]
         self.assertEqual(container(job, "coordinatorctl")["args"][-2:], ["apply", "--initial-only"])
+        self.assertNotIn("ttlSecondsAfterFinished", job["spec"])
         volumes = pod_spec(job)["volumes"]
         self.assertIn("coordinator-migration-inputs",
                       [v.get("secret", {}).get("secretName") for v in volumes])

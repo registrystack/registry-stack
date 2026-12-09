@@ -104,8 +104,10 @@ if ! cmp -s -- \
 fi
 
 build_context="."
+image_args=()
 if [[ "${name}" == functions-host ]]; then
   build_context="${release_image_context}/${functions_source}"
+  image_args+=(--build-arg "FUNCTIONS_HOST_VERSION=${version_label}")
   for input in .dockerignore package.json package-lock.json host.mjs static-types.json function-node.sh egress-fetch.mjs; do
     if [[ ! -f "${build_context}/${input}" || -L "${build_context}/${input}" ]] ||
       ! cmp -s -- "${repo_root}/${functions_source}/${input}" "${build_context}/${input}"; then
@@ -200,6 +202,7 @@ docker buildx build \
   --label "org.opencontainers.image.revision=${revision_label}" \
   --label "org.opencontainers.image.version=${version_label}" \
   --build-arg "SOURCE_DATE_EPOCH=${source_date_epoch}" \
+  "${image_args[@]}" \
   --metadata-file "${metadata_file}" \
   "${no_cache_args[@]}" \
   "${cache_args[@]}" \

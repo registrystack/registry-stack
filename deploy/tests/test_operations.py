@@ -413,6 +413,8 @@ class CoordinatorLifecycleTest(unittest.TestCase):
         )
         installation.args.bundle_review = installation.args.values.parent
         installation.args.coordinator_database_id = "workflows-db"
+        installation.kubectl = Mock(return_value="")
+        installation.coordinator_activation_evidence = Mock(side_effect=lambda digest, active: active["activationId"])
         installation.require_reviewed_revision = Mock(return_value=deployed)
         breg_job = installation.job.side_effect
         active = {"activationId": "initial", "databaseId": "workflows-db",
@@ -474,6 +476,88 @@ class CoordinatorLifecycleTest(unittest.TestCase):
             installation.apply()
         installation.job.assert_not_called()
         self.assertEqual(attempts, [])
+
+    def test_ordinary_mutations_refuse_managed_coordinator_before_writes(self):
+        for operation in ("stop", "upgrade"):
+            with self.subTest(operation=operation):
+                installation, attempts = self.coordinator_installation(deployed=self.target)
+                installation.args.bundle_review = None
+                installation.args.coordinator_database_id = None
+                installation.stop = Installation.stop.__get__(installation)
+                installation.kubectl = Mock(return_value='{"items": []}')
+                installation.chart = installation.args.values
+                installation.upgrade_record = Mock(return_value=None)
+                installation.verify_backup = Mock(side_effect=OperationError("Unguarded upgrade reached backup verification"))
+                with self.assertRaisesRegex(OperationError, "Coordinator.*reviewed bundle"):
+                    getattr(installation, operation)()
+                installation.job.assert_not_called()
+                self.assertEqual(attempts, [])
+
+    def test_reopen_requires_recorded_identity_for_same_digest(self):
+        installation, attempts = self.coordinator_installation(deployed=self.target)
+        original = installation.job.side_effect
+        independent = original("deployment-status", OTHER_DIGEST, product="coordinator")[0]["active"]
+        independent["activationId"] = "independent"
+
+        def job(kind, digest, *, product="breg"):
+            if product == "coordinator" and kind == "plan":
+                plan, _ = original(kind, digest, product=product)
+                return dict(plan, active=independent, workflows=[
+                    {"change": "unchanged", "packageDigest": DIGEST, "activePackageDigest": DIGEST},
+                ]), digest
+            if product == "coordinator" and kind == "deployment-status":
+                status, _ = original(kind, digest, product=product)
+                return dict(status, active=independent), digest
+            return original(kind, digest, product=product)
+
+        installation.job.side_effect = job
+        installation.coordinator_activation_evidence = Mock(
+            side_effect=OperationError("The live activation differs from the recorded Coordinator activation.")
+        )
+        with self.assertRaisesRegex(OperationError, "recorded Coordinator activation"):
+            installation.apply()
+        self.assertEqual(attempts, [])
+
+    def test_lost_apply_receipt_recovers_only_from_completed_exact_job(self):
+        installation, _ = self.coordinator_installation()
+        installation.args.bundle_manifest_sha256 = "d" * 64
+        metadata = {
+            "name": "directory-initial-dddddddddddddddd", "namespace": "pilot", "uid": "job-uid",
+            "annotations": {"registrystack.org/reviewed-bundle-sha256": "d" * 64},
+        }
+        job = {"metadata": metadata, "status": {"conditions": [{"type": "Complete", "status": "True"}]}}
+        installation.render_job = Mock(return_value=(job, None, OTHER_DIGEST))
+        active = {"activationId": "committed", "databaseId": "workflows-db", "packageDigest": OTHER_DIGEST,
+                  "roleMode": "split", "posture": "production"}
+        report = {"ok": True, "command": "apply", "workflowsDigest": OTHER_DIGEST, "activation": active}
+        record = None
+
+        def kubectl(command, *args, data=None):
+            nonlocal record
+            if (command, args[0]) == ("get", "configmap"):
+                return json.dumps(record) if record is not None else ""
+            if (command, args[0]) == ("get", "job"):
+                return json.dumps(job)
+            if command == "logs":
+                return json.dumps(report)
+            if command == "create":
+                record = json.loads(data)
+                record["metadata"]["uid"] = "receipt-uid"
+                raise OperationError("Lost create response")
+            self.fail(f"Unexpected kubectl call: {command} {args}")
+
+        installation.kubectl = Mock(side_effect=kubectl)
+        evidence = Installation.coordinator_activation_evidence.__get__(installation)
+        with self.assertRaisesRegex(OperationError, "recorded Coordinator activation"):
+            evidence(OTHER_DIGEST, dict(active, activationId="independent"))
+        self.assertIsNone(record)
+        self.assertEqual(evidence(OTHER_DIGEST, active), "committed")
+        self.assertEqual(record["data"]["activationId"], "committed")
+        installation.render_job.reset_mock()
+        self.assertEqual(evidence(OTHER_DIGEST, active), "committed")
+        installation.render_job.assert_not_called()
+        with self.assertRaisesRegex(OperationError, "recorded Coordinator activation"):
+            evidence(OTHER_DIGEST, dict(active, activationId="independent"))
 
     def test_partial_stop_retains_dependencies_until_coordinator_terminates(self):
         installation, attempts = self.coordinator_installation(deployed=self.target)

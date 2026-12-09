@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "$#" == 2 && "$2" == --version ]]; then
+  printf 'functions-host %s\n' "${REGISTRY_FUNCTIONS_VERSION:-development}"
+  exit 0
+fi
+
 products_url=${REGISTRY_FUNCTIONS_PRODUCTS_URL:-}
 if [[ "$products_url" == \[*:*\]* ]]; then
   printf 'REGISTRY_FUNCTIONS_PRODUCTS_URL: use a name or an IPv4 address for the products door.\n' >&2
