@@ -77,20 +77,21 @@ Open the application URL from `rstack dev start` and sign in.
 The gateway checks the Session route before it forwards a frontend request or a WebSocket connection.
 The frontend server receives page traffic without session cookies or product credentials.
 
-To use `ui.dev` with more than one authored Session sign-in kind, give each kind
-its own non-root prefix. Keep that kind's page, asset, module and WebSocket URLs
-under its prefix. For example, set the Vite base for a reviewer frontend to
-`/review/` when that is the reviewer's page prefix. If a page owns `/` or the
-frontend needs shared root URLs, remove `ui.dev` and start the built preview.
-On Linux with Bubblewrap, you can keep the declaration and run
-`rstack dev start PROJECT --strict` to serve the built files.
+To use `ui.dev` with more than one authored Session sign-in kind, set `match: exact` on the root page (`prefix: /`) and keep each other kind under its own prefix such as `/review/`.
+Paths held by a Session page keep that page's sign-in check.
+Paths held by no page or module, such as Vite client and source modules, are served to any visitor signed in under one of the file's kinds, or anonymously when the Session file declares a public page.
+Configure `server.hmr.path` in Vite to a path outside every page prefix, such as `'__vite_hmr'`, so pages under non-root prefixes keep hot module replacement working without colliding with `/`.
+`rstack dev check` and `rstack dev start` refuse a prefix root page alongside another sign-in kind in live mode and point to `/pages/<i>/match` in the Session file.
+Because unrouted development server files are shared across the file's sign-in kinds, keep `server.fs.allow` restricted to the UI project, especially when sharing a preview with `--public-origin`.
+To serve the built files instead of the development server, remove `ui.dev`, or on Linux with Bubblewrap keep the declaration and run `rstack dev start PROJECT --strict`.
 
 If the development server exits, the run stops. In the run state directory, check
 `failed/<run-id>/logs/ui-dev-runtime.log`, fix the command or URL, and start again.
 
 {/* Evidence: crates/registry-rstack-dev/src/products.rs start_dev_ui, services_alive. */}
+{/* Evidence: crates/registry-rstack-dev/src/preview.rs check_session_ui_pages. */}
 {/* Evidence: clients/typescript/preview/gateway.mjs startPreviewGateway. */}
-{/* Evidence: products/platform/scripts/test-service-previews.mjs devUiPreview. */}
+{/* Evidence: products/platform/scripts/test-service-previews.mjs devUiPreview, mixedSignInLivePreview. */}
 
 To build a framework UI for a preview or export, add `build` under `ui`, for example
 `build: [pnpm, exec, vite, build]`. The builder writes the HTML and assets to `ui.output`.

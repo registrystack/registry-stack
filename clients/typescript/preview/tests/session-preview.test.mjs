@@ -1582,3 +1582,245 @@ test('Session admission that outlasts the page deadline answers the function tim
   assert.equal(host.calls.length, 0)
   assert.deepEqual(sessionPeer.calls.map(entry => entry.url), ['/session/me', '/check/api/functions/who'])
 })
+
+test('live mixed-kind preview admits unrouted dev-server files for any signed-in kind while keeping routed, reserved and malformed refusals before the dev server', async t => {
+  const applicantCookie = 'registry-session-' + runId + '=applicant'
+  const reviewerCookie = 'registry-session-' + runId + '=reviewer'
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url === '/session/me') {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true }))
+      return
+    }
+    const cookie = request.headers.cookie ?? ''
+    const kind = cookie.includes(applicantCookie) ? 'applicant'
+      : cookie.includes(reviewerCookie) ? 'reviewer' : null
+    const path = request.url.slice('/check'.length).split('?', 1)[0]
+    const allow = (path === '/' && kind === 'applicant')
+      || ((path === '/review/' || path.startsWith('/review/')) && kind === 'reviewer')
+    if (allow) {
+      response.writeHead(200, {
+        'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+      }).end()
+      return
+    }
+    const isRoute = path === '/' || path === '/review/' || path.startsWith('/review/')
+    if (!isRoute) {
+      response.writeHead(403, { 'registry-session-answer': '1', 'cache-control': 'no-store' }).end()
+      return
+    }
+    response.writeHead(302, {
+      location: '/session/sign-in?return=' + encodeURIComponent(request.url.slice('/check'.length)),
+      'registry-session-answer': '1',
+      'cache-control': 'no-store',
+    }).end()
+  })
+
+  const devRequests = []
+  const devUpgrades = []
+  const devServer = createServer((request, response) => {
+    devRequests.push({ method: request.method, url: request.url, ifNoneMatch: request.headers['if-none-match'] })
+    if (request.headers['if-none-match'] === '"v1"') {
+      response.writeHead(304, { etag: '"v1"' }).end()
+      return
+    }
+    response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', etag: '"v1"' })
+      .end(request.method === 'HEAD' ? '' : 'dev:' + request.url)
+  })
+  devServer.on('upgrade', (request, socket) => {
+    devUpgrades.push({ url: request.url, protocol: request.headers['sec-websocket-protocol'] })
+    const accept = createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+      + 'Sec-WebSocket-Accept: ' + accept + '\r\nSec-WebSocket-Protocol: vite-hmr\r\n\r\n')
+    socket.end()
+  })
+  await new Promise(resolve => devServer.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => devServer.close(resolve)))
+  const devOrigin = 'http://127.0.0.1:' + devServer.address().port
+
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin,
+    checkOrigin: sessionPeer.origin,
+    actorProfiles: { applicant: null, reviewer: null },
+    timeoutMilliseconds: 500,
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
+    devUiUrl: new URL(devOrigin), session,
+    sessionProducts: { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' } },
+    sessionRoutes: [{ product: 'permits', prefix: '/registry/breg/', rewrite: '/', signIns: ['applicant'] }],
+    sessionPages: [
+      { prefix: '/', match: 'exact', signIn: 'applicant', public: false },
+      { prefix: '/review/', match: 'prefix', signIn: 'reviewer', public: false },
+    ],
+    privateSourceRelay: true,
+    preview: { page: '/', functions: [], actors: { applicant: { breg: {} }, reviewer: { breg: {} } } },
+  })
+  t.after(() => gateway.close())
+
+  const cookies = { applicant: applicantCookie, reviewer: reviewerCookie, anonymous: undefined }
+  const send = (who, path, { method = 'GET', ifNoneMatch } = {}) => new Promise((resolve, reject) => {
+    const headers = {}
+    if (cookies[who]) headers.cookie = cookies[who]
+    if (ifNoneMatch) headers['if-none-match'] = ifNoneMatch
+    const req = httpRequest(gateway.origin, { method, path, headers }, res => {
+      const chunks = []
+      res.on('data', chunk => chunks.push(chunk))
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }))
+    })
+    req.on('error', reject).end()
+  })
+  const upgrade = (who, path) => new Promise((resolve, reject) => {
+    const headers = {
+      connection: 'Upgrade', upgrade: 'websocket', origin: gateway.origin,
+      'sec-websocket-key': randomBytes(16).toString('base64'), 'sec-websocket-version': '13',
+      'sec-websocket-protocol': 'vite-hmr',
+    }
+    if (cookies[who]) headers.cookie = cookies[who]
+    const req = httpRequest(gateway.origin, { path, headers }, res => {
+      res.resume()
+      resolve({ status: res.statusCode })
+    })
+    req.on('upgrade', (res, socket) => {
+      socket.destroy()
+      resolve({ status: res.statusCode })
+    })
+    req.on('error', reject).end()
+  })
+
+  // Routed paths: owning kind succeeds, other kind and anonymous are refused with zero dev-server hits.
+  for (const path of ['/', '/?view=home']) {
+    assert.equal((await send('applicant', path)).status, 200, path)
+    const before = devRequests.length
+    for (const who of ['reviewer', 'anonymous']) {
+      for (const ifNoneMatch of [undefined, '"v1"']) {
+        const res = await send(who, path, { ifNoneMatch })
+        assert.equal(res.status, 302, `${who} ${path}`)
+      }
+    }
+    assert.equal(devRequests.length, before, `Refused ${path} reached the dev server`)
+  }
+  for (const path of ['/review/', '/review/index.html', '/%72eview/']) {
+    assert.equal((await send('reviewer', path)).status, 200, path)
+    const before = devRequests.length
+    for (const who of ['applicant', 'anonymous']) {
+      for (const ifNoneMatch of [undefined, '"v1"']) {
+        const res = await send(who, path, { ifNoneMatch })
+        assert.equal(res.status, 302, `${who} ${path}`)
+      }
+    }
+    assert.equal(devRequests.length, before, `Refused ${path} reached the dev server`)
+  }
+
+  // Unrouted dev-server files: admitted for applicant and reviewer (GET, HEAD, 304); refused for anonymous with zero dev-server hits.
+  const devFiles = [
+    '/src/main.tsx', '/@vite/client', '/@fs/workspace/web/src/shared.ts',
+    '/src/shared.ts?raw', '/node_modules/.vite/deps/chunk.js', '/package.json',
+  ]
+  for (const path of devFiles) {
+    for (const who of ['applicant', 'reviewer']) {
+      for (const method of ['GET', 'HEAD']) {
+        const ok = await send(who, path, { method })
+        assert.equal(ok.status, 200, `${who} ${method} ${path}`)
+        const cached = await send(who, path, { method, ifNoneMatch: '"v1"' })
+        assert.equal(cached.status, 304, `${who} ${method} 304 ${path}`)
+      }
+    }
+    const before = devRequests.length
+    for (const method of ['GET', 'HEAD']) {
+      for (const ifNoneMatch of [undefined, '"v1"']) {
+        const denied = await send('anonymous', path, { method, ifNoneMatch })
+        assert.equal(denied.status, 302, `anonymous ${method} ${path}`)
+        assert.equal(denied.headers.location, '/session/sign-in?return=%2F')
+      }
+    }
+    assert.equal(devRequests.length, before, `Anonymous ${path} reached the dev server`)
+  }
+
+  // Refusals: path parameters, percent-encoded slashes, dot segments, and reserved paths must never reach the dev server.
+  const beforeRefusals = devRequests.length
+  const refusedPaths = [
+    '/review;x/', '/review%3bx/', '/%2fsrc/main.tsx', '/src/%2Fmain.tsx',
+    '/src/../package.json', '/review/../src/main.tsx', '/src/%2e%2e/package.json',
+    '/%73ession/me', '/registry-call-pass', '/registry-call-pass/x',
+    '/api/functions/demo', '/registry/breg/v1/records', '/_rstack/actor', '/source/v1/proposals',
+  ]
+  for (const who of ['applicant', 'reviewer', 'anonymous']) {
+    const me = await send(who, '/session/me')
+    assert.equal(me.status, 200)
+    for (const path of refusedPaths) {
+      const res = await send(who, path)
+      assert.ok(res.status >= 400, `${who} ${path} should be refused, got ${res.status}`)
+    }
+  }
+  assert.equal(devRequests.length, beforeRefusals, 'A refused or reserved path reached the dev server')
+
+  // WebSocket upgrades: routed paths keep their kind; unrouted HMR path admits both kinds and refuses anonymous.
+  assert.equal((await upgrade('applicant', '/')).status, 101)
+  assert.equal((await upgrade('reviewer', '/review/')).status, 101)
+  assert.equal((await upgrade('applicant', '/__vite_hmr?token=dev')).status, 101)
+  assert.equal((await upgrade('reviewer', '/__vite_hmr?token=dev')).status, 101)
+  const beforeRefusedUpgrades = devUpgrades.length
+  assert.equal((await upgrade('reviewer', '/')).status, 302)
+  assert.equal((await upgrade('anonymous', '/')).status, 302)
+  assert.equal((await upgrade('applicant', '/review/')).status, 302)
+  assert.equal((await upgrade('anonymous', '/__vite_hmr?token=dev')).status, 302)
+  for (const path of [
+    '/review;x/', '/%2fhmr', '/../hmr', '/session/ws', '/registry-call-pass',
+    '/api/functions/demo', '/registry/breg/v1/records', '/_rstack/ws', '/source/v1/proposals',
+  ]) {
+    for (const who of ['applicant', 'reviewer', 'anonymous']) {
+      assert.equal((await upgrade(who, path)).status, 403, `${who} upgrade ${path}`)
+    }
+  }
+  assert.equal(devUpgrades.length, beforeRefusedUpgrades, 'A refused upgrade reached the dev server')
+})
+
+test('live preview with a public page admits unrouted dev-server files anonymously while keeping signed pages protected', async t => {
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url === '/check/public/' || request.url.startsWith('/check/public/')) {
+      response.writeHead(200, {
+        'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+      }).end()
+      return
+    }
+    response.writeHead(302, {
+      location: '/session/sign-in?return=' + encodeURIComponent(request.url.slice('/check'.length)),
+      'registry-session-answer': '1',
+      'cache-control': 'no-store',
+    }).end()
+  })
+  const devRequests = []
+  const devServer = createServer((request, response) => {
+    devRequests.push(request.url)
+    response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }).end('ok')
+  })
+  devServer.on('upgrade', (_request, socket) => {
+    const accept = createHash('sha1').update(_request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+      + 'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n')
+    socket.end()
+  })
+  await new Promise(resolve => devServer.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => devServer.close(resolve)))
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin,
+    actorProfiles: { reviewer: null }, timeoutMilliseconds: 500,
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
+    devUiUrl: new URL('http://127.0.0.1:' + devServer.address().port), session,
+    sessionProducts: { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' } },
+    sessionPages: [
+      { prefix: '/public/', match: 'prefix', signIn: null, public: true },
+      { prefix: '/review/', match: 'prefix', signIn: 'reviewer', public: false },
+    ],
+    preview: { page: '/public/index.html', functions: [], actors: { reviewer: { breg: {} } } },
+  })
+  t.after(() => gateway.close())
+
+  assert.equal((await fetch(gateway.origin + '/@vite/client', { redirect: 'manual' })).status, 200)
+  assert.equal((await fetch(gateway.origin + '/src/main.tsx', { redirect: 'manual' })).status, 200)
+  const before = devRequests.length
+  assert.equal((await fetch(gateway.origin + '/review/', { redirect: 'manual' })).status, 302)
+  assert.equal(devRequests.length, before, 'Anonymous /review/ reached the dev server')
+})

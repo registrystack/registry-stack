@@ -240,7 +240,7 @@ function checkSession(artifact, run) {
   const allowedKeys = [
     'publicOrigin', 'checkOrigin', 'passCheckOrigin', 'reviewCheckOrigin',
     'actorProfiles', 'products', 'serviceProducts', 'reviewRelay', 'functionDoor',
-    'moduleRoutes', 'pagePrefixes', 'callerActors', 'browserOrigin', 'issuerUpstream',
+    'moduleRoutes', 'pages', 'callerActors', 'browserOrigin', 'issuerUpstream',
   ]
   const aliases = artifact.preview.actors === undefined
     ? [artifact.preview.actor].filter(alias => typeof alias === 'string')
@@ -297,13 +297,18 @@ function checkSession(artifact, run) {
         && (profile === null || (typeof profile === 'string' && localId.test(profile))))
   })
   const primary = plainObject(session?.products?.[artifact.product.id]) ? session.products[artifact.product.id] : undefined
-  const validRoutes = session?.moduleRoutes === undefined && session?.pagePrefixes === undefined && session?.callerActors === undefined
-    || Array.isArray(session?.moduleRoutes) && Array.isArray(session?.pagePrefixes)
+  const validPage = page => plainObject(page) && Object.keys(page).length === 4
+    && cleanPrefix(page.prefix)
+    && (page.match === 'prefix' || (page.match === 'exact' && page.prefix === '/'))
+    && typeof page.public === 'boolean'
+    && (page.public ? page.signIn === null : typeof page.signIn === 'string' && localId.test(page.signIn))
+  const validRoutes = session?.moduleRoutes === undefined && session?.pages === undefined && session?.callerActors === undefined
+    || Array.isArray(session?.moduleRoutes) && Array.isArray(session?.pages)
       && session.moduleRoutes.every(route => plainObject(route) && Object.hasOwn(session.products ?? {}, route.product)
         && cleanPrefix(route.prefix) && (route.rewrite === null || cleanPrefix(route.rewrite))
         && (route.signIns === null
           || (Array.isArray(route.signIns) && route.signIns.every(kind => typeof kind === 'string' && localId.test(kind)))))
-      && session.pagePrefixes.every(cleanPrefix)
+      && session.pages.every(validPage)
       && Array.isArray(session?.callerActors) && session.callerActors.every(entry => Array.isArray(entry) && entry.length === 4
         && entry.slice(0, 3).every(field => typeof field === 'string' && field.length > 0)
         && aliases.includes(entry[3]))

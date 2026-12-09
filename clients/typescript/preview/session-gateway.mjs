@@ -455,6 +455,9 @@ export function createSessionGateway({
 
   return Object.freeze({
     check,
+    checkAs(prefix, request, options) {
+      return check({ ...request, target: prefix }, options)
+    },
     passCheck,
     reviewCheck(request) {
       let headers

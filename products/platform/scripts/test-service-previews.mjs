@@ -1867,27 +1867,255 @@ async function main() {
     assert.equal(await treeDigest(project), before, 'npm ci modified the delivered example.')
     return project
   }
-  async function requireBuiltMixedSignInPreview(project) {
-    const service = join(project, 'service.yaml')
-    const built = await readFile(service, 'utf8')
-    const remedy = 'Use the built preview, or give each sign-in kind its own non-root prefix '
-      + 'and keep its page, asset, module, and WebSocket URLs under that prefix.'
+  async function mixedSignInLivePreview(project) {
+    const viteBin = join(dirname(dirname(browserModule)), 'vite', 'bin', 'vite.js')
+    assert.ok((await stat(viteBin)).isFile(), 'The live mixed-kind browser test requires vite beside playwright-core.')
+    const liveProject = join(scratch, basename(project) + '-live-vite')
+    await cp(project, liveProject, { recursive: true, verbatimSymlinks: true })
+    const reservation = createServer().listen(0, '127.0.0.1')
+    await once(reservation, 'listening')
+    const vitePort = reservation.address().port
+    await new Promise(resolve => reservation.close(resolve))
+    const service = join(liveProject, 'service.yaml')
+    const sessionFile = join(liveProject, 'session.yaml')
+    const planFile = join(liveProject, 'dev.yaml')
+    const remedy = 'Set match: exact on the root page so / belongs to that page and '
+      + "the development server's files are shared by the signed-in pages, or remove ui.dev to start the built preview."
     await replaceIn(service, '  output: dist\n', `  output: dist
   dev:
-    command: [node, --version]
-    url: http://127.0.0.1:5173/
+    command: [node, ${JSON.stringify(viteBin)}, --host, 127.0.0.1, --port, "${vitePort}", --strictPort]
+    url: http://127.0.0.1:${vitePort}/
 `)
     try {
+      // (i) Prefix root with another sign-in kind is refused at /pages/0/match in the Session file.
       for (const action of ['check', 'start']) {
-        await assert.rejects(execute(rstack, devArgs(action, project), { env, timeout: 30_000 }), error => {
-          assert.ok(Number.isInteger(error.code) && error.code !== 0, `rstack dev ${action} did not refuse the live preview.`)
-          assert.ok((error.stdout + error.stderr).includes(remedy),
-            `rstack dev ${action} did not explain how to preview the mixed sign-in pages.`)
+        await assert.rejects(execute(rstack, devArgs(action, liveProject), { env, timeout: 30_000 }), error => {
+          assert.ok(Number.isInteger(error.code) && error.code !== 0, `rstack dev ${action} did not refuse the prefix-root live preview.`)
+          const output = error.stdout + error.stderr
+          assert.ok(output.includes('session.yaml'), `rstack dev ${action} did not point at session.yaml.`)
+          assert.ok(output.includes('/pages/0/match'), `rstack dev ${action} did not point at /pages/0/match.`)
+          assert.ok(output.includes('A live development UI cannot share a root page that holds every path with pages of another sign-in kind.'),
+            `rstack dev ${action} did not report the mixed prefix-root refusal.`)
+          assert.ok(output.includes(remedy), `rstack dev ${action} did not name match: exact as the fix.`)
           return true
         })
       }
+
+      // (ii) Exact root alongside /review/ starts with real Vite and real Session, loads TS modules
+      // for both kinds, keeps routed and anonymous refusals, and hot-updates a shared module without reload.
+      await replaceIn(sessionFile,
+        '  - prefix: /\n    signIn: citizen_portal\n',
+        '  - prefix: /\n    match: exact\n    signIn: citizen_portal\n')
+      await replaceIn(sessionFile, '  - prefix: /review.html\n', '  - prefix: /review/\n')
+      await replaceIn(planFile, '  page: /review.html\n', '  page: /review/index.html\n')
+
+      const ui = join(liveProject, 'web')
+      await rm(join(ui, 'public'), { recursive: true })
+      await rm(join(ui, 'src'), { recursive: true })
+      await mkdir(join(ui, 'src'), { recursive: true })
+      await mkdir(join(ui, 'review'), { recursive: true })
+      await writeFile(join(ui, 'vite.config.mjs'), `export default {
+  base: '/',
+  server: {
+    host: '127.0.0.1',
+    strictPort: true,
+    hmr: {
+      path: '__vite_hmr',
+    },
+  },
+}
+`)
+      const sharedFile = join(ui, 'src', 'shared.ts')
+      const sharedInitial = `export const label: string = 'initial-shared-value'
+
+export function renderShared(role: string, target: HTMLElement): void {
+  target.textContent = role + ':' + label
+}
+
+if (import.meta.hot) {
+  import.meta.hot.accept((next) => {
+    if (!next) return
+    const target = document.getElementById('shared')
+    const role = document.documentElement.dataset.role ?? ''
+    if (target) next.renderShared(role, target)
+    document.documentElement.dataset.hmrUpdates = String(
+      Number(document.documentElement.dataset.hmrUpdates ?? '0') + 1,
+    )
+  })
+}
+`
+      await writeFile(sharedFile, sharedInitial)
+      await writeFile(join(ui, 'src', 'applicant.ts'), `import { renderShared } from './shared.ts'
+document.documentElement.dataset.role = 'applicant'
+document.documentElement.dataset.bootId = crypto.randomUUID()
+const target = document.getElementById('shared')
+if (target) renderShared('applicant', target)
+document.documentElement.dataset.previewLoaded = 'true'
+`)
+      await writeFile(join(ui, 'src', 'reviewer.ts'), `import { renderShared } from './shared.ts'
+document.documentElement.dataset.role = 'reviewer'
+document.documentElement.dataset.bootId = crypto.randomUUID()
+const target = document.getElementById('shared')
+if (target) renderShared('reviewer', target)
+document.documentElement.dataset.previewLoaded = 'true'
+`)
+      await writeFile(join(ui, 'index.html'), `<!doctype html>
+<html lang="en">
+  <head><title>Applicant live preview</title></head>
+  <body>
+    <div id="shared"></div>
+    <script type="module" src="/src/applicant.ts"></script>
+  </body>
+</html>
+`)
+      await writeFile(join(ui, 'review', 'index.html'), `<!doctype html>
+<html lang="en">
+  <head><title>Reviewer live preview</title></head>
+  <body>
+    <div id="shared"></div>
+    <script type="module" src="/src/reviewer.ts"></script>
+  </body>
+</html>
+`)
+      assert.equal((await dev('check', liveProject)).ok, true)
+
+      keepScratch = true
+      const report = await dev('start', liveProject, '--ttl', '5m')
+      try {
+        assert.equal(report.status, 'ready')
+        const application = loopback(report.application)
+        const signInUrls = new Map(report.externalSignIns.map(({ kind, signIn }) => [kind, new URL(signIn)]))
+        assert.equal(signInUrls.get('citizen_portal')?.searchParams.get('return'), '/')
+        assert.equal(signInUrls.get('esignet-reviewer')?.searchParams.get('return'), '/review/index.html')
+
+        for (const unrouted of ['/@vite/client', '/src/shared.ts']) {
+          const anon = await fetch(new URL(unrouted, application), { redirect: 'manual', signal: AbortSignal.timeout(5_000) })
+          assert.equal(anon.status, 302, `Anonymous ${unrouted} must be refused.`)
+          assert.equal(anon.headers.get('location'), '/session/sign-in?return=%2F')
+          await anon.body?.cancel()
+        }
+
+        const author = await browser.newPage()
+        const reviewer = await browser.newPage()
+        try {
+          const watchPage = page => {
+            const state = { loads: 0, sockets: [], closedSockets: [], moduleUrls: [] }
+            page.on('load', () => { state.loads += 1 })
+            page.on('response', response => {
+              const url = new URL(response.url())
+              if (url.origin === application.origin && url.pathname.startsWith('/src/') && response.status() === 200) {
+                state.moduleUrls.push(url.pathname)
+              }
+            })
+            page.on('websocket', socket => {
+              const url = new URL(socket.url())
+              state.sockets.push(url.pathname)
+              socket.on('close', () => state.closedSockets.push(url.pathname))
+            })
+            return state
+          }
+          const authorState = watchPage(author)
+          const reviewerState = watchPage(reviewer)
+
+          const signIn = async (page, actor, landing, start) => {
+            await page.goto(start.href)
+            await page.locator(`input[name="identity"][value="${actor}"]`).check()
+            await Promise.all([
+              page.waitForURL(landing.href),
+              page.getByRole('button', { name: 'Sign in', exact: true }).click(),
+            ])
+          }
+
+          await signIn(author, 'author', new URL('/', application), signInUrls.get('citizen_portal'))
+          await author.locator('html[data-preview-loaded="true"]').waitFor({ state: 'attached' })
+          await signIn(reviewer, 'reviewer', new URL('/review/index.html', application), signInUrls.get('esignet-reviewer'))
+          await reviewer.locator('html[data-preview-loaded="true"]').waitFor({ state: 'attached' })
+
+          assert.equal(await author.locator('#shared').textContent(), 'applicant:initial-shared-value')
+          assert.equal(await reviewer.locator('#shared').textContent(), 'reviewer:initial-shared-value')
+          assert.ok(authorState.moduleUrls.includes('/src/applicant.ts'), 'Applicant TS module did not load via application origin.')
+          assert.ok(authorState.moduleUrls.includes('/src/shared.ts'), 'Shared TS module did not load for applicant.')
+          assert.ok(reviewerState.moduleUrls.includes('/src/reviewer.ts'), 'Reviewer TS module did not load via application origin.')
+          assert.ok(reviewerState.moduleUrls.includes('/src/shared.ts'), 'Shared TS module did not load for reviewer.')
+
+          // Wait until both HMR sockets are open on /__vite_hmr.
+          for (const [label, state] of [['applicant', authorState], ['reviewer', reviewerState]]) {
+            const deadline = Date.now() + 10_000
+            while (!state.sockets.includes('/__vite_hmr') && Date.now() < deadline) {
+              await wait(100)
+            }
+            assert.ok(state.sockets.includes('/__vite_hmr'), `The ${label} HMR socket did not connect on /__vite_hmr.`)
+            assert.ok(!state.closedSockets.includes('/__vite_hmr'), `The ${label} HMR socket closed unexpectedly.`)
+          }
+
+          // Cross-kind routed pages and root upgrade stay refused.
+          const authorReview = await browserFetch(author)(new URL('/review/', application), { redirect: 'manual' })
+          assert.equal(authorReview.status, 302)
+          await authorReview.body?.cancel()
+          const reviewerRoot = await browserFetch(reviewer)(new URL('/', application), { redirect: 'manual' })
+          assert.equal(reviewerRoot.status, 302)
+          await reviewerRoot.body?.cancel()
+          const reviewerRootUpgrade = await reviewer.evaluate(() => new Promise(resolve => {
+            const ws = new WebSocket(location.origin.replace('http:', 'ws:') + '/')
+            ws.onopen = () => { ws.close(); resolve('opened') }
+            ws.onerror = () => resolve('rejected')
+            ws.onclose = () => resolve('rejected')
+          }))
+          assert.equal(reviewerRootUpgrade, 'rejected', 'Reviewer WebSocket upgrade to exact root / must be refused.')
+
+          // Real hot update to the shared TS module must update both pages in place with zero page reloads.
+          const authorBoot = await author.evaluate(() => document.documentElement.dataset.bootId)
+          const reviewerBoot = await reviewer.evaluate(() => document.documentElement.dataset.bootId)
+          const authorLoadsBefore = authorState.loads
+          const reviewerLoadsBefore = reviewerState.loads
+
+          await writeFile(sharedFile, sharedInitial.replace('initial-shared-value', 'hot-updated-shared-value'))
+          await author.waitForFunction(
+            () => document.getElementById('shared')?.textContent === 'applicant:hot-updated-shared-value',
+            { timeout: 15_000 },
+          )
+          await reviewer.waitForFunction(
+            () => document.getElementById('shared')?.textContent === 'reviewer:hot-updated-shared-value',
+            { timeout: 15_000 },
+          )
+
+          assert.equal(await author.evaluate(() => document.documentElement.dataset.bootId), authorBoot,
+            'Applicant page reloaded instead of applying HMR.')
+          assert.equal(await reviewer.evaluate(() => document.documentElement.dataset.bootId), reviewerBoot,
+            'Reviewer page reloaded instead of applying HMR.')
+          assert.equal(authorState.loads, authorLoadsBefore, 'Applicant page fired a full reload during HMR.')
+          assert.equal(reviewerState.loads, reviewerLoadsBefore, 'Reviewer page fired a full reload during HMR.')
+          assert.ok(Number(await author.evaluate(() => document.documentElement.dataset.hmrUpdates ?? '0')) >= 1)
+          assert.ok(Number(await reviewer.evaluate(() => document.documentElement.dataset.hmrUpdates ?? '0')) >= 1)
+
+          // Product and function kind boundaries remain enforced in live mode.
+          const reviewerTasks = await reviewer.evaluate(async () => {
+            const answer = await fetch('/registry/casework/v1/review-tasks?queue=facility-addresses', {
+              headers: { 'registry-client': 'page', accept: 'application/json' },
+            })
+            return { status: answer.status, body: await answer.json() }
+          })
+          assert.equal(reviewerTasks.status, 200)
+          assert.ok(reviewerTasks.body.items.length > 0)
+          const authorCasework = await author.evaluate(async () => {
+            const answer = await fetch('/registry/casework/v1/review-tasks', {
+              headers: { 'registry-client': 'page', accept: 'application/json' },
+            })
+            return { status: answer.status, body: await answer.json() }
+          })
+          assert.equal(authorCasework.status, 403)
+          assert.equal(authorCasework.body.code, 'session.refused')
+        } finally {
+          await Promise.all([author.close(), reviewer.close()])
+        }
+      } finally {
+        const stopped = await dev('stop', report.run_id, '--clean')
+        assert.equal(stopped.cleaned, true)
+        keepScratch = false
+      }
+      console.log('Mixed sign-in live Vite preview refused a prefix root, loaded TS modules for both kinds with match: exact, and applied a shared-module HMR update without full reload.')
     } finally {
-      await writeFile(service, built)
+      await rm(liveProject, { recursive: true, force: true })
     }
   }
   async function runProject(project, functionName, journey, onReady, drive = exercise) {
@@ -2021,7 +2249,7 @@ async function main() {
         await checkCurrentSourceProfiles(review, async () =>
           JSON.parse((await execute(rstack, devArgs('check', review), { env })).stdout))
       } else {
-        await requireBuiltMixedSignInPreview(review)
+        await mixedSignInLivePreview(review)
       }
       const drive = currentSourcePageService
         ? currentSourcePageAsService
@@ -2041,7 +2269,7 @@ async function main() {
     if (!managed) {
       const review = await installProject('business-registration', 'current-source-esignet-review')
       await stageCurrentSourcePreview(review, { eSignet: true, pageAsService: true })
-      await requireBuiltMixedSignInPreview(review)
+      await mixedSignInLivePreview(review)
       const { result } = await runProject(review, 'review-context', null, undefined, currentSourceEsignetReview)
       const { privateListener, ...proof } = result
       if (privateListener) {

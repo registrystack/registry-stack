@@ -440,7 +440,11 @@ test('prepare accepts exactly the clean Registry Session path-prefix grammar', a
       casework: { origin: 'http://127.0.0.1:45674', actorProfiles: { applicant: 'caseworker' } },
     },
     moduleRoutes: [{ product: 'permits', prefix: '/_staff/', rewrite: '/', signIns: ['staff'] }],
-    pagePrefixes: ['/.portal/', '/' + 'a'.repeat(255)],
+    pages: [
+      { prefix: '/', match: 'exact', signIn: 'applicant', public: false },
+      { prefix: '/.portal/', match: 'prefix', signIn: 'staff', public: false },
+      { prefix: '/' + 'a'.repeat(255), match: 'prefix', signIn: null, public: true },
+    ],
     callerActors: [['staff', 'https://issuer.example', 'subject', 'applicant']],
   }
   const run = {
@@ -452,7 +456,7 @@ test('prepare accepts exactly the clean Registry Session path-prefix grammar', a
 
   const prepared = await prepareRuntimeConfig({ artifact, deployment, run })
   assert.deepEqual(prepared.preview.session.moduleRoutes, session.moduleRoutes)
-  assert.deepEqual(prepared.preview.session.pagePrefixes, session.pagePrefixes)
+  assert.deepEqual(prepared.preview.session.pages, session.pages)
 
   for (const prefix of [
     '', 'staff/', '/staff//records', '/staff/./records', '/staff/../records',
@@ -461,7 +465,24 @@ test('prepare accepts exactly the clean Registry Session path-prefix grammar', a
   ]) {
     await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: {
       ...run,
-      preview: { ...run.preview, session: { ...session, pagePrefixes: [prefix] } },
+      preview: {
+        ...run.preview,
+        session: { ...session, pages: [{ prefix, match: 'prefix', signIn: 'staff', public: false }] },
+      },
+    } }), /Session preview needs distinct checked listeners/u)
+  }
+  for (const badPage of [
+    { prefix: '/review/', match: 'exact', signIn: 'staff', public: false },
+    { prefix: '/', match: 'other', signIn: 'staff', public: false },
+    { prefix: '/public/', match: 'prefix', signIn: 'staff', public: true },
+    { prefix: '/review/', match: 'prefix', signIn: null, public: false },
+    { prefix: '/review/', match: 'prefix', signIn: 'BAD!', public: false },
+    { prefix: '/review/', match: 'prefix', signIn: 'staff', public: 'no' },
+    { prefix: '/review/', match: 'prefix', signIn: 'staff', public: false, extra: 1 },
+  ]) {
+    await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: {
+      ...run,
+      preview: { ...run.preview, session: { ...session, pages: [badPage] } },
     } }), /Session preview needs distinct checked listeners/u)
   }
 })
