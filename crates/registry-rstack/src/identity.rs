@@ -609,6 +609,7 @@ pub(crate) fn generate_report_human(summary: &Summary, output: &Path, inputs: &[
     for (product, issuer) in issuer_entries(inputs) {
         lines.push(format!("Issuer entry for {product}: {issuer}"));
     }
+    lines.extend(summary.exchange_grants.iter().cloned());
     lines.join("\n")
 }
 
@@ -648,6 +649,9 @@ pub(crate) fn generate_report_json(summary: &Summary, output: &Path, inputs: &[I
     let entries = issuer_entries(inputs);
     if !entries.is_empty() {
         members.push(("issuerEntries", json!(entries)));
+    }
+    if !summary.exchange_grants.is_empty() {
+        members.push(("exchangeGrants", json!(summary.exchange_grants)));
     }
     members.push(("diagnostics", json!([])));
     ordered_object(members)

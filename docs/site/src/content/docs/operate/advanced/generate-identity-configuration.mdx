@@ -33,12 +33,19 @@ file, and renders the result.
   and `accessProfiles` grouped by product. The generator reads scopes and purposes from the product
   facts for those profiles.
 - **The deployment file** (`PlatformIdentityDeployment`) holds the organisation unit, each client's
-  public key file, browser applications, users, and the environment variable name for each secret.
-  Set `roles` on every principal and give holder claim values in the deployment. The generator
+  public key file, browser applications, session applications, external Session exchange clients
+  (`sessionExchangeClients`), users, and the environment variable name for each secret.
+  Set `roles` on every principal and give holder claim values in the deployment. Every external
+  sign-in kind in a Session runtime file passed via `--session-runtime-config` requires a matching
+  `sessionExchangeClients` entry naming `id`, `identityProvider`, `products`, and `roles` (use
+  `roles: []` for scope-free use). The generator checks pairing, provider, audiences, human
+  claim-free roles without exchange profiles, per-audience scope equality, and profile scope
+  isolation in one run. On the pinned ThunderID 1.0.3 issuer, any grant resolving to non-empty
+  scopes is refused with `identity.session.exchange-grant-unenforced`. The generator also
   refuses the retired `grants` key, profiles with missing facts, and a profile the product does
   not admit through the client or the applications that carry a user's token. It also refuses
   claims that select an unassigned profile the principal could use. A deployment file allows
-  up to 256 users and 256 browser applications.
+  up to 256 of each principal kind.
 - **Browser application tokens** carry `registry_actor_kind` whenever a product reads it, whether
   or not `tokenAttributes` lists it: every user is given the kind `human`, and the Base Registry
   Engine (BReg) refuses a user token without it. They also carry `registry_purpose` when the
@@ -223,8 +230,11 @@ The directory holds:
 - `resources/`: one multi-document file of resources.
 - `registry-schema/`: the agent type and one agent per client.
 - `identity-receipt.json`: the input digests, each client's `sub` (under `clients`), each user's
-  `sub` (under `users`, a separate namespace, so a user and a client may share an id), the ThunderID
-  pin, and the environment variable names the placeholders need.
+  `sub` (under `users`, a separate namespace, so a user and a client may share an id), each
+  external exchange client's roles, products, audiences, and per-audience scopes (under
+  `sessionExchangeClients`), the ThunderID pin, and the environment variable names the
+  placeholders need. Standard output also prints one plain-language line per external sign-in
+  grant.
 
 Two runs over the same inputs produce a byte-identical directory.
 

@@ -4725,4 +4725,326 @@ mod tests {
             }
         });
     }
+
+    #[test]
+    fn external_sign_in_dev_issuer_enforces_per_audience_scopes_and_refuses_out_of_grant_exchanges()
+    {
+        // R1 and R2: a two-product external sign-in gives each audience only the
+        // role scopes for that product, and refuses another kind's client,
+        // another provider's ID token, an audience outside the kind, and a scope
+        // outside the grant (both unconfigured and outside the person's role grant).
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let run_root = dir.path().join("run");
+        std::fs::create_dir_all(&run_root).unwrap();
+        let mut input: RunInput = serde_json::from_value(json!({
+            "run_id": "0123456789abcdef0123456789abcdef",
+            "project": dir.path(),
+            "ttl_seconds": 1800,
+            "plan": {
+                "issuer": origin,
+                "products": [
+                    {"id": "businesses", "product": "breg", "project": ".", "audience": "registry-service"},
+                    {"id": "reviews", "product": "casework", "project": ".", "audience": "casework-service"}
+                ],
+                "people": {
+                    "resident": {"subject": "resident-subject", "client": "resident-cli",
+                        "displayName": "Resident",
+                        "grants": {
+                            "breg": {"profile": "viewer", "scopes": ["registry.read"],
+                                "claims": {"registry_actor_kind": "human"}},
+                            "casework": {"profile": "applicant", "scopes": ["casework:apply"],
+                                "claims": {"registry_actor_kind": "human"}}
+                        }},
+                    "registrar": {"subject": "registrar-subject", "client": "registrar-cli",
+                        "displayName": "Registrar",
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
+                            "claims": {"registry_actor_kind": "human"}}}}
+                }, "journeyFile": "dev-journeys.yaml"},
+            "schema_people": [],
+            "breg_projects": {"businesses": {"principal": "sub", "purpose": false,
+                "requires_postgis": false, "encrypts_fields": false, "named_clients": []}},
+            "casework_principals": {"applicant": "sub"}, "binaries": {}
+        }))
+        .unwrap();
+        input.breg_authority = None;
+        let businesses = registry_platform_yaml::LocalId::new("businesses").unwrap();
+        let reviews = registry_platform_yaml::LocalId::new("reviews").unwrap();
+        for person in input.plan.people.values_mut() {
+            let grant = person.grants.remove(&Product::Breg).unwrap();
+            person.project_grants.insert(businesses.clone(), grant);
+            if let Some(grant) = person.grants.remove(&Product::Casework) {
+                person.project_grants.insert(reviews.clone(), grant);
+            }
+        }
+        let provider_a = Arc::new(super::super::issuer::EsignetIssuer::create(&[7; 32]).unwrap());
+        let provider_b = Arc::new(super::super::issuer::EsignetIssuer::create(&[8; 32]).unwrap());
+        let resident_key = registry_platform_crypto::generate_private_jwk(
+            registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+        )
+        .unwrap();
+        let registrar_key = registry_platform_crypto::generate_private_jwk(
+            registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+        )
+        .unwrap();
+        let exchanges = vec![
+            EsignetExchangeClient {
+                kind: "resident".to_owned(),
+                provider_issuer: "http://127.0.0.1:42001".to_owned(),
+                provider_client_id: "resident-login".to_owned(),
+                provider_key: provider_a.public_key(),
+                client_id: "resident-exchange".to_owned(),
+                public_key: resident_key.public(),
+                product_scopes: BTreeMap::from([
+                    (
+                        "businesses".to_owned(),
+                        BTreeSet::from(["registry.read".to_owned()]),
+                    ),
+                    (
+                        "reviews".to_owned(),
+                        // Includes an extra scope not in the resident's role grant to prove
+                        // the person's role grant still bounds issuance.
+                        BTreeSet::from([
+                            "casework:apply".to_owned(),
+                            "casework:staff-only".to_owned(),
+                        ]),
+                    ),
+                ]),
+                subjects: provider_a
+                    .subject_bindings(
+                        &input,
+                        "resident-login",
+                        &BTreeSet::from(["resident".to_owned()]),
+                    )
+                    .unwrap(),
+            },
+            EsignetExchangeClient {
+                kind: "registrar".to_owned(),
+                provider_issuer: "http://127.0.0.1:42002".to_owned(),
+                provider_client_id: "registrar-login".to_owned(),
+                provider_key: provider_b.public_key(),
+                client_id: "registrar-exchange".to_owned(),
+                public_key: registrar_key.public(),
+                product_scopes: BTreeMap::from([("businesses".to_owned(), BTreeSet::new())]),
+                subjects: provider_b
+                    .subject_bindings(
+                        &input,
+                        "registrar-login",
+                        &BTreeSet::from(["registrar".to_owned()]),
+                    )
+                    .unwrap(),
+            },
+        ];
+        let server = BrowserServer::start_preview_with_clients_and_esignet_exchanges(
+            listener,
+            Arc::new(input),
+            Arc::new(Issuer::create(&run_root).unwrap()),
+            Vec::new(),
+            BTreeSet::from(["resident".to_owned(), "registrar".to_owned()]),
+            BTreeSet::from(["businesses".to_owned(), "reviews".to_owned()]),
+            exchanges,
+            Vec::new(),
+        )
+        .unwrap();
+        server.activate(clock().unwrap() + 1800);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let now = clock().unwrap();
+            let resident_id_token = provider_a
+                .sign_id_token(
+                    "http://127.0.0.1:42001",
+                    "resident-login",
+                    &provider_a.pairwise_subject("resident-login", "resident-subject"),
+                    "r1-nonce",
+                    "r1-access",
+                    now + 1800,
+                )
+                .await
+                .unwrap();
+            let registrar_id_token = provider_b
+                .sign_id_token(
+                    "http://127.0.0.1:42002",
+                    "registrar-login",
+                    &provider_b.pairwise_subject("registrar-login", "registrar-subject"),
+                    "r2-nonce",
+                    "r2-access",
+                    now + 1800,
+                )
+                .await
+                .unwrap();
+            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let exchange = |client: &'static str,
+                            key: registry_platform_crypto::PrivateJwk,
+                            id_token: zeroize::Zeroizing<String>,
+                            resource: &'static str,
+                            scope: Option<&'static str>,
+                            jti: &'static str| {
+                let origin = server.origin.clone();
+                let http = http.clone();
+                async move {
+                    let assertion = registry_platform_crypto::jws::sign_compact_jws(
+                        serde_json::Map::from_iter([(
+                            "typ".to_owned(),
+                            json!("client-authentication+jwt"),
+                        )]),
+                        &serde_json::to_vec(&json!({
+                            "iss": client, "sub": client, "aud": origin,
+                            "iat": now, "exp": now + 60, "jti": jti,
+                        }))
+                        .unwrap(),
+                        &registry_platform_crypto::LocalJwkSigner::new(key).unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                    let mut form = form_urlencoded::Serializer::new(String::new());
+                    form.append_pair(
+                        "grant_type",
+                        "urn:ietf:params:oauth:grant-type:token-exchange",
+                    )
+                    .append_pair("client_id", client)
+                    .append_pair("client_assertion_type", CLIENT_ASSERTION_TYPE)
+                    .append_pair("client_assertion", &assertion)
+                    .append_pair("subject_token", &id_token)
+                    .append_pair(
+                        "subject_token_type",
+                        "urn:ietf:params:oauth:token-type:id_token",
+                    )
+                    .append_pair(
+                        "requested_token_type",
+                        "urn:ietf:params:oauth:token-type:access_token",
+                    )
+                    .append_pair("resource", resource);
+                    if let Some(scope) = scope {
+                        form.append_pair("scope", scope);
+                    }
+                    let response = http
+                        .post(format!("{origin}/token"))
+                        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .body(form.finish())
+                        .send()
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let body: Value = response.json().await.unwrap();
+                    (status, body)
+                }
+            };
+
+            // R1: two-product external sign-in receives exact per-audience scopes.
+            for (resource, expected_scope, jti) in [
+                ("registry-service", "registry.read", "r1-breg"),
+                ("casework-service", "casework:apply", "r1-casework"),
+            ] {
+                let (status, body) = exchange(
+                    "resident-exchange",
+                    resident_key.clone(),
+                    resident_id_token.clone(),
+                    resource,
+                    Some(expected_scope),
+                    jti,
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{resource}: {body}");
+                assert_eq!(body["scope"], expected_scope);
+                let token = body["access_token"].as_str().unwrap();
+                let payload = token.split('.').nth(1).unwrap();
+                let claims: Value =
+                    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+                assert_eq!(claims["aud"], resource);
+                assert_eq!(claims["scope"], expected_scope);
+                assert_eq!(claims["client_id"], "resident-exchange");
+                assert_eq!(
+                    claims[registry_platform_oidc::ASSERTION_ISSUER_CLAIM],
+                    "http://127.0.0.1:42001"
+                );
+            }
+
+            // R2a: another kind's client presenting resident's ID token is refused.
+            let (status, body) = exchange(
+                "registrar-exchange",
+                registrar_key.clone(),
+                resident_id_token.clone(),
+                "registry-service",
+                None,
+                "r2-other-client",
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["error"], "invalid_grant");
+
+            // R2b: another provider's ID token presented to resident's exchange client is refused.
+            let (status, body) = exchange(
+                "resident-exchange",
+                resident_key.clone(),
+                registrar_id_token.clone(),
+                "registry-service",
+                Some("registry.read"),
+                "r2-other-provider",
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body["error"], "invalid_grant");
+
+            // R2c: an audience outside the kind is refused (both unlisted product and unknown).
+            for (client, key, id_token, resource, scope, jti) in [
+                (
+                    "registrar-exchange",
+                    registrar_key.clone(),
+                    registrar_id_token.clone(),
+                    "casework-service",
+                    None,
+                    "r2-out-of-kind-aud",
+                ),
+                (
+                    "resident-exchange",
+                    resident_key.clone(),
+                    resident_id_token.clone(),
+                    "unknown-service",
+                    Some("registry.read"),
+                    "r2-unknown-aud",
+                ),
+            ] {
+                let (status, body) = exchange(client, key, id_token, resource, scope, jti).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert_eq!(body["error"], "invalid_target");
+            }
+
+            // R2d: a scope outside the grant is refused (cross-product scope,
+            // role-ungranted scope, and any scope on a scope-free product).
+            for (client, key, id_token, resource, scope, jti) in [
+                (
+                    "resident-exchange",
+                    resident_key.clone(),
+                    resident_id_token.clone(),
+                    "registry-service",
+                    Some("casework:apply"),
+                    "r2-cross-product-scope",
+                ),
+                (
+                    "resident-exchange",
+                    resident_key.clone(),
+                    resident_id_token.clone(),
+                    "casework-service",
+                    Some("casework:staff-only"),
+                    "r2-outside-role-grant",
+                ),
+                (
+                    "registrar-exchange",
+                    registrar_key.clone(),
+                    registrar_id_token.clone(),
+                    "registry-service",
+                    Some("registry.read"),
+                    "r2-scope-on-empty-grant",
+                ),
+            ] {
+                let (status, body) = exchange(client, key, id_token, resource, scope, jti).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{jti}: {body}");
+                assert_eq!(body["error"], "invalid_scope");
+            }
+        });
+    }
 }

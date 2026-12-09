@@ -502,3 +502,150 @@ async fn repeat_sign_in_uses_the_same_issuer_subject_pair_and_audit_pseudonym() 
     assert_ne!(&legacy_pseudonym["record"]["principalPseudonym"], pseudonym);
     assert_ne!(provider.origin(), harness.issuer.origin());
 }
+
+#[tokio::test]
+async fn widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in() {
+    // S1: in a two-product sign-in, an extra scope on one audience (in the
+    // response scope parameter or the token's scope claim) refuses the whole
+    // sign-in and keeps no grant.
+    let scopes =
+        format!("{{{PERSON_AUDIENCE}: [records:read], {CASEWORK_AUDIENCE}: [casework:work]}}");
+    let (harness, _) = setup_with_product_scopes(Options::default(), &scopes).await;
+
+    let widened_jwt_string = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": CASEWORK_AUDIENCE,
+            "scope": "casework:work casework:admin",
+        }),
+    );
+    let widened_jwt_array = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": CASEWORK_AUDIENCE,
+            "scope": ["casework:work", "casework:admin"],
+        }),
+    );
+    let malformed_jwt_scope = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": CASEWORK_AUDIENCE,
+            "scope": 42,
+        }),
+    );
+
+    for second_answer in [
+        json!({"scope": "casework:work casework:admin"}),
+        json!({"access_token": widened_jwt_string}),
+        json!({"access_token": widened_jwt_array}),
+        json!({"access_token": malformed_jwt_scope}),
+    ] {
+        harness
+            .issuer
+            .exchange_answers(vec![json!({"scope": "records:read"}), second_answer]);
+        let answer = harness.sign_in_attempt("/staff/", "person").await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
+        assert_eq!(harness.store.session_count(), 0);
+        let requests = harness.issuer.take_exchange_requests();
+        assert_eq!(requests.len(), 2);
+    }
+
+    // Matching exact response and claim scopes succeeds.
+    let exact_person = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": PERSON_AUDIENCE,
+            "scope": "records:read",
+        }),
+    );
+    let exact_casework = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": CASEWORK_AUDIENCE,
+            "scope": "casework:work",
+        }),
+    );
+    harness.issuer.exchange_answers(vec![
+        json!({"access_token": exact_person, "scope": "records:read"}),
+        json!({"access_token": exact_casework, "scope": "casework:work"}),
+    ]);
+    let signed = harness.sign_in("/staff/", "person").await;
+    assert_eq!(signed.hops, 1);
+    assert_eq!(harness.store.session_count(), 1);
+}
+
+#[tokio::test]
+async fn invalid_scope_from_one_audience_exchange_refuses_the_whole_sign_in() {
+    // S2: invalid_scope on one audience refuses the whole sign-in and stores no grant.
+    let scopes =
+        format!("{{{PERSON_AUDIENCE}: [records:read], {CASEWORK_AUDIENCE}: [casework:work]}}");
+    let (harness, _) = setup_with_product_scopes(Options::default(), &scopes).await;
+    harness.issuer.exchange_answers(vec![
+        json!({"scope": "records:read"}),
+        json!({"oauth_error": "invalid_scope"}),
+    ]);
+    let answer = harness.sign_in_attempt("/staff/", "person").await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
+    assert_eq!(harness.store.session_count(), 0);
+    let requests = harness.issuer.take_exchange_requests();
+    assert_eq!(requests.len(), 2);
+}
+
+#[tokio::test]
+async fn empty_exchange_scope_request_refuses_any_returned_response_or_claim_scope() {
+    // S3: a token claim or response scope holding any scope with an empty request is refused.
+    let (harness, _) = setup(Options::default()).await;
+    let scoped_claim = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": PERSON_AUDIENCE,
+            "scope": "records:read",
+        }),
+    );
+    let scoped_array_claim = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": PERSON_AUDIENCE,
+            "scope": ["records:read"],
+        }),
+    );
+    for first_answer in [
+        json!({"scope": "records:read"}),
+        json!({"access_token": scoped_claim}),
+        json!({"access_token": scoped_array_claim}),
+    ] {
+        harness.issuer.exchange_answers(vec![first_answer]);
+        let answer = harness.sign_in_attempt("/staff/", "person").await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
+        assert_eq!(harness.store.session_count(), 0);
+        let requests = harness.issuer.take_exchange_requests();
+        assert_eq!(requests.len(), 1);
+    }
+
+    // Empty string scope claim or omitted scope claim is accepted for an empty request.
+    let empty_scope_claim = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": PERSON_AUDIENCE,
+            "scope": "",
+        }),
+    );
+    harness.issuer.exchange_answers(vec![
+        json!({"access_token": empty_scope_claim, "scope": ""}),
+        json!({}),
+    ]);
+    let signed = harness.sign_in("/staff/", "person").await;
+    assert_eq!(signed.hops, 1);
+    assert_eq!(harness.store.session_count(), 1);
+}

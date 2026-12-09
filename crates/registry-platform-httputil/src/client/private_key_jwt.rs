@@ -131,6 +131,9 @@ pub struct ExchangedIdToken {
     pub expires_at: Option<Instant>,
     /// Seconds stated by the issuer, before any lifetime clamp.
     pub expires_in: Option<i64>,
+    /// Validated scope tokens stated in the token response `scope` parameter,
+    /// when the issuer included one.
+    pub granted_scopes: Option<Vec<String>>,
 }
 
 /// What an authorization code was redeemed for: the signed-in user's access
@@ -703,6 +706,7 @@ impl PrivateKeyJwt {
             access_token: acquired.token,
             expires_at: acquired.expires_at,
             expires_in: acquired.expires_in,
+            granted_scopes: acquired.response_scopes,
         })
     }
 
@@ -1040,11 +1044,19 @@ impl PrivateKeyJwt {
             .client_credentials_scope_check
             .as_deref()
             .filter(|_| matches!(grant, Grant::ClientCredentials));
-        if let Some(granted) = &issued.scope {
+        let response_scopes = if let Some(granted) = &issued.scope {
             let granted_tokens =
                 split_scope_string(granted).map_err(|_| TokenError::Protocol { status })?;
             self.require_scopes(&granted_tokens, scope_check)?;
-        }
+            Some(
+                granted_tokens
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            None
+        };
         let (lifetime_stated, expires_at) =
             token_endpoint::lifetime_deadline(issued.expires_in, monotonic_now);
         // Moved rather than copied, so the credential ends up in the buffer
@@ -1073,6 +1085,7 @@ impl PrivateKeyJwt {
                 .id_token
                 .filter(|_| matches!(grant, Grant::AuthorizationCode(_)))
                 .map(WipedString::into_zeroizing),
+            response_scopes,
         })
     }
 
@@ -1242,6 +1255,8 @@ pub(super) struct AcquiredToken {
     expires_in: Option<i64>,
     /// The OpenID Connect ID token an authorization-code redemption returned.
     id_token: Option<Zeroizing<String>>,
+    /// Validated scope tokens stated in the token response `scope` parameter.
+    response_scopes: Option<Vec<String>>,
 }
 
 /// The success response of RFC 6749 section 5.1, in the members this client uses.

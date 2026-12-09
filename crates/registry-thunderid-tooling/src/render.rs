@@ -643,6 +643,9 @@ pub(crate) fn build(
                 .collect(),
             ExchangeMapping::IdentityToken { ref trusted_audience } => {
                 document["trustedTokenAudience"] = json!(trusted_audience);
+                if !issuer.clients.is_empty() {
+                    document["clients"] = json!(issuer.clients);
+                }
                 emit(&mut outputs, Area::Resources, path, &document)?;
                 continue;
             }

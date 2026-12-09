@@ -47,6 +47,8 @@ pub struct SessionIdentityReceipt {
     pub person_audience: Option<PersonAudience>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_apps: BTreeMap<ExternalId, SessionApp>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_exchange_clients: BTreeMap<ExternalId, SessionExchangeClient>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -173,4 +175,14 @@ pub struct SessionApp {
     pub roles: Option<UniqueList<LocalId>>,
     pub audiences: UniqueList<String>,
     pub products: UniqueList<LocalId>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionExchangeClient {
+    pub roles: UniqueList<LocalId>,
+    pub products: BTreeMap<LocalId, ServiceProductBinding>,
+    pub audiences: UniqueList<String>,
+    pub scopes: BTreeMap<ExternalId, UniqueList<String>>,
 }

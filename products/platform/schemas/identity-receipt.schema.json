@@ -305,6 +305,60 @@
       ],
       "type": "object"
     },
+    "SessionExchangeClient": {
+      "additionalProperties": false,
+      "properties": {
+        "audiences": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "products": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/ServiceProductBinding"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "scopes": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "roles",
+        "products",
+        "audiences",
+        "scopes"
+      ],
+      "type": "object"
+    },
     "Side": {
       "description": "Which side of the trust line a machine client sits on.",
       "oneOf": [
@@ -428,6 +482,18 @@
       "patternProperties": {
         "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
           "$ref": "#/$defs/SessionApp"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/ExternalId"
+      },
+      "type": "object"
+    },
+    "sessionExchangeClients": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+          "$ref": "#/$defs/SessionExchangeClient"
         }
       },
       "propertyNames": {

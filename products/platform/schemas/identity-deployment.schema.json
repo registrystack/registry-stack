@@ -340,6 +340,48 @@
       ],
       "type": "object"
     },
+    "SessionExchangeClient": {
+      "additionalProperties": false,
+      "description": "A Session exchange client: the confidential client a session service uses\nto exchange an external identity provider's ID token for product tokens.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The OAuth client id at the Registry Stack issuer."
+        },
+        "identityProvider": {
+          "description": "The external identity provider's exact HTTPS issuer identifier.",
+          "maxLength": 2048,
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/?#@\\s\\\\]+(?:/[^?#\\s\\\\]*)?$",
+          "type": "string"
+        },
+        "products": {
+          "description": "The `product` values whose audiences this sign-in kind reaches: 1 to 8,\neach once.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "roles": {
+          "description": "Job IDs defined under `roles` in the sibling `service.yaml`. Write `[]`\nto grant no product scopes.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 16,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "identityProvider",
+        "products",
+        "roles"
+      ],
+      "type": "object"
+    },
     "Side": {
       "description": "Which side of the trust line a machine client sits on.",
       "oneOf": [
@@ -507,6 +549,13 @@
     "sessionApps": {
       "items": {
         "$ref": "#/$defs/SessionApp"
+      },
+      "maxItems": 256,
+      "type": "array"
+    },
+    "sessionExchangeClients": {
+      "items": {
+        "$ref": "#/$defs/SessionExchangeClient"
       },
       "maxItems": 256,
       "type": "array"

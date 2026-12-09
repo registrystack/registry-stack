@@ -129,6 +129,14 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
                     .collect(),
             ),
             (
+                "sessionExchangeClients",
+                deployment
+                    .session_exchange_clients
+                    .iter()
+                    .map(|principal| &principal.roles)
+                    .collect(),
+            ),
+            (
                 "users",
                 deployment
                     .users
@@ -138,7 +146,7 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
             ),
         ] {
             for (index, ids) in principals.into_iter().enumerate() {
-                if group == "clients" && ids.is_empty() {
+                if matches!(group, "clients" | "sessionExchangeClients") && ids.is_empty() {
                     continue;
                 }
                 if let Err(error) =

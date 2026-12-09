@@ -86,6 +86,9 @@ pub struct Summary {
     /// The environment variables the placeholders name, sorted. The
     /// operator must provide each to ThunderID.
     pub required_environment: Vec<String>,
+    /// Plain-word summary lines for each external sign-in exchange grant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exchange_grants: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1106,7 +1109,31 @@ pub fn generate_with_session_runtime(
     session_runtime: Option<Source<'_>>,
 ) -> Result<Generated, ToolingError> {
     let projection = session_exchange::project(session_runtime)?;
-    generate_with_function_keys(inputs, None, &projection, session_runtime, None)
+    generate_with_function_keys(
+        inputs,
+        None,
+        &projection,
+        session_runtime,
+        None,
+        session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
+    )
+}
+
+#[cfg(test)]
+fn generate_with_session_runtime_enforcement(
+    inputs: &Inputs<'_>,
+    session_runtime: Option<Source<'_>>,
+    enforces_exchange_grants: bool,
+) -> Result<Generated, ToolingError> {
+    let projection = session_exchange::project(session_runtime)?;
+    generate_with_function_keys(
+        inputs,
+        None,
+        &projection,
+        session_runtime,
+        None,
+        enforces_exchange_grants,
+    )
 }
 
 fn generate_with_function_keys(
@@ -1115,6 +1142,7 @@ fn generate_with_function_keys(
     projection: &session_exchange::Projection,
     session_runtime: Option<Source<'_>>,
     breg_access: Option<&Value>,
+    enforces_exchange_grants: bool,
 ) -> Result<Generated, ToolingError> {
     let pin = ThunderIdPin::load()?;
     let documents = inputs
@@ -1203,6 +1231,12 @@ fn generate_with_function_keys(
         .chain(
             deployment
                 .session_apps
+                .iter()
+                .flat_map(|principal| &principal.roles),
+        )
+        .chain(
+            deployment
+                .session_exchange_clients
                 .iter()
                 .flat_map(|principal| &principal.roles),
         )
@@ -1406,6 +1440,18 @@ fn generate_with_function_keys(
                 .iter()
                 .enumerate()
                 .map(|(index, app)| (format!("/sessionApps/{index}"), app.id.as_str())),
+        )
+        .chain(
+            deployment
+                .session_exchange_clients
+                .iter()
+                .enumerate()
+                .map(|(index, client)| {
+                    (
+                        format!("/sessionExchangeClients/{index}"),
+                        client.id.as_str(),
+                    )
+                }),
         )
         .collect();
     check_profile_scopes(&mut findings, &facts, &interactive);
@@ -2138,7 +2184,16 @@ fn generate_with_function_keys(
                 .collect(),
         });
     }
-    projection.render(&mut description, inputs, &facts.issuer, &mut identities)?;
+    let (session_exchange_receipts, exchange_grants) = projection.apply(
+        &deployment,
+        &service.roles,
+        &facts,
+        inputs,
+        &mut findings,
+        &mut description,
+        &mut identities,
+        enforces_exchange_grants,
+    )?;
     description.schema_attributes = schema_attributes.into_iter().collect();
 
     if !findings.found.is_empty() {
@@ -2291,6 +2346,9 @@ fn generate_with_function_keys(
     if !session_receipts.is_empty() {
         receipt["sessionApps"] = json!(session_receipts);
     }
+    if !session_exchange_receipts.is_empty() {
+        receipt["sessionExchangeClients"] = json!(session_exchange_receipts);
+    }
     if has_functions {
         receipt["functionBindings"] = json!(session_receipt::FunctionBindings {
             machine_audience: function_bindings.audience.clone(),
@@ -2323,6 +2381,7 @@ fn generate_with_function_keys(
             .count(),
         users: description.synthetic_users.len(),
         required_environment,
+        exchange_grants,
     };
     Ok(Generated { files, summary })
 }
@@ -2646,6 +2705,7 @@ fn generate_to_directory_with_keys(
         &projection,
         session_runtime,
         breg_access.as_ref(),
+        session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
     )?;
     if expected_issuer.is_some_and(|expected| expected != generated.summary.issuer) {
         return Err(ToolingError::IdentityRefused {

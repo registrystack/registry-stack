@@ -527,3 +527,83 @@ fn legacy_principal_grants_name_the_role_replacement() {
         assert!(refused.suggested_action.contains("service.yaml"));
     }
 }
+
+#[test]
+fn session_exchange_clients_require_all_four_members_and_allow_empty_roles() {
+    let base = format!(
+        "{DEPLOYMENT}sessionExchangeClients:\n  - id: citizen-product-exchange\n    identityProvider: https://esignet.example.org\n    products: [breg, casework]\n    roles: []\n"
+    );
+    let (deployment, _) = read_text(&base).expect("scope-free exchange client reads");
+    assert_eq!(deployment.session_exchange_clients.len(), 1);
+    assert_eq!(
+        deployment.session_exchange_clients[0].id,
+        "citizen-product-exchange"
+    );
+    assert_eq!(
+        deployment.session_exchange_clients[0].identity_provider,
+        "https://esignet.example.org"
+    );
+    assert_eq!(
+        deployment.session_exchange_clients[0].products,
+        ["breg", "casework"]
+    );
+    assert!(deployment.session_exchange_clients[0].roles.is_empty());
+
+    let with_role = base.replace("roles: []", "roles: [resident-applicant]");
+    let (deployment, _) = read_text(&with_role).expect("scoped exchange client reads");
+    assert_eq!(
+        deployment.session_exchange_clients[0].roles,
+        ["resident-applicant"]
+    );
+
+    // Every one of the four members is required (CFG-EMPTY-3).
+    for (from, to) in [
+        (
+            "  - id: citizen-product-exchange\n    identityProvider:",
+            "  - identityProvider:",
+        ),
+        ("    identityProvider: https://esignet.example.org\n", ""),
+        ("    products: [breg, casework]\n", ""),
+        ("    roles: []\n", ""),
+    ] {
+        let missing = base.replace(from, to);
+        assert_ne!(missing, base, "replacement matched nothing for {from}");
+        assert!(read_text(&missing).is_err(), "accepted missing {from}");
+    }
+
+    // Duplicate client id across clients and sessionExchangeClients is refused.
+    assert!(codes(&base.replace("citizen-product-exchange", "case-portal"))
+        .contains(&"identity.deployment.duplicate-client".to_owned()));
+    // Non-HTTPS or query/fragment identityProvider is refused.
+    for bad_provider in [
+        "http://esignet.example.org",
+        "https://esignet.example.org?query=1",
+        "https://esignet.example.org#frag",
+        "https://user:pass@esignet.example.org",
+        "esignet.example.org",
+    ] {
+        assert!(
+            codes(&base.replace("https://esignet.example.org", bad_provider))
+                .contains(&"identity.deployment.invalid-identity-provider".to_owned()),
+            "accepted provider {bad_provider}"
+        );
+    }
+    // Empty products, > 8 products, and duplicate products are refused.
+    assert!(codes(&base.replace("products: [breg, casework]", "products: []"))
+        .contains(&"identity.deployment.invalid-products".to_owned()));
+    assert!(codes(&base.replace("products: [breg, casework]", "products: [breg, breg]"))
+        .contains(&"config.duplicate-item".to_owned()));
+    // Duplicate roles and > 16 roles are refused.
+    assert!(codes(&base.replace("roles: []", "roles: [r1, r1]"))
+        .contains(&"config.duplicate-item".to_owned()));
+    let too_many_roles: Vec<String> = (0..=MAXIMUM_ROLES).map(|i| format!("r{i}")).collect();
+    assert!(
+        codes(&base.replace("roles: []", &format!("roles: [{}]", too_many_roles.join(", "))))
+            .contains(&"identity.deployment.no-roles".to_owned())
+    );
+    // Standalone deployment with only sessionExchangeClients is valid.
+    let only_exchange = format!(
+        "apiVersion: {API_VERSION}\nkind: {KIND}\norganizationUnit: {{handle: registry, name: Registry}}\nsessionExchangeClients:\n  - id: citizen-product-exchange\n    identityProvider: https://esignet.example.org\n    products: [breg]\n    roles: []\n"
+    );
+    assert!(read_text(&only_exchange).is_ok());
+}
