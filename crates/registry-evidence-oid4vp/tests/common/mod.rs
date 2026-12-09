@@ -81,6 +81,12 @@ pub struct Options {
     pub applicant_jwks_uri: Option<&'static str>,
     /// Optional `actorKind` declared on `applicantTokens.issuers.primary`.
     pub applicant_actor_kind: Option<&'static str>,
+    /// Optional `allowedClients` YAML expression on `applicantTokens.issuers.primary`.
+    /// Defaults to `unrestricted`.
+    pub applicant_allowed_clients: Option<&'static str>,
+    /// Optional `algorithms` YAML expression on `applicantTokens.issuers.primary`.
+    /// Defaults to `[EdDSA]`.
+    pub applicant_algorithms: Option<&'static str>,
 }
 
 impl Default for Options {
@@ -103,6 +109,8 @@ impl Default for Options {
             applicant_static_jwks: None,
             applicant_jwks_uri: None,
             applicant_actor_kind: None,
+            applicant_allowed_clients: None,
+            applicant_algorithms: None,
         }
     }
 }
@@ -305,6 +313,8 @@ impl Harness {
             .applicant_actor_kind
             .map(|kind| format!("\n      actorKind: {kind}"))
             .unwrap_or_default();
+        let applicant_allowed_clients = options.applicant_allowed_clients.unwrap_or("unrestricted");
+        let applicant_algorithms = options.applicant_algorithms.unwrap_or("[EdDSA]");
         let yaml = format!(
             r"apiVersion: id.registrystack.org/formats/evidence/oid4vp-runtime/v1alpha1
 kind: EvidenceOid4vpRuntimeConfig
@@ -325,8 +335,8 @@ applicantTokens:
       audience: {AUDIENCE}
       jwksSource:
         {applicant_jwks_source}
-      algorithms: [EdDSA]
-      allowedClients: unrestricted{applicant_actor_kind}
+      algorithms: {applicant_algorithms}
+      allowedClients: {applicant_allowed_clients}{applicant_actor_kind}
   requiredScope: {SESSION_SCOPE}
 evidenceCredentials:
   issuers:

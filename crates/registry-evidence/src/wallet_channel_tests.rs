@@ -1213,3 +1213,284 @@ async fn a_source_channel_source_that_uses_the_wallet_protocol_is_refused() {
 async fn correctly_assigned_channel_sources_are_not_refused() {
     assert!(startup_refusal_after(|_| {}).await.is_ok());
 }
+
+/// With `subjectLink: attribute-match` and a shared service actor as the
+/// session creator, resident binding happens by matching disclosed credential
+/// claims against the requested resident attribute: a mismatch releases no
+/// assertion, while a matching presentation releases an `attribute-match`
+/// holder-presented assertion.
+#[tokio::test]
+async fn attribute_match_refuses_a_presentation_whose_disclosed_claims_miss_the_resident() {
+    const SERVICE_ACTOR: &str = "intake-service-actor";
+    const PRESENTED_RESIDENT: &str = "resident-alice-canary";
+    const OTHER_RESIDENT: &str = "resident-bob-canary";
+
+    let issuer = TrustedIssuer::generate();
+    let source = MockServer::start().await;
+    let wallet = MockServer::start().await;
+    let prepared = prepare_fixture_with_pack_variant(
+        "wallet-channel-binding-secret-32-bytes-minimum",
+        &source.uri(),
+        &FixtureCeilings::deployment_defaults(),
+        AcceptancePackVariant::Base,
+        |_| {},
+    );
+    make_writable(&prepared.bundle_root);
+    make_file_writable(&prepared.runtime_path);
+
+    const REQUEST: &str = r#"fn wallet_request(exchange) {
+    let input = exchange.body;
+    #{reference: input.session_reference, principal: #{issuer: input.applicant_issuer, subject: input.applicant_subject}}
+}
+"#;
+    const LOOKUP: &str = r#"fn wallet_lookup(exchange) {
+    let resident_id = exchange.body["values"]["resident_id"];
+    let expected = exchange.properties["expected-resident-id"];
+    if resident_id == () || resident_id != expected {
+        return #{lookup: "no-match"};
+    }
+    let birth_date = exchange.body["values"]["birthdate"];
+    if birth_date == () { throw "source_protocol_error"; }
+    #{lookup: "matched", facts: #{date_of_birth: birth_date}}
+}
+"#;
+    let protocol = serde_json::to_vec(&json!({
+        "policyId": POLICY_ID,
+        "clientId": CLIENT_ID,
+        "credentialQueryId": QUERY_ID,
+        "trust": [{
+            "id": TRUST_ENTRY, "issuer": ISSUER,
+            "vct": [CREDENTIAL_TYPE], "keys": issuer.keys()
+        }],
+        "deny": {"issuers": [], "certificateSha256": []},
+        "policy": {"vct": [CREDENTIAL_TYPE], "keyBindingRequired": true},
+        "disclosedClaims": ["birthdate", "resident_id"],
+        "status": "not-checked",
+        "maximumCredentialAgeSeconds": WALLET_POLICY_ONE_DAY,
+        "subjectLink": "attribute-match"
+    }))
+    .unwrap();
+    let text = json!({"type": "string"});
+    let inputs = serde_json::to_vec(&json!({
+        "type": "object", "additionalProperties": false,
+        "required": ["session_reference", "applicant_issuer", "applicant_subject", "expected_resident_id"],
+        "properties": {
+            "session_reference": text,
+            "applicant_issuer": text,
+            "applicant_subject": text,
+            "expected_resident_id": text
+        }
+    }))
+    .unwrap();
+    let facts = fs::read(
+        prepared
+            .bundle_root
+            .join("schemas/adult-status-facts.schema.yaml"),
+    )
+    .expect("the adult-status facts schema is readable");
+    let artifacts = BTreeMap::from([
+        ("protocols/wallet-presentation.json", protocol),
+        ("schemas/wallet-inputs.json", inputs),
+        ("schemas/wallet-facts.json", facts),
+        ("scripts/wallet-request.rhai", REQUEST.as_bytes().to_vec()),
+        ("scripts/wallet-lookup.rhai", LOOKUP.as_bytes().to_vec()),
+    ]);
+    let digest = |path: &str| registry_platform_config::sha256_uri(&artifacts[path]);
+    let pack = json!({
+        "apiVersion": "id.registrystack.org/formats/adapter/pack/v1alpha1",
+        "kind": "AdapterPack",
+        "id": "wallet-pack-attr",
+        "version": "1",
+        "testedVersions": [],
+        "endpoints": [{
+            "id": "wallet",
+            "component": "http",
+            "authentication": {"type": "static-authorization"},
+            "attemptTimeoutMilliseconds": 3000,
+            "maximumResponseBytes": 65536,
+            "requestHeaders": [],
+            "responseHeaders": [],
+            "operations": [{"id": "read", "safeUpstream": true}],
+            "hostProtocol": {
+                "id": "wallet-presentation-v1",
+                "config": {
+                    "path": "protocols/wallet-presentation.json",
+                    "digest": digest("protocols/wallet-presentation.json")
+                }
+            },
+            "testedVersions": []
+        }],
+        "sourceRoutes": [{
+            "id": "wallet",
+            "evidence": {
+                "inputsSchema": {"path": "schemas/wallet-inputs.json", "digest": digest("schemas/wallet-inputs.json")},
+                "factsSchema": {"path": "schemas/wallet-facts.json", "digest": digest("schemas/wallet-facts.json")},
+                "acquisitionPosture": "field-projected"
+            },
+            "steps": [
+                {"setProperty": {"name": "expected-resident-id", "value": {"jsonpath": "$.expected_resident_id"}}},
+                {"setBody": {"rhai": {"file": "scripts/wallet-request.rhai", "entrypoint": "wallet_request"}}},
+                {"to": {"uri": "http:wallet", "parameters": {"httpMethod": "POST", "path": "/v1/presentations/read", "operation": "read", "body": {"jsonpath": "$"}}}},
+                {"setBody": {"rhai": {"file": "scripts/wallet-lookup.rhai", "entrypoint": "wallet_lookup"}}}
+            ]
+        }],
+        "scripts": [
+            {"path": "scripts/wallet-request.rhai", "digest": digest("scripts/wallet-request.rhai")},
+            {"path": "scripts/wallet-lookup.rhai", "digest": digest("scripts/wallet-lookup.rhai")}
+        ],
+        "capabilities": {
+            "components": ["http"],
+            "languages": ["constant", "jsonpath", "rhai"],
+            "eips": ["setProperty", "setBody", "to"]
+        }
+    });
+    let pack_bytes = serde_json::to_vec(&pack).unwrap();
+    let pack_digest = registry_platform_config::sha256_uri(&pack_bytes);
+    let prefix = format!(
+        "adapter-packs/wallet-pack-attr/{}",
+        pack_digest.strip_prefix("sha256:").unwrap()
+    );
+    let pack_root = prepared.bundle_root.join(&prefix);
+    fs::create_dir_all(&pack_root).unwrap();
+    fs::write(pack_root.join("pack.yaml"), pack_bytes).unwrap();
+    for (relative, bytes) in &artifacts {
+        let target = pack_root.join(relative);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target, bytes).unwrap();
+    }
+
+    let config_path = prepared.bundle_root.join("evidence.yaml");
+    let mut config: Value = serde_norway::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+    declare_wallet_channel(&mut config, &wallet.uri(), &pack_digest, &prefix);
+    config["lookups"][SESSION_PROFILE]["fields"]["expected_resident_id"] =
+        json!({"type": "string", "minimumBytes": 1, "maximumBytes": 128});
+    config["sources"]["wallet-source"]["pack"]["id"] = json!("wallet-pack-attr");
+    config["sources"]["wallet-source"]["inputs"]["expected_resident_id"] = json!({
+        "selector": {"role": "subject", "profile": SESSION_PROFILE, "field": "expected_resident_id"}
+    });
+    fs::write(&config_path, serde_norway::to_string(&config).unwrap()).unwrap();
+    regenerate_discovery_description(&prepared.bundle_root);
+    bind_wallet_connection(&prepared, &wallet.uri());
+    refresh_package_envelope(&prepared.bundle_root);
+    make_file_read_only(&prepared.runtime_path);
+    make_read_only(&prepared.bundle_root);
+
+    let runtime = Arc::new(
+        EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
+            .await
+            .expect("the attribute-match deployment initializes"),
+    );
+    let http = TestServer::new(build_app(Arc::clone(&runtime)));
+
+    // Build an SD-JWT VC disclosing birthdate and resident_id = PRESENTED_RESIDENT.
+    let times = Times::expiring_in(120);
+    let holder = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+    let mut holder_public = serde_json::to_value(holder.public()).unwrap();
+    holder_public.as_object_mut().unwrap().remove("kid");
+    holder_public.as_object_mut().unwrap().remove("alg");
+    let d_birth =
+        b64(
+            &serde_json::to_vec(&json!(["salt-birthdate", "birthdate", BIRTH_DATE_CLAIM])).unwrap(),
+        );
+    let d_resident =
+        b64(
+            &serde_json::to_vec(&json!(["salt-resident", "resident_id", PRESENTED_RESIDENT]))
+                .unwrap(),
+        );
+    let payload = object(json!({
+        "iss": ISSUER, "vct": CREDENTIAL_TYPE,
+        "iat": times.issued_at, "exp": times.expires_at,
+        "cnf": {"jwk": holder_public},
+        "_sd": [
+            b64(&Sha256::digest(d_birth.as_bytes())),
+            b64(&Sha256::digest(d_resident.as_bytes())),
+        ],
+        "_sd_alg": "sha-256",
+    }));
+    let issuer_header = object(json!({"alg": "EdDSA", "typ": "dc+sd-jwt", "kid": "issuer-key-1"}));
+    let mut sd_jwt = compact(&issuer_header, &payload, &issuer.key);
+    sd_jwt.push('~');
+    sd_jwt.push_str(&d_birth);
+    sd_jwt.push('~');
+    sd_jwt.push_str(&d_resident);
+    sd_jwt.push('~');
+    let kb_claims = object(json!({
+        "iat": times.now, "aud": CLIENT_ID, "nonce": PRESENTATION_NONCE,
+        "sd_hash": b64(&Sha256::digest(sd_jwt.as_bytes())),
+    }));
+    let kb_header = object(json!({"alg": "ES256", "typ": "kb+jwt"}));
+    sd_jwt.push_str(&compact(&kb_header, &kb_claims, &holder));
+
+    let service_principal = json!({"issuer": APPLICANT_ISSUER, "subject": SERVICE_ACTOR});
+    for reference in [SESSION_REFERENCE, SECOND_SESSION_REFERENCE] {
+        Mock::given(method("POST"))
+            .and(path("/v1/presentations/read"))
+            .and(header("accept", "application/json"))
+            .and(header(
+                "authorization",
+                format!("Bearer {WALLET_TOKEN}").as_str(),
+            ))
+            .and(body_json(
+                json!({"reference": reference, "principal": service_principal}),
+            ))
+            .respond_with(wallet_response(&read_response(
+                &sd_jwt,
+                &service_principal,
+                times.now,
+            )))
+            .expect(1)
+            .mount(&wallet)
+            .await;
+    }
+
+    let make_req = |reference: &str, expected_resident: &str| {
+        request(
+            ADULT_REQUIREMENT,
+            ELIGIBILITY_PURPOSE,
+            vec![requested_subject(
+                "subject",
+                SESSION_PROFILE,
+                Some([
+                    ("session_reference", reference),
+                    ("applicant_issuer", APPLICANT_ISSUER),
+                    ("applicant_subject", SERVICE_ACTOR),
+                    ("expected_resident_id", expected_resident),
+                ]),
+            )],
+        )
+    };
+
+    // Request for OTHER_RESIDENT against a presentation carrying PRESENTED_RESIDENT is refused
+    // (422 evidence.unavailable) with no disclosure release and no resident canary leaked.
+    let mismatch = authorized(http.post("/v1/evidence"))
+        .json(&make_req(SESSION_REFERENCE, OTHER_RESIDENT))
+        .await;
+    mismatch.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    let problem: Value = mismatch.json();
+    assert_eq!(problem["code"], json!("evidence.unavailable"));
+    let audit = fs::read_to_string(&prepared.audit_path).expect("audit is readable");
+    assert_eq!(audit.matches("\"phase\":\"disclosure-release\"").count(), 0);
+    for canary in [PRESENTED_RESIDENT, OTHER_RESIDENT] {
+        assert!(
+            !format!("{problem}{audit}").contains(canary),
+            "{canary} leaked"
+        );
+    }
+
+    // Request for PRESENTED_RESIDENT succeeds and records SubjectLinkMode::AttributeMatch.
+    let matched = authorized(http.post("/v1/evidence"))
+        .json(&make_req(SECOND_SESSION_REFERENCE, PRESENTED_RESIDENT))
+        .await;
+    matched.assert_status_ok();
+    let evidence = decoded(matched.as_bytes());
+    assert_eq!(evidence.channel, ChannelKind::HolderPresented);
+    assert_eq!(
+        evidence
+            .presented_credential
+            .as_ref()
+            .expect("presented credential")
+            .subject_link,
+        crate::model::SubjectLinkMode::AttributeMatch
+    );
+    wallet.verify().await;
+}
