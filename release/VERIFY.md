@@ -208,7 +208,7 @@ manifest="registry-stack-${tag}-release-manifest.json"
 
 jq -e --arg tag "${tag}" '
   ($tag | capture("^v(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)$") |
-    {major: (.major | tonumber), minor: (.minor | tonumber)}) as $version |
+    {major: (.major | tonumber), minor: (.minor | tonumber), patch: (.patch | tonumber)}) as $version |
   (if ($version.major > 0 or $version.minor >= 39)
    then ["breg", "breg-mcp", "breg-review", "casework", "discovery", "evidence", "evidence-oid4vci", "messaging", "registry-render", "scheduling"]
    elif $version.minor >= 38
@@ -225,7 +225,7 @@ jq -e --arg tag "${tag}" '
   ([.distribution_components[]?.images[].name]) as $carried |
   (if ($version.major > 0 or $version.minor >= 52)
    then ["coordinator", "registry-session"] else [] end) as $host_images |
-  (if ($version.major > 0 or $version.minor >= 57)
+  (if ([$version.major, $version.minor, $version.patch] >= [0, 56, 1])
    then ["functions-host"] else [] end) as $functions_host |
   (($roster + $host_images + $functions_host - $carried) | sort) as $image_names |
   ((.schema_version == "registry-stack.release-candidate.v2" and
@@ -294,7 +294,7 @@ standalone asset outside the `rstack` component inventory. The Session image,
 `ghcr.io/registrystack/registry-session`, packages that same Linux amd64
 executable from `v0.52.0` under `SESSION_IMAGE_FIRST_RELEASE`.
 `FUNCTIONS_HOST_IMAGE_FIRST_RELEASE` selects `ghcr.io/registrystack/functions-host`
-from `v0.57.0`. It packages the reference Node host with its locked production
+from `v0.56.1`. It packages the reference Node host with its locked production
 dependencies. The frozen nightly profiles keep their existing inventory.
 `BREG_SERVICES_FIRST_RELEASE`, `MESSAGING_FIRST_RELEASE`,
 `RENDER_FIRST_RELEASE`, `EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE`, and

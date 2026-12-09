@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- From v0.56.1, the Stack release inventory includes the reference Functions
+  host image, `ghcr.io/registrystack/functions-host`. Use the verified release
+  digest to pin the host for a checked bundle.
+
 - Experimental `rstack dev start --public-origin` serves shared development previews through a local HTTPS reverse proxy.
 - Registry Session accepts an HTTPS `publicOrigin` with `cookieNamespace` under
   `development-loopback` in development posture.
