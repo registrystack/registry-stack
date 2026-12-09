@@ -1,0 +1,437 @@
+{
+  "version": 4,
+  "service": "evidence-oid4vp",
+  "runtime": {
+    "image": "gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5",
+    "layer_ids": [
+      "sha256:a840dc2895e4fad2818f1924cbc18b764eedb5ef8e014ac085b9f70532578c48",
+      "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",
+      "sha256:b64fe4bb89ff075efc03878811052cbaf4f9dd891aed968e9ed6993fedf1f4a7",
+      "sha256:b5764396d8d3f88c6c91b8e97022f147ec721afcf85710d96775922e0df881af",
+      "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",
+      "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",
+      "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",
+      "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",
+      "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",
+      "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",
+      "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",
+      "sha256:f0e42608573850bddc6e1dcabb8a6ea34676a336964b3dbf006a4451f448be9f",
+      "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",
+      "sha256:eb7b5a19da3099c4f80908ddbf7078de1af8539077af1101c19e1eb587795ca4"
+    ],
+    "application_layer_ids": [
+      "sha256:83851bbac2476408f6fd193efcb7620b1406e6f6b523a49de1aab7a55756844b",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
+    ],
+    "config": {
+      "user": "65532",
+      "entrypoint": [
+        "/usr/local/bin/evidence-oid4vp"
+      ],
+      "command": [
+        "serve",
+        "--runtime-config",
+        "/etc/registry-evidence-oid4vp/runtime.yaml"
+      ],
+      "working_dir": "/var/lib/registry-evidence-oid4vp",
+      "environment": [
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+      ],
+      "healthcheck": null,
+      "args_escaped": true,
+      "exposed_ports": [
+        "8095/tcp"
+      ],
+      "stop_signal": ""
+    },
+    "definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022"
+  },
+  "policies": [
+    {
+      "tool": "zizmor",
+      "minimum_severity": "high",
+      "action": "block_unreviewed"
+    },
+    {
+      "tool": "grype",
+      "minimum_severity": "high",
+      "action": "block_unreviewed",
+      "block_fixable": true
+    }
+  ],
+  "exceptions": [
+    {
+      "vulnerability_id": "CVE-2026-146837",
+      "package": "libc6",
+      "installed_version": "2.41-12+deb13u6",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "On 2026-12-09, the Linux amd64 image at sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589 was reviewed using v0.56.1 advisory evidence rehearsal 48318498134/1, job 148383934457, at source 8ac3b881d375a58207e85b9b8b125c8f57177b97. Decided by @jeremi on 2026-12-09T13:36Z. Both are local only, marked no-dsa (minor issue) by Debian and unfixed upstream. CVE-2026-146837 needs an attacker-controlled LANG containing a slash. CVE-2026-146838 is reachable only through the yi_US locale. The image runs as nonroot on distroless with no locales installed and an operator-controlled environment. v0.56.0 already ships the same libc6. The pinned base-nossl-debian13 nonroot base, ordered DiffIDs, OCI process contract, native Syft and Grype inventories, and assertion file digests agree with the exported rootfs. exposure/evidence-oid4vp.json records zero review-required dynamic lookups and only three constant lookups (__pthread_get_minstack, _dl_find_object, getrandom).",
+      "reviewed_at": "2026-12-09",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+      "component_layer_id": "sha256:83851bbac2476408f6fd193efcb7620b1406e6f6b523a49de1aab7a55756844b",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589",
+        "reference_source_revision": "8ac3b881d375a58207e85b9b8b125c8f57177b97",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:1480238bd2014deec5d06767c831493ed2e5cb8600df2d82af8bfb720f1bfec2"
+          }
+        ],
+        "definition_digest": "sha256:8ba20410741154a5897d795f081dad63a69bab17c9c747edb7feb9fce3933d18"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-146838",
+      "package": "libc6",
+      "installed_version": "2.41-12+deb13u6",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "On 2026-12-09, the Linux amd64 image at sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589 was reviewed using v0.56.1 advisory evidence rehearsal 48318498134/1, job 148383934457, at source 8ac3b881d375a58207e85b9b8b125c8f57177b97. Decided by @jeremi on 2026-12-09T13:36Z. Both are local only, marked no-dsa (minor issue) by Debian and unfixed upstream. CVE-2026-146837 needs an attacker-controlled LANG containing a slash. CVE-2026-146838 is reachable only through the yi_US locale. The image runs as nonroot on distroless with no locales installed and an operator-controlled environment. v0.56.0 already ships the same libc6. The pinned base-nossl-debian13 nonroot base, ordered DiffIDs, OCI process contract, native Syft and Grype inventories, and assertion file digests agree with the exported rootfs. exposure/evidence-oid4vp.json records zero review-required dynamic lookups and only three constant lookups (__pthread_get_minstack, _dl_find_object, getrandom).",
+      "reviewed_at": "2026-12-09",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+      "component_layer_id": "sha256:83851bbac2476408f6fd193efcb7620b1406e6f6b523a49de1aab7a55756844b",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589",
+        "reference_source_revision": "8ac3b881d375a58207e85b9b8b125c8f57177b97",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:1480238bd2014deec5d06767c831493ed2e5cb8600df2d82af8bfb720f1bfec2"
+          }
+        ],
+        "definition_digest": "sha256:8ba20410741154a5897d795f081dad63a69bab17c9c747edb7feb9fce3933d18"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-102010",
+      "package": "gcc-14-base",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "On 2026-12-09, the Linux amd64 image at sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589 was reviewed using v0.56.1 advisory evidence rehearsal 48318498134/1, job 148383934457, at source 8ac3b881d375a58207e85b9b8b125c8f57177b97. Decided by @jeremi on 2026-12-09T15:12Z. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component, and file bindings. The scan reports 9 packages, 24 findings, zero Critical, and zero fixable findings. Grype reports wont-fix with no fixed version for gcc-14-base 14.2.0-19. Debian's trixie tracker still marks this CVE vulnerable and records <no-dsa> (Minor issue). The finding concerns GCC PR127656 and a C++ __gnu_pbds binary-heap erase_if template instantiation, reported under the GCC source package. The base-nossl-debian13 nonroot image installs neither libstdc++6 nor libgomp1. exposure/evidence-oid4vp.json and the exported executable at /usr/local/bin/evidence-oid4vp show only the glibc and loader startup closure (libm.so.6, libpthread.so.0, libc.so.6, ld-linux-x86-64.so.2) with no libgcc_s startup dependency, no __gnu_pbds or binary_heap names, zero review-required dynamic lookups, and only three constant lookups (__pthread_get_minstack, _dl_find_object, getrandom). Candidate acceptance requires the exact ordered rootfs layers, production OCI process contract, and Syft-bound executable, loader, libc, libgcc_s, libm, and libpthread digests. Reassess by 2027-01-26, on a fix, or on any change to the executable, loaded-library closure, or process configuration.",
+      "reviewed_at": "2026-12-09",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+      "component_layer_id": "sha256:83851bbac2476408f6fd193efcb7620b1406e6f6b523a49de1aab7a55756844b",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589",
+        "reference_source_revision": "8ac3b881d375a58207e85b9b8b125c8f57177b97",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:1480238bd2014deec5d06767c831493ed2e5cb8600df2d82af8bfb720f1bfec2"
+          }
+        ],
+        "definition_digest": "sha256:8ba20410741154a5897d795f081dad63a69bab17c9c747edb7feb9fce3933d18"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-102010",
+      "package": "libgcc-s1",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "On 2026-12-09, the Linux amd64 image at sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589 was reviewed using v0.56.1 advisory evidence rehearsal 48318498134/1, job 148383934457, at source 8ac3b881d375a58207e85b9b8b125c8f57177b97. Decided by @jeremi on 2026-12-09T15:12Z. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component, and file bindings. The scan reports 9 packages, 24 findings, zero Critical, and zero fixable findings. Grype reports wont-fix with no fixed version for libgcc-s1 14.2.0-19. Debian's trixie tracker still marks this CVE vulnerable and records <no-dsa> (Minor issue). The finding concerns GCC PR127656 and a C++ __gnu_pbds binary-heap erase_if template instantiation, reported under the GCC source package. The base-nossl-debian13 nonroot image installs neither libstdc++6 nor libgomp1. Glibc retains libgcc_s for on-demand unwinding only. exposure/evidence-oid4vp.json and the exported executable at /usr/local/bin/evidence-oid4vp show only the glibc and loader startup closure (libm.so.6, libpthread.so.0, libc.so.6, ld-linux-x86-64.so.2) with no libgcc_s startup dependency, no __gnu_pbds or binary_heap names, zero review-required dynamic lookups, and only three constant lookups (__pthread_get_minstack, _dl_find_object, getrandom). Candidate acceptance requires the exact ordered rootfs layers, production OCI process contract, and Syft-bound executable, loader, libc, libgcc_s, libm, and libpthread digests. Reassess by 2027-01-26, on a fix, or on any change to the executable, loaded-library closure, or process configuration.",
+      "reviewed_at": "2026-12-09",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+      "component_layer_id": "sha256:83851bbac2476408f6fd193efcb7620b1406e6f6b523a49de1aab7a55756844b",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589",
+        "reference_source_revision": "8ac3b881d375a58207e85b9b8b125c8f57177b97",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:1480238bd2014deec5d06767c831493ed2e5cb8600df2d82af8bfb720f1bfec2"
+          }
+        ],
+        "definition_digest": "sha256:8ba20410741154a5897d795f081dad63a69bab17c9c747edb7feb9fce3933d18"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-95619",
+      "package": "gcc-14-base",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "On 2026-12-09, the Linux amd64 image at sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589 was reviewed using v0.56.1 advisory evidence rehearsal 48318498134/1, job 148383934457, at source 8ac3b881d375a58207e85b9b8b125c8f57177b97. Decided by @jeremi on 2026-12-09T15:12Z. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component, and file bindings. The scan reports 9 packages, 24 findings, zero Critical, and zero fixable findings. Grype reports wont-fix with no fixed version for gcc-14-base 14.2.0-19. Debian's trixie tracker still marks this CVE vulnerable and records <no-dsa> (Minor issue). The finding concerns C++ libstdc++ aligned operator-new allocation behavior, reported under the GCC source package. The base-nossl-debian13 nonroot image installs neither libstdc++6 nor libgomp1. exposure/evidence-oid4vp.json and the exported executable at /usr/local/bin/evidence-oid4vp show only the glibc and loader startup closure (libm.so.6, libpthread.so.0, libc.so.6, ld-linux-x86-64.so.2) with no libgcc_s startup dependency, no C++ symbols or aligned operator-new names, zero review-required dynamic lookups, and only three constant lookups (__pthread_get_minstack, _dl_find_object, getrandom). Candidate acceptance requires the exact ordered rootfs layers, production OCI process contract, and Syft-bound executable, loader, libc, libgcc_s, libm, and libpthread digests. Reassess by 2027-01-26, on a fix, or on any change to the executable, loaded-library closure, or process configuration.",
+      "reviewed_at": "2026-12-09",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+      "component_layer_id": "sha256:83851bbac2476408f6fd193efcb7620b1406e6f6b523a49de1aab7a55756844b",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589",
+        "reference_source_revision": "8ac3b881d375a58207e85b9b8b125c8f57177b97",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:1480238bd2014deec5d06767c831493ed2e5cb8600df2d82af8bfb720f1bfec2"
+          }
+        ],
+        "definition_digest": "sha256:8ba20410741154a5897d795f081dad63a69bab17c9c747edb7feb9fce3933d18"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-95619",
+      "package": "libgcc-s1",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "On 2026-12-09, the Linux amd64 image at sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589 was reviewed using v0.56.1 advisory evidence rehearsal 48318498134/1, job 148383934457, at source 8ac3b881d375a58207e85b9b8b125c8f57177b97. Decided by @jeremi on 2026-12-09T15:12Z. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component, and file bindings. The scan reports 9 packages, 24 findings, zero Critical, and zero fixable findings. Grype reports wont-fix with no fixed version for libgcc-s1 14.2.0-19. Debian's trixie tracker still marks this CVE vulnerable and records <no-dsa> (Minor issue). The finding concerns C++ libstdc++ aligned operator-new allocation behavior, reported under the GCC source package. The base-nossl-debian13 nonroot image installs neither libstdc++6 nor libgomp1, and libgcc_s defines no aligned operator new. Glibc retains libgcc_s for on-demand unwinding only. exposure/evidence-oid4vp.json and the exported executable at /usr/local/bin/evidence-oid4vp show only the glibc and loader startup closure (libm.so.6, libpthread.so.0, libc.so.6, ld-linux-x86-64.so.2) with no libgcc_s startup dependency, no C++ symbols or aligned operator-new names, zero review-required dynamic lookups, and only three constant lookups (__pthread_get_minstack, _dl_find_object, getrandom). Candidate acceptance requires the exact ordered rootfs layers, production OCI process contract, and Syft-bound executable, loader, libc, libgcc_s, libm, and libpthread digests. Reassess by 2027-01-26, on a fix, or on any change to the executable, loaded-library closure, or process configuration.",
+      "reviewed_at": "2026-12-09",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+      "component_layer_id": "sha256:83851bbac2476408f6fd193efcb7620b1406e6f6b523a49de1aab7a55756844b",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589",
+        "reference_source_revision": "8ac3b881d375a58207e85b9b8b125c8f57177b97",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:caec1c0fe09ff97a246176ac5b087e7c6853b618e421d62516faf74f1c7de022",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:1480238bd2014deec5d06767c831493ed2e5cb8600df2d82af8bfb720f1bfec2"
+          }
+        ],
+        "definition_digest": "sha256:8ba20410741154a5897d795f081dad63a69bab17c9c747edb7feb9fce3933d18"
+      }
+    }
+  ]
+}
