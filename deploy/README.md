@@ -23,7 +23,7 @@ The single-server preparation stores retained application volumes below `/var/li
 | Evidence | Same-release image, sealed bundle, retained authority and audit, and an institution-operated Vault Transit signer reached through the chart's Transit proxy. Evidence in this chart cannot serve without it. |
 | App Kit | Partner-built OCI image with matching Stack client, host config, PostgreSQL state and its OIDC client |
 | Session and gateway | Session image from the same commit or release, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
-| Page and function host | Partner-built OCI image of the reference host and a frozen preview bundle claim |
+| Page and function host | Digest-pinned OCI image of the reference host and a frozen preview bundle claim |
 | Coordinator and Messaging | Same-release images, sealed packages, their own PostgreSQL databases and machine clients, and for Messaging the institution's mail relay |
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
@@ -299,7 +299,10 @@ This walkthrough adds the business-registration service project (the [Compose re
 
 Add the Session and application values below to `values.json` before the first `install`. `install` refuses changed inputs for an existing release. To add them to a running installation, run `upgrade` with the changed `values.json`, as [Upgrade a release](OPERATIONS.md#upgrade-a-release) describes; it keeps the active package and activates nothing.
 
-On the build workstation, work in a private directory. Set `RELEASE` to the absolute path of a checkout of the same commit or release, and `PREVIEW` to a copy of its `products/platform/examples/service-previews/business-registration` with the client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the matching `bregctl`, which the export uses. Export the preview bundle and build the host image. Push the image to a registry the server can pull from, and pin it by digest:
+On the build workstation, work in a private directory. Set `RELEASE` to the absolute path of a checkout of the same commit or release, and `PREVIEW` to a copy of its `products/platform/examples/service-previews/business-registration` with the client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the matching `bregctl`, which the export uses. Export the preview bundle and pin the host image by digest. When the verified
+release image inventory includes `functions-host`, use that digest and skip
+the host build and push below. For an earlier Stack release, build the host
+from its matching checkout and push it to a registry the server can pull from.
 
 ```bash
 umask 077

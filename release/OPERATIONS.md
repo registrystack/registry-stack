@@ -141,7 +141,9 @@ Complete new-image onboarding outside the release clock, in this order:
 1. Complete the product and image implementation before preparing a release.
 2. Add `release/docker/Dockerfile.<name>`, the exact canonical binary staging
    input, the version-selected image roster entry, and the public cleanup
-   denylist entry. Prepare the candidate cleanup entry, but do not let the
+   denylist entry. A source-built image uses its existing source Dockerfile
+   and verifies the exact source inputs in the build context instead of staging
+   a native binary. Prepare the candidate cleanup entry, but do not let the
    scheduled cleanup select a package that does not exist.
 3. Provision both GHCR package identities with the classic-PAT bootstrap below.
    The final package must be public, the candidate package must be private, and
@@ -150,9 +152,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, coordinator, or registry-session}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, coordinator, registry-session, or functions-host}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|coordinator|registry-session) ;;
+  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|coordinator|registry-session|functions-host) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -220,7 +222,11 @@ is held out of every release while `DOCUMENTS_FIRST_RELEASE` is `None`.
 Linux arm64 and macOS arm64 from `v0.51.0`. It is a standalone asset of the
 `session` release unit, not an `rstack` component, and has no installer.
 The Registry Session and Registry Coordinator images join the numbered roster
-from `v0.52.0`.
+from `v0.52.0`. The reference page and Functions host is selected from
+`v0.57.0` by `FUNCTIONS_HOST_IMAGE_FIRST_RELEASE`. Its source-built image
+requires its own package onboarding and reviewed advisory baseline. Review
+both Bash and Node, including the production dependencies in the locked bundle
+of host code, when onboarding this image.
 The existing OID4VCI binary stays in earlier inventories. v0.38.0 also adds the Linux amd64
 `discoveryctl` asset beside the existing Discovery runtime asset, completing
 the released authoring and runtime pair. Earlier releases require operators to

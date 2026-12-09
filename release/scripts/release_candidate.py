@@ -150,6 +150,7 @@ SECURITY_EVIDENCE_REQUIRED_FILES = SECURITY_EVIDENCE_COMMON_REQUIRED_FILES | {
         | COORDINATOR_RUNTIME_IMAGE_NAMES
         | SESSION_RUNTIME_IMAGE_NAMES
         | ADAPTER_RUNTIME_IMAGE_NAMES
+        | {"functions-host"}
     )
     for directory, suffix in (
         ("image-sbom", "spdx"),
@@ -197,6 +198,8 @@ def _candidate_image_names(version: str) -> set[str]:
         image_names = image_names | SESSION_RUNTIME_IMAGE_NAMES
     if release_roster.adapter_image_in_release(parsed):
         image_names = image_names | ADAPTER_RUNTIME_IMAGE_NAMES
+    if parsed >= release_roster.FUNCTIONS_HOST_IMAGE_FIRST_RELEASE:
+        image_names = image_names | {"functions-host"}
     if not release_roster.relay_in_release(parsed):
         image_names = image_names - {"relay"}
     return image_names
@@ -267,11 +270,11 @@ def _supported_release_image_names(path: Path) -> set[str]:
     body = source[case.end() : case.end() + end.start()]
     supported: set[str] = set()
     for match in re.finditer(
-        r"^\s*([a-z0-9][a-z0-9_-]*(?:\|[a-z0-9][a-z0-9_-]*)*)\)\s*$",
+        r"^\s*([a-z0-9][a-z0-9_-]*(?:[ \t]*\|[ \t]*[a-z0-9][a-z0-9_-]*)*)\)\s*$",
         body,
         flags=re.MULTILINE,
     ):
-        supported.update(match.group(1).split("|"))
+        supported.update(name.strip() for name in match.group(1).split("|"))
     return supported
 
 
@@ -324,9 +327,18 @@ def check_image_onboarding(
 
     operator_tools = image_operator_tools(version)
     for image_name in sorted(image_names):
-        dockerfile = root / f"release/docker/Dockerfile.{image_name}"
-        _require_regular_file(dockerfile, f"{image_name} release Dockerfile")
-        staged_names = [image_name]
+        staged_names = []
+        if image_name == "functions-host":
+            host = root / "deploy/examples/business-registration"
+            for filename in (
+                "Dockerfile", ".dockerignore", "package.json", "package-lock.json", "host.mjs",
+                "static-types.json", "function-node.sh", "egress-fetch.mjs",
+            ):
+                _require_regular_file(host / filename, f"Functions host {filename}")
+        else:
+            dockerfile = root / f"release/docker/Dockerfile.{image_name}"
+            _require_regular_file(dockerfile, f"{image_name} release Dockerfile")
+            staged_names.append(image_name)
         if image_name in operator_tools:
             staged_names.append(operator_tools[image_name])
         for staged_name in staged_names:

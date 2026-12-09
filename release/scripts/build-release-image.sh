@@ -24,7 +24,11 @@ release_image_context="${RELEASE_IMAGE_CONTEXT:-${repo_root}}"
 created_builder=false
 
 case "${name}" in
-  discovery|evidence|evidence-oid4vci|registry-render|breg|breg-mcp|breg-review|casework|scheduling|messaging|coordinator|adapter|registry-session)
+  functions-host)
+    functions_source="deploy/examples/business-registration"
+    dockerfile="${repo_root}/${functions_source}/Dockerfile"
+    ;;
+  discovery | evidence | evidence-oid4vci | registry-render | breg | breg-mcp | breg-review | casework | scheduling | messaging | coordinator | adapter | registry-session)
     dockerfile="${repo_root}/release/docker/Dockerfile.${name}"
     ;;
   *)
@@ -97,6 +101,18 @@ if ! cmp -s -- \
   "${runtime_package_installer}"; then
   echo "RELEASE_IMAGE_CONTEXT fixed runtime package installer does not match the release source" >&2
   exit 2
+fi
+
+build_context="."
+if [[ "${name}" == functions-host ]]; then
+  build_context="${release_image_context}/${functions_source}"
+  for input in .dockerignore package.json package-lock.json host.mjs static-types.json function-node.sh egress-fetch.mjs; do
+    if [[ ! -f "${build_context}/${input}" || -L "${build_context}/${input}" ]] ||
+      ! cmp -s -- "${repo_root}/${functions_source}/${input}" "${build_context}/${input}"; then
+      printf 'Functions host build context does not match release source: %s\n' "${input}" >&2
+      exit 2
+    fi
+  done
 fi
 
 buildx_version="$(docker buildx version)"
@@ -188,4 +204,4 @@ docker buildx build \
   "${no_cache_args[@]}" \
   "${cache_args[@]}" \
   --output "${output}" \
-  .
+  "${build_context}"

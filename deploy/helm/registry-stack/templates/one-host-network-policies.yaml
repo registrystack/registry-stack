@@ -69,7 +69,7 @@ spec:
         - protocol: TCP
           port: 53
     {{- end }}
-    {{- range $component := list "breg" "casework" "application" }}
+    {{- range $component := list "breg" "casework" "coordinator" "application" }}
     {{- with get $targets $component }}
     - to:
         - podSelector:

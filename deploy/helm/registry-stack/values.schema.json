@@ -92,7 +92,7 @@
             "properties": {
               "cluster": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "maxLength": 128},
               "listenPort": {"$ref": "#/definitions/loopbackPort"},
-              "target": {"enum": ["breg", "casework", "pages", "functions"]}
+              "target": {"enum": ["breg", "casework", "coordinator", "pages", "functions"]}
             }
           }
         },

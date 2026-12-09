@@ -1274,6 +1274,8 @@ class ReleaseCandidateTest(TestCase):
                         )
                     if self.module.release_roster.session_image_in_release(parsed):
                         expected_images |= {"registry-session"}
+                    if version == "1.0.0":
+                        expected_images.add("functions-host")
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),
@@ -1406,7 +1408,7 @@ class ReleaseCandidateTest(TestCase):
         ):
             for version in ("0.48.0", "1.0.0"):
                 with self.subTest(version=version):
-                    expected_images = held_images | ({"registry-session"} if version == "1.0.0" else set())
+                    expected_images = held_images | ({"registry-session", "functions-host"} if version == "1.0.0" else set())
                     self.assertEqual(
                         expected_images, self.module._candidate_image_names(version)
                     )
@@ -1642,6 +1644,8 @@ class ReleaseCandidateTest(TestCase):
                         )
                     if self.module.release_roster.session_image_in_release(parsed):
                         expected_images |= {"registry-session"}
+                    if version == "1.0.0":
+                        expected_images.add("functions-host")
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),
@@ -2018,6 +2022,21 @@ class ReleaseCandidateTest(TestCase):
             ),
         )
 
+    def test_functions_host_is_selected_after_v056(self) -> None:
+        self.assertNotIn("functions-host", self.module._candidate_image_names("0.56.0"))
+        self.assertIn("functions-host", self.module._candidate_image_names("0.57.0"))
+
+    def test_functions_host_onboarding_requires_reference_source(self) -> None:
+        root = self.onboarding_repository()
+        host = root / "deploy/examples/business-registration"
+        host.mkdir(parents=True)
+        for name in ("Dockerfile", ".dockerignore", "package.json", "package-lock.json", "host.mjs",
+                     "static-types.json", "function-node.sh"):
+            shutil.copy2(ROOT / "deploy/examples/business-registration" / name, host / name)
+        with roster_patch.object(self.module, "_candidate_image_names", return_value={"functions-host"}):
+            with self.assertRaisesRegex(self.module.CandidateError, "egress-fetch.mjs is missing"):
+                self.module.check_image_onboarding(root, "0.57.0")
+
     def test_image_onboarding_rejects_a_noncanonical_version(self) -> None:
         with self.assertRaisesRegex(
             self.module.CandidateError,
@@ -2067,8 +2086,8 @@ class ReleaseCandidateTest(TestCase):
         recipe = root / "release/scripts/build-release-image.sh"
         recipe.write_text(
             recipe.read_text(encoding="utf-8").replace(
-                "discovery|evidence|evidence-oid4vci|registry-render|breg|"
-                "breg-mcp|breg-review|casework|scheduling|messaging",
+                "discovery | evidence | evidence-oid4vci | registry-render | breg | "
+                "breg-mcp | breg-review | casework | scheduling | messaging",
                 "discovery|evidence",
             ),
             encoding="utf-8",

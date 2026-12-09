@@ -225,7 +225,9 @@ jq -e --arg tag "${tag}" '
   ([.distribution_components[]?.images[].name]) as $carried |
   (if ($version.major > 0 or $version.minor >= 52)
    then ["coordinator", "registry-session"] else [] end) as $host_images |
-  (($roster + $host_images - $carried) | sort) as $image_names |
+  (if ($version.major > 0 or $version.minor >= 57)
+   then ["functions-host"] else [] end) as $functions_host |
+  (($roster + $host_images + $functions_host - $carried) | sort) as $image_names |
   ((.schema_version == "registry-stack.release-candidate.v2" and
     (has("distribution_components") | not)) or
    (.schema_version == "registry-stack.release-candidate.v3" and
@@ -290,8 +292,10 @@ The Registry Document Store is held out of every release while
 Linux amd64, Linux arm64 and macOS arm64 payloads from `v0.51.0`. It is a
 standalone asset outside the `rstack` component inventory. The Session image,
 `ghcr.io/registrystack/registry-session`, packages that same Linux amd64
-executable from `v0.52.0` under `SESSION_IMAGE_FIRST_RELEASE`. The frozen
-nightly profiles keep their existing inventory.
+executable from `v0.52.0` under `SESSION_IMAGE_FIRST_RELEASE`.
+`FUNCTIONS_HOST_IMAGE_FIRST_RELEASE` selects `ghcr.io/registrystack/functions-host`
+from `v0.57.0`. It packages the reference Node host with its locked production
+dependencies. The frozen nightly profiles keep their existing inventory.
 `BREG_SERVICES_FIRST_RELEASE`, `MESSAGING_FIRST_RELEASE`,
 `RENDER_FIRST_RELEASE`, `EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE`, and
 the three Coordinator release constants in `release/scripts/release_roster.py`
@@ -306,7 +310,7 @@ as their candidate bindings:
 ```sh
 while IFS=$'\t' read -r name digest final_ref; do
   case "${name}" in
-    breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|messaging|mint|registry-render|registry-session|relay|scheduling) ;;
+    breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|functions-host|messaging|mint|registry-render|registry-session|relay|scheduling) ;;
     *) echo "unexpected release image: ${name}" >&2; exit 1 ;;
   esac
   resolved_digest="$(crane digest "${final_ref}")"

@@ -33,8 +33,9 @@ This chart deploys eight independently controlled workloads:
 - One prebuilt Registry App Kit image supplied by the adopter.
 - Registry Session and its Envoy gateway, the one public front of a service
   project, from the same Registry Stack release.
-- One service project's page and function host, as an image the adopter
-  builds the way the Compose reference host does.
+- One service project's page and function host, pinned to the
+  `functions-host` digest in the verified Stack release image inventory
+  when included. For earlier releases, build the Compose reference host.
 
 All workloads are off by default. Set both `enabled: true` and `serve: true`
 for a component before the chart renders its Deployment, Service, Ingress, and
@@ -383,8 +384,15 @@ runtime file and `gateway envoy --verify-assembled` accepts the gateway file.
 | `application.bundle.existingClaim` | Frozen preview bundle from `rstack dev export-preview` | `/run/bundle` read-only |
 
 Each `session.upstreams` entry names a gateway cluster, its loopback port and
-a target: `breg`, `casework`, `pages` or `functions`. The target component must
-be served by the same release. `pages` and `functions` both reach the
+a target of `breg`, `casework`, `coordinator`, `pages` or `functions`. The
+target component must be served by the same release. A Session module with
+`product: coordinator` uses its own Coordinator audience and the loopback
+host and port matching the entry. Keep the Coordinator Service private and
+enable its NetworkPolicy so only the configured callers can reach its Pod
+port. Use the chart deployment procedure for this route. Reviewed Helm
+bundles cannot manage the Coordinator workload yet.
+
+`pages` and `functions` both reach the
 application Pod, which runs the host on its own loopback ports 8200 and 8300
 behind a relay. When the exported manifest declares functions, the host's
 product calls reach the Session Service's functions door on port 8130.
