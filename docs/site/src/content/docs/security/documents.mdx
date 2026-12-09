@@ -50,6 +50,11 @@ and the restore drill is in
   `qi`, `oth` or `k`), a symmetric key, a repeated member name, or a key without a unique `kid`.
   The startup error names the rule it broke, and the key's position for a rule about one key, never a key value.
   Members it does not know, such as `x5c` or `ext`, are ignored.
+  In this release, the Document Store accepts access tokens signed by an issuer listed under
+  `authentication.oidc.issuers`, for clients and subjects at that issuer.
+  The Document Store does not yet support a person who signs in to an application through
+  another identity provider that the issuer brokers.
+  The [access token rules](../../operate/documents/#access-tokens) describe each issuer entry.
 - The Document Store counts every refused request by the check that refused it, in
   `documents_request_refusals_total{check}` on the private metrics listener.
   The `check` label is a closed set of 45 names such as `credential-missing`, `token-signature`,

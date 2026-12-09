@@ -1,6 +1,6 @@
 ---
 title: Deploy and operate the Document Store
-description: Provide PostgreSQL, an issuer, and a content verifier for the Registry Document Store, apply and serve its package, replay stuck verifications, and handle removal, erasure, events, and restores.
+description: Install the Registry Document Store, provide PostgreSQL, an issuer, and a content verifier, apply and serve its package, replay stuck verifications, and handle removal, erasure, events, backups, and restores.
 status: current
 owner: registry-docs
 source_repos:
@@ -13,8 +13,8 @@ standards_referenced: []
 
 You have a checked Document Store project and its package digest, from
 [Check your first Document Store project](../../tutorials/first-documents/). Serve it behind your
-TLS edge, change it, and recover what it holds. Build `documents` and `documentsctl` from one source
-checkout, as the [overview](../../start/documents/#status) explains.
+TLS edge, change it, and recover what it holds. Use `documents` and `documentsctl` from one
+Registry Stack release, as [Install the binaries](#install-the-binaries) describes.
 
 ## What you provide
 
@@ -48,6 +48,69 @@ Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL
 the configured plaintext transport.
 
 {/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
+
+## Install the binaries
+
+The Document Store is in Beta. From v0.57.0, each Registry Stack release publishes `documents`
+and `documentsctl` for Linux amd64, Linux arm64, and macOS arm64, with an installer. Choose a tag,
+normally the [latest release](https://github.com/registrystack/registry-stack/releases/latest),
+and authenticate the assets with
+[Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
+Install the pair from one tag with the release-pinned installer, or as an `rstack` component:
+
+```sh test-skip="installs release assets; the runner serves the binaries under test"
+tag="vX.Y.Z"
+bash "documents-${tag:?set tag to the release tag}-install.sh"
+"${DOCUMENTS_INSTALL_DIR:-$HOME/.local/bin}/documentsctl" --version
+
+rstack install documents
+```
+
+The installer puts both binaries in `~/.local/bin`. Set `DOCUMENTS_INSTALL_DIR` to change that.
+The version check runs `documentsctl` by that path, so it works before the directory is on your
+`PATH`. `rstack install documents` installs the same two binaries into an `rstack` generation.
+Neither path needs a Rust toolchain. [Known limitations](../../explanation/known-limitations/)
+lists the supported hosts.
+
+{/* Evidence: release/scripts/release_roster.py, DOCUMENTS_FIRST_RELEASE, ADDITIONAL_PLATFORM_BUILDS
+    and ADDITIONAL_INSTALLERS; release/scripts/rstack_components.py, documents;
+    crates/registry-documents/install.sh, DOCUMENTS_INSTALL_DIR. */}
+
+The image `ghcr.io/registrystack/documents:<tag>` is published for linux/amd64. It carries both
+binaries in `/usr/local/bin`, runs as UID and GID 65532, exposes port 8116, and runs
+`documents --runtime-config /etc/registry-documents/runtime.yaml serve`. Mount the package, the
+runtime file, and the secrets read-only, give the audit path writable storage, and deploy by
+digest. The image has no shell or HTTP client, so your platform probes `/health` and `/ready`.
+
+{/* Evidence: release/docker/Dockerfile.documents, ENTRYPOINT, CMD, EXPOSE and
+    org.registrystack.runtime.uid; release/scripts/release_candidate.py,
+    DOCUMENTS_RUNTIME_IMAGE_NAMES. */}
+
+### Deploy with the reference Helm chart
+
+The source tree carries an unsupported reference Helm chart, `deploy/helm/registry-stack`, for a
+single-server K3s installation. It is not part of any release. Its `documents` entry is off by
+default and runs one replica from the image, pinned by digest:
+
+- `documents.enabled` renders the entry, and `documents.serve` starts serving. Both default to
+  `false`.
+- `documents.operation` renders one Job that runs `documentsctl plan`, `apply`, or `status`. Only
+  that Job receives the migration Secret.
+- `documents.networkPolicy.ingress` lists every caller, because no chart workload calls the
+  Document Store. `documents.networkPolicy.dependencyEgress` admits PostgreSQL, the issuer, the
+  content verifier, each hook destination, and any S3 endpoint.
+
+Provision the database before the first apply, as [Provision PostgreSQL](#provision-postgresql)
+describes: the chart holds no database administrator credential. Set `documents.serve: false` and
+wait until the Document Store Pod has gone before you run `apply`, then set `serve: true` once
+the report shows the package active. The chart publishes no metrics port. The
+[chart's Document Store input contract](https://github.com/registrystack/registry-stack/blob/main/deploy/helm/registry-stack/README.md#document-store-input-contract)
+lists each value, the Pod paths, and the runtime file changes the chart needs.
+
+{/* Evidence: deploy/helm/registry-stack/values.yaml, documents;
+    deploy/helm/registry-stack/templates/documents-deployment.yaml;
+    deploy/helm/registry-stack/templates/documents-operation-job.yaml;
+    deploy/helm/registry-stack/tests/test_chart_contract.py. */}
 
 ## Provision PostgreSQL
 
@@ -192,6 +255,15 @@ A token that fails verification, lacks its principal, or carries a `registry_act
 a string answers `401 authentication.refused`. A verified token that resolves to no profile, because
 of its client, a missing scope, or its actor kind, answers `403 profile.not-authorized`. A token issued through a token exchange is refused
 unless the issuer entry's `assertionIssuers` names the authority it came from.
+
+In this release, the Document Store accepts access tokens signed by an issuer listed under
+`authentication.oidc.issuers`, for clients and subjects at that issuer. The Document Store does
+not yet support a person who signs in to an application through another identity provider that
+your issuer brokers. The [runtime keys](../../reference/documents-configuration/#runtime-keys)
+describe each issuer entry.
+
+{/* Evidence: crates/registry-documents/src/config.rs, IssuerConfig;
+    crates/registry-documents/src/auth.rs, authenticate. */}
 
 By default the runtime fetches the issuer's keys through its discovery document and follows its key
 rotation. When the runtime cannot reach the issuer, or a local test issuer publishes no discovery
@@ -465,6 +537,10 @@ replays a job.
     observed with documentsctl 0.43.0-dev on 2026-10-22 against a job dead-lettered for the
     capture. */}
 
+## Recover stuck work
+
+{/* pass 2: operator routes and documentsctl commands */}
+
 ## Removal and erasure
 
 The custodian removes a document with `POST /v1/documents/{documentId}/erasure`. In one transaction
@@ -725,6 +801,32 @@ never delays the document listener or changes the exit status.
     crates/registry-documents/src/runtime.rs, serve_metrics_until_stopped and Cleanup;
     crates/registry-documents/tests/postgres_metrics.rs. */}
 
+## Back up the Document Store
+
+Back up these, in this order:
+
+1. The database. Take a custom-format dump with `pg_dump --format=custom`, or use your PostgreSQL
+   point-in-time recovery. It holds the custody records, grants, verification state, undelivered
+   events, and the activation ledger. On `storage.type: database` it also holds the document
+   bytes, so the dump is larger than the payload, as [Provision PostgreSQL](#provision-postgresql)
+   explains.
+2. On `storage.type: s3`, a copy of the bucket, taken after the dump. An object uploaded between
+   the two has no row after a restore, and step 5 of the restore deletes it. An object erased
+   between the two is missing from the copy, and its restored version refuses download until it
+   is removed again.
+3. The audit journals: the service's journal at `audit.path` with its sealed files, and the
+   companion journal `documentsctl` writes beside it. Ship them off the host as they are written,
+   not only at backup time. After a restore, their entries newer than the dump are the only record
+   of the revocations and removals the database no longer holds.
+4. What you need to serve again: the runtime file, the package directory and its digest, and
+   recovery material for every secret the runtime file references. Keep the audit hash key, so
+   new audit records hash identifiers as the old ones do.
+
+{/* Evidence: products/documents/README.md, Restore drill;
+    crates/registry-documents/tests/restore_drill.rs,
+    rehearse_the_restore_drill_against_a_disposable_database;
+    crates/registry-documents/src/runtime.rs, OPERATOR_PROCESS and open_audit. */}
+
 ## Restore from a backup
 
 :::caution
@@ -733,10 +835,12 @@ before you serve traffic again, and only their original callers can repeat them.
 :::
 
 1. Set `cleanup.erasure: paused` and stop traffic at your edge.
-2. Restore the database, and the audit file from the same point if you have it.
+2. Restore the database. Keep the audit journal the service wrote since the backup. Do not
+   replace it with the backup's copy, because it records what the restored database lacks. If the
+   host lost it, restore the newest copy you shipped off the host.
 3. Start the service. It erases nothing while paused. Events the backup still records as
-   undelivered are sent again, so a receiver may get an event it already holds; it recognises the
-   repeat by its `Idempotency-Key`.
+   undelivered are sent again, so a receiver may get an event it already holds. The receiver
+   recognises the repeat by the event `id`, which `webhook-id` carries.
 4. Compare the restored state with the audit file to find every revocation and removal newer than
    the backup. An operator holds no custodian or granting token, and no `documentsctl` command
    revokes a grant or removes a document, so ask each original caller to repeat its revocations

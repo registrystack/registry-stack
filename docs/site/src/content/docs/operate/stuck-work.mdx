@@ -22,6 +22,8 @@ Where a product gives you no way to clear something, it says so.
 Only Coordinator offers operator actions over HTTP with an operator token.
 `coordinatorctl` calls that API with `--url` and `--token-file`, so you can run it from any machine that can reach the service.
 
+{/* pass 2: Document Store operator routes and documentsctl commands */}
+
 Every other product clears work with its own control command on the host.
 These commands open PostgreSQL directly with `--runtime-config`, so they run where the runtime file and the database credentials are.
 Treat that access as an operator privilege and keep it off shared laptops.
@@ -300,6 +302,8 @@ The operate page has the full table.
     crates/registry-adapter-job/src/main.rs, holdGuidance and nextAction. */}
 
 ## Registry Documents
+
+{/* pass 2: Document Store operator routes and documentsctl commands */}
 
 **Signal.** `documentsctl verification list`, `documentsctl erasure status`, and `documentsctl erasure list` show pending verification and erasure jobs.
 All take `--runtime-config`.

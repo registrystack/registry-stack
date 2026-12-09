@@ -129,6 +129,8 @@ release without deprecation:
 - Registry Scheduling, and the `scheduling` namespace of the client packages
 - Registry Messaging, and the `messaging` namespace the client packages carry from `v0.38.0`
 - Registry Render, and the `render` SDK namespace. Render client packages are held out of releases
+- Registry Document Store, in Beta from v0.57.0: its API, its project and runtime files, its
+  events, and the `registry-documents-client` Rust crate
 - the shared `record` and `auth` SDK namespaces
 - `breg-mcp` and `breg-review`, the citizen services beside Base Registry Engine
 - `evidence-oid4vci`, the wallet-facing delivery service beside Registry Evidence, including its
@@ -152,7 +154,6 @@ release without deprecation:
   `scheduling.cancel-appointment/v1`. The other fourteen catalogue operations call Base Registry
   Engine, Casework, an external HTTP service, or the evaluation host, and are promised
 
-Registry Document Store is held out of the 1.0 release.
 Numbered releases ship the session service binary, `registry-session`, from v0.51.0.
 The Session container image joins numbered releases from v0.52.0.
 

@@ -6,10 +6,11 @@ names. An owning system places a document in custody under a document policy;
 content verification decides whether a version may ever be released; a
 document grant names one recipient, one version, and an expiry.
 
-The product is pre-1.0 and held out of releases. The configuration formats,
-schemas, problem vocabulary, tooling, CI gates, and release hold-out exist.
-Custody, PostgreSQL and S3 storage, upload with digest and length checks,
-content verification on dispatch, document grants, and release of a verified
+The product is in Beta and pre-1.0. Registry Stack releases ship `documents`
+and `documentsctl` from v0.57.0, with an installer, an `rstack` component, and
+the `documents` container image. The reference Helm chart in `deploy/` has an
+opt-in Document Store entry. Custody, PostgreSQL and S3 storage, upload with
+digest and length checks, content verification on dispatch, document grants, and release of a verified
 version are implemented and served behind OAuth access-token verification,
 with removal from custody and erasure by a cleanup sweep, and document events
 are delivered to after-commit URL observers.
@@ -154,15 +155,18 @@ erasure is set back to `active` and the runtime restarts.
 Rehearse a restore before relying on one:
 
 1. Set `cleanup.erasure: paused` and stop serving traffic at the edge.
-2. Restore the database backup, and restore the audit file from the same
-   point if you have it.
+2. Restore the database backup. Keep the audit file the runtime wrote since
+   the backup, and do not replace it with the backup's copy: it is the record
+   of what the restored database lacks. If the host lost it, restore the
+   newest copy shipped off the host.
 3. Start the runtime. It serves no request you have not let through, and the
    sweep erases nothing while paused.
-4. Compare the restored state with the audit file. Revocations and erasure
-   requests newer than the backup are lost unless the audit file was
-   restored too: the database no longer knows about them, so a grant revoked
-   after the backup is active again and a document removed after the backup
-   is in custody again. Repeat them from the audit file before serving. A
+4. Compare the restored state with the audit file. The restored database
+   no longer knows about revocations and erasure requests newer than the
+   backup, so a grant revoked after the backup is active again and a
+   document removed after the backup is in custody again. The audit file
+   still records them. Have each original caller repeat them before you
+   serve traffic. A
    removal repeated here gets a fresh due time, so its bytes stay for
    another full `cleanupGraceHours` after the repeat, not after the
    original request.
@@ -224,7 +228,8 @@ the rehearsal does not restore an S3 bucket.
 
 ## Start a development run
 
-Install the product with `rstack install` or set the binary overrides for a source build.
+Install the product with `rstack install documents` (v0.57.0 and later) or set
+the binary overrides for a source build.
 See [Build from source](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/#build-from-source) for the override names. Start Docker before running the example.
 
 ```sh
@@ -340,7 +345,25 @@ returns it to pending under the next generation, to be verified like any
 other. A generation other than the current one is refused, and so is a
 version whose erasure is pending or done or whose document has a removal
 requested. The replay is written to the `documentsctl` companion audit
-journal. No HTTP route lists or replays a job.
+journal. No HTTP route replays a job.
+
+An operator reads the same work over HTTP. An access profile with
+`actsAs: operator` sees the verification jobs, erasure jobs, and hook
+deliveries of exactly the policies that list it in `operatorProfiles`:
+`GET /v1/operator/verification-jobs`, `/v1/operator/erasure-jobs`, and
+`/v1/operator/hook-deliveries` page by `cursor` and `limit` and filter by
+`state`, and each has a one-item read
+(`/verification-jobs/{versionId}`, `/erasure-jobs/{versionId}`,
+`/hook-deliveries/{eventId}/{deliveryId}`). A hook delivery belongs to the
+policy of the document its event is about. A caller that operates no policy,
+an item under another policy, and an unknown item all answer
+`resource.not-found`. The views carry identifiers, states, generations,
+attempt counts, a failure class, and times, never content, a label, a
+custodian, a grant recipient, a digest, a payload, or a URL. The reads write
+no audit entry. `recoveryProfiles` names the operators that may replay or
+discard that work; no HTTP route acts on it yet, and each must also be one of
+the `operatorProfiles`. An operator
+profile may appear in no other policy list and names no `institution`.
 
 `documentsctl erasure status --runtime-config ABSOLUTE_FILE` reports whether
 erasure is active or paused and counts the versions awaiting their grace, the
@@ -475,8 +498,8 @@ products/documents/scripts/check-checkpoint.sh
 products/documents/scripts/check-contracts.sh
 DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-documents --features postgres-test \
-  --test postgres_startup --test postgres_operator --test postgres_documents \
-  --test postgres_s3 --test postgres_hooks
+  --test postgres_startup --test postgres_operator --test postgres_operator_reads \
+  --test postgres_documents --test postgres_s3 --test postgres_hooks
 DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-documentsctl --features postgres-test --test postgres_cli
 cargo build --locked -p registry-render

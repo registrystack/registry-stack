@@ -6,8 +6,8 @@ The commands below show the Base Registry Engine (BReg) procedure on the
 reference K3s host. The BReg operator checks its ledger with `status`,
 verifies its activation on `install` and `upgrade`, and adopts its database
 claim on `adopt-restored`. Changes to serving state apply the full Helm release.
-Check Coordinator, Messaging and Session with their own procedures before
-enabling their serving values. Use the chart revision and images verified
+Check Coordinator, Messaging, the Document Store and Session with their own
+procedures before enabling their serving values. Use the chart revision and images verified
 for your installation. [Chart release and verification scope](helm/registry-stack/README.md#supported-releases)
 
 ## Check health and diagnose failures
@@ -23,6 +23,10 @@ for your installation. [Chart release and verification scope](helm/registry-stac
   for dispatch failures. If you configure a private metrics listener, watch
   Coordinator's oldest due work and holds, and Messaging's unknown dispatches. The chart's
   Services expose the application listeners only. [Coordinator health and doctor](../docs/site/src/content/docs/operate/coordinator.mdx#check-health-and-run-doctor) · [Coordinator metrics](../docs/site/src/content/docs/operate/coordinator.mdx#watch-metrics) · [Messaging journal and metrics](../docs/site/src/content/docs/operate/messaging.mdx#watch-the-journal-and-metrics)
+- Probe the Document Store on its private service listener (default port
+  8116). The chart probes `/health` and `/ready`. Use the chart's `status`
+  operation Job to check the active package. Its dead-letter commands are not
+  chart operations, and the chart publishes no metrics port. [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract) · [Deploy and operate the Document Store](../docs/site/src/content/docs/operate/documents.mdx#check-apply-and-start)
 - Check the Session Pod's `/readyz` probe. The relay makes `/readyz` and
   `/healthz` available to the kubelet on Pod port 8081. Check the public HTTPS
   gateway separately with a browser sign-in, an allowed request and a denied
@@ -48,27 +52,29 @@ any relay it can use. [Compose named TCP destinations](examples/business-registr
 
 Choose a recovery point and backup cadence with the service owner. The reference uses a brief maintenance window and encrypted Restic storage on a separate host or account. Restic runs on the server that holds the bundle, not on the backup host. Install it on the server and initialise the repository once with `restic init`. Set `RESTIC_REPOSITORY` to the repository location and `RESTIC_PASSWORD_FILE` to an owner-only file holding the repository password. Export both in the environment of every `snapshot`, `check-snapshot` and `restic restore` command. For a larger or continuously written database, use an institution-operated PostgreSQL point-in-time recovery service. Rehearse a consistent restore of all participating state.
 
-For a release with Coordinator, Messaging or Session, close caller traffic
-and pause event producers and provider callbacks as applicable. Stop
-Coordinator before the products it calls and allow in-flight attempts to
-finish. Let Messaging finish in-flight sends and retain evidence of any
-uncertain provider outcomes. Set `coordinator.serve` and `messaging.serve`
-to `false` in the applied Helm values for the maintenance window. The
+For a release with Coordinator, Messaging, the Document Store or Session,
+close caller traffic and pause event producers and provider callbacks as
+applicable. Stop Coordinator before the products it calls and allow
+in-flight attempts to finish. Let Messaging finish in-flight sends and retain
+evidence of any uncertain provider outcomes. Set `coordinator.serve`,
+`messaging.serve` and `documents.serve` to `false` in the applied Helm values
+for the maintenance window. The
 operator's `stop` stops Session and the page and function host itself.
 Confirm those Pods and any other release workloads outside the BReg stop
 procedure are stopped before capture. Keep the approved serving values
-with the recovery set. [Coordinator shutdown](../docs/site/src/content/docs/operate/coordinator.mdx#logs-outages-and-shutdown) · [Messaging shutdown](../docs/site/src/content/docs/operate/messaging.mdx#record-and-serve-the-package)
+with the recovery set. [Coordinator shutdown](../docs/site/src/content/docs/operate/coordinator.mdx#logs-outages-and-shutdown) · [Messaging shutdown](../docs/site/src/content/docs/operate/messaging.mdx#record-and-serve-the-package) · [Document Store backup](../docs/site/src/content/docs/operate/documents.mdx#back-up-the-document-store)
 
 Include these inputs for every enabled component. Copy the retained audit
 claims and keep the shipped audit archives with the recovery set. Record
-the Coordinator and Messaging runtime ConfigMap names and keys, runtime
-and migration Secret names, package claims and digests, and audit claims.
-Keep the migration Secrets for the apply Jobs. [Coordinator and Messaging chart inputs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract)
+the Coordinator, Messaging and Document Store runtime ConfigMap names and
+keys, runtime and migration Secret names, package claims and digests, and
+audit claims. Keep the migration Secrets for the apply Jobs. [Coordinator and Messaging chart inputs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract)
 
 | Component | State and inputs to retain |
 | --- | --- |
 | Coordinator | Its PostgreSQL database and roles, all needed state-key versions, the stable admission key, audit key and stream, the exact immutable package and digest for every workflow, and the runtime and connection bindings those runs depend on. [Coordinator backup and restore](../docs/site/src/content/docs/operate/coordinator.mdx#back-up-and-restore) |
 | Messaging | Its PostgreSQL database and roles, which preserve the queue, idempotency records, attempts and receipts, and its exact sealed package and digest. Keep the runtime and operator audit streams, their audit key, and the provider account, callback and caller bindings. Retain the provider evidence needed to investigate uncertain sends. [Messaging journal and metrics](../docs/site/src/content/docs/operate/messaging.mdx#watch-the-journal-and-metrics) · [Settle an unknown send](../docs/site/src/content/docs/operate/messaging.mdx#settle-an-unknown-outcome) |
+| Document Store | Its PostgreSQL database and roles, which preserve custody records, grants, verification state, undelivered events and, with database storage, the document bytes. Copy its S3 bucket after the dump when the runtime file uses one. Keep its exact sealed package and digest, the runtime and operator audit streams, their audit hash key, and the verifier, hook and storage credentials. [Back up the Document Store](../docs/site/src/content/docs/operate/documents.mdx#back-up-the-document-store) |
 | Session | The runtime file and its exact generated `envoy.json` as a pair, their ConfigMap names and keys, the pinned Session and Envoy images, upstream mappings, TLS and trust inputs, OIDC client registrations, and recovery material for the runtime Secrets. Keep the retained audit claim and audit hash key. If you serve the page and function host, keep its image and the exact frozen application bundle and digest. Active sessions and pending sign-ins live only in memory. [Session, gateway and application inputs](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Session restart behaviour](../docs/site/src/content/docs/security/session.mdx#session-res-01-a-restart-loses-sessions) |
 
 1. Drain callers, scheduled jobs, imports, outstanding notifications and partner endpoints that can write. Pause Casework, Evidence and other participants whose state you capture. Freeze identity administration if taking an identity backup. Write the BReg `status` JSON to a file while the release is ready, then run the operator's `stop`. Confirm serving Pods have terminated.
@@ -111,7 +117,7 @@ Keep the migration Secrets for the apply Jobs. [Coordinator and Messaging chart 
    ```
 
    This copies the BReg inputs, including their TLS material, and the audit store. Add the other items above that you operate. The PostgreSQL CA key stays off the server with your other CA keys, and step 4 keeps the receipt off-host.
-3. Dump each application database into the bundle. Include one `--database` per database on the reference PostgreSQL instance, including Coordinator and Messaging when present. Capture databases on other instances with their own backup procedures at the coordinated recovery point. Record the role names and permissions to recreate before restore. The bundle manifest states what it leaves out: the persistent volumes behind the BReg audit and package claims, and any attachment or object storage. Copy their files into the `--files` directory to keep them with the bundle. In this example, run with a Kubeconfig that can administer the reference PostgreSQL Pod. The bundle is readable only by root, so run `snapshot` with the same privilege.
+3. Dump each application database into the bundle. Include one `--database` per database on the reference PostgreSQL instance, including Coordinator, Messaging and the Document Store when present. Capture databases on other instances with their own backup procedures at the coordinated recovery point. Record the role names and permissions to recreate before restore. The bundle manifest states what it leaves out: the persistent volumes behind the BReg audit and package claims, and any attachment or object storage. Copy their files into the `--files` directory to keep them with the bundle. In this example, run with a Kubeconfig that can administer the reference PostgreSQL Pod. The bundle is readable only by root, so run `snapshot` with the same privilege.
 
    ```bash
    sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/state_bundle.py \
@@ -165,8 +171,8 @@ Read the target [Registry Stack release notes](https://github.com/registrystack/
 
 For a composed release, stage the other products as described under
 [Upgrade participating products](#upgrade-participating-products). Keep
-Coordinator and Messaging off in both the current Helm release and the BReg
-target values. Complete the product activation checks before enabling their
+Coordinator, Messaging and the Document Store off in both the current Helm
+release and the BReg target values. Complete the product activation checks before enabling their
 workloads and verify their readiness before reopening callers. `upgrade`
 stops Session and the page and function host before BReg and starts them
 after the products are ready, so they can stay on in the target values.
@@ -287,7 +293,8 @@ each affected product. The Helm chart is a reference deployment. Rehearse
 the composed cutover and recovery on isolated infrastructure before relying
 on them. [Verify a release](../release/VERIFY.md) · [Chart release and verification scope](helm/registry-stack/README.md#supported-releases)
 
-Render the Coordinator and Messaging operations as separate named Jobs. Keep
+Render the Coordinator, Messaging and Document Store operations as separate
+named Jobs. Keep
 their operation flags off in the serving values, and retain the operation
 reports before the Jobs expire. [Coordinator and Messaging chart Jobs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract)
 
@@ -304,6 +311,12 @@ reports before the Jobs expire. [Coordinator and Messaging chart Jobs](helm/regi
   for `plan`, `apply` and `status`, then start with the package the ledger
   names active. Verify readiness and the dispatch journal before resuming
   senders. [Messaging changelog](../products/messaging/CHANGELOG.md) · [Change the active Messaging package](../docs/site/src/content/docs/operate/messaging.mdx#change-the-active-package)
+- **Document Store.** Let owning systems finish their uploads, then set
+  `documents.serve: false` and wait until the Pod has gone: `apply` fails
+  without activating while an old Pod holds a verification, erasure or
+  object-storage lock. Use the Document Store chart Jobs for `plan`, `apply`
+  and `status`, then start with the package the ledger names active. Verify
+  readiness before reopening callers. [Document Store changelog](../products/documents/CHANGELOG.md) · [Change the project](../docs/site/src/content/docs/operate/documents.mdx#change-the-project)
 - **Session.** With the executable matching the target Session image,
   generate and verify the gateway from the target runtime file. Stage both
   together with the pinned Envoy image and the matching upstream and TLS
@@ -319,8 +332,8 @@ reports before the Jobs expire. [Coordinator and Messaging chart Jobs](helm/regi
 ## Restore to a clean target
 
 For a composed release, follow [Restore participating products](#restore-participating-products)
-alongside the BReg steps. Keep Coordinator, Messaging and Session off in
-the values used for BReg adoption. Adoption applies the supplied serving
+alongside the BReg steps. Keep Coordinator, Messaging, the Document Store
+and Session off in the values used for BReg adoption. Adoption applies the supplied serving
 values when its BReg checks pass.
 
 1. Fence the original installation and all writers. Keep its data available for reconciliation and remove its ability to serve or reconnect to the protected database. Record who confirmed fencing and how.
@@ -398,14 +411,20 @@ values when its BReg checks pass.
    Use the product's inspection and settlement procedures for recorded
    `unknown` outcomes. Keep delivery fenced if you cannot account for work
    that could be sent again. [Operate messages](../docs/site/src/content/docs/operate/messaging.mdx#operate-messages) · [Settle an unknown send](../docs/site/src/content/docs/operate/messaging.mdx#settle-an-unknown-outcome)
-3. Start Coordinator in `--recovery-only` mode under operator control. The
+3. Before you serve the Document Store, set `cleanup.erasure: paused` in its
+   runtime file and keep its callers closed. Keep the audit stream written
+   since the backup: it records the grant revocations and document removals
+   the restored database lacks. Have each original caller repeat them, and
+   with S3 storage delete the objects no restored row names. Then set
+   erasure to `active` and restart it. [Restore the Document Store](../docs/site/src/content/docs/operate/documents.mdx#restore-from-a-backup)
+4. Start Coordinator in `--recovery-only` mode under operator control. The
    chart's normal serving Deployment starts an ordinary worker, so leave it
    off during reconciliation. Place the restore hold, reconcile external
    effects using original-key receipts, and follow the runbook to release
    execution only when the evidence permits it. Release the separate
    admission hold only when the full spent-key history is established and
    the prior deployment is fenced. [Coordinator restore order and holds](../docs/site/src/content/docs/operate/coordinator.mdx#back-up-and-restore)
-4. Once the issuer and the gateway's required upstreams are ready, start
+5. Once the issuer and the gateway's required upstreams are ready, start
    the single Session Pod with the recovered, matching runtime and gateway
    inputs. Check the Pod probe, sign in again and verify public routing and
    audit continuity before reopening access. [Session chart inputs](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Check a running Session service](../docs/site/src/content/docs/configure/session.mdx#4-check-the-running-service)
