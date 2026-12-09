@@ -18,6 +18,14 @@ Session's check listener for the kubelet. */}}
 {{- $clusters := list (include "registry-stack.envoyCluster" (dict "name" "gateway" "address" "127.0.0.1" "port" $gatewayPort) | fromYaml) }}
 {{- $seen := dict }}
 {{- range .Values.session.upstreams }}
+{{- if eq .target "coordinator" }}
+{{- if not $root.Values.session.networkPolicy.enabled }}
+{{- fail "A Session upstream to Coordinator requires session.networkPolicy.enabled." }}
+{{- end }}
+{{- if not $root.Values.coordinator.networkPolicy.enabled }}
+{{- fail "A Session upstream to Coordinator requires coordinator.networkPolicy.enabled." }}
+{{- end }}
+{{- end }}
 {{- $port := int .listenPort }}
 {{- if and $functionsDoor (eq $port 8130) }}
 {{- fail (printf "session.upstreams: %s reuses the functions door port (8130)." .cluster) }}

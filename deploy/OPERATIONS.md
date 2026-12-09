@@ -260,8 +260,12 @@ with a dedicated Coordinator audience and include its loopback relay target.
 
 Use a Coordinator image that supports `coordinatorctl apply --initial-only`.
 The operator checks the reviewed database and workflow set before it
-activates a fresh deployment. An activation that has already committed can
-only be reopened after verification. The operator checks
+activates a fresh deployment. An immutable activation receipt binds the
+reviewed bundle to the precise activation ID. If initial apply committed
+but the receipt is missing, the operator can recover it from the matching
+retained Job's successful apply report. Keep that Job and its Pod logs until
+the receipt exists. If the evidence is unavailable or the active ID differs,
+leave the front closed and use the Coordinator recovery procedure. The operator checks
 `deployment-status`, then waits for Coordinator readiness before it opens
 the public front. Use authenticated `coordinatorctl doctor` for diagnostics.
 
