@@ -313,6 +313,7 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
             "scheduling",
             "messaging",
             "coordinator",
+            "documents",
             "relay",
             "other-candidate",
         ):
@@ -376,6 +377,12 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
         self.module.assert_candidate_package("evidence-oid4vp-candidate")
         with self.assertRaisesRegex(self.module.CleanupError, "public package"):
             self.module.assert_candidate_package("evidence-oid4vp")
+
+    def test_documents_is_denylisted_before_package_bootstrap(self) -> None:
+        self.assertIn("documents", self.module.PUBLIC_PACKAGES)
+        self.assertNotIn("documents-candidate", self.module.CANDIDATE_PACKAGES)
+        with self.assertRaises(self.module.CleanupError):
+            self.module.assert_candidate_package("documents")
 
     def test_malformed_or_future_timestamp_fails_without_deleting(self) -> None:
         for timestamp in ("not-a-date", "2026-07-25T12:00:01Z"):
