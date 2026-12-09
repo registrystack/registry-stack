@@ -21,6 +21,7 @@ use registry_documents_core::{
     VerificationJobPage, VerificationJobView, WorkState,
 };
 use registry_platform_authcommon::FailedCheck;
+use registry_platform_hooks::delivery::DeliveryFailureReason;
 use registry_platform_yaml::LocalId;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::Row;
@@ -541,7 +542,7 @@ impl HookRow {
                 state,
                 generation: u64::try_from(generation).map_err(|error| error.to_string())?,
                 attempt: u32::try_from(attempt).map_err(|error| error.to_string())?,
-                failure_class: reason.filter(|_| state == WorkState::DeadLettered),
+                failure_class: hook_failure_class(reason, state)?,
                 created_at: timestamp(created_at),
                 updated_at: timestamp(get(row, 11)?),
                 next_attempt_at: next_attempt_at.map(timestamp),
@@ -561,5 +562,58 @@ impl HookRow {
 
     fn into_view(self) -> HookDeliveryView {
         self.view
+    }
+}
+
+/// The reason a hook delivery was dead-lettered, decoded through the shared
+/// delivery vocabulary and shown only while the delivery is dead-lettered.
+/// Only a dead-lettered row's reason is decoded, so a reason kept on any
+/// other row is never read. A dead-lettered row's spelling outside that
+/// vocabulary is refused, never shown.
+fn hook_failure_class(
+    reason: Option<String>,
+    state: WorkState,
+) -> Result<Option<String>, &'static str> {
+    if state != WorkState::DeadLettered {
+        return Ok(None);
+    }
+    reason
+        .map(|spelling| {
+            DeliveryFailureReason::from_spelling(&spelling)
+                .map(|reason| reason.as_str().to_owned())
+                .map_err(|_| "a dead-letter reason outside the delivery vocabulary")
+        })
+        .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hook_failure_class_is_decoded_through_the_delivery_vocabulary() {
+        assert_eq!(
+            hook_failure_class(Some("http-non-success".to_owned()), WorkState::DeadLettered),
+            Ok(Some("http-non-success".to_owned()))
+        );
+        // A replayed delivery keeps the earlier reason on its row.
+        assert_eq!(
+            hook_failure_class(Some("http-non-success".to_owned()), WorkState::Pending),
+            Ok(None)
+        );
+        assert_eq!(hook_failure_class(None, WorkState::DeadLettered), Ok(None));
+        // An unknown spelling is refused on a dead-lettered row and never
+        // read on any other, so it cannot fail a page of other deliveries.
+        for unknown in ["http_non_success", "unknown-reason", ""] {
+            assert!(
+                hook_failure_class(Some(unknown.to_owned()), WorkState::DeadLettered).is_err(),
+                "{unknown:?}"
+            );
+            assert_eq!(
+                hook_failure_class(Some(unknown.to_owned()), WorkState::Pending),
+                Ok(None),
+                "{unknown:?}"
+            );
+        }
     }
 }

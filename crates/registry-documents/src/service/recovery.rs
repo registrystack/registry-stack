@@ -23,7 +23,10 @@
 //! The idempotency key is scoped to the caller, the action, and the item,
 //! and held under a transaction lock for the whole action, so a command
 //! repeated under its key answers the item as it stands and changes
-//! nothing, and another body under the key is refused. The key records a
+//! nothing, and another body under the key is refused. A replay that
+//! committed when its key could not be recorded leaves the key free, so a
+//! repeat then answers `operator.generation-mismatch`, which means the
+//! first attempt took effect. The key records a
 //! digest of the body with the reason replaced by its keyed reference, so
 //! neither the journal nor the key keeps the reason, which may name a
 //! person, other than as that reference.
@@ -33,6 +36,7 @@ use registry_documents_core::{
     VerificationJobView, WorkState,
 };
 use registry_platform_authcommon::FailedCheck;
+use registry_platform_hooks::delivery::DeliveryError;
 use registry_platform_yaml::LocalId;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -314,7 +318,7 @@ impl DocumentService {
                     .await
                     .map_err(|error| unavailable("verification discard", &error))?;
                 if !discarded {
-                    return Err(self.refusal_after(scope, item, expected).await);
+                    return Err(self.refusal_after(scope, item, expected, None).await);
                 }
             }
             (WorkItem::Erasure(_), OperatorAction::Discard) => {
@@ -345,8 +349,8 @@ impl DocumentService {
                             .await
                     }
                 };
-                if done.is_err() {
-                    return Err(self.refusal_after(scope, item, expected).await);
+                if let Err(error) = done {
+                    return Err(self.refusal_after(scope, item, expected, Some(error)).await);
                 }
             }
         }
@@ -413,7 +417,7 @@ impl DocumentService {
                 ReplayRefusal::NotDeadLettered { .. }
                 | ReplayRefusal::StaleGeneration { .. }
                 | ReplayRefusal::Changed,
-            ) => self.refusal_after(scope, item, expected).await,
+            ) => self.refusal_after(scope, item, expected, None).await,
             ReplayError::Failed(failure) => unavailable("operator replay", &failure),
             ReplayError::Store(error) => unavailable("operator replay", &error),
             ReplayError::Dispatch(error) => unavailable("operator replay", &error),
@@ -422,19 +426,26 @@ impl DocumentService {
 
     /// The answer to an action that changed nothing, read from the item as
     /// it stands now: another generation or state when someone else moved
-    /// it, and an outage when it is still as the request named it.
+    /// it, and an outage when it is still as the request named it. The
+    /// outage is logged with `cause`, the value-free refusal of a hook
+    /// action when it gave one.
     async fn refusal_after(
         &self,
         scope: &OperatorScope,
         item: &WorkItem,
         expected: u64,
+        cause: Option<DeliveryError>,
     ) -> ServiceError {
         match self.work_view(scope, item).await {
-            Ok(view) => view.conflict(expected).unwrap_or_else(|| {
-                unavailable(
+            Ok(view) => view.conflict(expected).unwrap_or_else(|| match cause {
+                Some(cause) => unavailable(
+                    "operator action",
+                    &format!("the item is unchanged but the action did not complete: {cause}"),
+                ),
+                None => unavailable(
                     "operator action",
                     &"the item is unchanged but the action did not complete",
-                )
+                ),
             }),
             Err(error) => error,
         }

@@ -1106,7 +1106,9 @@ invariants:
       operator.not-dead-lettered, 409 idempotency.key-reused for another
       body under a key, and 503 service.unavailable with nothing changed when
       the journal request entry cannot be written. A repeat under its key
-      answers the item as it stands and changes nothing.
+      answers the item as it stands and changes nothing; a repeat that
+      answers operator.generation-mismatch means the first attempt took
+      effect.
     negativeTest:
       path: crates/registry-documents/tests/postgres_operator_actions.rs
       name: an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing
