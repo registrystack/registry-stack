@@ -20,8 +20,9 @@ mod support;
 
 use std::collections::BTreeSet;
 
+use registry_documents::replay::OperatorReason;
 use registry_documents::runtime::replay_verification;
-use registry_documents_core::ProblemCode;
+use registry_documents_core::{OperatorReasonCode, ProblemCode};
 use serde_json::Value;
 use support::operator::{
     config, dead_letter_verifications, dead_lettered_erasure, fail_hook_deliveries, hook_delivery,
@@ -402,6 +403,10 @@ async fn each_family_lists_dead_lettered_work_with_its_generation_and_failure_cl
         &config(&deployment),
         exhausted.parse().unwrap(),
         1,
+        OperatorReason {
+            reason_code: OperatorReasonCode::DependencyRestored,
+            operator_reference: None,
+        },
     )
     .await
     .expect("the dead letter replays");
@@ -761,7 +766,7 @@ async fn a_dead_lettered_delivery_whose_payload_retention_ended_stays_unrecovera
             axum::http::Method::POST,
             &format!("{item}/{action}"),
             Some(&Uuid::new_v4().to_string()),
-            &serde_json::json!({"expectedGeneration": 1, "reason": "the payload expired"}),
+            &serde_json::json!({"expectedGeneration": 1, "reasonCode": "dependency-restored"}),
         )
         .await
         .assert_problem(ProblemCode::OperatorNotRecoverable);

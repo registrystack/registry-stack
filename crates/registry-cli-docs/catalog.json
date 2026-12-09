@@ -17761,7 +17761,7 @@
               "invocation": "documentsctl verification replay",
               "about": "Return one dead-lettered content verification job to pending",
               "long_about": null,
-              "usage": "documentsctl verification replay [OPTIONS] --version-id <UUID> --expected-generation <GENERATION> <--runtime-config <FILE>|--url <URL>>",
+              "usage": "documentsctl verification replay [OPTIONS] --version-id <UUID> --expected-generation <GENERATION> --reason-code <CODE> <--runtime-config <FILE>|--url <URL>>",
               "arguments": [],
               "options": [
                 {
@@ -17828,8 +17828,25 @@
                   "environment": null
                 },
                 {
-                  "display": "--reason <TEXT>",
-                  "description": "Why the operator acts, 1 to 500 characters, required with --url. The journal keeps a keyed reference to it, never the text",
+                  "display": "--reason-code <CODE>",
+                  "description": "Why the operator acts, from the closed list of reason codes",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [
+                    "dependency-restored",
+                    "receiver-recovered",
+                    "configuration-corrected",
+                    "destination-retired",
+                    "reupload-required",
+                    "incident",
+                    "other"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--operator-reference <REFERENCE>",
+                  "description": "The identifier of the operator's change or incident record in an external tracker, such as OPS-1042: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Required with --reason-code incident and --reason-code other",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -17898,14 +17915,6 @@
                   "kind": "mutually-exclusive",
                   "when": null,
                   "arguments": [
-                    "--reason <TEXT>",
-                    "--runtime-config <FILE>"
-                  ]
-                },
-                {
-                  "kind": "mutually-exclusive",
-                  "when": null,
-                  "arguments": [
                     "--runtime-config <FILE>",
                     "--token-file <FILE>"
                   ]
@@ -17926,7 +17935,7 @@
               "invocation": "documentsctl verification discard",
               "about": "End one dead-lettered content verification job for good, over HTTP",
               "long_about": "End one dead-lettered content verification job for good, over HTTP. Irreversible: the job becomes expired and its version is never verified or released; its custodian may still remove the document.",
-              "usage": "documentsctl verification discard [OPTIONS] --url <URL> --token-file <FILE> --version-id <UUID> --expected-generation <GENERATION> --reason <TEXT>",
+              "usage": "documentsctl verification discard [OPTIONS] --url <URL> --token-file <FILE> --version-id <UUID> --expected-generation <GENERATION> --reason-code <CODE>",
               "arguments": [],
               "options": [
                 {
@@ -17984,9 +17993,26 @@
                   "environment": null
                 },
                 {
-                  "display": "--reason <TEXT>",
-                  "description": "Why the operator acts, 1 to 500 characters. The journal keeps a keyed reference to it, never the text",
+                  "display": "--reason-code <CODE>",
+                  "description": "Why the operator acts, from the closed list of reason codes",
                   "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [
+                    "dependency-restored",
+                    "receiver-recovered",
+                    "configuration-corrected",
+                    "destination-retired",
+                    "reupload-required",
+                    "incident",
+                    "other"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--operator-reference <REFERENCE>",
+                  "description": "The identifier of the operator's change or incident record in an external tracker, such as OPS-1042: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Required with --reason-code incident and --reason-code other",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -18360,7 +18386,7 @@
               "invocation": "documentsctl erasure replay",
               "about": "Return one dead-lettered erasure job to pending",
               "long_about": null,
-              "usage": "documentsctl erasure replay [OPTIONS] --version-id <UUID> --expected-generation <GENERATION> <--runtime-config <FILE>|--url <URL>>",
+              "usage": "documentsctl erasure replay [OPTIONS] --version-id <UUID> --expected-generation <GENERATION> --reason-code <CODE> <--runtime-config <FILE>|--url <URL>>",
               "arguments": [],
               "options": [
                 {
@@ -18427,8 +18453,25 @@
                   "environment": null
                 },
                 {
-                  "display": "--reason <TEXT>",
-                  "description": "Why the operator acts, 1 to 500 characters, required with --url. The journal keeps a keyed reference to it, never the text",
+                  "display": "--reason-code <CODE>",
+                  "description": "Why the operator acts, from the closed list of reason codes",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [
+                    "dependency-restored",
+                    "receiver-recovered",
+                    "configuration-corrected",
+                    "destination-retired",
+                    "reupload-required",
+                    "incident",
+                    "other"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--operator-reference <REFERENCE>",
+                  "description": "The identifier of the operator's change or incident record in an external tracker, such as OPS-1042: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Required with --reason-code incident and --reason-code other",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -18497,14 +18540,6 @@
                   "kind": "mutually-exclusive",
                   "when": null,
                   "arguments": [
-                    "--reason <TEXT>",
-                    "--runtime-config <FILE>"
-                  ]
-                },
-                {
-                  "kind": "mutually-exclusive",
-                  "when": null,
-                  "arguments": [
                     "--runtime-config <FILE>",
                     "--token-file <FILE>"
                   ]
@@ -18525,7 +18560,7 @@
               "invocation": "documentsctl erasure discard",
               "about": "Ask to end one erasure job, over HTTP",
               "long_about": "Ask to end one erasure job, over HTTP. Always refused: an owed erasure is never abandoned. Replay the job once its storage answers, or pause erasure while it does not.",
-              "usage": "documentsctl erasure discard [OPTIONS] --url <URL> --token-file <FILE> --version-id <UUID> --expected-generation <GENERATION> --reason <TEXT>",
+              "usage": "documentsctl erasure discard [OPTIONS] --url <URL> --token-file <FILE> --version-id <UUID> --expected-generation <GENERATION> --reason-code <CODE>",
               "arguments": [],
               "options": [
                 {
@@ -18583,9 +18618,26 @@
                   "environment": null
                 },
                 {
-                  "display": "--reason <TEXT>",
-                  "description": "Why the operator acts, 1 to 500 characters. The journal keeps a keyed reference to it, never the text",
+                  "display": "--reason-code <CODE>",
+                  "description": "Why the operator acts, from the closed list of reason codes",
                   "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [
+                    "dependency-restored",
+                    "receiver-recovered",
+                    "configuration-corrected",
+                    "destination-retired",
+                    "reupload-required",
+                    "incident",
+                    "other"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--operator-reference <REFERENCE>",
+                  "description": "The identifier of the operator's change or incident record in an external tracker, such as OPS-1042: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Required with --reason-code incident and --reason-code other",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -18857,7 +18909,7 @@
               "invocation": "documentsctl hook replay",
               "about": "Return one dead-lettered hook delivery to pending, over HTTP",
               "long_about": null,
-              "usage": "documentsctl hook replay [OPTIONS] --url <URL> --token-file <FILE> --event-id <UUID> --delivery-id <HOOK_ID> --expected-generation <GENERATION> --reason <TEXT>",
+              "usage": "documentsctl hook replay [OPTIONS] --url <URL> --token-file <FILE> --event-id <UUID> --delivery-id <HOOK_ID> --expected-generation <GENERATION> --reason-code <CODE>",
               "arguments": [],
               "options": [
                 {
@@ -18924,9 +18976,26 @@
                   "environment": null
                 },
                 {
-                  "display": "--reason <TEXT>",
-                  "description": "Why the operator acts, 1 to 500 characters. The journal keeps a keyed reference to it, never the text",
+                  "display": "--reason-code <CODE>",
+                  "description": "Why the operator acts, from the closed list of reason codes",
                   "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [
+                    "dependency-restored",
+                    "receiver-recovered",
+                    "configuration-corrected",
+                    "destination-retired",
+                    "reupload-required",
+                    "incident",
+                    "other"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--operator-reference <REFERENCE>",
+                  "description": "The identifier of the operator's change or incident record in an external tracker, such as OPS-1042: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Required with --reason-code incident and --reason-code other",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -18973,7 +19042,7 @@
               "invocation": "documentsctl hook discard",
               "about": "End one dead-lettered hook delivery for good, over HTTP",
               "long_about": "End one dead-lettered hook delivery for good, over HTTP. Irreversible: the delivery becomes expired, is never sent again, and its payload is erased; its attempt count is kept.",
-              "usage": "documentsctl hook discard [OPTIONS] --url <URL> --token-file <FILE> --event-id <UUID> --delivery-id <HOOK_ID> --expected-generation <GENERATION> --reason <TEXT>",
+              "usage": "documentsctl hook discard [OPTIONS] --url <URL> --token-file <FILE> --event-id <UUID> --delivery-id <HOOK_ID> --expected-generation <GENERATION> --reason-code <CODE>",
               "arguments": [],
               "options": [
                 {
@@ -19040,9 +19109,26 @@
                   "environment": null
                 },
                 {
-                  "display": "--reason <TEXT>",
-                  "description": "Why the operator acts, 1 to 500 characters. The journal keeps a keyed reference to it, never the text",
+                  "display": "--reason-code <CODE>",
+                  "description": "Why the operator acts, from the closed list of reason codes",
                   "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [
+                    "dependency-restored",
+                    "receiver-recovered",
+                    "configuration-corrected",
+                    "destination-retired",
+                    "reupload-required",
+                    "incident",
+                    "other"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--operator-reference <REFERENCE>",
+                  "description": "The identifier of the operator's change or incident record in an external tracker, such as OPS-1042: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Required with --reason-code incident and --reason-code other",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],

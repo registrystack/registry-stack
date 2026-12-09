@@ -1481,7 +1481,38 @@ mod tests {
         }
         let request = &openapi["components"]["schemas"]["OperatorActionRequest"];
         assert_eq!(request["additionalProperties"], false);
-        assert_eq!(request["properties"]["reason"]["maxLength"], 500);
+        assert!(request["properties"].get("reason").is_none());
+        assert_eq!(
+            request["required"],
+            serde_json::json!(["expectedGeneration", "reasonCode"])
+        );
+        assert_eq!(
+            request["properties"]["reasonCode"]["$ref"],
+            "#/components/schemas/OperatorReasonCode"
+        );
+        assert_eq!(
+            request["properties"]["operatorReference"]["$ref"],
+            "#/components/schemas/OperatorReference"
+        );
+        let codes = &openapi["components"]["schemas"]["OperatorReasonCode"];
+        let spelled: Vec<&str> = codes["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|code| code["const"].as_str().unwrap())
+            .collect();
+        let expected: Vec<&str> = registry_documents_core::OperatorReasonCode::ALL
+            .iter()
+            .map(|code| code.as_str())
+            .collect();
+        assert_eq!(spelled, expected);
+        let reference = &openapi["components"]["schemas"]["OperatorReference"];
+        assert_eq!(reference["minLength"], 1);
+        assert_eq!(reference["maxLength"], 64);
+        assert_eq!(reference["pattern"], "^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$");
+        assert!(openapi["components"]["schemas"]
+            .get("TicketReference")
+            .is_none());
         assert_eq!(request["properties"]["expectedGeneration"]["minimum"], 1);
         assert_eq!(
             openapi["components"]["schemas"]["Problem"]["properties"]["currentGeneration"]["type"],

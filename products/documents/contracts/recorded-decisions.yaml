@@ -594,21 +594,16 @@ decisions:
       - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_destination_changed_under_a_pending_delivery_refuses_startup_until_it_drains}
       - {path: crates/registry-documents/tests/postgres_hooks.rs, name: a_posture_transition_updates_hook_response_policy_with_the_database_fence_intact}
   - id: DOCUMENTS-DEC-43
-    subject: An operator action's reason is journaled as a keyed reference
+    subject: >-
+      Superseded by DOCUMENTS-DEC-46: an operator action's free-text reason
+      was journaled as a keyed reference
     decision: >-
-      The journal request entry of an operator action carries a keyed
-      reference to the reason, never its text, as an activation's change
-      reference is kept. The reason is free text an operator types and may
-      name a person; the operator keeps the text in its own change record
-      and the reference proves which text was given. The action's
-      idempotency record keeps no unkeyed trace of the text either: its body
-      digest is taken over the generation and the keyed reference, so a
-      repeat with the same reason still matches and another reason under the
-      key is still refused.
+      Superseded by DOCUMENTS-DEC-46. An operator action took a free-text
+      reason, and the journal and the idempotency record kept only a keyed
+      reference to it. The action no longer takes free text, so no keyed
+      reason reference is made or kept.
     evidence:
-      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_returns_each_family_to_pending_under_the_next_generation_and_it_completes}
-      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_action_s_idempotency_record_keeps_neither_its_reason_nor_a_plain_digest_of_it}
-      - {path: crates/registry-documents/src/audit.rs, name: a_reason_reference_is_stable_and_hides_the_text}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found}
   - id: DOCUMENTS-DEC-44
     subject: A repeated operator command answers the item as it stands
     decision: >-
@@ -620,8 +615,16 @@ decisions:
       could not be recorded leaves the key free, so a repeat then answers
       operator.generation-mismatch, as it does when another operator acted
       in between, so the operator reads the item before acting again.
+      The response entry records what committed, not what the caller was
+      answered: a change that committed before its key or the read after it
+      failed is journaled with its own outcome, its generation, and the
+      problem the caller was answered with, never as refused, and a
+      verification discard whose commit outcome is unknown is journaled
+      unfinished.
     evidence:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_repeated_command_answers_its_first_outcome_and_another_body_under_its_key_is_refused}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_that_committed_before_its_key_failed_is_journaled_as_replayed}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_whose_read_back_fails_after_the_commit_is_journaled_as_discarded}
   - id: DOCUMENTS-DEC-45
     subject: The queue gauges count what the operator list routes show
     decision: >-
@@ -635,3 +638,34 @@ decisions:
       operator of every policy.
     evidence:
       - {path: crates/registry-documents/tests/postgres_metrics.rs, name: every_queue_gauge_counts_what_the_operator_lists_show_state_by_state}
+  - id: DOCUMENTS-DEC-46
+    subject: An operator action names a reason code and an operator reference, never free text
+    decision: >-
+      An operator replay or discard carries the shared Registry Stack
+      operator reason from registry-platform-audit: a reason code from the
+      Document Store's closed list (dependency-restored, receiver-recovered,
+      configuration-corrected, destination-retired, reupload-required,
+      incident, or other) and, optionally, an operator reference of 1 to 64
+      ASCII letters, digits, and . _ : / # -, starting with a letter or a
+      digit, which the codes incident and other require. The wire and
+      journal members are reasonCode and operatorReference, the names BReg,
+      Casework, and Messaging use, and a meaning other products share keeps
+      the platform spelling (incident, other, receiver-recovered). Neither
+      member can carry a sentence about a person, so the journal request and
+      response entries record both in clear for an auditor to read, and the
+      operator's own tracker holds any description. A body with the
+      free-text reason member is refused as any unknown member is. The
+      idempotency body digest covers the generation, the reason code, and
+      the operator reference, so another code or reference under a key is
+      idempotency.key-reused. documentsctl takes --reason-code and
+      --operator-reference over HTTP and from the host, where the companion
+      journal's replay entries name both.
+    evidence:
+      - {path: crates/registry-documents-core/src/wire.rs, name: an_operator_action_names_a_generation_a_reason_code_and_an_optional_reference}
+      - {path: crates/registry-documents-core/src/wire.rs, name: the_shared_meanings_use_the_platform_spellings}
+      - {path: crates/registry-platform-audit/src/operator_reason.rs, name: an_operator_reference_refuses_spaces_controls_other_punctuation_and_non_ascii}
+      - {path: crates/registry-platform-audit/src/operator_reason.rs, name: a_refused_reference_is_never_repeated}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_returns_each_family_to_pending_under_the_next_generation_and_it_completes}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_action_s_idempotency_record_binds_its_reason_code_and_operator_reference}
+      - {path: crates/registry-documents/tests/postgres_operator.rs, name: replay_returns_a_dead_lettered_verification_to_pending}

@@ -4,6 +4,9 @@
 
 use std::fmt;
 
+pub use registry_platform_audit::operator_reason::{
+    reason_code, OperatorReason, OperatorReference, ReasonCode, MAXIMUM_OPERATOR_REFERENCE_CHARS,
+};
 use registry_platform_yaml::{Digest, ExternalId, Invalid, LocalId};
 use serde::{Deserialize, Serialize};
 
@@ -448,12 +451,95 @@ pub struct HookDeliveryPage {
     pub next_cursor: Option<String>,
 }
 
-/// The most characters an operator action's reason may hold.
-pub const MAXIMUM_OPERATOR_REASON_CHARS: usize = 500;
+/// Why an operator replays or discards an item, from a closed list. The
+/// journal records the code in clear, so the list holds no free text that
+/// could describe a person. A meaning other products share uses the platform
+/// spelling from [`reason_code`].
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum OperatorReasonCode {
+    /// The verifier or the storage answers again after an outage. Usually a
+    /// replay.
+    DependencyRestored,
+    /// The hook receiver answers again after an outage. Usually a replay.
+    ReceiverRecovered,
+    /// A setting that made the work fail, such as a verifier binding, a
+    /// storage credential, or a receiver's acknowledgement, was corrected.
+    /// Usually a replay.
+    ConfigurationCorrected,
+    /// The hook destination the delivery names is retired and its receiver
+    /// no longer answers. Usually a discard.
+    DestinationRetired,
+    /// The content will never be verified, and the owning system uploads
+    /// the document again. Usually a discard.
+    ReuploadRequired,
+    /// The action is taken under an incident. It requires an operator
+    /// reference.
+    Incident,
+    /// None of the others. It requires an operator reference.
+    Other,
+}
+
+impl OperatorReasonCode {
+    /// Every reason code, in declaration order.
+    pub const ALL: [Self; 7] = [
+        Self::DependencyRestored,
+        Self::ReceiverRecovered,
+        Self::ConfigurationCorrected,
+        Self::DestinationRetired,
+        Self::ReuploadRequired,
+        Self::Incident,
+        Self::Other,
+    ];
+
+    /// The spelling the wire and the journal use.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DependencyRestored => "dependency-restored",
+            Self::ReceiverRecovered => reason_code::RECEIVER_RECOVERED,
+            Self::ConfigurationCorrected => "configuration-corrected",
+            Self::DestinationRetired => "destination-retired",
+            Self::ReuploadRequired => "reupload-required",
+            Self::Incident => reason_code::INCIDENT,
+            Self::Other => reason_code::OTHER,
+        }
+    }
+
+    /// The reason code `text` spells exactly, if any.
+    #[must_use]
+    pub fn from_str_exact(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.as_str() == text)
+    }
+
+    /// Whether an action under this code must name an operator reference.
+    #[must_use]
+    pub const fn requires_reference(self) -> bool {
+        matches!(self, Self::Incident | Self::Other)
+    }
+}
+
+impl ReasonCode for OperatorReasonCode {
+    fn as_str(&self) -> &'static str {
+        OperatorReasonCode::as_str(*self)
+    }
+
+    fn requires_reference(&self) -> bool {
+        OperatorReasonCode::requires_reference(*self)
+    }
+}
+
+impl fmt::Display for OperatorReasonCode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
 
 /// The body of an operator replay or discard: the generation the operator
-/// read the item at, and why it acts. The action is refused unless the item
-/// is still at that generation.
+/// read the item at, the reason code it acts under, and, optionally, the
+/// operator reference. The action is refused unless the item is still at
+/// that generation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -461,29 +547,34 @@ pub struct OperatorActionRequest {
     /// The item's generation, as the operator read it.
     #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
     pub expected_generation: u64,
-    /// Why the operator acts: 1 to 500 characters, none of them a control
-    /// character. The journal records a keyed reference to it, never the
-    /// text.
-    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 500)))]
-    pub reason: String,
+    /// Why the operator acts. The journal records it in clear.
+    pub reason_code: OperatorReasonCode,
+    /// The identifier of the operator's change or incident record in an
+    /// external tracker. Required with the `incident` and `other` reason
+    /// codes. The journal records it in clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_reference: Option<OperatorReference>,
 }
 
 impl OperatorActionRequest {
-    /// Refuse a generation below one, and a reason that is empty, longer
-    /// than [`MAXIMUM_OPERATOR_REASON_CHARS`], or carries a control
-    /// character.
+    /// The reason the request carries.
+    #[must_use]
+    pub fn reason(&self) -> OperatorReason<OperatorReasonCode> {
+        OperatorReason {
+            reason_code: self.reason_code,
+            operator_reference: self.operator_reference.clone(),
+        }
+    }
+
+    /// Refuse a generation below one, and a reason code that requires an
+    /// operator reference without one.
     ///
     /// # Errors
     ///
     /// [`ProblemCode::RequestUnprocessable`] for any value outside those
     /// bounds.
     pub fn check(&self) -> Result<(), ProblemCode> {
-        let length = self.reason.chars().count();
-        if self.expected_generation == 0
-            || length == 0
-            || length > MAXIMUM_OPERATOR_REASON_CHARS
-            || self.reason.chars().any(char::is_control)
-        {
+        if self.expected_generation == 0 || self.reason().check().is_err() {
             return Err(ProblemCode::RequestUnprocessable);
         }
         Ok(())
@@ -633,48 +724,139 @@ mod tests {
     }
 
     #[test]
-    fn an_operator_action_names_a_generation_and_a_bounded_printable_reason() {
+    fn an_operator_action_names_a_generation_a_reason_code_and_an_optional_reference() {
         let request: OperatorActionRequest = serde_json::from_value(json!({
             "expectedGeneration": 2,
-            "reason": "the verifier answers again",
+            "reasonCode": "dependency-restored",
         }))
         .unwrap();
         assert_eq!(request.expected_generation, 2);
+        assert_eq!(request.reason_code, OperatorReasonCode::DependencyRestored);
+        assert_eq!(request.operator_reference, None);
         assert_eq!(request.check(), Ok(()));
-        let longest = OperatorActionRequest {
-            expected_generation: 1,
-            reason: "é".repeat(MAXIMUM_OPERATOR_REASON_CHARS),
-        };
-        assert_eq!(longest.check(), Ok(()));
+        for code in ["other", "incident"] {
+            let referenced: OperatorActionRequest = serde_json::from_value(json!({
+                "expectedGeneration": 1,
+                "reasonCode": code,
+                "operatorReference": "OPS-1042",
+            }))
+            .unwrap();
+            assert_eq!(
+                referenced
+                    .operator_reference
+                    .as_ref()
+                    .map(OperatorReference::as_str),
+                Some("OPS-1042")
+            );
+            assert_eq!(referenced.check(), Ok(()));
+            assert_eq!(
+                serde_json::to_value(&referenced).unwrap(),
+                json!({"expectedGeneration": 1, "reasonCode": code, "operatorReference": "OPS-1042"})
+            );
+            assert_eq!(
+                referenced.reason(),
+                OperatorReason {
+                    reason_code: referenced.reason_code,
+                    operator_reference: referenced.operator_reference.clone(),
+                }
+            );
+        }
+        assert!(serde_json::to_value(&request)
+            .unwrap()
+            .get("operatorReference")
+            .is_none());
         for refused in [
             json!({"expectedGeneration": 1}),
-            json!({"reason": "r"}),
-            json!({"expectedGeneration": -1, "reason": "r"}),
-            json!({"expectedGeneration": "1", "reason": "r"}),
-            json!({"expectedGeneration": 1, "reason": "r", "force": true}),
+            json!({"reasonCode": "other", "operatorReference": "OPS-1"}),
+            json!({"expectedGeneration": -1, "reasonCode": "dependency-restored"}),
+            json!({"expectedGeneration": "1", "reasonCode": "dependency-restored"}),
+            json!({"expectedGeneration": 1, "reasonCode": "dependency-restored", "force": true}),
+            json!({"expectedGeneration": 1, "reason": "the verifier answers again"}),
+            json!({"expectedGeneration": 1, "reasonCode": "dependency-restored", "reason": "r"}),
+            json!({"expectedGeneration": 1, "reasonCode": "because"}),
+            json!({"expectedGeneration": 1, "reasonCode": "Dependency-Restored"}),
+            json!({"expectedGeneration": 1, "reasonCode": "dependency_restored"}),
+            json!({"expectedGeneration": 1, "reasonCode": ""}),
+            json!({"expectedGeneration": 1, "reasonCode": "other", "operatorReference": "a ticket"}),
+            json!({"expectedGeneration": 1, "reasonCode": "other", "operatorReference": ""}),
+            json!({"expectedGeneration": 1, "reasonCode": "other", "operatorReference": 7}),
         ] {
-            assert!(serde_json::from_value::<OperatorActionRequest>(refused).is_err());
+            assert!(
+                serde_json::from_value::<OperatorActionRequest>(refused.clone()).is_err(),
+                "{refused}"
+            );
         }
-        let too_long = "r".repeat(MAXIMUM_OPERATOR_REASON_CHARS + 1);
-        for (expected_generation, reason) in [
-            (0, "r"),
-            (1, ""),
-            (1, too_long.as_str()),
-            (1, "a line\nbreak"),
-            (1, "a\ttab"),
-            (1, "a \u{7f} delete"),
-            (1, "a \u{85} next line"),
+        for (expected_generation, reason_code, operator_reference) in [
+            (0, OperatorReasonCode::DependencyRestored, None),
+            (1, OperatorReasonCode::Other, None),
+            (1, OperatorReasonCode::Incident, None),
         ] {
             let request = OperatorActionRequest {
                 expected_generation,
-                reason: reason.to_owned(),
+                reason_code,
+                operator_reference,
             };
             assert_eq!(
                 request.check(),
                 Err(ProblemCode::RequestUnprocessable),
-                "{reason:?}"
+                "{request:?}"
             );
         }
+    }
+
+    #[test]
+    fn every_reason_code_is_spelled_lower_case_hyphenated_and_parses_back() {
+        let spellings: Vec<&str> = OperatorReasonCode::ALL
+            .iter()
+            .map(|code| code.as_str())
+            .collect();
+        assert_eq!(
+            spellings,
+            [
+                "dependency-restored",
+                "receiver-recovered",
+                "configuration-corrected",
+                "destination-retired",
+                "reupload-required",
+                "incident",
+                "other",
+            ]
+        );
+        for code in OperatorReasonCode::ALL {
+            assert_eq!(
+                OperatorReasonCode::from_str_exact(code.as_str()),
+                Some(code)
+            );
+            assert_eq!(serde_json::to_value(code).unwrap(), json!(code.as_str()));
+            assert_eq!(code.to_string(), code.as_str());
+            assert_eq!(ReasonCode::as_str(&code), code.as_str());
+            assert!(code
+                .as_str()
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'-'));
+        }
+        for unknown in ["", "Other", "other ", "dependency_restored", "reason"] {
+            assert_eq!(
+                OperatorReasonCode::from_str_exact(unknown),
+                None,
+                "{unknown:?}"
+            );
+        }
+        assert!(OperatorReasonCode::ALL
+            .iter()
+            .filter(|code| code.requires_reference())
+            .eq([&OperatorReasonCode::Incident, &OperatorReasonCode::Other]));
+    }
+
+    #[test]
+    fn the_shared_meanings_use_the_platform_spellings() {
+        use registry_platform_audit::operator_reason::reason_code;
+        assert_eq!(
+            OperatorReasonCode::ReceiverRecovered.as_str(),
+            reason_code::RECEIVER_RECOVERED
+        );
+        assert_eq!(OperatorReasonCode::Incident.as_str(), reason_code::INCIDENT);
+        assert_eq!(OperatorReasonCode::Other.as_str(), reason_code::OTHER);
     }
 
     #[test]

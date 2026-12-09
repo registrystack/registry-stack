@@ -12,6 +12,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use registry_documents_core::OperatorReasonCode;
 use registry_platform_dispatch::postgres::{JobState, ReplayOutcome};
 use registry_platform_dispatch::ConfigError;
 use uuid::Uuid;
@@ -32,6 +33,11 @@ pub struct DeadLetter {
     /// When the job was dead-lettered, in UTC, RFC 3339 to the second.
     pub dead_lettered_at: String,
 }
+
+/// Why an operator acts: a reason code from the closed list and, when the
+/// operator gives one, its operator reference. Every journal entry of the
+/// action names both in clear, through [`OperatorReason::name_in`].
+pub type OperatorReason = registry_documents_core::OperatorReason<OperatorReasonCode>;
 
 /// A replayed job: pending again, at attempt zero, under a new generation.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]

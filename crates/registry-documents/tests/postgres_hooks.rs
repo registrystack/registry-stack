@@ -1289,7 +1289,7 @@ async fn a_destination_changed_under_a_pending_delivery_refuses_startup_until_it
             axum::http::Method::POST,
             &format!("/v1/operator/hook-deliveries/{event}/{delivery}/discard"),
             Some("discard-before-moving"),
-            &json!({"expectedGeneration": 1, "reason": "the destination moves"}),
+            &json!({"expectedGeneration": 1, "reasonCode": "destination-retired"}),
         )
         .await;
     assert_eq!(

@@ -27,9 +27,10 @@ use registry_documents::runtime::{
 };
 use registry_documents::store::StoreError;
 use registry_documents::verification::{
-    replay, Graces, ReplayError, ReplayFailure, ReplayRefusal, VerificationStore, MAXIMUM_ATTEMPTS,
+    replay, Graces, OperatorReason, ReplayError, ReplayFailure, ReplayRefusal, VerificationStore,
+    MAXIMUM_ATTEMPTS,
 };
-use registry_documents_core::ProblemCode;
+use registry_documents_core::{OperatorReasonCode, OperatorReference, ProblemCode};
 use registry_platform_activation::{DatabaseIdCheck, PlanKind, RoleMode};
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use support::{
@@ -42,6 +43,15 @@ use uuid::Uuid;
 fn config(deployment: &Deployment) -> RuntimeConfig {
     RuntimeConfig::load_with_posture(&deployment.runtime, support::TEST_POSTURE)
         .expect("the test runtime document loads")
+}
+
+/// The reason a host replay names: a code from the closed list and a
+/// operator reference, both recorded in the companion journal in clear.
+fn host_reason() -> OperatorReason {
+    OperatorReason {
+        reason_code: OperatorReasonCode::DependencyRestored,
+        operator_reference: Some(OperatorReference::parse("OPS-1042").unwrap()),
+    }
 }
 
 /// The relations in the deployment's isolated schema.
@@ -1261,9 +1271,15 @@ async fn replay_returns_a_dead_lettered_verification_to_pending() {
     assert_eq!(listed[0].attempt, MAXIMUM_ATTEMPTS);
 
     // A stale generation is refused and changes nothing.
-    let error = replay_verification(&deployment.runtime, &config(&deployment), version, 2)
-        .await
-        .expect_err("a stale generation is refused");
+    let error = replay_verification(
+        &deployment.runtime,
+        &config(&deployment),
+        version,
+        2,
+        host_reason(),
+    )
+    .await
+    .expect_err("a stale generation is refused");
     assert!(
         matches!(
             error,
@@ -1272,9 +1288,15 @@ async fn replay_returns_a_dead_lettered_verification_to_pending() {
         "{error}"
     );
 
-    let replayed = replay_verification(&deployment.runtime, &config(&deployment), version, 1)
-        .await
-        .expect("the dead letter replays");
+    let replayed = replay_verification(
+        &deployment.runtime,
+        &config(&deployment),
+        version,
+        1,
+        host_reason(),
+    )
+    .await
+    .expect("the dead letter replays");
     assert_eq!(replayed.version_id, version);
     assert_eq!(replayed.generation, 2);
     let pending: bool = deployment
@@ -1307,11 +1329,32 @@ async fn replay_returns_a_dead_lettered_verification_to_pending() {
         .expect("a documentsctl companion audit journal");
     assert!(journal.contains("\"transition\":\"replayed\""), "{journal}");
     assert!(journal.contains(&version.to_string()));
+    // Both replay entries name the reason code and the operator reference in
+    // clear.
+    let replays: Vec<serde_json::Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|entry| entry["record"]["transition"] == "replayed")
+        .collect();
+    assert_eq!(replays.len(), 2, "{journal}");
+    for entry in &replays {
+        assert_eq!(
+            entry["record"]["reasonCode"], "dependency-restored",
+            "{entry}"
+        );
+        assert_eq!(entry["record"]["operatorReference"], "OPS-1042", "{entry}");
+    }
 
     // The job is no longer dead-lettered, so a second replay is refused.
-    let error = replay_verification(&deployment.runtime, &config(&deployment), version, 2)
-        .await
-        .expect_err("a pending job is not replayed");
+    let error = replay_verification(
+        &deployment.runtime,
+        &config(&deployment),
+        version,
+        2,
+        host_reason(),
+    )
+    .await
+    .expect_err("a pending job is not replayed");
     assert!(
         matches!(
             &error,
@@ -1337,9 +1380,15 @@ async fn replay_refuses_a_project_hook_whose_destination_is_not_bound_as_serve_d
     );
     let deployment = Deployment::with_project(DATABASE_STORAGE, DISABLED_VERIFIER, &project).await;
     deployment.migrate().await;
-    let error = replay_verification(&deployment.runtime, &config(&deployment), Uuid::new_v4(), 1)
-        .await
-        .expect_err("an unbound hook destination refuses the replay");
+    let error = replay_verification(
+        &deployment.runtime,
+        &config(&deployment),
+        Uuid::new_v4(),
+        1,
+        host_reason(),
+    )
+    .await
+    .expect_err("an unbound hook destination refuses the replay");
     // The refusal is the positioned report `documents serve` gives for the
     // same files: one diagnostic at `/destinations/hooks`, on its line of
     // the runtime document.
@@ -1368,9 +1417,15 @@ async fn replay_refuses_a_project_hook_whose_destination_is_not_bound_as_serve_d
 #[tokio::test]
 async fn replay_refuses_an_unknown_version_and_an_unactivated_database() {
     let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
-    let error = replay_verification(&deployment.runtime, &config(&deployment), Uuid::new_v4(), 1)
-        .await
-        .expect_err("an unactivated database is refused");
+    let error = replay_verification(
+        &deployment.runtime,
+        &config(&deployment),
+        Uuid::new_v4(),
+        1,
+        host_reason(),
+    )
+    .await
+    .expect_err("an unactivated database is refused");
     assert!(
         matches!(
             error,
@@ -1399,7 +1454,7 @@ async fn replay_refuses_an_unknown_version_and_an_unactivated_database() {
         ),
         "{error}"
     );
-    let error = replay_erasure(&config(&deployment), Uuid::new_v4(), 1)
+    let error = replay_erasure(&config(&deployment), Uuid::new_v4(), 1, host_reason())
         .await
         .expect_err("an unactivated database is refused");
     assert!(
@@ -1421,14 +1476,20 @@ async fn replay_refuses_an_unknown_version_and_an_unactivated_database() {
     );
 
     deployment.migrate().await;
-    let error = replay_verification(&deployment.runtime, &config(&deployment), Uuid::new_v4(), 1)
-        .await
-        .expect_err("an unknown version is refused");
+    let error = replay_verification(
+        &deployment.runtime,
+        &config(&deployment),
+        Uuid::new_v4(),
+        1,
+        host_reason(),
+    )
+    .await
+    .expect_err("an unknown version is refused");
     assert!(
         matches!(error, RuntimeError::Replay(ReplayRefusal::NotFound)),
         "{error}"
     );
-    let error = replay_erasure(&config(&deployment), Uuid::new_v4(), 1)
+    let error = replay_erasure(&config(&deployment), Uuid::new_v4(), 1, host_reason())
         .await
         .expect_err("an unknown version is refused");
     assert!(
@@ -1572,9 +1633,15 @@ async fn replay_fails_closed_on_an_unwritable_audit_journal() {
     let (prepared, api) = start(&deployment, &verifier).await;
     let version = dead_lettered(&deployment, &prepared, &api).await;
     block_operator_journal(&deployment, "blocked");
-    let error = replay_verification(&deployment.runtime, &config(&deployment), version, 1)
-        .await
-        .expect_err("replay refuses an unwritable audit journal");
+    let error = replay_verification(
+        &deployment.runtime,
+        &config(&deployment),
+        version,
+        1,
+        host_reason(),
+    )
+    .await
+    .expect_err("replay refuses an unwritable audit journal");
     assert!(matches!(error, RuntimeError::AuditJournal(_)), "{error}");
     assert_eq!(job(&deployment).await, ("dead-lettered".to_owned(), 1));
 }
@@ -1637,9 +1704,15 @@ async fn replay_refuses_a_verification_whose_content_is_being_removed() {
         ),
     ] {
         deployment.execute(state).await;
-        let error = replay_verification(&deployment.runtime, &config(&deployment), version, 1)
-            .await
-            .expect_err("a replay of content being removed is refused");
+        let error = replay_verification(
+            &deployment.runtime,
+            &config(&deployment),
+            version,
+            1,
+            host_reason(),
+        )
+        .await
+        .expect_err("a replay of content being removed is refused");
         assert!(
             matches!(
                 &error,
@@ -1754,7 +1827,7 @@ async fn erasure_replay_returns_a_dead_lettered_erasure_to_pending() {
     );
 
     // A stale generation is refused and changes nothing.
-    let error = replay_erasure(&config(&deployment), version, 2)
+    let error = replay_erasure(&config(&deployment), version, 2, host_reason())
         .await
         .expect_err("a stale generation is refused");
     assert!(
@@ -1769,7 +1842,7 @@ async fn erasure_replay_returns_a_dead_lettered_erasure_to_pending() {
         ("dead-lettered".to_owned(), 1)
     );
 
-    let replayed = replay_erasure(&config(&deployment), version, 1)
+    let replayed = replay_erasure(&config(&deployment), version, 1, host_reason())
         .await
         .expect("the dead letter replays");
     assert_eq!(replayed.version_id, version);
@@ -1807,9 +1880,16 @@ async fn erasure_replay_returns_a_dead_lettered_erasure_to_pending() {
         replays[1].contains("\"outcome\":\"committed\""),
         "{journal}"
     );
+    for replay in &replays {
+        assert!(
+            replay.contains("\"reasonCode\":\"dependency-restored\"")
+                && replay.contains("\"operatorReference\":\"OPS-1042\""),
+            "{journal}"
+        );
+    }
 
     // The job is no longer dead-lettered, so a second replay is refused.
-    let error = replay_erasure(&config(&deployment), version, 2)
+    let error = replay_erasure(&config(&deployment), version, 2, host_reason())
         .await
         .expect_err("a pending job is not replayed");
     assert!(
@@ -1910,7 +1990,7 @@ async fn erasure_replay_fails_closed_on_an_unwritable_audit_journal() {
     let (prepared, api) = start(&deployment, &verifier).await;
     let version = erasure_dead_lettered(&deployment, &prepared, &api).await;
     block_operator_journal(&deployment, "blocked");
-    let error = replay_erasure(&config(&deployment), version, 1)
+    let error = replay_erasure(&config(&deployment), version, 1, host_reason())
         .await
         .expect_err("replay refuses an unwritable audit journal");
     assert!(matches!(error, RuntimeError::AuditJournal(_)), "{error}");
@@ -1938,7 +2018,7 @@ async fn a_replayed_erasure_waits_while_erasure_is_paused() {
         registry_documents::config::Erasure::Paused
     );
 
-    replay_erasure(&config(&deployment), version, 1)
+    replay_erasure(&config(&deployment), version, 1, host_reason())
         .await
         .expect("a paused deployment still replays");
     paused.sweep_due().await;

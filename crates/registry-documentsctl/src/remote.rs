@@ -15,8 +15,8 @@ use std::path::Path;
 
 use registry_documents_client::{
     BearerToken, DocumentsClient, DocumentsClientConfig, DocumentsClientError, DocumentsComplete,
-    DocumentsProtocolFailure, OperatorActionRequest, PageRequest, PeerPolicy, ProblemCode,
-    WorkState, MAXIMUM_PAGE_SIZE,
+    DocumentsProtocolFailure, OperatorActionRequest, OperatorReasonCode, OperatorReference,
+    PageRequest, PeerPolicy, ProblemCode, WorkState, MAXIMUM_PAGE_SIZE,
 };
 use registry_platform_config::{DeclaredPosture, Posture};
 use serde::Serialize;
@@ -91,11 +91,13 @@ pub(crate) struct Connection<'a> {
     pub(crate) ca_file: Option<&'a Path>,
 }
 
-/// What an action sends: the generation the operator read, why it acts,
-/// and the key it acts under, when the operator chose one.
+/// What an action sends: the generation the operator read, its reason code
+/// and operator reference, and the key it acts under, when the operator
+/// chose one.
 pub(crate) struct ActionRequest {
     pub(crate) expected_generation: u64,
-    pub(crate) reason: String,
+    pub(crate) reason_code: OperatorReasonCode,
+    pub(crate) operator_reference: Option<OperatorReference>,
     pub(crate) idempotency_key: Option<String>,
 }
 
@@ -216,7 +218,8 @@ pub(crate) fn act(
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let body = OperatorActionRequest {
         expected_generation: request.expected_generation,
-        reason: request.reason,
+        reason_code: request.reason_code,
+        operator_reference: request.operator_reference,
     };
     let mut outcome = acted(work, connection, declared, item, action, &key, &body);
     outcome.report["idempotencyKey"] = json!(key);
@@ -534,16 +537,49 @@ pub(crate) fn work_state(text: &str) -> Result<WorkState, String> {
     })
 }
 
-/// A reason the service accepts, for `--reason`.
-pub(crate) fn reason(text: &str) -> Result<String, String> {
-    let probe = OperatorActionRequest {
-        expected_generation: 1,
-        reason: text.to_owned(),
-    };
-    probe
-        .check()
-        .map(|()| text.to_owned())
-        .map_err(|_| "--reason must be 1 to 500 characters without control characters".to_owned())
+/// The reason code `text` names, for `--reason-code`.
+pub(crate) fn reason_code(text: &str) -> Result<OperatorReasonCode, String> {
+    OperatorReasonCode::from_str_exact(text).ok_or_else(|| {
+        let codes = OperatorReasonCode::ALL
+            .iter()
+            .map(|code| code.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("--reason-code must be one of {codes}")
+    })
+}
+
+/// The `--reason-code` parser: [`reason_code`], with every code offered as
+/// a possible value so the help lists them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReasonCodes;
+
+impl clap::builder::TypedValueParser for ReasonCodes {
+    type Value = OperatorReasonCode;
+
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        argument: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        reason_code.parse_ref(command, argument, value)
+    }
+
+    fn possible_values(
+        &self,
+    ) -> Option<Box<dyn Iterator<Item = clap::builder::PossibleValue> + '_>> {
+        Some(Box::new(OperatorReasonCode::ALL.into_iter().map(|code| {
+            clap::builder::PossibleValue::new(code.as_str())
+        })))
+    }
+}
+
+/// An operator reference the service accepts, for `--operator-reference`.
+pub(crate) fn operator_reference(text: &str) -> Result<OperatorReference, String> {
+    OperatorReference::parse(text).map_err(|_| {
+        "--operator-reference must be 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit".to_owned()
+    })
 }
 
 /// An idempotency key the service accepts, for `--idempotency-key`.
@@ -571,8 +607,12 @@ mod tests {
         for (refusal, value) in [
             (work_state("Pending-sentinel-1"), "sentinel-1"),
             (
-                reason("line\nbreak-sentinel-2").map(|_| WorkState::Pending),
+                reason_code("because-sentinel-2").map(|_| WorkState::Pending),
                 "sentinel-2",
+            ),
+            (
+                operator_reference("a sentence-sentinel-5").map(|_| WorkState::Pending),
+                "sentinel-5",
             ),
             (
                 idempotency_key("with space-sentinel-3").map(|_| WorkState::Pending),
@@ -587,8 +627,11 @@ mod tests {
             assert!(!message.contains(value), "{message}");
         }
         assert_eq!(work_state("dead-lettered"), Ok(WorkState::DeadLettered));
-        assert!(reason(&"r".repeat(500)).is_ok());
-        assert!(reason(&"r".repeat(501)).is_err());
+        for code in OperatorReasonCode::ALL {
+            assert_eq!(reason_code(code.as_str()), Ok(code));
+        }
+        assert!(operator_reference(&format!("A{}", "9".repeat(63))).is_ok());
+        assert!(operator_reference(&format!("A{}", "9".repeat(64))).is_err());
         assert!(idempotency_key(&"k".repeat(128)).is_ok());
         assert!(delivery_id("document-ready").is_ok());
     }

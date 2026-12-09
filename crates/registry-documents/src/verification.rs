@@ -118,7 +118,8 @@ pub fn job_table(schema: &str) -> Result<JobTable, ConfigError> {
 }
 
 pub use crate::replay::{
-    DeadLetter, ReplayError, ReplayFailure, ReplayRefusal, Replayed, MAXIMUM_DEAD_LETTER_LISTING,
+    DeadLetter, OperatorReason, ReplayError, ReplayFailure, ReplayRefusal, Replayed,
+    MAXIMUM_DEAD_LETTER_LISTING,
 };
 
 /// The oldest `limit` dead-lettered jobs under each version's current
@@ -452,6 +453,8 @@ pub struct VerificationStore {
     audit: DocumentsAudit,
     /// The last replay audit entry this store was asked to write.
     replay_trace: ReplayTrace,
+    /// Why the operator replays, named in the replay's journal entries.
+    replay_reason: Option<OperatorReason>,
     graces: Graces,
     hooks: ActivatedHooks,
 }
@@ -496,9 +499,18 @@ impl VerificationStore {
             schema,
             audit,
             replay_trace: ReplayTrace::default(),
+            replay_reason: None,
             graces,
             hooks,
         }
+    }
+
+    /// This store, naming `reason` in every replay journal entry it
+    /// writes.
+    #[must_use]
+    pub fn with_replay_reason(mut self, reason: OperatorReason) -> Self {
+        self.replay_reason = Some(reason);
+        self
     }
 
     async fn append(
@@ -809,7 +821,7 @@ impl DispatchStore for VerificationStore {
         _context: &(),
     ) -> Result<(), DispatchError> {
         let correlation = format!("{}:{}:replay", audit.key.id(), audit.generation);
-        let record = json!({
+        let mut record = json!({
             "event": CONTENT_VERIFICATION_EVENT,
             "versionId": audit.key.id().to_string(),
             "generation": audit.generation,
@@ -817,6 +829,9 @@ impl DispatchStore for VerificationStore {
             "from": audit.from.as_str(),
             "outcome": format!("{:?}", audit.outcome).to_lowercase(),
         });
+        if let Some(reason) = &self.replay_reason {
+            reason.name_in(&mut record);
+        }
         let request = audit.outcome == ReplayOutcome::Requested;
         let written = self.append(request, correlation, record).await;
         self.replay_trace.record(audit.outcome, written.is_ok());
@@ -1129,7 +1144,9 @@ pub async fn sweep_bindings(store: &PostgresStore, binding: &str) -> Result<u64,
 }
 
 /// Make the job of `version_id` under `part` pending now: insert it, or
-/// re-arm it as a new generation when it already finished.
+/// re-arm it as a new generation when it already finished. A job an
+/// operator discarded (`expired`) is never re-armed, so its version is
+/// never verified or released.
 pub(crate) async fn arm_job(
     transaction: &Transaction<'_>,
     version_id: Uuid,
@@ -1147,10 +1164,26 @@ pub(crate) async fn arm_job(
                     attempt_started_at = NULL, lease_expires_at = NULL, lease_token = NULL,
                     delivered_at = NULL, dead_lettered_at = NULL, expired_at = NULL,
                     updated_at = transaction_timestamp()
-              WHERE documents_verification_jobs.state NOT IN ('pending', 'leased')",
+              WHERE documents_verification_jobs.state NOT IN ('pending', 'leased', 'expired')",
             &[&version_id, &part],
         )
         .await?;
+    Ok(())
+}
+
+/// Arm the job of `version_id` under `part` in its own transaction, as the
+/// binding sweep does, so a suite can prove a discarded job is never armed
+/// again.
+#[cfg(feature = "postgres-test")]
+pub async fn arm_job_for_test(
+    store: &PostgresStore,
+    version_id: Uuid,
+    part: &str,
+) -> Result<(), StoreError> {
+    let mut client = store.client().await?;
+    let transaction = client.transaction().await?;
+    arm_job(&transaction, version_id, part).await?;
+    transaction.commit().await?;
     Ok(())
 }
 

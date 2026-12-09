@@ -372,14 +372,15 @@ shows each such job with its generation, and
 
 ```bash
 documentsctl verification replay --runtime-config ABSOLUTE_FILE \
-  --version-id VERSION --expected-generation GENERATION
+  --version-id VERSION --expected-generation GENERATION \
+  --reason-code dependency-restored --operator-reference OPS-1042
 ```
 
 returns it to pending under the next generation, to be verified like any
 other. A generation other than the current one is refused, and so is a
 version whose erasure is pending or done or whose document has a removal
 requested. The replay is written to the `documentsctl` companion audit
-journal.
+journal, with its reason code and operator reference.
 
 An operator reads the same work over HTTP. An access profile with
 `actsAs: operator` sees the verification jobs, erasure jobs, and hook
@@ -402,7 +403,15 @@ operator profile may appear in no other policy list and names no
 A recovery operator acts on one dead-lettered item with
 `POST .../replay` or `POST .../discard` on its one-item path, an
 `Idempotency-Key` header, and the body
-`{"expectedGeneration": GENERATION, "reason": "..."}`. Replay returns it to
+`{"expectedGeneration": GENERATION, "reasonCode": CODE, "operatorReference": REF}`.
+The reason code is one of `dependency-restored`, `receiver-recovered`,
+`configuration-corrected`, `destination-retired`, `reupload-required`,
+`incident`, and `other`. `incident` and `other` require an operator
+reference, the identifier of the change or incident record in your tracker.
+An operator reference is 1 to 64 ASCII letters, digits, and
+`.` `_` `:` `/` `#` `-`, starting with a letter or a digit, and is optional
+otherwise. The reason is the shared Registry Stack operator reason, with
+the member names BReg, Casework, and Messaging use. The body takes no free text. Replay returns it to
 pending under the next generation, with the same refusals as the
 `documentsctl` replay. Discard ends it for good, keeping its row and
 attempt count: a discarded verification job never releases its version,
@@ -412,8 +421,9 @@ is never discarded, because an owed erasure cannot be abandoned: replay it,
 or pause erasure. An operator that may read the item but not recover it is
 refused with `profile.not-authorized`, any other generation answers
 `operator.generation-mismatch` with the `currentGeneration`, and each action
-is written to the audit journal, with a keyed reference to the reason,
-before it changes anything.
+is written to the audit journal, with its reason code and operator reference in
+clear, before it changes anything. The response entry records what committed,
+even when the caller was answered with an outage.
 
 `documentsctl erasure status --runtime-config ABSOLUTE_FILE` reports whether
 erasure is active or paused and counts the versions awaiting their grace, the

@@ -19,7 +19,7 @@ use registry_documents::activation::{ActivationError, ActivationRefusal, ApplyRe
 use registry_documents::config::Erasure;
 use registry_documents::config::{startup_report_with_posture, RuntimeConfig, RuntimeConfigError};
 use registry_documents::package::PackageLoadError;
-use registry_documents::replay::{ReplayFailure, ReplayRefusal};
+use registry_documents::replay::{OperatorReason, ReplayFailure, ReplayRefusal};
 use registry_documents::runtime::{
     activation_plan, activation_status, apply_activation, dead_lettered_erasures,
     dead_lettered_verifications, erasure_report, replay_erasure, replay_verification, RuntimeError,
@@ -235,6 +235,7 @@ pub(crate) fn replay(
     declared: DeclaredPosture,
     version: Uuid,
     expected_generation: i64,
+    reason: OperatorReason,
 ) -> Outcome {
     let runtime = match load(path, declared) {
         Ok(runtime) => runtime,
@@ -246,11 +247,13 @@ pub(crate) fn replay(
             &runtime.config,
             version,
             expected_generation,
+            reason,
         )),
         Job::Erasure => block_on(replay_erasure(
             &runtime.config,
             version,
             expected_generation,
+            reason,
         )),
     };
     match replayed {

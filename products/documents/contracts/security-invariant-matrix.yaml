@@ -1088,17 +1088,22 @@ invariants:
       item it cannot read answers like a missing one, and an item it reads
       without its profile in the policy's recoveryProfiles is refused. The
       journal request entry, naming the operator's keyed actor reference, the
-      action, the family, the item, the expected generation, and a keyed
-      reference to the reason, is written before anything else of the action
-      runs. The request names the generation the operator read; the change
+      action, the family, the item, the expected generation, the reason code
+      from its closed list, and the operator reference when one is given, is
+      written before anything else of the action runs. The request names the generation the operator read; the change
       runs through the dispatcher's or the shared hook delivery's
       generation-checked replay or discard, or for a verification discard an
       update that locks the row and changes it only at that generation, so
       of two racing commands exactly one commits. The idempotency key is
       scoped to the caller, the action, and the item and held under a
       transaction lock for the whole action; it is recorded only after the
-      change commits, with a body digest over the generation and the keyed
-      reason reference, never over the reason text.
+      change commits, with a body digest over the generation, the reason
+      code, and the operator reference. The response entry records what
+      committed, not the answer's read of the item: a change that committed
+      before its key or the read after it failed is journaled with its own
+      outcome and the problem the caller was answered with, and a
+      verification discard whose commit outcome is unknown is journaled
+      unfinished.
     refusal: >-
       Answer 404 resource.not-found byte for byte as for an unknown item,
       403 profile.not-authorized to an operator without recovery authority,
@@ -1264,7 +1269,10 @@ invariants:
       DOCUMENTS-SEC-59. An item the caller cannot read answers like a
       missing one; an operator whose profile the policy does not list in
       recoveryProfiles is refused; the request needs an idempotency key and
-      a closed body naming a generation and a bounded printable reason.
+      a closed body naming a generation, a reason code from the closed list,
+      and an operator reference, which the codes incident and other require.
+      The body holds
+      no free-text member.
     refusal: >-
       Answer 404 resource.not-found byte for byte as for an unknown item, 403
       profile.not-authorized to a read-only operator, 400 request.invalid

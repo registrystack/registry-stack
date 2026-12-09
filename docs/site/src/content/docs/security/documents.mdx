@@ -219,9 +219,20 @@ Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-59` hold the enforcement points and te
 - Invariant: the `Idempotency-Key` is scoped to the caller, the action, and the item.
   A repeat with the same body changes nothing, and another body under the key is refused.
 - Invariant: the journal request entry is written before anything changes.
-  It names the operator's keyed reference, the action, the item, the expected generation, and a
-  keyed reference to the reason, never its text.
+  It names the operator's keyed reference, the action, the item, the expected generation, the
+  reason code, and the operator reference when one is given.
   When it cannot be written, the action answers `503 service.unavailable` and changes nothing.
+- Invariant: the action takes no free text.
+  The reason code comes from a closed list, and an operator reference is 1 to 64 ASCII letters,
+  digits, and `.` `_` `:` `/` `#` `-`, with no space, so neither can carry a sentence about a
+  person.
+  The codes `incident` and `other` require an operator reference.
+  The journal records both in clear, so an auditor reads why each action was taken.
+  A refused operator reference is never repeated in the answer or the journal.
+- Invariant: the response entry records what committed, not the answer.
+  A change that committed before its idempotency key or the read after it failed is journaled with
+  its own outcome, its generation, and the problem the caller was answered with, never as refused.
+  A verification discard whose commit outcome is unknown is journaled `unfinished`.
 - Threat: a discard is used to release an unverified version, abandon an owed erasure, or stop a
   delivery that is then sent anyway.
 - Invariant: a discarded verification job never releases its version, including under a later
@@ -239,9 +250,14 @@ Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-59` hold the enforcement points and te
     an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page;
     crates/registry-documents/tests/postgres_operator_actions.rs,
     an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing,
-    a_discarded_verification_never_releases_its_version, an_owed_erasure_is_never_discarded;
-    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-38 and DOCUMENTS-DEC-40
-    to DOCUMENTS-DEC-44. */}
+    a_discarded_verification_never_releases_its_version, an_owed_erasure_is_never_discarded,
+    a_replay_that_committed_before_its_key_failed_is_journaled_as_replayed,
+    a_discard_whose_read_back_fails_after_the_commit_is_journaled_as_discarded,
+    a_discarded_verification_job_is_never_armed_again;
+    crates/registry-documents-core/src/wire.rs, OperatorReasonCode;
+    crates/registry-platform-audit/src/operator_reason.rs, OperatorReference and OperatorReason;
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-38, DOCUMENTS-DEC-40
+    to DOCUMENTS-DEC-44, and DOCUMENTS-DEC-46. */}
 
 ## Operator obligations
 
@@ -280,8 +296,9 @@ The guarantees hold only when you meet these obligations.
     Declare only issuer and JWKS addresses you intend the Store to reach (DOCUMENTS-RES-17).
 14. List in `recoveryProfiles` only the operators who must replay or discard.
     A profile in `operatorProfiles` alone reads stuck work and cannot change it.
-15. Keep the reason for each operator action in your own change record.
-    The journal holds a keyed reference to the reason, so it cannot give the text back.
+15. Give each operator action the reason code that fits, and an operator reference from your own
+    tracker. Keep any description in the tracker's record, never in the reference: the journal
+    records the code and the reference in clear.
 16. Tell the owning system when you discard a verification job, so it can upload the document
     again (DOCUMENTS-RES-22).
 

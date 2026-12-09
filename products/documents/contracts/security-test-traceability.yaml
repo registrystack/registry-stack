@@ -381,12 +381,19 @@ entries:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_stale_generation_or_live_work_is_refused_and_changes_nothing}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_repeated_command_answers_its_first_outcome_and_another_body_under_its_key_is_refused}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_returns_each_family_to_pending_under_the_next_generation_and_it_completes}
-      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_action_s_idempotency_record_keeps_neither_its_reason_nor_a_plain_digest_of_it}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_action_s_idempotency_record_binds_its_reason_code_and_operator_reference}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_that_committed_before_its_key_failed_is_journaled_as_replayed}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_whose_key_failed_changes_nothing_and_is_journaled_as_refused}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_whose_read_back_fails_after_the_commit_is_journaled_as_discarded}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_erasure_replay_is_refused_to_a_read_only_operator_and_at_another_generation}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_hook_delivery_replay_is_refused_to_a_read_only_operator_and_at_another_generation}
-      - {path: crates/registry-documents-core/src/wire.rs, name: an_operator_action_names_a_generation_and_a_bounded_printable_reason}
+      - {path: crates/registry-documents-core/src/wire.rs, name: an_operator_action_names_a_generation_a_reason_code_and_an_optional_reference}
+      - {path: crates/registry-documents-core/src/wire.rs, name: every_reason_code_is_spelled_lower_case_hyphenated_and_parses_back}
+      - {path: crates/registry-documents-core/src/wire.rs, name: the_shared_meanings_use_the_platform_spellings}
+      - {path: crates/registry-platform-audit/src/operator_reason.rs, name: an_operator_reference_refuses_spaces_controls_other_punctuation_and_non_ascii}
+      - {path: crates/registry-platform-audit/src/operator_reason.rs, name: a_refused_reference_is_never_repeated}
+      - {path: crates/registry-platform-audit/src/operator_reason.rs, name: a_code_that_requires_a_reference_is_refused_without_one}
       - {path: crates/registry-documents-core/src/wire.rs, name: a_generation_mismatch_names_the_current_generation}
-      - {path: crates/registry-documents/src/audit.rs, name: a_reason_reference_is_stable_and_hides_the_text}
       - {path: crates/registry-documents/src/schema.rs, name: operator_actions_take_a_key_and_a_closed_body_and_answer_their_conflicts, features: [schema]}
   - id: DOCUMENTS-SEC-59
     tests:
@@ -396,6 +403,7 @@ entries:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_verification_of_content_being_removed_is_not_replayed}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_committed_while_a_rebinding_sweep_waits_is_never_released}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_after_a_rebinding_sweep_read_the_job_is_refused_and_ends_nothing}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discarded_verification_job_is_never_armed_again}
   - id: DOCUMENTS-SEC-60
     tests:
       - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource}

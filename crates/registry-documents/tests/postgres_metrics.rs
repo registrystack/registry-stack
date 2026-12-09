@@ -19,7 +19,8 @@ use axum::body::Body;
 use registry_documents::runtime::{prepare_with_verifier, Prepared};
 use registry_documents_client::{
     BearerToken, DocumentsClient, DocumentsClientConfig, DocumentsClientError,
-    OperatorActionRequest, PageRequest, PeerPolicy, ProblemCode, WorkState, MAXIMUM_PAGE_SIZE,
+    OperatorActionRequest, OperatorReasonCode, PageRequest, PeerPolicy, ProblemCode, WorkState,
+    MAXIMUM_PAGE_SIZE,
 };
 use support::operator::{
     dead_letter_verifications, dead_lettered_erasure, fail_hook_deliveries, operator_deployment,
@@ -529,10 +530,11 @@ fn sample(exposition: &str, series: &str) -> Option<i64> {
         .map(|value| value.parse().unwrap())
 }
 
-fn act(reason: &str, generation: u64) -> OperatorActionRequest {
+fn act(reason: OperatorReasonCode, generation: u64) -> OperatorActionRequest {
     OperatorActionRequest {
         expected_generation: generation,
-        reason: reason.to_owned(),
+        reason_code: reason,
+        operator_reference: None,
     }
 }
 
@@ -582,7 +584,7 @@ async fn every_queue_gauge_counts_what_the_operator_lists_show_state_by_state() 
 
     let (client, server) = operator_client(&prepared).await;
     let token = operator_token();
-    let reason = "the operator settles the queue after the outage";
+    let reason = OperatorReasonCode::DependencyRestored;
     let key = || uuid::Uuid::new_v4().to_string();
 
     // A stale generation is answered with the job's current one.

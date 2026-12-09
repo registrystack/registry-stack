@@ -26,7 +26,8 @@ const VERSION_ID: &str = "7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
 const DOCUMENT_ID: &str = "6f1c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d";
 const EVENT_ID: &str = "1d2e3f40-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const DELIVERY_ID: &str = "document-ready";
-const REASON: &str = "the verifier answers again after its outage";
+const REASON_CODE: &str = "dependency-restored";
+const OPERATOR_REFERENCE: &str = "OPS-1042";
 
 #[derive(Clone, Debug)]
 struct Captured {
@@ -341,8 +342,10 @@ async fn an_action_without_a_key_generates_one_and_reports_it_for_a_retry() {
             VERSION_ID,
             "--expected-generation",
             "2",
-            "--reason",
-            REASON,
+            "--reason-code",
+            REASON_CODE,
+            "--operator-reference",
+            OPERATOR_REFERENCE,
         ],
     )
     .await;
@@ -364,7 +367,7 @@ async fn an_action_without_a_key_generates_one_and_reports_it_for_a_retry() {
     assert_eq!(sent.headers["idempotency-key"], key);
     assert_eq!(
         serde_json::from_slice::<Value>(&sent.body).unwrap(),
-        json!({"expectedGeneration": 2, "reason": REASON})
+        json!({"expectedGeneration": 2, "reasonCode": REASON_CODE, "operatorReference": OPERATOR_REFERENCE})
     );
 }
 
@@ -391,8 +394,10 @@ async fn a_given_key_is_sent_and_each_family_acts_on_its_own_route() {
         command.extend([
             "--expected-generation",
             "1",
-            "--reason",
-            REASON,
+            "--reason-code",
+            REASON_CODE,
+            "--operator-reference",
+            OPERATOR_REFERENCE,
             "--idempotency-key",
             key,
         ]);
@@ -457,8 +462,10 @@ async fn a_stale_generation_is_a_domain_refusal_naming_the_current_one_and_the_k
             VERSION_ID,
             "--expected-generation",
             "3",
-            "--reason",
-            REASON,
+            "--reason-code",
+            REASON_CODE,
+            "--operator-reference",
+            OPERATOR_REFERENCE,
         ],
     )
     .await;
@@ -497,8 +504,10 @@ async fn an_erasure_discard_is_refused_and_named_as_such() {
             VERSION_ID,
             "--expected-generation",
             "1",
-            "--reason",
-            REASON,
+            "--reason-code",
+            REASON_CODE,
+            "--operator-reference",
+            OPERATOR_REFERENCE,
         ],
     )
     .await;
@@ -530,8 +539,10 @@ async fn an_unknown_outcome_is_an_operational_failure_that_names_the_key_to_retr
             DELIVERY_ID,
             "--expected-generation",
             "1",
-            "--reason",
-            REASON,
+            "--reason-code",
+            REASON_CODE,
+            "--operator-reference",
+            OPERATOR_REFERENCE,
         ],
     )
     .await;
@@ -591,8 +602,10 @@ async fn human_output_prints_each_item_and_the_key_to_retry_with() {
         VERSION_ID,
         "--expected-generation",
         "2",
-        "--reason",
-        REASON,
+        "--reason-code",
+        REASON_CODE,
+        "--operator-reference",
+        OPERATOR_REFERENCE,
         "--idempotency-key",
         "retry-0001",
     ]
@@ -647,15 +660,9 @@ async fn a_command_takes_exactly_one_mode_and_each_option_only_in_its_mode() {
             "--cursor",
             "c",
         ],
+        // A database replay names its reason code too.
         [
-            &[
-                "verification",
-                "replay",
-                "--runtime-config",
-                &runtime,
-                "--reason",
-                REASON,
-            ][..],
+            &["verification", "replay", "--runtime-config", &runtime][..],
             &item,
         ]
         .concat(),
@@ -707,8 +714,23 @@ async fn a_command_takes_exactly_one_mode_and_each_option_only_in_its_mode() {
                 &url,
                 "--token-file",
                 &token,
-                "--reason",
-                "",
+                "--reason-code",
+                "because",
+            ][..],
+            &item,
+        ]
+        .concat(),
+        // The codes other and incident name an operator reference.
+        [
+            &[
+                "verification",
+                "discard",
+                "--url",
+                &url,
+                "--token-file",
+                &token,
+                "--reason-code",
+                "other",
             ][..],
             &item,
         ]
@@ -721,8 +743,42 @@ async fn a_command_takes_exactly_one_mode_and_each_option_only_in_its_mode() {
                 &url,
                 "--token-file",
                 &token,
+                "--reason-code",
+                "incident",
+            ][..],
+            &item,
+        ]
+        .concat(),
+        // An operator reference is an identifier, never a sentence.
+        [
+            &[
+                "verification",
+                "discard",
+                "--url",
+                &url,
+                "--token-file",
+                &token,
+                "--reason-code",
+                "other",
+                "--operator-reference",
+                "Jane Doe called",
+            ][..],
+            &item,
+        ]
+        .concat(),
+        // The free-text reason is gone.
+        [
+            &[
+                "verification",
+                "discard",
+                "--url",
+                &url,
+                "--token-file",
+                &token,
+                "--reason-code",
+                REASON_CODE,
                 "--reason",
-                "a\nb",
+                "the verifier answers again",
             ][..],
             &item,
         ]
@@ -734,8 +790,10 @@ async fn a_command_takes_exactly_one_mode_and_each_option_only_in_its_mode() {
             &url,
             "--token-file",
             &token,
-            "--reason",
-            REASON,
+            "--reason-code",
+            REASON_CODE,
+            "--operator-reference",
+            OPERATOR_REFERENCE,
             "--idempotency-key",
             "has space",
             "--expected-generation",
@@ -754,6 +812,10 @@ async fn a_command_takes_exactly_one_mode_and_each_option_only_in_its_mode() {
         assert_eq!(code, 2, "{command:?}: {stdout}{stderr}");
         let report: Value = serde_json::from_str(&stdout).unwrap();
         assert_eq!(report["status"], "usage-error", "{command:?}");
+        assert!(
+            !stdout.contains("Jane") && !stderr.contains("Jane"),
+            "{stdout}{stderr}"
+        );
     }
     assert!(
         stand_in.seen().is_empty(),
@@ -807,4 +869,20 @@ async fn the_help_names_what_a_discard_does_and_that_an_erasure_discard_is_refus
     let replay = help(&["verification", "replay"]).await;
     assert!(replay.contains("--idempotency-key"), "{replay}");
     assert!(replay.contains("retry"), "{replay}");
+    // Every action lists each reason code and takes an operator reference,
+    // never a free-text reason.
+    for command in [
+        &["verification", "replay"][..],
+        &["verification", "discard"],
+        &["erasure", "replay"],
+        &["hook", "replay"],
+        &["hook", "discard"],
+    ] {
+        let text = help(command).await;
+        for code in registry_documents_core::OperatorReasonCode::ALL {
+            assert!(text.contains(code.as_str()), "{command:?} {code}: {text}");
+        }
+        assert!(text.contains("--operator-reference <REFERENCE>"), "{text}");
+        assert!(!text.contains("--reason <"), "{text}");
+    }
 }
