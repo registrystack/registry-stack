@@ -659,7 +659,7 @@ decisions:
     evidence:
       - {path: crates/registry-documents/tests/postgres_metrics.rs, name: every_queue_gauge_counts_what_the_operator_lists_show_state_by_state}
   - id: DOCUMENTS-DEC-46
-    subject: An operator action names a reason code and an operator reference, never free text
+    subject: An operator action names a reason code and an operator reference, with no free-text field
     decision: >-
       An operator replay or discard carries the shared Registry Stack
       operator reason from registry-platform-audit: a reason code from the
@@ -674,8 +674,8 @@ decisions:
       the first product to use the shared reason; other products take the
       same members and spellings as they adopt it. The code
       is chosen from the list, and the reference is a bounded token with no
-      whitespace, which refuses prose but not an identifier: it can still
-      hold one that names a person (DOCUMENTS-RES-23), so operators name a
+      whitespace, which refuses a sentence but not separator-joined words
+      or an identifier: it can still name a person (DOCUMENTS-RES-23), so operators name a
       ticket or change with it, never a person. The journal request and
       response entries record both in clear for an auditor to read, and the
       operator's own tracker holds any description. A body with the

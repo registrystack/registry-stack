@@ -1091,8 +1091,9 @@ invariants:
       action, the family, the item, the expected generation, the reason code
       from its closed list, and the operator reference when one is given, is
       written before anything else of the action runs. The operator
-      reference is a bounded token with no whitespace, which refuses prose
-      but not an identifier (DOCUMENTS-RES-23). The request names the generation the operator read; the change
+      reference is a bounded token with no whitespace, which refuses a
+      sentence but not separator-joined words or an identifier
+      (DOCUMENTS-RES-23). The request names the generation the operator read; the change
       runs through the dispatcher's or the shared hook delivery's
       generation-checked replay or discard, or for a verification discard an
       update that locks the row and changes it only at that generation, so

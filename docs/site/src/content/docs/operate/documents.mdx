@@ -743,10 +743,11 @@ Pick the reason code that says why you act:
 - `other`: none of the above. It requires an operator reference, so the reason is in your tracker.
 
 An operator reference is 1 to 64 ASCII letters, digits, and `.` `_` `:` `/` `#` `-`, starting with
-a letter or a digit, such as `OPS-1042` or `jira:OPS-7`. It holds no space, so it refuses prose,
-but it admits any identifier: name a ticket or a change with it, never a person. Any description
-belongs in the record. The body takes
-no free text: a `reason` member, an unknown code, or a reference outside that shape is refused with
+a letter or a digit, such as `OPS-1042` or `jira:OPS-7`. It holds no space, so it refuses a
+sentence, but it admits words joined by separators and any identifier: name a ticket or a change
+with it, never a person. Any description
+belongs in the record. The body has
+no free-text field: a `reason` member, an unknown code, or a reference outside that shape is refused with
 `422 request.unprocessable`, and the answer does not repeat the value. The reason code and the
 operator reference are the shared Registry Stack operator reason. The Document Store is the first
 product to use it. Other products take the same members and spellings as they adopt it, and
