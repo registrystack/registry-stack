@@ -33,26 +33,26 @@ LIVE_BASELINES = (
     ROOT / "release/security/registry-session-advisory-baseline.json",
 )
 LIVE_REFERENCE_IMAGE_DIGESTS = {
-    "breg": "sha256:2f66aacd89513dad38dc910c3a0acb0531c9331124e26ce87f97a9d59bcc3cdd",
-    "casework": "sha256:4dd6cec18cd8b820aebb4f566bec277b553e186a547ea05181413e06ad97303f",
-    "discovery": "sha256:7e517cd35e6c83410f44a9dc07f1d49c631ce22d2094bb9f321e37068e967365",
-    "evidence": "sha256:b55ff4581f2e1ce26b909a0ba407923546b47653c23f7eaa1f752f2a8e3ae6c7",
-    "scheduling": "sha256:88e12c98ff8301f9b2ec5e660c087a6ab2e8b58b651af003d866fe1b4af66ef5",
-    "breg-mcp": "sha256:87cb09a1937d1ff41872d3bbfe6d63b1a98e18b8c17bc4a390c725336d7499cc",
-    "breg-review": "sha256:df38cb930ffa36b4a76d7c21fb3a8ccb96b906f4958ca947d37e99cc892bdb48",
-    "evidence-oid4vci": "sha256:8b19d1bdf70eb00d23b2f43662f58261d43cc66f9a9cacf58b6e5193f85ea395",
-    "messaging": "sha256:b35b31d00efdcff6fe7b7fa56a63d54cdaa0401d133d47193625d9e329c035ec",
-    "registry-render": "sha256:6a104be90d0fb1c22307942bbfbd576ae7b644f7e7b7125abec7d3a09815eade",
-    "coordinator": "sha256:e548701e442885ba107e16d11b9e7d14fe7479dd763bc2979eb2821931d42eb0",
-    "registry-session": "sha256:4a4554402c5242241789bf4c652b448953eca580ccb25550aa49397f9d3ffa6f",
+    "breg": "sha256:b5f6166da42557a29f9a2475fec1148d363f3bb4c3ee7bde9f97e390048446cb",
+    "casework": "sha256:a5a21d2ca4e7548e186e9be6e275bc37e14e36b19b0b9791695842743e04b21c",
+    "discovery": "sha256:45bb6880bb34978a744f33c915d9171e64314b97df09146e6d7598be10b9c6f2",
+    "evidence": "sha256:fb9aa5a58501a502eefffa9ce1edcddbeddc63d70a76864e1fa4231a9b04905b",
+    "scheduling": "sha256:f42aa0eb8b76e82d1eebe5e3d6eaf6fb2dd8615f2e8133d198463c6a9ca726bb",
+    "breg-mcp": "sha256:3ed597249b8be2fe6933d7dc21c81779ae52f6b8585f71d71720aa43d70eb171",
+    "breg-review": "sha256:81a522d52b153c7d38502b5fe07635a8188055cca6be8facbbe5b71ded59b2d8",
+    "evidence-oid4vci": "sha256:3da54d1857a29fafde149de02de038afb83c39f2b6a54cb98c32dd005635790d",
+    "messaging": "sha256:b9cad9ad8276a9d9532052011d804da7cdbbd62a4c7d12400e6b2e34f373b15e",
+    "registry-render": "sha256:907d2c8627e3d4357007c55ae47197f6cc1c0eba671b45ce6e1a29f3b1098723",
+    "coordinator": "sha256:4e18d1e084c819b8ab0a8c60a98e2786461bcfab1f0d6b7e56a091beb55ce536",
+    "registry-session": "sha256:330b75f8b2ac75d95f2600da6ea24dd981283d429dd493dc6172ea29d60e767e",
 }
-LIVE_REFERENCE_SOURCE_REVISION = "f9e220038b7d83707f45367a87b6fc4c66d55ae8"
+LIVE_REFERENCE_SOURCE_REVISION = "b8c0889167b409545cdfb8e2e6689122e6475af1"
 LIVE_RENEWED_SOURCE_REVISIONS = {}
 # The date the live exceptions below were reviewed against, stated here rather
 # than derived from the baselines: deriving it from their own reviewed_at values
 # would make the checker's future-dated guard unreachable for the newest
 # exception. Move it forward by hand when the baselines are renewed.
-LIVE_REVIEW_EVALUATION_DATE = "2026-12-08"
+LIVE_REVIEW_EVALUATION_DATE = "2026-12-09"
 LIVE_REFERENCE_PROVENANCE = {
     "breg": "local_reproduction",
     "casework": "local_reproduction",
