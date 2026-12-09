@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use registry_breg::artifacts::inspect_registry;
+use registry_breg::contract::{read_module_yaml, read_project_yaml};
 use registry_breg::{compile_project, parse_project_json, CompileProfile, CompiledRegistry};
 use serde_json::{json, Value};
 
@@ -103,7 +104,7 @@ fn flat_text_and_grouping_reach_inspection_on_their_owning_elements() {
 }
 
 #[test]
-fn old_authored_display_names_the_new_location() {
+fn old_authored_display_names_the_new_location_and_converter() {
     let mut source = authoring();
     let project = source["project"].as_object_mut().unwrap();
     let label = project.remove("label").unwrap();
@@ -120,9 +121,74 @@ fn old_authored_display_names_the_new_location() {
             .iter()
             .any(|d| d.code == "config.removed-key"
                 && d.path == "project.project.display"
-                && d.message.contains("project.label")),
+                && d.message.contains("project.label")
+                && d.message
+                    .contains("products/breg/scripts/convert-display.py")
+                && d.message.contains("--write")),
         "{failure:?}"
     );
+
+    let project_yaml = concat!(
+        "apiVersion: id.registrystack.org/formats/breg/project/v1\n",
+        "kind: BRegProject\n",
+        "project:\n",
+        "  id: entry-register\n",
+        "  version: '1'\n",
+        "  defaultLanguage: en\n",
+        "  canonicalBaseIri: https://entry-register.example.test\n",
+        "  display:\n",
+        "    label: Entry register\n",
+    );
+    let report = read_project_yaml("registry.yaml", project_yaml.as_bytes())
+        .expect_err("YAML project display is refused");
+    let diagnostic = report
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == "config.removed-key" && d.path == "/project/display")
+        .expect("project display diagnostic");
+    assert!(
+        diagnostic.suggested_action.contains("project.label")
+            && diagnostic
+                .suggested_action
+                .contains("products/breg/scripts/convert-display.py")
+            && diagnostic.suggested_action.contains("--write"),
+        "{diagnostic:?}"
+    );
+    let source_pos = diagnostic.source.as_ref().expect("source position");
+    assert_eq!((source_pos.line, source_pos.column), (Some(8), Some(3)));
+
+    let module_yaml = concat!(
+        "apiVersion: id.registrystack.org/formats/breg/module/v1\n",
+        "kind: BRegModule\n",
+        "id: entry-ext\n",
+        "version: '1'\n",
+        "extendRecordTypes:\n",
+        "  entry:\n",
+        "    fields:\n",
+        "      - id: note\n",
+        "        type: string\n",
+        "        classification: internal\n",
+        "        display:\n",
+        "          label: Entry note\n",
+    );
+    let report = read_module_yaml("module.yaml", module_yaml.as_bytes())
+        .expect_err("YAML module display is refused");
+    let diagnostic = report
+        .diagnostics()
+        .iter()
+        .find(|d| {
+            d.code == "config.removed-key" && d.path == "/extendRecordTypes/entry/fields/0/display"
+        })
+        .expect("module field display diagnostic");
+    assert!(
+        diagnostic
+            .suggested_action
+            .contains("products/breg/scripts/convert-display.py")
+            && diagnostic.suggested_action.contains("--write"),
+        "{diagnostic:?}"
+    );
+    let source_pos = diagnostic.source.as_ref().expect("source position");
+    assert_eq!((source_pos.line, source_pos.column), (Some(11), Some(9)));
 }
 
 #[test]

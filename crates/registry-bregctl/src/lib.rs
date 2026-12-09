@@ -8004,7 +8004,8 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
         ApplyLifecycleError::TargetPackage(error @ PackageError::EngineFeatureUpgradeRequired)
         | ApplyLifecycleError::TargetPackage(error @ PackageError::EntityIdMember)
         | ApplyLifecycleError::TargetPackage(error @ PackageError::PreviousReleaseSources(_))
-        | ApplyLifecycleError::TargetPackage(error @ PackageError::PredecessorAuthoredDisplay) => {
+        | ApplyLifecycleError::TargetPackage(error @ PackageError::PredecessorAuthoredDisplay)
+        | ApplyLifecycleError::TargetPackage(error @ PackageError::PredecessorReleaseUnmarked) => {
             return previous_release_package_failure(command, "package", &error);
         }
         ApplyLifecycleError::CurrentPackage(error @ PackageError::EngineFeatureUpgradeRequired)
@@ -20420,6 +20421,64 @@ fn a_retained_predecessor_in_the_authored_display_format_keeps_its_database() {
 
 #[cfg(test)]
 #[test]
+fn an_unmarked_v1_seal_directs_apply_and_plan_to_the_v0551_bridge() {
+    assert_eq!(
+        package_refusal(&PackageError::PredecessorReleaseUnmarked),
+        (
+            "predecessor-unreadable",
+            SuggestedAction::VerifyPackageIntegrity
+        )
+    );
+    assert_eq!(
+        package_refusal_message(&PackageError::PredecessorReleaseUnmarked, "fallback"),
+        PackageError::PredecessorReleaseUnmarked.to_string()
+    );
+    for command in ["apply", "plan"] {
+        for (error, path) in [
+            (
+                ApplyLifecycleError::TargetPackage(PackageError::PredecessorReleaseUnmarked),
+                "package",
+            ),
+            (
+                ApplyLifecycleError::CurrentPackage(PackageError::PredecessorReleaseUnmarked),
+                "package.root",
+            ),
+        ] {
+            let report = lifecycle_failure(command, error);
+            let diagnostic = &report.diagnostics[0];
+            assert_eq!(diagnostic.code, "apply.package.predecessor-unreadable");
+            assert_eq!(diagnostic.path, path);
+            assert!(
+                diagnostic
+                    .message
+                    .contains(registry_breg::package::PREDECESSOR_UNMARKED_V1_BRIDGE_PATH),
+                "{}",
+                diagnostic.message
+            );
+            assert!(
+                diagnostic.message.contains("Retain the database")
+                    && diagnostic.message.contains("v0.55.1"),
+                "{}",
+                diagnostic.message
+            );
+            assert!(
+                !diagnostic
+                    .message
+                    .contains(registry_breg::package::FRESH_DATABASE_PATH),
+                "{}",
+                diagnostic.message
+            );
+            assert!(
+                !diagnostic.message.to_lowercase().contains("fresh database"),
+                "{}",
+                diagnostic.message
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn package_derivation_refuses_with_build_guidance_and_preserves_integrity_refusals() {
     assert_eq!(
         package_refusal(&PackageError::Derivation),
@@ -20547,7 +20606,7 @@ fn field_encryption_preflight_keeps_sealed_predecessor_recovery_guidance() {
     for (error, fragment, action) in [
         (
             PackageError::PredecessorReleaseUnmarked,
-            "Use BReg v0.55.x to activate a successor",
+            "Use the supported BReg v0.55.1 bridge to activate a successor",
             SuggestedAction::VerifyPackageIntegrity,
         ),
         (
@@ -20595,7 +20654,8 @@ fn reconcile_keeps_the_active_predecessor_recovery_guidance() {
     assert_eq!(diagnostic.code, "migration.reconcile.package.refused");
     assert_eq!(diagnostic.path, "package");
     assert!(
-        diagnostic.message.contains("v0.55.x"),
+        diagnostic.message.contains("Retain the database")
+            && diagnostic.message.contains("v0.55.1"),
         "{}",
         diagnostic.message
     );

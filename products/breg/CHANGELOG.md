@@ -18,7 +18,10 @@
   `breg.package.predecessor-successor-required`. `bregctl plan` and
   `bregctl apply` report `apply.package.predecessor-successor-required` when
   such a package is the target. `bregctl doctor` reports
-  `startup.package.refused` with the same text.
+  `startup.package.refused` with the same text. An unmarked v1 seal from
+  v0.53.0 or v0.54.0 directs the operator to retain the database and use the
+  supported v0.55.1 bridge, separate from historical formats that require a
+  fresh baseline.
 
 - `bregctl plan` and `bregctl apply` accept `--expected-database-id` and
   refuse a runtime file that names another database before contacting it.

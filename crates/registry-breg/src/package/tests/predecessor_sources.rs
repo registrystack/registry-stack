@@ -438,7 +438,10 @@ fn unmarked_predecessors_are_supported_only_during_the_v055_release_line() {
     }
     let refusal = validate_predecessor_compiler_release(&compiler, "0.56.0").unwrap_err();
     assert_eq!(refusal, PackageError::PredecessorReleaseUnmarked);
-    assert!(refusal.to_string().contains("v0.55.x"));
+    let message = refusal.to_string();
+    assert!(message.contains("Retain the database"), "{message}");
+    assert!(message.contains("v0.55.1"), "{message}");
+    assert!(!message.contains(FRESH_DATABASE_PATH), "{message}");
 
     compiler.release = Some("0.55.0".to_owned());
     assert_eq!(
@@ -1905,5 +1908,180 @@ fn authored_display_from_an_unsupported_release_keeps_the_fresh_database_path() 
             "{refusal:?}"
         );
         assert!(refusal.to_string().contains(FRESH_DATABASE_PATH));
+    }
+}
+
+/// Seal the minimal example without a recorded compiler release, matching a
+/// v0.53.0 or v0.54.0 v1 package. When `with_display` is true, the stored
+/// project uses the authored `display` shape; otherwise its generated OpenAPI
+/// artifact differs from the current compiler output.
+fn unmarked_v1_seal(
+    parent: &Path,
+    name: &str,
+    with_display: bool,
+    edit: impl FnOnce(&mut Value),
+) -> PathBuf {
+    let source = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/breg/examples/minimal/registry.yaml"
+    ));
+    let mut prepared = prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "local-directory-0.1.0".to_owned(),
+        schema_fingerprint:
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+        project: PackageSourceFile {
+            path: "source/project.yaml".to_owned(),
+            bytes: source.to_vec(),
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: FIXTURE_JOURNEYS_PATH.to_owned(),
+            bytes: b"journeys: []".to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .unwrap();
+    let mut historical = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(source)
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    if with_display {
+        let project = historical["project"].as_object_mut().unwrap();
+        let label = project.remove("label").unwrap();
+        let description = project.remove("description").unwrap();
+        project.insert(
+            "display".to_owned(),
+            json!({ "label": label, "description": description }),
+        );
+    }
+    edit(&mut historical);
+    let bytes = serde_json::to_vec(&historical).unwrap();
+    let path = prepared.manifest.sources.project.clone();
+    let entry = prepared
+        .manifest
+        .files
+        .iter_mut()
+        .find(|entry| entry.path == path)
+        .unwrap();
+    *entry = file_entry(&path, PackageFileRole::SourceProject, &bytes).unwrap();
+    prepared.files.insert(path, bytes);
+    if !with_display {
+        let openapi = prepared
+            .manifest
+            .files
+            .iter_mut()
+            .find(|entry| entry.role == PackageFileRole::GeneratedOpenapi)
+            .unwrap();
+        let mut drifted = prepared.files[&openapi.path].clone();
+        drifted.push(b'\n');
+        let path = openapi.path.clone();
+        *openapi = file_entry(&path, PackageFileRole::GeneratedOpenapi, &drifted).unwrap();
+        prepared.files.insert(path, drifted);
+    }
+    prepared.manifest.compiler.release = None;
+    let root = parent.join(name);
+    prepared.publish_to_directory(&root).unwrap();
+    root
+}
+
+/// An unmarked v1 seal from v0.53.0 or v0.54.0 directs the operator to retain
+/// the database and move through the supported v0.55.1 bridge, never to take
+/// a fresh baseline.
+#[test]
+fn an_unmarked_v1_seal_directs_the_operator_to_retain_the_database_and_use_the_v0551_bridge() {
+    let parent = tempfile::tempdir().unwrap();
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    for (name, with_display) in [("display-sources", true), ("artifact-drift", false)] {
+        let root = unmarked_v1_seal(parent.path(), name, with_display, |_| {});
+        let predecessor_refusal = load_predecessor_package(&root, &context)
+            .err()
+            .expect("unmarked v1 seals are refused directly by v0.56");
+        assert_eq!(
+            predecessor_refusal,
+            PackageError::PredecessorReleaseUnmarked,
+            "{name}"
+        );
+        assert_eq!(
+            load_predecessor_rehearsal_baseline(&root, &context).err(),
+            Some(PackageError::PredecessorReleaseUnmarked),
+            "{name}"
+        );
+        for refusal in current_read_refusals(&root) {
+            assert_eq!(refusal, PackageError::PredecessorReleaseUnmarked, "{name}");
+            let message = refusal.to_string();
+            assert_eq!(message, PREDECESSOR_UNMARKED_V1_BRIDGE_PATH);
+            for required in ["v0.53.0 or v0.54.0", "Retain the database", "v0.55.1"] {
+                assert!(
+                    message.contains(required),
+                    "{name} missing {required}: {message}"
+                );
+            }
+            assert!(!message.contains(FRESH_DATABASE_PATH), "{name}: {message}");
+            assert!(
+                !message.to_lowercase().contains("fresh database"),
+                "{name}: {message}"
+            );
+            assert!(!message.contains("--initial"), "{name}: {message}");
+        }
+    }
+}
+
+/// An unmarked v1 seal mixed with an unreadable source key does not claim the
+/// v0.55.1 bridge path on strict reads.
+#[test]
+fn an_unmarked_v1_seal_with_an_unreadable_source_keeps_the_fresh_database_path() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = unmarked_v1_seal(parent.path(), "mixed-unreadable", true, |project| {
+        let record_types = project["recordTypes"].as_object_mut().unwrap();
+        let (_, record_type) = record_types.iter_mut().next().unwrap();
+        record_type["changeControl"] = json!({});
+    });
+    for refusal in current_read_refusals(&root) {
+        assert!(
+            matches!(refusal, PackageError::PreviousReleaseSources(_)),
+            "{refusal:?}"
+        );
+        let message = refusal.to_string();
+        assert!(message.contains(FRESH_DATABASE_PATH), "{message}");
+        assert!(!message.contains("v0.55.1"), "{message}");
+    }
+}
+
+/// Historical package formats that genuinely require a fresh baseline stay
+/// separate from unmarked v1 seals and never name the v0.55.1 bridge.
+#[test]
+fn historical_formats_requiring_a_fresh_baseline_stay_separate_from_unmarked_v1_seals() {
+    let parent = tempfile::tempdir().unwrap();
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+    let list_form_with_timers = list_form_package_with_manifest(parent.path(), |manifest| {
+        manifest["engineFeatures"] = serde_json::to_value(current_engine_features()).unwrap();
+    });
+    for (name, root) in [
+        ("pre-record-timers", list_form_package()),
+        ("list-form-v1alpha1", list_form_with_timers),
+        ("entity-id", entity_id_package()),
+    ] {
+        let predecessor = load_predecessor_package(&root, &context)
+            .err()
+            .expect("historical format is refused as a predecessor");
+        let strict = load_package(&root, &context)
+            .err()
+            .expect("historical format is refused at startup");
+        for refusal in [predecessor, strict] {
+            assert_ne!(
+                refusal,
+                PackageError::PredecessorReleaseUnmarked,
+                "{name}: {refusal:?}"
+            );
+            let message = refusal.to_string();
+            assert!(message.contains(FRESH_DATABASE_PATH), "{name}: {message}");
+            assert!(!message.contains("v0.55.1"), "{name}: {message}");
+        }
     }
 }
