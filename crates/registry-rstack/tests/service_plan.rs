@@ -259,13 +259,20 @@ fn public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together()
         "{human}"
     );
 
-    // 3. browse: owner-approved when every reached list requires search criteria is refused.
+    // 3. browse: owner-approved when this function reaches no BReg browse list is refused.
     let search_access = public_functions::breg_access("renew-medical-licence-functions-reader");
     public_functions::write_breg_tool(&fixture.root, &search_access);
-    assert_refusal(
+    let unused_report = assert_refusal(
         check("json"),
         "rstack.service.function-public-browse-unused",
         "/functions/renew/callers/public/browse",
+    );
+    assert!(
+        unused_report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("this function reaches no BReg browse list"),
+        "{unused_report}"
     );
 
     // 4. Scope-less public profile is refused.
@@ -282,7 +289,7 @@ fn public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together()
         scopeless_report["diagnostics"][0]["message"]
             .as_str()
             .unwrap()
-            .contains("requires no scope that only public profiles require"),
+            .contains("requires no scope that no other profile in the project requires"),
         "{scopeless_report}"
     );
     assert!(
@@ -363,6 +370,86 @@ fn public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together()
         )),
         "{report}"
     );
+
+    // 7. R11 within one function: multiple failing scope profiles AND unapproved browse
+    // list are ALL reported in one run.
+    let multi_profile_service = SERVICE.replace(
+        "functions: {renew: {asCaller: [medical-licences]}}",
+        "roles:\n  reader:\n    actorKind: service\n    accessProfiles: {breg: [read, open]}\nfunctions:\n  renew:\n    callers: {public: {}}\n    asService: {role: reader, products: [medical-licences]}",
+    );
+    fs::write(fixture.root.join("service.yaml"), multi_profile_service).unwrap();
+    let mut multi_profile_access =
+        public_functions::breg_access("renew-medical-licence-functions-reader");
+    multi_profile_access["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!([]);
+    multi_profile_access["recordTypes"][0]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "open",
+            "operations": ["list"],
+            "principalClaim": "sub",
+            "actorKind": "service",
+            "requesterClients": ["renew-medical-licence-functions-reader"],
+            "requiredScopes": [],
+            "requiredPurposes": [],
+            "rowBoundaries": "unrestricted",
+            "allowCount": false,
+            "allowDataExport": false,
+            "revisionAccess": false,
+            "writableFields": []
+        }));
+    public_functions::write_breg_tool(&fixture.root, &multi_profile_access);
+    let output = check("json");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 3, "{report}");
+    let scope_messages: Vec<&str> = diagnostics
+        .iter()
+        .filter(|d| d["code"] == "rstack.service.function-public-authority")
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(scope_messages.len(), 2, "{report}");
+    assert!(
+        scope_messages
+            .iter()
+            .any(|msg| msg.contains("BReg profile open"))
+            && scope_messages
+                .iter()
+                .any(|msg| msg.contains("BReg profile read")),
+        "{report}"
+    );
+    assert!(
+        diagnostics.iter().any(|d| {
+            d["code"] == "rstack.service.function-public-browse"
+                && d["path"] == "/functions/renew/callers/public"
+        }),
+        "{report}"
+    );
+
+    // 8. Missing Scheduling facts across two public functions is reported once, not duplicated.
+    fs::create_dir_all(fixture.root.join("calendar")).unwrap();
+    fs::write(fixture.root.join("calendar/scheduling.yaml"), "").unwrap();
+    let two_scheduling = SERVICE
+        .replace(
+            "products:\n  breg:",
+            "products:\n  scheduling: {path: calendar}\n  breg:",
+        )
+        .replace(
+            "functions: {renew: {asCaller: [medical-licences]}}",
+            "roles:\n  slots:\n    actorKind: service\n    accessProfiles: {scheduling: [availability]}\nfunctions:\n  renew:\n    callers: {public: {}}\n    asService: {role: slots, products: [scheduling]}\n  browse:\n    callers: {public: {}}\n    asService: {role: slots, products: [scheduling]}",
+        );
+    fs::write(fixture.root.join("service.yaml"), two_scheduling).unwrap();
+    let output = check("json");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let facts_diagnostics: Vec<&Value> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "rstack.service.function-public-facts")
+        .collect();
+    assert_eq!(facts_diagnostics.len(), 1, "{report}");
 }
 
 #[test]

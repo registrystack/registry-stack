@@ -302,6 +302,37 @@ fn projects_a_public_function_without_signed_caller_authority() {
         "rstack.service.function-public-scopes",
         &format!("{PRODUCT_BINDING}/scopes"),
     );
+
+    // Two public functions sharing one role deduplicate receipt scope diagnostics.
+    let shared_role_service = service.replace(
+        "  visit: {}",
+        "  visit:\n    callers: {public: {}}\n    asService: {role: reader, products: [permits]}",
+    );
+    let mut shared_identity = receipt(&shared_role_service);
+    shared_identity.pointer_mut(PRODUCT_BINDING).unwrap()["accessProfiles"] = json!(["read"]);
+    shared_identity.pointer_mut(PRODUCT_BINDING).unwrap()["scopes"] = json!(["permits:read"]);
+    let mut shared_runtime = session();
+    shared_runtime["functions"] =
+        generated_functions(&shared_role_service, &session(), &shared_identity);
+    shared_identity.pointer_mut(PRODUCT_BINDING).unwrap()["scopes"] =
+        json!(["permits:read", "permits:write"]);
+    let shared_out = run_with_inputs(
+        &shared_role_service,
+        &shared_runtime,
+        &shared_identity,
+        true,
+        None,
+        &["--format", "json"],
+    );
+    assert_eq!(shared_out.status.code(), Some(1), "{shared_out:?}");
+    let shared_report: Value = serde_json::from_slice(&shared_out.stdout).unwrap();
+    let scope_errors: Vec<&Value> = shared_report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "rstack.service.function-public-scopes")
+        .collect();
+    assert_eq!(scope_errors.len(), 1, "{shared_report}");
 }
 
 #[test]

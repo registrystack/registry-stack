@@ -1191,5 +1191,61 @@ functions:\n\
             )),
             "{report:?}"
         );
+
+        // Dedicated public scope parity: sharing the public profile's only scope with a
+        // non-selected profile is refused by check_public_grants.
+        let mut shared_explanation = explanation.clone();
+        shared_explanation["recordTypes"][0]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "staff",
+                "actorKind": "human",
+                "requesterClients": ["staff-app"],
+                "requiredScopes": ["providers:public-search"],
+                "operations": ["list"],
+                "allowCount": false,
+                "allowDataExport": false,
+                "revisionAccess": false
+            }));
+        let shared_dev_facts = BTreeMap::from([(
+            "providers".to_owned(),
+            crate::dev_facts::DevFacts {
+                facts: dev_facts["providers"].facts.clone(),
+                breg_access: Some(json!({"explanation": shared_explanation})),
+                principal_claims: BTreeMap::new(),
+            },
+        )]);
+        let search_client = "directory-functions-public-search".to_owned();
+        let search_role_map = serde_json::from_value(json!({
+            "public-search": {"actorKind": "service", "accessProfiles": {"providers": ["search"]}}
+        }))
+        .unwrap();
+        let search_person = AuthoredPerson {
+            subject: search_client.clone(),
+            client: search_client,
+            client_credentials: false,
+            display_name: None,
+            roles: vec!["public-search".to_owned()],
+            claims: BTreeMap::new(),
+            purposes: BTreeMap::new(),
+            token_fixtures: BTreeMap::new(),
+        };
+        let search_identity = resolve_person(
+            search_person,
+            &search_role_map,
+            &shared_dev_facts,
+            &products,
+            true,
+        )
+        .unwrap();
+        let scope_err =
+            check_public_grants(&search_identity, &products, &shared_dev_facts).unwrap_err();
+        assert!(
+            scope_err.contains(
+                "BReg profile search requires no scope that no other profile in the project requires"
+            ),
+            "{scope_err}"
+        );
     }
 }

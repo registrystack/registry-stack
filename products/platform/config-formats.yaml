@@ -1107,6 +1107,10 @@ formats:
         whenOmitted: closed
       - pointer: /functions/*/callers/coordinator
         whenOmitted: closed
+      - pointer: /functions/*/callers/public
+        whenOmitted: closed
+      - pointer: /functions/*/callers/public/browse
+        whenOmitted: closed
       - pointer: /functions/*/asCaller
         whenOmitted: closed
       - pointer: /functions/*/asService

@@ -111,7 +111,7 @@ fn selected_and_alternate_profiles_cannot_reach_external_authority() {
             .unwrap()["requesterClients"] = json!(["other-client"]);
         // Sharing the only public scope is still refused even when the client differs;
         // once alternate-reader requires its own scope, the external grant no longer blocks.
-        assert!(matches!(check(&alternate), Err(Error::BregScope(_))));
+        assert!(matches!(check(&alternate), Err(Error::BregScope { .. })));
         alternate["recordTypes"][0]["profiles"]
             .as_array_mut()
             .unwrap()
@@ -167,7 +167,7 @@ fn refuses_record_caps_and_other_surfaces_reached_by_the_same_token() {
     wider["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!(["registry:facility:read"]);
     assert!(matches!(check(&wider), Err(Error::BregAlternateProfile(_))));
     wider["recordTypes"][0]["profiles"][0]["requesterClients"] = json!(["different-client"]);
-    assert!(matches!(check(&wider), Err(Error::BregScope(_))));
+    assert!(matches!(check(&wider), Err(Error::BregScope { .. })));
     wider["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!(["registry:directory:write"]);
     assert!(check(&wider).is_ok());
 
@@ -201,20 +201,81 @@ fn public_breg_profiles_require_a_dedicated_scope_not_held_by_non_selected_profi
             }
         }
     }
-    assert!(matches!(check(&report), Err(Error::BregScope(_))));
+    assert!(matches!(check(&report), Err(Error::BregScope { .. })));
     assert!(matches!(
         check_breg_profiles(&report, &["facility-reader".into()], "staff"),
         Err(Error::BregClient(_))
     ));
 
-    // A profile whose only scope is also required by a non-selected staff profile is refused.
+    // A scope-less non-selected profile admitting the dedicated client is still
+    // refused as BregAlternateProfile before the dedicated-scope check runs.
+    let mut scopeless_alternate = breg();
+    scopeless_alternate["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!([]);
+    scopeless_alternate["recordTypes"][0]["profiles"][0]["requesterClients"] = json!([CLIENT]);
+    assert!(matches!(
+        check(&scopeless_alternate),
+        Err(Error::BregAlternateProfile(_))
+    ));
+    scopeless_alternate["recordTypes"][0]["profiles"][0]["requesterClients"] = json!(["staff"]);
+    assert!(check(&scopeless_alternate).is_ok());
+
+    // A profile whose only scope is also required by a non-selected staff profile is refused,
+    // while still returning every reached list grant for single-run browse checks.
     let mut shared = breg();
     shared["recordTypes"][0]["profiles"][0]["requesterClients"] = json!(["staff"]);
     shared["recordTypes"][0]["profiles"][0]["requiredScopes"] = json!(["registry:facility:read"]);
+    let err = check(&shared).unwrap_err();
     assert_eq!(
-        check(&shared).unwrap_err().to_string(),
-        "BReg profile facility-reader requires no scope that only public profiles require"
+        err.to_string(),
+        "BReg profile facility-reader requires no scope that no other profile in the project requires"
     );
+    match err {
+        Error::BregScope { profiles, lists } => {
+            assert_eq!(profiles.len(), 1);
+            assert_eq!(profiles[0].as_str(), "facility-reader");
+            assert!(!lists.is_empty());
+        }
+        other => panic!("expected BregScope, got {other:?}"),
+    }
+
+    // Multiple selected profiles failing the dedicated-scope rule are all reported together.
+    let mut two_bad = breg();
+    two_bad["recordTypes"][0]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "second-public",
+            "actorKind": "service",
+            "requesterClients": [CLIENT],
+            "requiredScopes": [],
+            "operations": ["list"],
+            "allowCount": false,
+            "allowDataExport": false,
+            "revisionAccess": false
+        }));
+    for record in two_bad["recordTypes"].as_array_mut().unwrap() {
+        for profile in record["profiles"].as_array_mut().unwrap() {
+            if profile["id"] == "facility-reader" {
+                profile["requiredScopes"] = json!([]);
+                profile["actorKind"] = json!("service");
+                profile["requesterClients"] = json!([CLIENT]);
+            }
+        }
+    }
+    match check_breg_profiles(
+        &two_bad,
+        &["facility-reader".into(), "second-public".into()],
+        CLIENT,
+    ) {
+        Err(Error::BregScope { profiles, lists }) => {
+            let names: Vec<&str> = profiles.iter().map(|id| id.as_str()).collect();
+            assert_eq!(names, vec!["facility-reader", "second-public"]);
+            assert!(lists
+                .iter()
+                .any(|list| list.profile.as_str() == "second-public"));
+        }
+        other => panic!("expected BregScope with both profiles, got {other:?}"),
+    }
 
     // Adding a second scope only the public profile requires satisfies the rule.
     for record in shared["recordTypes"].as_array_mut().unwrap() {

@@ -223,8 +223,8 @@ Session records the admission before returning a call pass, and the gateway remo
 
 Declare `callers.public: {}` for a function you want anyone to call.
 When a public function reaches a BReg list grant that has no `requiredFilters` (a browse list), `rstack service check` and `rstack dev` refuse it (`rstack.service.function-public-browse`) unless the owner writes `callers.public.browse: owner-approved` in `service.yaml`.
-Writing `browse: owner-approved` when every reached BReg list requires search criteria is also refused (`rstack.service.function-public-browse-unused`).
-Each selected public BReg profile must require at least one scope that no non-selected profile in the project requires (`rstack.service.function-public-authority`).
+Writing `browse: owner-approved` when the function reaches no BReg browse list is also refused (`rstack.service.function-public-browse-unused`).
+Each selected public BReg profile must require at least one scope that no non-selected profile in the project requires, enforced by `rstack service check` (`rstack.service.function-public-authority`), `rstack dev` (`rstack.dev.invalid-role-assignment`), and `rstack identity generate` (`identity.deployment.public-function-authority`).
 Re-run `rstack service check service.yaml` and `rstack service session-functions --service service.yaml --session session.yaml --identity identity-receipt.json --check` (adding `--facts` for Scheduling) on the project revision the package is built from before activating a BReg package whose access changed, after regenerating the deployment identity or changing issuer grants to the public client, and after changing Scheduling identity facts.
 
 A public function cannot declare `page`, `machine`, or `coordinator` callers or `asCaller`, and its `timeoutSeconds` is at most 60.
@@ -279,7 +279,8 @@ Public page and public function responses carry `Cache-Control: no-store`, carry
     crates/registry-rstack/tests/service_plan.rs public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together;
     crates/registry-session/src/config.rs RateLimitsConfig, public_mode_pages_require_exactly_one_mode, kind_findings, global_public_does_not_constrain_pending_sign_ins_and_is_accepted_without_public_routes;
     crates/registry-session/src/config/functions.rs public_findings, MAXIMUM_PAGE_FUNCTION_SECONDS;
-    crates/registry-session/src/check.rs public_function_call, public_limiter, unsigned_public_page_and_function_do_not_inherit_the_cookie, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts, exhausting_global_sign_in_does_not_throttle_public_routes;
+    crates/registry-session/src/check.rs public_function_call, public_limiter, unsigned_public_page_and_function_do_not_inherit_the_cookie, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
+    crates/registry-session/tests/public.rs global_public_and_global_sign_in_rate_limits_are_isolated;
     crates/registry-session/tests/functions.rs a_public_get_needs_no_client_marker_and_reaches_only_its_service_identity;
     crates/registry-session/src/check/pass_door.rs swap_live, swap_service, refuse_swap, pass_handler, PUBLIC_SWAP_REMOVES, unsigned_public_pass_stays_on_its_service_declaration_and_counts_its_end;
     crates/registry-session/src/journal.rs record_public_count, record_service_token, record_holder;
@@ -548,7 +549,8 @@ service alone under one runtime identity.
   Live public function passes also share `functions.passes.total` with signed-in and machine function passes, while `functions.serviceCallsPerPerson` applies only to signed-in person passes.
 - Mitigation: size `rateLimits.globalPublic` independently of `rateLimits.globalSignIn`, enforce per-client rate limits, timeouts, body limits, bot controls, and denial-of-service protection at the ingress proxy, and size `functions.passes.perFunction` below `functions.passes.total` so one public function cannot exhaust pass capacity for signed functions.
 
-{/* Evidence: crates/registry-session/src/check.rs admit_unsigned_public, public_limiter, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts, exhausting_global_sign_in_does_not_throttle_public_routes;
+{/* Evidence: crates/registry-session/src/check.rs admit_unsigned_public, public_limiter, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
+    crates/registry-session/tests/public.rs global_public_and_global_sign_in_rate_limits_are_isolated;
     crates/registry-session/src/public.rs GLOBAL_SIGN_IN_KEY, App;
     crates/registry-session/src/pass.rs PassTable;
     crates/registry-session/src/pass/service_rate.rs charge_service_call. */}

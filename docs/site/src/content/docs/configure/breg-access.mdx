@@ -476,10 +476,12 @@ When a public Registry Session function reaches a BReg `list` grant with no `req
 `rstack service check` and `rstack dev` refuse it (`rstack.service.function-public-browse`) unless
 the registry owner approves copying the projection in full by writing
 `callers.public.browse: owner-approved` in `service.yaml`. Writing `browse: owner-approved` when
-every reached BReg list requires search criteria is also refused
+the function reaches no BReg browse list is also refused
 (`rstack.service.function-public-browse-unused`). Each selected public BReg profile must require at
-least one scope that no non-selected profile in the project requires
-(`rstack.service.function-public-authority`). Run `rstack service check service.yaml` and
+least one scope that no non-selected profile in the project requires, enforced by
+`rstack service check` (`rstack.service.function-public-authority`), `rstack dev`
+(`rstack.dev.invalid-role-assignment`), and `rstack identity generate`
+(`identity.deployment.public-function-authority`). Run `rstack service check service.yaml` and
 `rstack service session-functions --service service.yaml --session session.yaml --identity identity-receipt.json --check`
 (adding `--facts` for Scheduling) on the revision the package is built from:
 

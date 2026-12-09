@@ -828,6 +828,81 @@ async fn the_sign_in_rate_limit_throttles_the_start() {
 }
 
 #[tokio::test]
+async fn global_public_and_global_sign_in_rate_limits_are_isolated() {
+    // 1. Exhausting globalSignIn leaves public pages and public functions admitted.
+    let harness = Harness::start_with(Options {
+        functions: true,
+        service_identity: true,
+        edit: Box::new(|text| {
+            text.replace(
+                "functions:\n",
+                "functions:\n  serviceId: permits\n  serviceIdentities:\n    - {role: lookup, clientId: permits-functions-lookup, signingKeyRef: secret:file/lookup-key}\n",
+            )
+            .replace(
+                "  entries:\n",
+                "  entries:\n    browse:\n      prefix: /api/functions/browse\n      callers: {public: {}}\n      asService: {role: lookup, products: [{product: permits, module: breg}]}\n",
+            )
+            .replace("pages:\n", "pages:\n  - prefix: /find/\n    public: true\n")
+        }),
+        extra_document:
+            "rateLimits:\n  globalSignIn:\n    requestsPerMinute: 1\n    burst: 1\n  globalPublic:\n    requestsPerMinute: 1\n    burst: 2\n"
+                .to_owned(),
+        ..Options::default()
+    })
+    .await;
+    assert_eq!(
+        harness.start_sign_in("/apply/").await.status,
+        StatusCode::FOUND
+    );
+    assert_eq!(
+        harness.start_sign_in("/apply/").await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        harness.check("GET", "/find/page", None).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        harness
+            .check("GET", "/api/functions/browse", None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let public_limited = harness.check("GET", "/find/page", None).await;
+    assert_eq!(public_limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(public_limited.json()["code"], "session.rate-limited");
+
+    // 2. Inverse: exhausting globalPublic leaves sign-in starts admitted.
+    let inverse = Harness::start_with(Options {
+        edit: Box::new(|text| {
+            text.replace("pages:\n", "pages:\n  - prefix: /find/\n    public: true\n")
+        }),
+        extra_document:
+            "rateLimits:\n  globalPublic:\n    requestsPerMinute: 1\n    burst: 1\n  globalSignIn:\n    requestsPerMinute: 1\n    burst: 1\n"
+                .to_owned(),
+        ..Options::default()
+    })
+    .await;
+    assert_eq!(
+        inverse.check("GET", "/find/page", None).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        inverse.check("GET", "/find/page", None).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        inverse.start_sign_in("/apply/").await.status,
+        StatusCode::FOUND
+    );
+    assert_eq!(
+        inverse.start_sign_in("/apply/").await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
 async fn the_per_person_limit_applies_to_sign_in() {
     let harness = Harness::start_with(Options {
         extra_document: "rateLimits:\n  perPerson:\n    requestsPerMinute: 1\n    burst: 1\n"

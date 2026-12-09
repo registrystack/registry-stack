@@ -70,8 +70,11 @@ pub enum PublicAuthorityError {
     BregClient(LocalId),
     #[error("BReg profile {0} reaches outside Record list, get and lookup")]
     BregRecordCeiling(LocalId),
-    #[error("BReg profile {0} requires no scope that only public profiles require")]
-    BregScope(LocalId),
+    #[error("{}", format_breg_scope_error(profiles))]
+    BregScope {
+        profiles: Vec<LocalId>,
+        lists: Vec<BregPublicList>,
+    },
     #[error("the public service client could also reach undeclared BReg profile {0}")]
     BregAlternateProfile(LocalId),
     #[error("BReg profile {0} permits Action access")]
@@ -462,6 +465,7 @@ pub fn check_breg_profiles(
         }))
         .map(String::as_str)
         .collect();
+    let mut scope_failures = BTreeSet::new();
     for profile in records.filter(|profile| selected(&profile.id)) {
         if !profile
             .authorization
@@ -469,7 +473,7 @@ pub fn check_breg_profiles(
             .iter()
             .any(|scope| !non_selected_scopes.contains(scope.as_str()))
         {
-            return Err(Error::BregScope(profile.id.clone()));
+            scope_failures.insert(profile.id.clone());
         }
     }
     lists.sort_by(|left, right| {
@@ -477,7 +481,31 @@ pub fn check_breg_profiles(
             .cmp(&right.profile)
             .then_with(|| left.record_type.cmp(&right.record_type))
     });
+    if !scope_failures.is_empty() {
+        return Err(Error::BregScope {
+            profiles: scope_failures.into_iter().collect(),
+            lists,
+        });
+    }
     Ok(CheckedBregPublicAccess { scopes, lists })
+}
+
+fn format_breg_scope_error(profiles: &[LocalId]) -> String {
+    match profiles {
+        [profile] => format!(
+            "BReg profile {profile} requires no scope that no other profile in the project requires"
+        ),
+        _ => {
+            let names = profiles
+                .iter()
+                .map(LocalId::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "BReg profiles {names} require no scope that no other profile in the project requires"
+            )
+        }
+    }
 }
 
 fn validate_public_required_filters(
@@ -537,7 +565,7 @@ pub fn check_public_browse(
             Severity::Error,
             "rstack.service.function-public-browse-unused",
             &format!("/functions/{function_id}/callers/public/browse"),
-            "browse: owner-approved is written, but every BReg list this function reaches requires search criteria.",
+            "browse: owner-approved is written, but this function reaches no BReg browse list.",
             "Remove browse so the approval cannot carry over to a later browse list.",
         ));
     }

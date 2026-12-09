@@ -885,14 +885,15 @@ pages:
 Set `requesterClients` on the BReg profile to the generated client ID `<serviceId>-functions-<role>`.
 The service ID comes from `service.publicService`.
 Give each public BReg profile at least one scope in `requiredScopes` that no non-selected profile
-in the project requires.
+in the project requires. `rstack service check`, `rstack dev`, and `rstack identity generate`
+enforce this dedicated-scope rule.
 Grant `get`, `list`, or `lookup` only. Limit row and field disclosure in BReg because
 any visitor can make repeated calls. For search, use `requiredFilters` to require
 an equality on the search field and set its `minimumLength`.
 If a reached BReg `list` grant has no `requiredFilters` (a browse list), `rstack service check`
 and `rstack dev` refuse it (`rstack.service.function-public-browse`) until the registry owner
 approves copying the projection in full by writing `callers.public.browse: owner-approved`.
-Writing `browse: owner-approved` when every reached BReg list requires search criteria is also
+Writing `browse: owner-approved` when the function reaches no BReg browse list is also
 refused (`rstack.service.function-public-browse-unused`).
 
 If the role reads Scheduling availability, select the single `availability` profile

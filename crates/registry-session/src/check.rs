@@ -2945,6 +2945,7 @@ pub(crate) mod tests {
             StatusCode::TOO_MANY_REQUESTS,
         );
         let sign_in_rate = harness.config.rate_limits.global_sign_in;
+        let per_person_rate = harness.config.rate_limits.per_person;
         let app = crate::public::App {
             config: harness.config.clone(),
             store: harness.store.clone(),
@@ -2957,7 +2958,11 @@ pub(crate) mod tests {
                 })
                 .expect("validated sign-in limit"),
             ),
-            per_person: super::public_limiter(&harness.config),
+            per_person: TokenBucketLimiter::new(TokenBucketConfig {
+                requests_per_minute: per_person_rate.requests_per_minute.get(),
+                burst: per_person_rate.burst.get(),
+            })
+            .expect("validated per-person limit"),
         };
         assert!(app.admit_sign_in().await.is_ok());
         assert!(app.admit_sign_in().await.is_ok());
@@ -3007,59 +3012,6 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(totals, [("refused-at-admission", 1), ("served", 2)].into());
-    }
-
-    #[tokio::test]
-    async fn exhausting_global_sign_in_does_not_throttle_public_routes() {
-        let lines = AuditLines::default();
-        let runtime = crate::config::functions_tests::with_public_function()
-            .replace("pages:\n", "pages:\n  - prefix: /find/\n    public: true\n")
-            .replace(
-                "\nsignIns:\n",
-                "\nrateLimits:\n  globalSignIn: {requestsPerMinute: 1, burst: 1}\nsignIns:\n",
-            );
-        let harness = Harness::with_functions(&runtime, &lines);
-        let sign_in_rate = harness.config.rate_limits.global_sign_in;
-        let app = crate::public::App {
-            config: harness.config.clone(),
-            store: harness.store.clone(),
-            grants: harness.issuer.clone(),
-            journal: lines.journal(&harness.config),
-            global_sign_in: Arc::new(
-                TokenBucketLimiter::new(TokenBucketConfig {
-                    requests_per_minute: sign_in_rate.requests_per_minute.get(),
-                    burst: sign_in_rate.burst.get(),
-                })
-                .expect("validated sign-in limit"),
-            ),
-            per_person: super::public_limiter(&harness.config),
-        };
-        assert!(app.admit_sign_in().await.is_ok());
-        assert!(app.admit_sign_in().await.is_err());
-
-        // Public pages and public functions use globalPublic (default 900/300),
-        // so exhausting globalSignIn leaves both admitted.
-        assert_eq!(
-            harness.call("GET", "/check/find/page", &[]).await.status,
-            StatusCode::OK,
-        );
-        for _ in 0..2 {
-            let reply = harness
-                .call(
-                    "GET",
-                    "/check/api/functions/renew",
-                    &[("registry-client", "page")],
-                )
-                .await;
-            assert_eq!(reply.status, StatusCode::OK);
-            harness.checker.passes().release_with(
-                pass_of(&reply),
-                crate::pass::Release {
-                    status: Some(200),
-                    ..Default::default()
-                },
-            );
-        }
     }
 
     /// A flood of anonymous or malformed function calls adds nothing to the
