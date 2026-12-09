@@ -381,8 +381,9 @@ impl Documents {
 
     /// Bind identity-bearing model objects to the exact source objects that
     /// contributed them. A consumer may append a source-corresponding member
-    /// name such as `/display` to both pointers and consult `authoredPaths`.
-    /// The binding does not imply that every compiled child has a source peer.
+    /// name such as `/label` or `/presentation/purpose` to both pointers and
+    /// consult `authoredPaths`. The binding does not imply that every compiled
+    /// child has a source peer.
     fn model_authoring(&self, compiled: &CompiledRegistry) -> Authoring {
         let model = registry_breg::artifacts::inspect_registry(compiled);
         let mut authoring = self.authoring();
@@ -1411,7 +1412,7 @@ fn package_action(error: &PackageError) -> &'static str {
             registry_breg::package::PREDECESSOR_SUCCESSOR_PATH
         }
         PackageError::PredecessorReleaseUnmarked => {
-            "Use BReg v0.55.x to activate a successor from the original sealed predecessor."
+            registry_breg::package::PREDECESSOR_UNMARKED_V1_BRIDGE_PATH
         }
         PackageError::PredecessorUnreadable
         | PackageError::PredecessorReleaseUnsupported { .. }
@@ -2037,6 +2038,22 @@ mod tests {
     }
 
     #[test]
+    fn an_unmarked_v1_seal_directs_check_to_retain_the_database_and_use_v0551() {
+        let error = PackageError::PredecessorReleaseUnmarked;
+        assert_eq!(package_code(&error), "breg.package.predecessor-unreadable");
+        for text in [package_action(&error).to_owned(), error.to_string()] {
+            assert!(
+                text.contains(registry_breg::package::PREDECESSOR_UNMARKED_V1_BRIDGE_PATH),
+                "{text}"
+            );
+            assert!(text.contains("Retain the database"), "{text}");
+            assert!(text.contains("v0.55.1"), "{text}");
+            assert!(!text.to_lowercase().contains("fresh database"), "{text}");
+            assert!(!text.contains("--initial"), "{text}");
+        }
+    }
+
+    #[test]
     fn previous_release_packages_have_their_own_codes_and_a_modified_one_stays_integrity() {
         assert_eq!(
             package_code(&PackageError::PreviousReleaseSources("detail".into())),
@@ -2239,7 +2256,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .any(|pointer| pointer == "/project/display"));
+            .any(|pointer| pointer == "/project/label"));
         assert!(authoring["documents"][1]["bindings"]
             .as_array()
             .unwrap()

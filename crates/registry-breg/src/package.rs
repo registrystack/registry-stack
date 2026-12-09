@@ -170,7 +170,7 @@ pub struct CompilerIdentity {
     pub source_revision: String,
     pub profile: PackageCompileProfile,
     /// The compiler's own release, distinct from the authored source revision.
-    /// v0.53 and v0.54 packages did not record it.
+    /// v0.53.0 and v0.54.0 packages did not record it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<String>,
 }
@@ -758,8 +758,10 @@ impl VerifiedPredecessorPackage {
             && self.manifest.compiler.release != successor.manifest().compiler.release
     }
 
-    /// During the v0.55 development line, a published predecessor can carry
-    /// legacy display blocks even when the new compiler reports the same release.
+    /// Historical v0.55.x development compatibility: while the compiler version
+    /// remained on v0.55.x, a predecessor could carry legacy display blocks
+    /// with the same reported release. On v0.56.0 and later, v0.55.x
+    /// predecessors cross compiler releases instead.
     pub(crate) fn converts_legacy_display_in_same_release(
         &self,
         successor: &VerifiedPackage,
@@ -864,6 +866,11 @@ pub const FRESH_DATABASE_PATH: &str = "create a fresh database, rebuild the pack
 /// the package refusal and `bregctl` guidance share this text.
 pub const PREDECESSOR_SUCCESSOR_PATH: &str = "the package was sealed by a supported predecessor release in the authored `display` format, which this release reads only as the baseline for a successor. Keep the database. Convert the authored project with this release's `convert-display.py`, build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the original package, run `bregctl verify` on the successor, then `bregctl plan` and `bregctl apply` it";
 
+/// The refusal and recovery path for an unmarked v1 seal from v0.53.0 or
+/// v0.54.0. Startup, the package refusal and `bregctl` guidance share this
+/// text.
+pub const PREDECESSOR_UNMARKED_V1_BRIDGE_PATH: &str = "this release cannot read a v1 package sealed without a recorded compiler release (v0.53.0 or v0.54.0). Retain the database and original seal. Use the supported BReg v0.55.1 bridge to activate a successor from the original seal, then upgrade from that successor";
+
 /// Value-free failures. Paths, source values, SQL, key material, signatures,
 /// and deployment bindings are deliberately absent from both Display and Debug.
 #[derive(Debug, Error, Clone, Eq, PartialEq)]
@@ -897,7 +904,7 @@ pub enum PackageError {
     PredecessorUnreadable,
     #[error("this release cannot read the predecessor's v1alpha1 project or module format. Inspect the original package with the BReg release line that sealed it (v0.52.x for packages sealed on that line), then follow that release's supported upgrade path")]
     PredecessorAlphaFormat,
-    #[error("this release cannot read a v1 predecessor without a recorded compiler release. Use BReg v0.55.x to activate a successor from the original seal, then upgrade from that successor")]
+    #[error("{path}", path = PREDECESSOR_UNMARKED_V1_BRIDGE_PATH)]
     PredecessorReleaseUnmarked,
     #[error("the predecessor was sealed by v{major}.{minor}.{patch}, outside this release's supported upgrade path. Use that Registry Stack release line to inspect the original seal and follow the supported release order")]
     PredecessorReleaseUnsupported { major: u64, minor: u64, patch: u64 },
@@ -4405,7 +4412,9 @@ pub(crate) fn load_verified_package_for_startup(
     let production = context.posture == registry_platform_config::Posture::Production;
     let (manifest, loaded) = load_verified_closure(root, shared, production)?;
     let (registry, reviewed_migration_plan, placeholder_identity) = rederive(&manifest, &loaded)
-        .map_err(|error| classify_strict_refusal(root, context, shared, error))?;
+        .map_err(|error| {
+            classify_strict_refusal(root, context, shared, &manifest, &loaded, error)
+        })?;
 
     Ok(VerifiedPackage {
         posture: context.posture,
@@ -4535,7 +4544,7 @@ pub fn inspect_package_integrity_with_verified_envelope(
             let context = PackageLoadContext {
                 posture: registry_platform_config::Posture::Production,
             };
-            classify_strict_refusal(root, &context, shared, error)
+            classify_strict_refusal(root, &context, shared, &manifest, &loaded, error)
         })?;
     #[cfg(feature = "tooling")]
     let migration = migration_inspection_summary(&manifest, _reviewed_migration_plan.as_ref())?;
@@ -4549,24 +4558,43 @@ pub fn inspect_package_integrity_with_verified_envelope(
     })
 }
 
-/// Name the supported path for a package the strict read refuses only
-/// because a supported predecessor release sealed it in the authored
-/// `display` format. The same verified envelope is read again, read-only,
-/// through the predecessor reader, which checks the whole closure, its
-/// bindings and the sealing release. Any other refusal, including a package
-/// the predecessor reader also refuses, is returned unchanged.
+/// Name the supported path for a retained package that the strict read
+/// refuses because it was sealed in an earlier supported format:
+/// - a supported predecessor release sealed in the authored `display` format
+///   keeps its database and upgrades through a converted successor;
+/// - an unmarked v1 seal from v0.53.0 or v0.54.0 keeps its database and
+///   upgrades through the supported v0.55.1 bridge.
+///
+/// The same verified envelope is read again, read-only, through the
+/// predecessor reader, which checks the whole closure, its bindings and the
+/// sealing release. Any other refusal, including mixed or unreadable sources
+/// and historical formats that require a fresh baseline, is returned
+/// unchanged.
 fn classify_strict_refusal(
     root: &Path,
     context: &PackageLoadContext,
     shared: &SharedVerifiedPackage,
+    manifest: &PackageManifest,
+    loaded: &BTreeMap<String, Vec<u8>>,
     error: PackageError,
 ) -> PackageError {
-    if !matches!(error, PackageError::PreviousReleaseSources(_)) {
+    if !matches!(
+        error,
+        PackageError::PreviousReleaseSources(_) | PackageError::GeneratedArtifactsMismatch
+    ) {
         return error;
     }
     match load_predecessor_closure(root, context, shared) {
-        Ok((predecessor, _)) if predecessor.legacy_display => {
+        Ok((predecessor, _))
+            if predecessor.legacy_display
+                && matches!(error, PackageError::PreviousReleaseSources(_)) =>
+        {
             PackageError::PredecessorAuthoredDisplay
+        }
+        Err(PackageError::PredecessorReleaseUnmarked)
+            if validate_predecessor_body(manifest.clone(), loaded, shared.digest()).is_ok() =>
+        {
+            PackageError::PredecessorReleaseUnmarked
         }
         _ => error,
     }
@@ -4642,16 +4670,25 @@ fn load_predecessor_closure(
     classify_predecessor_seal(&seal.compiler, header, &loaded)?;
 
     let manifest = parse_package_manifest(envelope).map_err(predecessor_model_refusal)?;
+    let package = validate_predecessor_body(manifest, &loaded, shared.digest())?;
+    Ok((package, loaded))
+}
+
+fn validate_predecessor_body(
+    manifest: PackageManifest,
+    loaded: &BTreeMap<String, Vec<u8>>,
+    package_digest: &str,
+) -> Result<VerifiedPredecessorPackage> {
     validate_engine_features(&manifest).map_err(predecessor_model_refusal)?;
-    let sources = parse_package_sources(&manifest, &loaded, PackageSourceMode::Predecessor)
+    let sources = parse_package_sources(&manifest, loaded, PackageSourceMode::Predecessor)
         .map_err(predecessor_model_refusal)?;
     validate_captured_bindings(&manifest, &sources.project, &sources.modules)
         .map_err(predecessor_model_refusal)?;
-    let governed = package_predecessor_governed_model(&manifest, &loaded)
-        .map_err(predecessor_model_refusal)?;
+    let governed =
+        package_predecessor_governed_model(&manifest, loaded).map_err(predecessor_model_refusal)?;
     validate_predecessor_registry_bindings(&manifest, &governed)
         .map_err(predecessor_model_refusal)?;
-    let package_digest = shared.digest().to_owned();
+    let package_digest = package_digest.to_owned();
     // The closure read above held the packaged script to this digest. The
     // script itself is not compared with the current compiler's output here:
     // the plan does that, and refreshes compiler-owned DDL when they differ.
@@ -4674,17 +4711,14 @@ fn load_predecessor_closure(
         .history_schema_descriptor(&package_digest)
         .map_err(predecessor_model_refusal)?;
 
-    Ok((
-        VerifiedPredecessorPackage {
-            manifest,
-            package_digest,
-            migration_baseline,
-            translated_proposal_ownership_revision: governed.translated_proposal_ownership_revision,
-            history_schema_descriptor,
-            legacy_display: sources.has_legacy_display(),
-        },
-        loaded,
-    ))
+    Ok(VerifiedPredecessorPackage {
+        manifest,
+        package_digest,
+        migration_baseline,
+        translated_proposal_ownership_revision: governed.translated_proposal_ownership_revision,
+        history_schema_descriptor,
+        legacy_display: sources.has_legacy_display(),
+    })
 }
 
 fn predecessor_model_refusal(error: PackageError) -> PackageError {
@@ -4718,7 +4752,7 @@ fn classify_predecessor_seal(
 ) -> Result<()> {
     let release = validate_predecessor_compiler_release(compiler, env!("CARGO_PKG_VERSION"));
     // Older unmarked packages need the historical format diagnosis even
-    // after the v0.55 bridge for unmarked v1 packages has closed.
+    // after the v0.55.1 bridge for unmarked v1 packages has closed.
     match release {
         Ok(()) | Err(PackageError::PredecessorReleaseUnmarked) => {}
         Err(error) => return Err(error),
@@ -4800,8 +4834,9 @@ fn validate_predecessor_compiler_release(
 ) -> Result<()> {
     let reader = parse_compiler_release(reader_release).ok_or(PackageError::Binding)?;
     let Some(producer_release) = compiler.release.as_deref() else {
-        // v0.53 and v0.54 sealed v1 sources without a compiler release.
-        // v0.55 is the bridge from either seal to a marked successor.
+        // v0.53.0 and v0.54.0 sealed v1 sources without a compiler release.
+        // v0.55.x (specifically the supported v0.55.1 bridge) activates a
+        // marked successor before upgrading to v0.56.0.
         return if matches!(reader, [0, 55, _]) {
             Ok(())
         } else {
@@ -4819,8 +4854,8 @@ fn validate_predecessor_compiler_release(
         } else {
             minor == reader_minor && patch.checked_add(1) == Some(reader_patch)
         };
-    // The v0.55 bridge also accepts the line's first marked seal as a
-    // predecessor for later v0.55 patches.
+    // The v0.55 bridge also accepts v0.55.0 as a predecessor for later
+    // v0.55 patches, such as moving from v0.55.0 to v0.55.1.
     let v055_initial_predecessor =
         producer == [0, 55, 0] && reader_major == 0 && reader_minor == 55 && reader_patch >= 2;
     if producer == reader || immediate_predecessor || v055_initial_predecessor {

@@ -46,6 +46,9 @@ impl LegacyDisplay {
     }
 }
 
+const CONVERTER_ACTION: &str =
+    "Or run `python3 products/breg/scripts/convert-display.py FILE...` (with PyYAML) to preview and add `--write` to convert.";
+
 pub(super) fn read_display_sites(
     root: &mut Value,
     document: &Document,
@@ -59,12 +62,13 @@ pub(super) fn read_display_sites(
         }
         let at = format!("{path}/display");
         if !predecessor {
-            errors.push(document.diagnostic_at_value(
+            let action = format!("{} {CONVERTER_ACTION}", layout.replacement(path));
+            errors.push(document.diagnostic_at_key(
                 Severity::Error,
                 "config.removed-key",
                 &at,
                 "The display block has moved.",
-                layout.replacement(path),
+                &action,
             ));
         } else {
             match promote_archived_display(element, layout) {

@@ -539,6 +539,8 @@ before you repeat it on the deployment.
 The v0.56.0 `breg` runtime, `bregctl verify` and `bregctl doctor` refuse a retained seal that
 uses the authored `display` format. The refusal for a supported predecessor directs you to
 keep the database and build the converted successor using the active seal as `--baseline-package`.
+An unmarked v1 seal from v0.53.0 or v0.54.0 directs you to retain the database and move through the
+supported v0.55.1 bridge first.
 Apply the successor in step 7 before starting the v0.56.0 runtime.
 :::
 
@@ -658,10 +660,12 @@ tools. Update their readers and validators for the [v2 explain formats](../../..
 {/* Evidence: products/breg/scripts/convert-display.py, main() (explicit FILE arguments, --write,
     sealed-package and symbolic-link refusals, "would change" and "converted" summaries);
     products/breg/scripts/test_convert_display.py;
-    crates/registry-breg/src/package.rs, validate_predecessor_compiler_release() (marked v0.55.x
-    seals are the v0.56.0 predecessors, unmarked v0.53.0 and v0.54.0 seals are refused);
+    crates/registry-breg/src/package.rs, validate_predecessor_compiler_release(),
+    classify_strict_refusal() and PREDECESSOR_UNMARKED_V1_BRIDGE_PATH (marked v0.55.x
+    seals are the v0.56.0 predecessors, unmarked v0.53.0 and v0.54.0 seals direct operators to
+    retain the database and use the v0.55.1 bridge);
     crates/registry-breg/src/contract/presentation.rs (strict reads refuse display sites with
-    config.removed-key);
+    config.removed-key at the display key and name products/breg/scripts/convert-display.py);
     crates/registry-breg/src/startup.rs (startup re-derives the package strictly);
     crates/registry-breg/tests/authored_labels.rs;
     crates/registry-cli-docs/catalog.json, bregctl test, package, verify, diff, plan, apply and

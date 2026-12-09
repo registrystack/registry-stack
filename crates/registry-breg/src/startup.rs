@@ -871,6 +871,9 @@ impl StartupError {
             Self::PackageRefused(PackageError::PredecessorAuthoredDisplay) => {
                 crate::package::PREDECESSOR_SUCCESSOR_PATH
             }
+            Self::PackageRefused(PackageError::PredecessorReleaseUnmarked) => {
+                crate::package::PREDECESSOR_UNMARKED_V1_BRIDGE_PATH
+            }
             Self::PackageRefused(PackageError::PreviousReleaseSources(_)) => {
                 "the Registry package was built before this release and its stored sources are not read by it; it cannot be upgraded in place. Create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`; run `bregctl doctor` to name the first source diagnostics"
             }
@@ -3628,6 +3631,25 @@ mod schema_preparation_error_tests {
             "bregctl plan",
             "bregctl apply",
         ] {
+            assert!(message.contains(step), "{step}: {message}");
+        }
+        assert!(
+            !message.to_lowercase().contains("fresh database"),
+            "{message}"
+        );
+        assert!(!message.contains("--initial"), "{message}");
+    }
+
+    #[test]
+    fn an_unmarked_v1_seal_directs_startup_to_the_v0551_bridge() {
+        let message = StartupError::PackageRefused(PackageError::PredecessorReleaseUnmarked)
+            .operational_message();
+        assert_eq!(message, crate::package::PREDECESSOR_UNMARKED_V1_BRIDGE_PATH);
+        assert_eq!(
+            PackageError::PredecessorReleaseUnmarked.to_string(),
+            crate::package::PREDECESSOR_UNMARKED_V1_BRIDGE_PATH
+        );
+        for step in ["v0.53.0 or v0.54.0", "Retain the database", "v0.55.1"] {
             assert!(message.contains(step), "{step}: {message}");
         }
         assert!(
