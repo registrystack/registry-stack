@@ -1,5 +1,5 @@
-// Generated for Stack version 0.56.0, client version 0.56.0.
-// Source SHA-256 5e6a018598f8b7da590687036252d2533d7a34dfc1bfbf81bf9cefc975a1a8de
+// Generated for Stack version 0.56.1, client version 0.56.1.
+// Source SHA-256 c21a92eef2037ef48aed312bfa4f85aeb792b730f4d76317e1a001de8f34076c
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"
 
@@ -173,7 +173,7 @@ for (const [id, definition] of Object.entries(definitions)) {
 export class Client {
   readonly #transport: Transport
   constructor(transport: Transport) {
-    assertClientVersion("0.56.0")
+    assertClientVersion("0.56.1")
     this.#transport = transport
   }
   async call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<OperationAnswer<K>> {
