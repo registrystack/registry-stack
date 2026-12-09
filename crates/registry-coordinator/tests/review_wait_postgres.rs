@@ -12,6 +12,7 @@ use registry_coordinator::{
     completion::receive_review_completion,
     definition::Definition,
     protocol::{AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation},
+    reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     store::{Actor, Store},
     worker::Worker,
 };
@@ -307,6 +308,15 @@ fn operator() -> Actor {
         subject: "synthetic-operator".into(),
         client_id: "synthetic-operator-client".into(),
         operator: true,
+    }
+}
+
+fn reason(code: CoordinatorReasonCode, reference: &str) -> CoordinatorReason {
+    CoordinatorReason {
+        reason_code: code,
+        operator_reference: Some(
+            OperatorReference::parse(reference).expect("valid synthetic operator reference"),
+        ),
     }
 }
 
@@ -1138,7 +1148,14 @@ async fn cancelling_a_waiting_run_ends_its_row() {
     assert!(h.wait_row(run).await.is_some());
     let cancelled = h
         .store
-        .cancel_owned(run, &operator(), "synthetic-withdrawal")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "synthetic-withdrawal",
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(cancelled.state, "cancelled");
@@ -1162,7 +1179,14 @@ async fn authored_cancellation_advances_cleanup_once_and_repeated_cancel_does_no
 
     let routed = h
         .store
-        .cancel_owned(run, &operator(), "synthetic-authored-withdrawal")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "synthetic-authored-withdrawal",
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(routed.step, "withdraw");
@@ -1172,7 +1196,11 @@ async fn authored_cancellation_advances_cleanup_once_and_repeated_cancel_does_no
 
     let repeated = h
         .store
-        .cancel_owned(run, &operator(), "synthetic-repeat")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(CoordinatorReasonCode::RequestWithdrawn, "synthetic-repeat"),
+        )
         .await
         .unwrap();
     assert_eq!(repeated.step, "withdraw");
@@ -1203,7 +1231,14 @@ async fn historical_authored_cancellation_does_not_apply_to_a_later_wait() {
     h.drain(&worker).await;
 
     h.store
-        .cancel_owned(run, &operator(), "synthetic-authored-withdrawal")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "synthetic-authored-withdrawal",
+            ),
+        )
         .await
         .unwrap();
     h.drain(&worker).await;
@@ -1218,7 +1253,11 @@ async fn historical_authored_cancellation_does_not_apply_to_a_later_wait() {
 
     let repeated = h
         .store
-        .cancel_owned(run, &operator(), "synthetic-repeat")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(CoordinatorReasonCode::RequestWithdrawn, "synthetic-repeat"),
+        )
         .await
         .unwrap();
     assert_eq!(repeated.step, "cleanup-wait");
@@ -1261,7 +1300,14 @@ async fn an_operator_cancel_wins_over_a_later_service_deadline() {
         h.drain(&worker).await;
         let routed = h
             .store
-            .cancel_owned(run, &operator(), "synthetic-authored-withdrawal")
+            .cancel_owned(
+                run,
+                &operator(),
+                &reason(
+                    CoordinatorReasonCode::RequestWithdrawn,
+                    "synthetic-authored-withdrawal",
+                ),
+            )
             .await
             .unwrap();
         assert_eq!(routed.step, "withdraw");
@@ -1322,7 +1368,14 @@ async fn authored_wait_cancellation_refuses_a_corrupted_snapshot_without_stoppin
 
     let failure = h
         .store
-        .cancel_owned(run, &operator(), "synthetic-corrupt-snapshot")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::Incident,
+                "synthetic-corrupt-snapshot",
+            ),
+        )
         .await
         .expect_err("snapshot corruption must not silently select ordinary cancellation");
     assert_eq!(failure.code, "store-unavailable");
@@ -1350,7 +1403,11 @@ async fn cancelling_a_wait_whose_definition_does_not_restore_never_routes_its_cl
 
     let refusal = h
         .store
-        .cancel_owned(run, &operator(), "synthetic-held-wait")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(CoordinatorReasonCode::Incident, "synthetic-held-wait"),
+        )
         .await
         .expect_err("a refused definition's cleanup must never run");
     assert_eq!(refusal.code, "definition-refused", "{refusal:?}");
@@ -1383,7 +1440,14 @@ async fn authored_cancellation_fences_an_inflight_result_read() {
     fake.entered.notified().await;
     let routed = h
         .store
-        .cancel_owned(run, &operator(), "synthetic-read-race")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "synthetic-read-race",
+            ),
+        )
         .await
         .unwrap();
     assert!(routed.authored_cancel_requested);
@@ -1415,7 +1479,14 @@ async fn a_result_that_advances_first_keeps_the_truthful_non_wait_cancellation_s
 
     let cancelled = h
         .store
-        .cancel_owned(run, &operator(), "synthetic-result-won")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "synthetic-result-won",
+            ),
+        )
         .await
         .unwrap();
     assert!(cancelled.cancel_requested);
@@ -1437,7 +1508,11 @@ async fn authored_cleanup_survives_restart_lost_reply_retry_and_repeated_cancel(
     let run = h.admit().await;
     h.drain(&first_worker).await;
     h.store
-        .cancel_owned(run, &operator(), "synthetic-restart")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(CoordinatorReasonCode::RequestWithdrawn, "synthetic-restart"),
+        )
         .await
         .unwrap();
     drop(first_worker);
@@ -1449,7 +1524,14 @@ async fn authored_cleanup_survives_restart_lost_reply_retry_and_repeated_cancel(
     assert!(held.authored_cancel_requested);
     assert!(!held.cancel_requested);
     h.store
-        .cancel_owned(run, &operator(), "synthetic-repeat-while-held")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "synthetic-repeat-while-held",
+            ),
+        )
         .await
         .unwrap();
     assert!(!h.store.status(run).await.unwrap().cancel_requested);
@@ -1484,7 +1566,14 @@ async fn cancelling_a_held_wait_ends_its_row() {
     assert!(h.wait_row(run).await.is_some());
     let cancelled = h
         .store
-        .cancel_owned(run, &operator(), "synthetic-withdrawal")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "synthetic-withdrawal",
+            ),
+        )
         .await
         .unwrap();
     assert_eq!(cancelled.state, "cancelled");
@@ -1504,7 +1593,14 @@ async fn cancelling_during_a_read_ends_the_row_and_schedules_nothing() {
     });
     fake.entered.notified().await;
     h.store
-        .cancel_owned(run, &operator(), "synthetic-withdrawal")
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "synthetic-withdrawal",
+            ),
+        )
         .await
         .unwrap();
     fake.release.as_ref().unwrap().add_permits(1);
@@ -1571,11 +1667,19 @@ async fn attested_recovery_holds_a_waiting_run_and_ends_its_row_once_the_deadlin
                 .await;
         }
         h.store
-            .set_restore_hold(&operator(), "synthetic-restore")
+            .set_restore_hold(
+                &operator(),
+                &reason(CoordinatorReasonCode::DatabaseRestore, "synthetic-restore"),
+            )
             .await
             .unwrap();
         h.store
-            .complete_execution_recovery(&operator(), "synthetic-recovery", true, true)
+            .complete_execution_recovery(
+                &operator(),
+                &reason(CoordinatorReasonCode::DatabaseRestore, "synthetic-recovery"),
+                true,
+                true,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -1594,7 +1698,10 @@ async fn attested_recovery_holds_a_waiting_run_and_ends_its_row_once_the_deadlin
         );
         if !past_deadline {
             h.store
-                .release_restore_hold(&operator(), "synthetic-recovery")
+                .release_restore_hold(
+                    &operator(),
+                    &reason(CoordinatorReasonCode::DatabaseRestore, "synthetic-recovery"),
+                )
                 .await
                 .unwrap();
             h.store.retry_same(run, "binding-a").await.unwrap();

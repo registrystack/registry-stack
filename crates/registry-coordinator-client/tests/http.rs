@@ -13,8 +13,9 @@ use axum::{
     Router,
 };
 use registry_coordinator_client::{
-    BearerToken, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError, ProposalTurn,
-    RunListQuery, RunListState, StartRunRequest, Uuid,
+    BearerToken, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError,
+    CoordinatorReason, CoordinatorReasonCode, OperatorReference, ProposalTurn, RunListQuery,
+    RunListState, StartRunRequest, Uuid,
 };
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
@@ -145,6 +146,18 @@ impl Drop for Server {
 fn token() -> BearerToken {
     BearerToken::new("fixture-token".to_string()).unwrap()
 }
+fn reason(code: CoordinatorReasonCode) -> CoordinatorReason {
+    CoordinatorReason {
+        reason_code: code,
+        operator_reference: None,
+    }
+}
+fn referenced_reason(code: CoordinatorReasonCode, reference: &str) -> CoordinatorReason {
+    CoordinatorReason {
+        reason_code: code,
+        operator_reference: Some(OperatorReference::parse(reference).unwrap()),
+    }
+}
 fn request() -> StartRunRequest {
     StartRunRequest {
         workflow: "nursing-notice".into(),
@@ -183,7 +196,11 @@ async fn run_status_answers(
     answers.push((
         "cancel",
         client
-            .cancel(&token(), run_id, "caller-withdrew")
+            .cancel(
+                &token(),
+                run_id,
+                &reason(CoordinatorReasonCode::RequestWithdrawn),
+            )
             .await
             .map(|answer| answer.value.state),
     ));
@@ -200,7 +217,11 @@ async fn run_status_answers(
     answers.push((
         "reconcile",
         client
-            .reconcile(&token(), run_id, "response-lost")
+            .reconcile(
+                &token(),
+                run_id,
+                &reason(CoordinatorReasonCode::ResponseLost),
+            )
             .await
             .map(|answer| answer.value.run.state),
     ));
@@ -321,7 +342,11 @@ async fn every_run_response_rejects_a_nil_identity_without_resending() {
     );
     let error = server
         .client()
-        .retry_same(&token(), Uuid::nil(), "response-lost")
+        .retry_same(
+            &token(),
+            Uuid::nil(),
+            &reason(CoordinatorReasonCode::ResponseLost),
+        )
         .await
         .err()
         .unwrap();
@@ -543,7 +568,7 @@ async fn run_and_step_failure_paths_reject_invalid_pointers_without_resending() 
         answers.push((
             "reconcile step",
             client
-                .reconcile(&token(), id, "response-lost")
+                .reconcile(&token(), id, &reason(CoordinatorReasonCode::ResponseLost))
                 .await
                 .map(|answer| answer.value.run.state),
         ));
@@ -580,7 +605,7 @@ async fn inspection_and_reconciliation_require_one_consistent_recovery_decision(
     let server = Server::new(inspection()).await;
     let client = server.client();
     let id = Uuid::parse_str(RUN).unwrap();
-    for reason in [
+    for block_code in [
         "not-recoverable",
         "deadline-reached",
         "receipt-expired",
@@ -594,15 +619,15 @@ async fn inspection_and_reconciliation_require_one_consistent_recovery_decision(
         "evaluation-uncertain",
     ] {
         for operation_present in [false, true] {
-            for (allowed, reason, valid) in [
+            for (allowed, block_reason, valid) in [
                 (true, Value::Null, true),
-                (false, json!(reason), true),
-                (true, json!(reason), false),
+                (false, json!(block_code), true),
+                (true, json!(block_code), false),
                 (false, Value::Null, false),
             ] {
                 let mut document = inspection();
                 document["recovery"]["retryAllowed"] = json!(allowed);
-                document["recovery"]["reason"] = reason;
+                document["recovery"]["reason"] = block_reason;
                 if !operation_present {
                     document["recovery"]
                         .as_object_mut()
@@ -613,7 +638,9 @@ async fn inspection_and_reconciliation_require_one_consistent_recovery_decision(
                 let before = server.count();
                 for answer in [
                     client.inspect(&token(), id).await,
-                    client.reconcile(&token(), id, "response-lost").await,
+                    client
+                        .reconcile(&token(), id, &reason(CoordinatorReasonCode::ResponseLost))
+                        .await,
                 ] {
                     if valid {
                         assert_eq!(
@@ -754,7 +781,9 @@ async fn inspection_and_reconciliation_correlate_effects_and_waits_with_their_st
             ("inspect", client.inspect(&token(), id).await),
             (
                 "reconcile",
-                client.reconcile(&token(), id, "response-lost").await,
+                client
+                    .reconcile(&token(), id, &reason(CoordinatorReasonCode::ResponseLost))
+                    .await,
             ),
         ] {
             if valid {
@@ -943,7 +972,14 @@ async fn a_cancellation_receipt_must_record_the_cancellation_or_a_settled_run() 
         server.answer(200, "application/json", &run.to_string());
         let before = server.count();
         let case = format!("{state} restore={restore} cancel={cancel} authored={authored}");
-        match client.cancel(&token(), id, "caller-withdrew").await {
+        match client
+            .cancel(
+                &token(),
+                id,
+                &reason(CoordinatorReasonCode::RequestWithdrawn),
+            )
+            .await
+        {
             Ok(answer) if valid => assert_eq!(answer.value.state, state),
             Ok(_) => accepted.push(case),
             Err(error) => {
@@ -1000,7 +1036,11 @@ async fn status_inspection_and_receipt_reconciliation_use_only_their_exact_route
     let inspected = client.inspect(&token(), run).await.unwrap();
     assert!(inspected.value.steps[0].uncertain);
     let recovered = client
-        .reconcile(&token(), run, "lost-notice-response")
+        .reconcile(
+            &token(),
+            run,
+            &referenced_reason(CoordinatorReasonCode::ResponseLost, "INC-4821"),
+        )
         .await
         .unwrap();
     assert!(recovered.value.recovery.operation.unwrap().read_receipt);
@@ -1011,7 +1051,7 @@ async fn status_inspection_and_receipt_reconciliation_use_only_their_exact_route
     assert_eq!(seen[2].1, format!("/deployment/v1/runs/{RUN}/reconcile"));
     assert_eq!(
         serde_json::from_slice::<Value>(&seen[2].3).unwrap(),
-        json!({"reason":"lost-notice-response"})
+        json!({"reasonCode":"response-lost","operatorReference":"INC-4821"})
     );
     assert!(seen.iter().all(|s| s.2.is_none()));
 }
@@ -1030,7 +1070,11 @@ async fn listing_retry_and_cancellation_use_only_their_exact_routes() {
     assert_eq!(listed.value.runs[0].run_id, run);
     server.answer(200, "application/json", &retry_scheduled().to_string());
     let scheduled = client
-        .retry_same(&token(), run, "operator-ticket-4821")
+        .retry_same(
+            &token(),
+            run,
+            &referenced_reason(CoordinatorReasonCode::ReceiverRecovered, "CHG-4821"),
+        )
         .await
         .unwrap();
     assert_eq!(scheduled.value.run_id, run);
@@ -1039,7 +1083,11 @@ async fn listing_retry_and_cancellation_use_only_their_exact_routes() {
     cancelled["cancelRequested"] = json!(true);
     server.answer(200, "application/json", &cancelled.to_string());
     let cancelled = client
-        .cancel(&token(), run, "caller-withdrew-request")
+        .cancel(
+            &token(),
+            run,
+            &reason(CoordinatorReasonCode::RequestWithdrawn),
+        )
         .await
         .unwrap();
     assert!(cancelled.value.cancel_requested);
@@ -1052,13 +1100,13 @@ async fn listing_retry_and_cancellation_use_only_their_exact_routes() {
     assert_eq!(seen[1].1, format!("/deployment/v1/runs/{RUN}/retry-same"));
     assert_eq!(
         serde_json::from_slice::<Value>(&seen[1].3).unwrap(),
-        json!({"reason":"operator-ticket-4821"})
+        json!({"reasonCode":"receiver-recovered","operatorReference":"CHG-4821"})
     );
     assert_eq!(seen[2].0, Method::POST);
     assert_eq!(seen[2].1, format!("/deployment/v1/runs/{RUN}/cancel"));
     assert_eq!(
         serde_json::from_slice::<Value>(&seen[2].3).unwrap(),
-        json!({"reason":"caller-withdrew-request"})
+        json!({"reasonCode":"request-withdrawn"})
     );
     assert!(
         seen.iter().all(|s| s.2.is_none()),
@@ -1291,18 +1339,31 @@ async fn an_invalid_retry_or_cancellation_reason_is_refused_before_io() {
     let server = Server::new(cancelled).await;
     let client = server.client();
     let run = Uuid::parse_str(RUN).unwrap();
-    for reason in ["", "contains\ncontrol", &"r".repeat(257), &"é".repeat(129)] {
-        assert!(matches!(
-            client.retry_same(&token(), run, reason).await,
-            Err(CoordinatorClientError::InvalidRequest { .. })
-        ));
-        assert!(matches!(
-            client.cancel(&token(), run, reason).await,
-            Err(CoordinatorClientError::InvalidRequest { .. })
-        ));
+    let missing_ref = reason(CoordinatorReasonCode::Other);
+    assert!(matches!(
+        client.retry_same(&token(), run, &missing_ref).await,
+        Err(CoordinatorClientError::InvalidRequest { .. })
+    ));
+    assert!(matches!(
+        client.cancel(&token(), run, &missing_ref).await,
+        Err(CoordinatorClientError::InvalidRequest { .. })
+    ));
+    assert!(matches!(
+        client.reconcile(&token(), run, &missing_ref).await,
+        Err(CoordinatorClientError::InvalidRequest { .. })
+    ));
+    for reference in ["", "-INC-1", "INC 1", "contains\ncontrol", &"r".repeat(65)] {
+        assert!(OperatorReference::parse(reference).is_err());
     }
     assert_eq!(server.count(), 0);
-    assert!(client.cancel(&token(), run, &"r".repeat(256)).await.is_ok());
+    assert!(client
+        .cancel(
+            &token(),
+            run,
+            &referenced_reason(CoordinatorReasonCode::Other, &"r".repeat(64)),
+        )
+        .await
+        .is_ok());
     assert_eq!(server.count(), 1);
 }
 
@@ -1319,12 +1380,20 @@ async fn a_refused_listing_retry_or_cancellation_keeps_the_status_and_code() {
     server.answer(409, PROBLEM_MEDIA, &problem(409, "retry.refused"));
     for error in [
         client
-            .retry_same(&token(), run, "operator-ticket-4821")
+            .retry_same(
+                &token(),
+                run,
+                &referenced_reason(CoordinatorReasonCode::ReceiverRecovered, "CHG-4821"),
+            )
             .await
             .err()
             .unwrap(),
         client
-            .cancel(&token(), run, "caller-withdrew-request")
+            .cancel(
+                &token(),
+                run,
+                &reason(CoordinatorReasonCode::RequestWithdrawn),
+            )
             .await
             .err()
             .unwrap(),
@@ -1347,11 +1416,15 @@ async fn listing_retry_and_cancellation_are_never_resent() {
     assert!(client.list(&token(), 20).await.is_err());
     for error in [
         client
-            .retry_same(&token(), run, "lost")
+            .retry_same(&token(), run, &reason(CoordinatorReasonCode::ResponseLost))
             .await
             .err()
             .unwrap(),
-        client.cancel(&token(), run, "lost").await.err().unwrap(),
+        client
+            .cancel(&token(), run, &reason(CoordinatorReasonCode::ResponseLost))
+            .await
+            .err()
+            .unwrap(),
     ] {
         assert!(error.is_outcome_unknown());
     }
@@ -1369,9 +1442,13 @@ async fn a_lost_cancellation_reply_is_sent_once_and_left_unknown() {
     .unwrap();
     let run = Uuid::parse_str(RUN).unwrap();
     for error in [
-        client.cancel(&token(), run, "lost").await.err().unwrap(),
         client
-            .retry_same(&token(), run, "lost")
+            .cancel(&token(), run, &reason(CoordinatorReasonCode::ResponseLost))
+            .await
+            .err()
+            .unwrap(),
+        client
+            .retry_same(&token(), run, &reason(CoordinatorReasonCode::ResponseLost))
             .await
             .err()
             .unwrap(),
@@ -1404,13 +1481,25 @@ async fn listing_retry_or_cancellation_answers_outside_the_request_are_refused()
     ] {
         server.answer(200, "application/json", &answer.to_string());
         assert!(matches!(
-            client.retry_same(&token(), run, "reason").await,
+            client
+                .retry_same(
+                    &token(),
+                    run,
+                    &reason(CoordinatorReasonCode::ReceiverRecovered),
+                )
+                .await,
             Err(CoordinatorClientError::Protocol { .. })
         ));
     }
     server.answer(200, "application/json", &other.to_string());
     assert!(matches!(
-        client.cancel(&token(), run, "reason").await,
+        client
+            .cancel(
+                &token(),
+                run,
+                &reason(CoordinatorReasonCode::RequestWithdrawn),
+            )
+            .await,
         Err(CoordinatorClientError::Protocol { .. })
     ));
 }
@@ -1439,14 +1528,16 @@ async fn invalid_admission_and_recovery_fail_before_io() {
     input = request();
     input.input = json!({"tooMuch":"x".repeat(65_536)});
     assert!(client.start(&token(), "key", &input).await.is_err());
-    for reason in ["", "contains\ncontrol", &"é".repeat(129)] {
-        assert!(matches!(
-            client
-                .reconcile(&token(), Uuid::parse_str(RUN).unwrap(), reason)
-                .await,
-            Err(CoordinatorClientError::InvalidRequest { .. })
-        ));
-    }
+    assert!(matches!(
+        client
+            .reconcile(
+                &token(),
+                Uuid::parse_str(RUN).unwrap(),
+                &reason(CoordinatorReasonCode::Other),
+            )
+            .await,
+        Err(CoordinatorClientError::InvalidRequest { .. })
+    ));
     assert_eq!(server.count(), 0);
 }
 
@@ -1524,14 +1615,22 @@ async fn a_run_of_a_flow_outside_the_caller_policy_reads_as_absent_on_every_run_
     for error in [
         client.status(&token(), run).await.err().unwrap(),
         client.inspect(&token(), run).await.err().unwrap(),
-        client.reconcile(&token(), run, "lost").await.err().unwrap(),
         client
-            .retry_same(&token(), run, "lost")
+            .reconcile(&token(), run, &reason(CoordinatorReasonCode::ResponseLost))
             .await
             .err()
             .unwrap(),
         client
-            .cancel(&token(), run, "withdrawn")
+            .retry_same(&token(), run, &reason(CoordinatorReasonCode::ResponseLost))
+            .await
+            .err()
+            .unwrap(),
+        client
+            .cancel(
+                &token(),
+                run,
+                &reason(CoordinatorReasonCode::RequestWithdrawn),
+            )
             .await
             .err()
             .unwrap(),
@@ -1664,7 +1763,10 @@ async fn reads_and_reconciliation_are_never_resent() {
     let run = Uuid::parse_str(RUN).unwrap();
     assert!(client.status(&token(), run).await.is_err());
     assert!(client.inspect(&token(), run).await.is_err());
-    assert!(client.reconcile(&token(), run, "lost").await.is_err());
+    assert!(client
+        .reconcile(&token(), run, &reason(CoordinatorReasonCode::ResponseLost))
+        .await
+        .is_err());
     assert_eq!(server.count(), 3);
 }
 
@@ -2130,7 +2232,11 @@ async fn responses_ignore_members_the_client_does_not_recognise() {
         &added(cancelled.clone()).to_string(),
     );
     let receipt = client
-        .cancel(&token(), run, "caller-withdrew-request")
+        .cancel(
+            &token(),
+            run,
+            &reason(CoordinatorReasonCode::RequestWithdrawn),
+        )
         .await
         .unwrap();
     assert_eq!(serde_json::to_value(&receipt.value).unwrap(), cancelled);
@@ -2176,7 +2282,11 @@ async fn responses_ignore_members_the_client_does_not_recognise() {
         &added(retry_scheduled()).to_string(),
     );
     let scheduled = client
-        .retry_same(&token(), run, "operator-ticket-4821")
+        .retry_same(
+            &token(),
+            run,
+            &referenced_reason(CoordinatorReasonCode::ReceiverRecovered, "CHG-4821"),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -2315,7 +2425,11 @@ async fn inspection_wait_budgets_are_validated_for_inspect_and_reconcile() {
             let before = server.count();
             let result = if reconcile {
                 client
-                    .reconcile(&token(), RUN.parse().unwrap(), "response-lost")
+                    .reconcile(
+                        &token(),
+                        RUN.parse().unwrap(),
+                        &reason(CoordinatorReasonCode::ResponseLost),
+                    )
                     .await
             } else {
                 client.inspect(&token(), RUN.parse().unwrap()).await

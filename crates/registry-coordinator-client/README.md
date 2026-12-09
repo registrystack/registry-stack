@@ -83,8 +83,11 @@ their explicit record-to-run correlation before displaying selected progress.
 The same holds for start input: Coordinator does not compare the identifiers a
 backend passes with its subject, so the backend authorizes them first.
 
-`reconcile`, `retry_same` and `cancel` take a reason of 1 to 256 bytes without
-control characters, refused before sending. `reconcile` observes the original
+`reconcile`, `retry_same` and `cancel` take a `CoordinatorReason`
+(`OperatorReason<CoordinatorReasonCode>`): one of Coordinator's closed reason
+codes and an optional `OperatorReference` (1 to 64 ASCII letters, digits, and
+`. _ : / # -`, starting with a letter or digit; required with `other`), checked
+before sending. `reconcile` observes the original
 supported product receipt from the runtime's saved command. It does not
 resubmit a notice. A missing or expired receipt remains uncertain. A Messaging
 acceptance is never proof of provider delivery. `retry_same` schedules the

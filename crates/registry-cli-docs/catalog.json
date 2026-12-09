@@ -14909,7 +14909,7 @@
           "invocation": "coordinatorctl retry-same",
           "about": "Retry only the original stored command identity under its recovery contract",
           "long_about": null,
-          "usage": "coordinatorctl retry-same [OPTIONS] --run <RUN> --reason <REASON>",
+          "usage": "coordinatorctl retry-same [OPTIONS] --run <RUN> --reason-code <REASON_CODE>",
           "arguments": [],
           "options": [
             {
@@ -14922,9 +14922,27 @@
               "environment": null
             },
             {
-              "display": "--reason <REASON>",
-              "description": "Bounded investigation identifier without personal data",
+              "display": "--reason-code <REASON_CODE>",
+              "description": "Closed operator reason code recorded in the audit journal in clear",
               "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "receiver-recovered",
+                "response-lost",
+                "settled-out-of-band",
+                "request-withdrawn",
+                "superseded",
+                "database-restore",
+                "incident",
+                "other"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--operator-reference <OPERATOR_REFERENCE>",
+              "description": "External change or incident identifier, such as INC-1482; required with --reason-code other",
+              "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -14982,7 +15000,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -14998,7 +15016,7 @@
           "invocation": "coordinatorctl cancel",
           "about": "Prevent future dispatch where possible and preserve unresolved effects",
           "long_about": null,
-          "usage": "coordinatorctl cancel [OPTIONS] --run <RUN> --reason <REASON>",
+          "usage": "coordinatorctl cancel [OPTIONS] --run <RUN> --reason-code <REASON_CODE>",
           "arguments": [],
           "options": [
             {
@@ -15011,9 +15029,27 @@
               "environment": null
             },
             {
-              "display": "--reason <REASON>",
-              "description": "Bounded investigation identifier without personal data",
+              "display": "--reason-code <REASON_CODE>",
+              "description": "Closed operator reason code recorded in the audit journal in clear",
               "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "receiver-recovered",
+                "response-lost",
+                "settled-out-of-band",
+                "request-withdrawn",
+                "superseded",
+                "database-restore",
+                "incident",
+                "other"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--operator-reference <OPERATOR_REFERENCE>",
+              "description": "External change or incident identifier, such as INC-1482; required with --reason-code other",
+              "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -15071,7 +15107,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -15087,7 +15123,7 @@
           "invocation": "coordinatorctl reconcile",
           "about": "Observe the receiving product using the original command key and owner",
           "long_about": null,
-          "usage": "coordinatorctl reconcile [OPTIONS] --run <RUN> --reason <REASON>",
+          "usage": "coordinatorctl reconcile [OPTIONS] --run <RUN> --reason-code <REASON_CODE>",
           "arguments": [],
           "options": [
             {
@@ -15100,9 +15136,27 @@
               "environment": null
             },
             {
-              "display": "--reason <REASON>",
-              "description": "Bounded investigation identifier without personal data",
+              "display": "--reason-code <REASON_CODE>",
+              "description": "Closed operator reason code recorded in the audit journal in clear",
               "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "receiver-recovered",
+                "response-lost",
+                "settled-out-of-band",
+                "request-withdrawn",
+                "superseded",
+                "database-restore",
+                "incident",
+                "other"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--operator-reference <OPERATOR_REFERENCE>",
+              "description": "External change or incident identifier, such as INC-1482; required with --reason-code other",
+              "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -15160,7 +15214,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -15336,13 +15390,31 @@
           "invocation": "coordinatorctl restore-hold",
           "about": "Stop dispatch before a restore or recovery investigation",
           "long_about": null,
-          "usage": "coordinatorctl restore-hold [OPTIONS] --reason <REASON>",
+          "usage": "coordinatorctl restore-hold [OPTIONS] --reason-code <REASON_CODE>",
           "arguments": [],
           "options": [
             {
-              "display": "--reason <REASON>",
-              "description": "Bounded investigation identifier without personal data",
+              "display": "--reason-code <REASON_CODE>",
+              "description": "Closed operator reason code recorded in the audit journal in clear",
               "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "receiver-recovered",
+                "response-lost",
+                "settled-out-of-band",
+                "request-withdrawn",
+                "superseded",
+                "database-restore",
+                "incident",
+                "other"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--operator-reference <OPERATOR_REFERENCE>",
+              "description": "External change or incident identifier, such as INC-1482; required with --reason-code other",
+              "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -15400,7 +15472,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -15416,12 +15488,30 @@
           "invocation": "coordinatorctl release-restore-hold",
           "about": "Release hold only after external fencing and authoritative reconciliation",
           "long_about": null,
-          "usage": "coordinatorctl release-restore-hold [OPTIONS] --reason <REASON>",
+          "usage": "coordinatorctl release-restore-hold [OPTIONS] --reason-code <REASON_CODE> --operator-reference <OPERATOR_REFERENCE>",
           "arguments": [],
           "options": [
             {
-              "display": "--reason <REASON>",
-              "description": "Bounded investigation identifier without personal data",
+              "display": "--reason-code <REASON_CODE>",
+              "description": "Closed operator reason code recorded in the audit journal in clear",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "receiver-recovered",
+                "response-lost",
+                "settled-out-of-band",
+                "request-withdrawn",
+                "superseded",
+                "database-restore",
+                "incident",
+                "other"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--operator-reference <OPERATOR_REFERENCE>",
+              "description": "External change or incident identifier pointing to fencing and reconciliation evidence, such as INC-1482",
               "always_required": true,
               "repeatable": false,
               "default_values": [],
@@ -15480,7 +15570,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -15496,12 +15586,30 @@
           "invocation": "coordinatorctl release-admission-hold",
           "about": "Release restored ingress only with complete retained admission evidence and fencing",
           "long_about": null,
-          "usage": "coordinatorctl release-admission-hold [OPTIONS] --recovery-reference <RECOVERY_REFERENCE>",
+          "usage": "coordinatorctl release-admission-hold [OPTIONS] --reason-code <REASON_CODE> --operator-reference <OPERATOR_REFERENCE>",
           "arguments": [],
           "options": [
             {
-              "display": "--recovery-reference <RECOVERY_REFERENCE>",
-              "description": "Bounded reference to retained recovery evidence without personal data",
+              "display": "--reason-code <REASON_CODE>",
+              "description": "Closed operator reason code recorded in the audit journal in clear",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "receiver-recovered",
+                "response-lost",
+                "settled-out-of-band",
+                "request-withdrawn",
+                "superseded",
+                "database-restore",
+                "incident",
+                "other"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--operator-reference <OPERATOR_REFERENCE>",
+              "description": "External change or incident identifier pointing to retained recovery evidence, such as INC-1482",
               "always_required": true,
               "repeatable": false,
               "default_values": [],
@@ -15578,7 +15686,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -15594,12 +15702,30 @@
           "invocation": "coordinatorctl complete-execution-recovery",
           "about": "Attest complete execution history and external fencing while recovery hold remains",
           "long_about": null,
-          "usage": "coordinatorctl complete-execution-recovery [OPTIONS] --recovery-reference <RECOVERY_REFERENCE>",
+          "usage": "coordinatorctl complete-execution-recovery [OPTIONS] --reason-code <REASON_CODE> --operator-reference <OPERATOR_REFERENCE>",
           "arguments": [],
           "options": [
             {
-              "display": "--recovery-reference <RECOVERY_REFERENCE>",
-              "description": "Bounded reference to retained recovery evidence without personal data",
+              "display": "--reason-code <REASON_CODE>",
+              "description": "Closed operator reason code recorded in the audit journal in clear",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "receiver-recovered",
+                "response-lost",
+                "settled-out-of-band",
+                "request-withdrawn",
+                "superseded",
+                "database-restore",
+                "incident",
+                "other"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--operator-reference <OPERATOR_REFERENCE>",
+              "description": "External change or incident identifier pointing to retained recovery evidence, such as INC-1482",
               "always_required": true,
               "repeatable": false,
               "default_values": [],
@@ -15676,7 +15802,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],

@@ -179,8 +179,13 @@ class NativeFixtureContracts(unittest.TestCase):
                 coordinator = issuer_dir / "coordinator"
                 self.assertEqual((coordinator / "workflow.yaml").read_bytes(), workflow.read_bytes())
                 runtime = json.loads((coordinator / "runtime.yaml").read_text())
-                profile = runtime["deployment"]["authentication"]["accessProfiles"]["coordinator-producer"]
-                self.assertEqual(profile["workflows"], ["reviewed-notice"])
+                workflow_entry = runtime["deployment"]["workflows"]["reviewed-notice"]
+                self.assertEqual(workflow_entry["startingProfiles"], ["coordinator-producer"])
+                self.assertEqual(workflow_entry["operatorProfiles"], ["coordinator-operator"])
+                self.assertEqual(workflow_entry["recoveryProfiles"], ["coordinator-operator"])
+                profiles = runtime["deployment"]["authentication"]["accessProfiles"]
+                self.assertEqual(profiles["coordinator-producer"]["actsAs"], "requester")
+                self.assertEqual(profiles["coordinator-operator"]["actsAs"], "operator")
                 self.assertEqual(ctl.call_args_list, [
                     call("coordinatorctl", "explain", "--project", project),
                     call("rstack", "dev", "issuer", issuer_dir, track_run=True),
@@ -357,11 +362,14 @@ class NativeFixtureContracts(unittest.TestCase):
             root = native.write_breg(Path(directory), {"jwks": "http://127.0.0.1:1", "casework": "http://127.0.0.1:2"})
             facts = yaml.safe_load((root / "fixture/issuer-registration.json").read_text())
         producer = next(client for client in facts["clients"] if client["id"] == "coordinator-producer")
+        operator = next(client for client in facts["clients"] if client["id"] == "coordinator-operator")
         audience = facts["issuer"]["clientResources"][producer["id"]]
+        self.assertEqual(facts["issuer"]["clientResources"][operator["id"]], native.COORDINATOR_RESOURCE)
         resource = next(resource for resource in facts["issuer"]["resources"] if resource["audience"] == audience)
         self.assertEqual(audience, native.COORDINATOR_RESOURCE)
-        self.assertEqual(set(producer["scopes"]), {"coordinator:start", "coordinator:operate"})
-        self.assertEqual(set(producer["scopes"]), set(resource["scopes"]))
+        self.assertEqual(set(producer["scopes"]), {"coordinator:start"})
+        self.assertEqual(set(operator["scopes"]), {"coordinator:operate"})
+        self.assertEqual(set(producer["scopes"]) | set(operator["scopes"]), set(resource["scopes"]))
 
     def test_start_discovers_exact_revision_and_replays_same_command(self):
         journey = native.Journey.__new__(native.Journey)

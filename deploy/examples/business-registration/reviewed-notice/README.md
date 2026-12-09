@@ -333,7 +333,7 @@ import { pathToFileURL } from 'node:url'
 const [yaml, path, digest] = process.argv.slice(2)
 const { parse, stringify } = await import(pathToFileURL(yaml))
 const runtime = parse(readFileSync(path, 'utf8'))
-runtime.deployment.packages[0].expectedDigest = digest
+runtime.deployment.workflows['reviewed-notice'].package.expectedDigest = digest
 writeFileSync(path, stringify(runtime))
 JS
 ```

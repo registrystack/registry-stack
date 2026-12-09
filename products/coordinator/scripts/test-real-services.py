@@ -1255,16 +1255,31 @@ class Journey:
                     "scopes": ["records:get"],
                 },
             }},
-            "deployment": {"authentication": {"accessProfiles": {
-                "coordinator-producer": {
-                    "requesterClients": ["coordinator-producer"],
-                    "subjects": ["coordinator-producer"],
-                    "requiredScopes": ["coordinator:start", "coordinator:operate"],
-                    "workflows": [workflow_id],
-                    "actions": ["start", "status", "inspect", "reconcile", "retry-same", "cancel"],
-                    "operator": True,
+            "deployment": {
+                "operatorProfiles": ["coordinator-operator"],
+                "recoveryProfiles": ["coordinator-operator"],
+                "workflows": {
+                    workflow_id: {
+                        "startingProfiles": ["coordinator-producer"],
+                        "operatorProfiles": ["coordinator-operator"],
+                        "recoveryProfiles": ["coordinator-operator"],
+                    },
                 },
-            }}},
+                "authentication": {"accessProfiles": {
+                    "coordinator-producer": {
+                        "actsAs": "requester",
+                        "requesterClients": ["coordinator-producer"],
+                        "subjects": ["coordinator-producer"],
+                        "requiredScopes": ["coordinator:start"],
+                    },
+                    "coordinator-operator": {
+                        "actsAs": "operator",
+                        "requesterClients": ["coordinator-operator"],
+                        "subjects": ["coordinator-operator"],
+                        "requiredScopes": ["coordinator:operate"],
+                    },
+                }},
+            },
         })
         private(issuer_dir / "casework/runtime.yaml", {
             "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
@@ -1304,6 +1319,7 @@ class Journey:
             "administrator": (CASEWORK_PRINCIPALS["administrator"], "human", {"casework": ["administrator"]}, {}),
             "case-system": ("case-system", "service", {"messaging": ["case-notices"]}, {}),
             "coordinator-producer": ("coordinator-producer", "service", {"coordinator": ["coordinator-producer"]}, {}),
+            "coordinator-operator": ("coordinator-operator", "service", {"coordinator": ["coordinator-operator"]}, {}),
             "status-client": ("status-client", "service", {"casework": ["task-status"]}, {}),
         }
         private(issuer_dir / "service.yaml", {
@@ -1782,6 +1798,9 @@ class Journey:
     def producer_request(self, owner, method, url, body=None, headers=None):
         return http(method, url, self.token("coordinator-producer"), body, headers)
 
+    def operator_request(self, owner, method, url, body=None, headers=None):
+        return http(method, url, self.token("coordinator-operator"), body, headers)
+
     def reviewed_notice_input(self, owner, application):
         """Use the maintained Rust client and protocol digest for one current application."""
         report = self.token_file("application-reader")
@@ -1869,7 +1888,7 @@ class Journey:
         return first["runId"]
 
     def inspect(self, owner, url, run):
-        return self.producer_request(owner, "GET", url + f"/v1/runs/{run}/inspect")
+        return self.operator_request(owner, "GET", url + f"/v1/runs/{run}/inspect")
 
     def drive(self, owner, url, run):
         deadline = time.monotonic() + 120
@@ -1879,8 +1898,8 @@ class Journey:
             private(self.root / "native-progress.json", result)
             if (result["run"]["state"] == "attention" and result["run"].get("uncertain")) or result["run"]["state"] == "uncertain":
                 step = result["run"]["step"]
-                self.producer_request(owner, "POST", url + f"/v1/runs/{run}/reconcile",
-                    {"reason": "Synthetic original-command receipt lookup"})
+                self.operator_request(owner, "POST", url + f"/v1/runs/{run}/reconcile",
+                    {"reasonCode": "response-lost"})
                 reconciled.append(step)
             elif result["run"]["state"] != "running":
                 return result, reconciled
@@ -2130,7 +2149,7 @@ class Journey:
     def coordinator_service(self, owner, flow, keys, connections, port, label, additional_projects=(), primary_project=None):
         """Package maintained example flows, apply them with a split role, and serve them."""
         projects = [(flow, primary_project or REPO / "products/coordinator/examples" / flow), *additional_projects]
-        packages = []
+        workflows = {}
         for flow_id, project in projects:
             if flow_id.startswith("reviewed-notice"):
                 bound_project = self.root / ("bound-" + flow_id)
@@ -2139,7 +2158,12 @@ class Journey:
                 project = bound_project
             package = self.root / f"coordinator-{flow_id}-package"
             packaged = self.ctl("coordinatorctl", "package", "--project", project, "--output", package)
-            packages.append({"root": str(package), "expectedDigest": packaged["packageDigest"]})
+            workflows[flow_id] = {
+                "package": {"root": str(package), "expectedDigest": packaged["packageDigest"]},
+                "startingProfiles": ["coordinator-producer"],
+                "operatorProfiles": ["coordinator-operator"],
+                "recoveryProfiles": ["coordinator-operator"],
+            }
         database = os.environ["COORDINATOR_TEST_DATABASE_URL"]
         role = "coordinator_native_" + uuid.uuid4().hex[:16]
         password = uuid.uuid4().hex + uuid.uuid4().hex
@@ -2168,19 +2192,29 @@ class Journey:
         config["deployment"] = {
             "databaseId": "coordinator-native-" + uuid.uuid4().hex,
             "runtimeRole": role,
-            "packages": packages,
+            "operatorProfiles": ["coordinator-operator"],
+            "recoveryProfiles": ["coordinator-operator"],
+            "workflows": workflows,
             "listener": {"bind": f"127.0.0.1:{port}", "tlsTermination": "loopback-plaintext"},
             "authentication": {"issuers": {"main": {
                 "issuer": self.urls["issuer"], "audience": COORDINATOR_RESOURCE, "scopeClaim": "scope",
                 "jwksSource": {"type": "static", "documentRef": "secret:file/jwks"},
                 "allowedClients": "from-access-profiles"}},
-                # Admission accepts only the producer client's own service subject.
-                "accessProfiles": {"coordinator-producer": {
-                    "requesterClients": ["coordinator-producer"],
-                    "subjects": [subject(self.token("coordinator-producer"))],
-                    "requiredScopes": ["coordinator:start", "coordinator:operate"],
-                    "workflows": [flow_id for flow_id, _ in projects],
-                    "actions": ["start", "status", "inspect", "reconcile", "retry-same", "cancel"], "operator": True}}},
+                # Admission accepts only each client's own service subject.
+                "accessProfiles": {
+                    "coordinator-producer": {
+                        "actsAs": "requester",
+                        "requesterClients": ["coordinator-producer"],
+                        "subjects": [subject(self.token("coordinator-producer"))],
+                        "requiredScopes": ["coordinator:start"],
+                    },
+                    "coordinator-operator": {
+                        "actsAs": "operator",
+                        "requesterClients": ["coordinator-operator"],
+                        "subjects": [subject(self.token("coordinator-operator"))],
+                        "requiredScopes": ["coordinator:operate"],
+                    },
+                }},
             "auditFile": str(self.root / f"audit/coordinator-{flow}.ndjson"), "auditKeyRef": "secret:file/audit-key",
             "activeStateKey": 1, "stateKeys": {"1": {"keyRef": "secret:file/state-key"}}, "admissionKeyRef": "secret:file/admission-key",
         }
@@ -2658,8 +2692,8 @@ class Journey:
         # Operator cancellation owns a separate withdrawal route. Once it
         # settles, Casework must not retain an open review for that run.
         operator_run = runs["operator-cancel"][1]
-        self.producer_request(owner, "POST", url + f"/v1/runs/{operator_run}/cancel",
-                              {"reason": "Synthetic operator cancellation"})
+        self.operator_request(owner, "POST", url + f"/v1/runs/{operator_run}/cancel",
+                              {"reasonCode": "request-withdrawn"})
         operator_status, _ = self.drive(owner, url, operator_run)
         assert operator_status["run"]["outcome"] == "review-operator-withdrawn"
 

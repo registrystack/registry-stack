@@ -84,9 +84,16 @@ connections:
 deployment:
   databaseId: coordinator-institution-reservation-review
   runtimeRole: coordinator_runtime
-  packages:
-    - root: /opt/registry-coordinator/package/request-only
-      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  operatorProfiles: [reservation-operator]
+  recoveryProfiles: [reservation-operator]
+  workflows:
+    reservation-review-request-only:
+      package:
+        root: /opt/registry-coordinator/package/request-only
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: [reservation-producer]
+      operatorProfiles: [reservation-operator]
+      recoveryProfiles: [reservation-operator]
   listener:
     bind: '127.0.0.1:8108'
     tlsTermination: operator-controlled-upstream
@@ -104,29 +111,15 @@ deployment:
     # for any other subject, or any token carrying `act`, is refused.
     accessProfiles:
       reservation-producer:
+        actsAs: requester
         requesterClients: [reservation-producer]
         subjects: [reservation-producer-service-account]
         requiredScopes: [coordinator:reservation-review]
-        workflows: [reservation-review-request-only]
-        actions: [start, status]
       reservation-operator:
+        actsAs: operator
         requesterClients: [reservation-operator]
         subjects: [operations-lead, on-call-operator]
         requiredScopes: [coordinator:operate]
-        workflows: [reservation-review-request-only]
-        actions:
-          - status
-          - inspect
-          - retry-same
-          - cancel
-          - reconcile
-          - doctor
-          - restore-hold
-          - release-restore-hold
-          - release-admission-hold
-          - complete-execution-recovery
-          - retain
-        operator: true
   auditFile: /var/lib/registry-coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

@@ -25,9 +25,16 @@ connections:
 deployment:
   databaseId: coordinator-institution-g2p-disbursements
   runtimeRole: coordinator_runtime
-  packages:
-    - root: /opt/registry-coordinator/g2p-disbursements-package
-      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  operatorProfiles: []
+  recoveryProfiles: []
+  workflows:
+    g2p-disbursements:
+      package:
+        root: /opt/registry-coordinator/g2p-disbursements-package
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: [benefits-service]
+      operatorProfiles: [payment-operator]
+      recoveryProfiles: [payment-operator]
   listener:
     bind: 127.0.0.1:8108
     tlsTermination: operator-controlled-upstream
@@ -42,18 +49,15 @@ deployment:
         allowedClients: from-access-profiles
     accessProfiles:
       benefits-service:
+        actsAs: requester
         requesterClients: [benefits-service]
         subjects: [benefits-service]
         requiredScopes: ['coordinator:start']
-        workflows: [g2p-disbursements]
-        actions: [start, status]
       payment-operator:
+        actsAs: operator
         requesterClients: [payment-operator]
         subjects: [payment-operator]
         requiredScopes: ['coordinator:operate']
-        workflows: [g2p-disbursements]
-        actions: [status, inspect, retry-same, cancel, reconcile]
-        operator: true
   auditFile: /var/lib/registry-coordinator/g2p-disbursements-audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

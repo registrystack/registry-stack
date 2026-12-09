@@ -25,9 +25,16 @@ connections:
 deployment:
   databaseId: coordinator-institution-payment-collections
   runtimeRole: coordinator_runtime
-  packages:
-    - root: /opt/registry-coordinator/payment-collections-package
-      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  operatorProfiles: []
+  recoveryProfiles: []
+  workflows:
+    payment-collections:
+      package:
+        root: /opt/registry-coordinator/payment-collections-package
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: [licence-service]
+      operatorProfiles: [payment-operator]
+      recoveryProfiles: [payment-operator]
   listener:
     bind: 127.0.0.1:8108
     tlsTermination: operator-controlled-upstream
@@ -42,18 +49,15 @@ deployment:
         allowedClients: from-access-profiles
     accessProfiles:
       licence-service:
+        actsAs: requester
         requesterClients: [licence-service]
         subjects: [licence-service]
         requiredScopes: [coordinator:start]
-        workflows: [payment-collections]
-        actions: [start, status]
       payment-operator:
+        actsAs: operator
         requesterClients: [payment-operator]
         subjects: [payment-operator]
         requiredScopes: [coordinator:operate]
-        workflows: [payment-collections]
-        actions: [status, inspect, retry-same, cancel, reconcile]
-        operator: true
   auditFile: /var/lib/registry-coordinator/payment-collections-audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

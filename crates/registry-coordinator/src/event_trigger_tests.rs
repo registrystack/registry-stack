@@ -1198,7 +1198,14 @@ mod postgres {
         assert_ne!(fresh, run, "the rolled-back event identity was not spent");
         let verified = verify(&body, &headers).unwrap();
         reopened
-            .cancel_owned(fresh, &verified.actor, "synthetic-event-cancel")
+            .cancel_owned(
+                fresh,
+                &verified.actor,
+                &crate::reason::CoordinatorReason {
+                    reason_code: crate::reason::CoordinatorReasonCode::RequestWithdrawn,
+                    operator_reference: None,
+                },
+            )
             .await
             .unwrap();
         assert_eq!(

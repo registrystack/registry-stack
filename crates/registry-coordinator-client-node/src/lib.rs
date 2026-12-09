@@ -9,8 +9,8 @@ use napi::{Error as NapiError, Result};
 use napi_derive::napi;
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient as CoreClient, CoordinatorClientConfig as CoreConfig,
-    CoordinatorClientError, CoordinatorComplete, CoordinatorProtocolFailure, ProposalTurn,
-    RunListQuery, RunListState, StartRunRequest,
+    CoordinatorClientError, CoordinatorComplete, CoordinatorProtocolFailure, CoordinatorReason,
+    ProposalTurn, RunListQuery, RunListState, StartRunRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -142,17 +142,18 @@ impl CoordinatorClient {
     }
 
     #[napi(
-        ts_args_type = "token: string, runId: import('./client').RunId, reason: string",
+        ts_args_type = "token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason",
         ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>"
     )]
     pub async fn reconcile(
         &self,
         token: String,
         run_id: String,
-        reason: String,
+        reason: Value,
     ) -> Result<CoordinatorOutcome> {
         let token = bearer(token)?;
         let run_id = run_id_value(run_id)?;
+        let reason: CoordinatorReason = input(reason)?;
         outcome(self.inner.reconcile(&token, run_id, &reason).await)
     }
 
@@ -188,32 +189,34 @@ impl CoordinatorClient {
 
     #[napi(
         js_name = "retrySame",
-        ts_args_type = "token: string, runId: import('./client').RunId, reason: string",
+        ts_args_type = "token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason",
         ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RetryScheduled>>"
     )]
     pub async fn retry_same(
         &self,
         token: String,
         run_id: String,
-        reason: String,
+        reason: Value,
     ) -> Result<CoordinatorOutcome> {
         let token = bearer(token)?;
         let run_id = run_id_value(run_id)?;
+        let reason: CoordinatorReason = input(reason)?;
         outcome(self.inner.retry_same(&token, run_id, &reason).await)
     }
 
     #[napi(
-        ts_args_type = "token: string, runId: import('./client').RunId, reason: string",
+        ts_args_type = "token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason",
         ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>"
     )]
     pub async fn cancel(
         &self,
         token: String,
         run_id: String,
-        reason: String,
+        reason: Value,
     ) -> Result<CoordinatorOutcome> {
         let token = bearer(token)?;
         let run_id = run_id_value(run_id)?;
+        let reason: CoordinatorReason = input(reason)?;
         outcome(self.inner.cancel(&token, run_id, &reason).await)
     }
 }

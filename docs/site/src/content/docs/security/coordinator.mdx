@@ -14,7 +14,7 @@ standards_referenced: []
 This page states what Registry Coordinator holds, what it does not hold, and what you must do for
 its guarantees to hold.
 Each guarantee carries a stable identifier from `COORDINATOR-INV-01` to `COORDINATOR-INV-17`, and
-each accepted residual risk one from `COORDINATOR-RES-01` to `COORDINATOR-RES-29`.
+each accepted residual risk one from `COORDINATOR-RES-01` to `COORDINATOR-RES-30`.
 Terms follow [Author a Coordinator workflow](../../configure/coordinator/).
 Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/).
 
@@ -42,9 +42,25 @@ Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/
   issuer entry and a client can occur in only one profile and one issuer entry.
   The verifier applies any `actorKind` or `clientActorKinds` declaration on the issuer entry
   and refuses a conflicting `registry_actor_kind` claim. Each admitted client resolves one profile.
-  The profile checks the exact `sub` against `subjects` and uses `requiredScopes`, `workflows`,
-  `actions` and `operator` to control access. See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
-  {/* Evidence: crates/registry-coordinator/src/access.rs, AccessConfig, IssuerConfig, AccessProfile, Authenticator::authenticate and Caller::authorize;
+  The profile declares `actsAs` (`requester` or `operator`), checks the exact `sub` against
+  `subjects`, and requires every scope in `requiredScopes`. Access is granted on the resource side:
+  each served workflow under `deployment.workflows.<workflowId>` lists its `startingProfiles`
+  (`requester` profiles that may start runs, read the workflow contract, and read or list their own
+  runs), `operatorProfiles` (`operator` profiles that may read, list, inspect, and check any owner's
+  runs in that workflow), and `recoveryProfiles` (`operator` profiles that may run `retry-same`,
+  `cancel`, and `reconcile`, required to be a subset of `operatorProfiles`). Deployment-wide actions
+  are governed by `deployment.operatorProfiles` (`doctor`) and `deployment.recoveryProfiles`
+  (`restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`,
+  and `retain`, required to be a subset of `deployment.operatorProfiles`). All five lists are
+  required and `[]` grants nobody. A run's owner cannot inspect, cancel, retry, or reconcile its own
+  run. For `retry-same`, `cancel`, and `reconcile`, Coordinator checks workflow operator visibility
+  before recovery permission: an operator outside `operatorProfiles` receives `404 run.not-visible`,
+  while a read-only operator in `operatorProfiles` but not `recoveryProfiles` receives
+  `403 operation.not-authorized`. See
+  [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
+  {/* Evidence: crates/registry-coordinator/src/access.rs, AccessConfig, IssuerConfig, AccessProfile, ActsAs, ProfileGrants, Authenticator::authenticate, Caller::authorize and Caller::authorize_deployment;
+      crates/registry-coordinator/src/deployment.rs, DeploymentConfig, WorkflowDeploymentConfig;
+      crates/registry-coordinator/src/http.rs, run_recovery_caller;
       crates/registry-coordinator/tests/caller_contract.rs, a_listed_entry_cannot_be_used_beside_from_access_profiles,
       startup_checks_requester_client_coverage and identity_facts_state_each_profile_client_its_scopes_and_sub;
       crates/registry-coordinator/tests/access_profiles.rs, each_profile_is_bound_to_one_issuer_and_the_total_client_bound_is_enforced;
@@ -56,6 +72,18 @@ Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/
   Admission accepts a token only when its access profile lists the token's exact `sub`, and refuses
   a delegated token (COORDINATOR-INV-10).
   Start input is the caller's assertion: Coordinator does not compare it with the caller's `sub`.
+- Coordinator writes its durable audit journal under schema `registry-coordinator/audit/v2`, while
+  keeping historical `registry-coordinator/audit/v1` entries readable and verifiable. Recovery and
+  hold requests record `reasonCode` (from Coordinator's closed eight-code vocabulary) and, when
+  supplied, `operatorReference` in clear instead of the keyed `reasonRef` used in `v1`.
+  `operatorReference` must match `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$` and is required when
+  `reasonCode` is `other` and on `release-restore-hold`, `release-admission-hold`, and
+  `complete-execution-recovery`. Because `operatorReference` is written in clear, operators must
+  pass only the institution's change or incident tracker identifier and never personal data or free
+  prose (COORDINATOR-RES-30).
+  {/* Evidence: crates/registry-coordinator/src/reason.rs, CoordinatorReasonCode, OperatorReference, OPERATOR_REFERENCE_PATTERN, parse_wire_reason;
+      crates/registry-coordinator/src/store.rs, AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry;
+      crates/registry-coordinator/src/store/recovery.rs, audit_begin. */}
 - Standard Webhooks authenticates an event or a review completion over the webhook ID, Unix
   timestamp, and exact body. The signed timestamp can differ from the receiver clock by at most
   300 seconds in either direction. The event URL selects a workflow and trigger key.
@@ -1049,6 +1077,10 @@ The residuals refer to them by number.
     its activation matches the live deployment. If the evidence is missing or does not match,
     the operator keeps the Session front closed. Follow the
     [reviewed bundle recovery procedure](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md#include-coordinator-in-a-reviewed-service-bundle).
+17. Pass only the institution's change or incident tracker identifier in `operatorReference` (for
+    example `INC-1482` or `CHG-42`), never personal data, national identifiers, or free prose.
+    Coordinator writes `reasonCode` and `operatorReference` to the audit journal in clear
+    (COORDINATOR-RES-30).
 
 {/* Evidence: deploy/stack_operator.py coordinator_activation_evidence;
     deploy/OPERATIONS.md. */}
@@ -1270,13 +1302,13 @@ Each residual names the condition under which it applies, its consequence, and t
   person a run concerns, so they do not catch it either.
 - Mitigation: operator obligation 11.
 
-### COORDINATOR-RES-21: a listed subject is trusted for everything its policy names
+### COORDINATOR-RES-21: a listed subject is trusted for everything its profile reaches
 
 - Condition: a listed backend credential is compromised.
-- Consequence: the subject binding does not contain it: the holder can start every workflow and
-  action the policy names.
-- Mitigation: keep each policy's workflows and scopes to what its client needs, and protect the
-  client credential.
+- Consequence: the subject binding does not contain it: the holder can reach every workflow and
+  operation its profile is listed on.
+- Mitigation: keep each profile's workflow and deployment lists and scopes to what its client needs,
+  and protect the client credential.
 
 ### COORDINATOR-RES-22: subjects are compared exactly
 
@@ -1382,6 +1414,24 @@ Each residual names the condition under which it applies, its consequence, and t
   A later release is planned to refuse product credentials on `external-http` connections too.
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references. */}
+
+### COORDINATOR-RES-30: `operatorReference` is written to the audit journal in clear
+
+- Condition: an operator supplies `operatorReference` on a recovery or hold action.
+  The shared grammar (`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`) refuses spaces, `@`, quotes, and query
+  punctuation, so it rejects free prose and email addresses, but a short identifier that names a
+  person (such as a national identifier or account number) still fits the grammar.
+- Consequence: Coordinator writes `reasonCode` and any supplied `operatorReference` in clear to
+  `registry-coordinator/audit/v2` entries, so a personal identifier supplied there enters the audit
+  journal in clear.
+- Mitigation: operator obligation 17.
+  Pass only the institution's change or incident tracker identifier and never personal data or free
+  prose.
+
+{/* Evidence: crates/registry-coordinator/src/reason.rs CoordinatorReasonCode, OperatorReference,
+    OPERATOR_REFERENCE_PATTERN;
+    crates/registry-coordinator/src/store.rs AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry;
+    crates/registry-coordinator/src/store/recovery.rs audit_begin. */}
 
 ## Report a vulnerability
 

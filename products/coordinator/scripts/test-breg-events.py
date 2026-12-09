@@ -367,7 +367,7 @@ def run(args):
         assert len(source_events) == 3, "exactly three committed BReg events were authenticated and accepted"
         wait_for(lambda: not journey.ctl("bregctl", "hook", "list", "--runtime-config", report["runtimeConfig"])["deliveries"],
                  "the producer delivery queue did not drain")
-        runs = journey.producer_request(owner, "GET", coordinator_url + "/v1/runs")
+        runs = journey.operator_request(owner, "GET", coordinator_url + "/v1/runs")
         assert len(runs["runs"]) == 4, "duplicate, replay and refused source/event must not create extra Runs"
         value_free = {"ok": True, "createdRun": created_run, "directPatchRun": patched[0]["run"], "actionPatchRun": action_run,
             "acceptedRuns": 4, "alternateConformingSourceAccepted": True, "lostAcknowledgmentRecovered": True, "restartReplayDeduplicated": True,

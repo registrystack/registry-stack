@@ -79,7 +79,6 @@ impl Runtime {
         let cfg = RuntimeConfig::load(&self.write()).unwrap();
         cfg.deployment
             .unwrap()
-            .authentication
             .authenticator(&cfg.secret_providers, cfg.development.as_ref())
             .await
             .unwrap()
@@ -444,7 +443,7 @@ async fn a_policy_client_in_a_token_from_another_issuer_is_refused() {
 fn a_refused_check_still_lists_the_explicit_production_settings() {
     let mut r = Runtime::new(json!("from-access-profiles"));
     r.main()["accessTokenType"] = json!("JWT");
-    r.document["deployment"]["packages"] = json!([]);
+    r.document["deployment"]["workflows"] = json!({});
     let result = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
         .args(["check", "--format", "json", "--runtime-config"])
         .arg(r.write())
@@ -567,7 +566,6 @@ async fn the_same_token_reaches_the_same_profile_in_both_postures() {
         let auth = config
             .deployment
             .unwrap()
-            .authentication
             .authenticator(&config.secret_providers, config.development.as_ref())
             .await
             .unwrap();
@@ -744,7 +742,6 @@ async fn production_refuses_the_test_issuer_key_source_and_development_loads_it(
     let auth = config
         .deployment
         .unwrap()
-        .authentication
         .authenticator(&config.secret_providers, config.development.as_ref())
         .await
         .unwrap();

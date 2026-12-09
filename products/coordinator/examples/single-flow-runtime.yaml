@@ -35,9 +35,16 @@ connections:
 deployment:
   databaseId: coordinator-institution-delayed-follow-up
   runtimeRole: coordinator_runtime
-  packages:
-    - root: /opt/registry-coordinator/package
-      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  operatorProfiles: [institution-operator]
+  recoveryProfiles: [institution-operator]
+  workflows:
+    delayed-follow-up:
+      package:
+        root: /opt/registry-coordinator/package
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: [institution-producer]
+      operatorProfiles: [institution-operator]
+      recoveryProfiles: [institution-operator]
   listener:
     bind: 127.0.0.1:8108
     tlsTermination: operator-controlled-upstream
@@ -55,29 +62,15 @@ deployment:
     # for any other subject, or any token carrying `act`, is refused.
     accessProfiles:
       institution-producer:
+        actsAs: requester
         requesterClients: [institution-producer]
         subjects: [institution-producer-service-account]
         requiredScopes: [coordinator:start]
-        workflows: [delayed-follow-up]
-        actions: [start, status]
       institution-operator:
+        actsAs: operator
         requesterClients: [institution-operator]
         subjects: [operations-lead, on-call-operator]
         requiredScopes: [coordinator:operate]
-        workflows: [delayed-follow-up]
-        actions:
-          - status
-          - inspect
-          - retry-same
-          - cancel
-          - reconcile
-          - doctor
-          - restore-hold
-          - release-restore-hold
-          - release-admission-hold
-          - complete-execution-recovery
-          - retain
-        operator: true
   auditFile: /var/lib/registry-coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

@@ -178,7 +178,7 @@ ROWS: tuple[Row, ...] = (
         rust_blocks=(
             RustBlock("crates/registry-coordinator/src/runtime.rs", "RuntimeConfig", "secret_providers", "SecretProvidersConfig"),
             RustBlock("crates/registry-coordinator/src/runtime.rs", "RuntimeConfig", "database", "DatabaseConfig"),
-            RustBlock("crates/registry-coordinator/src/deployment.rs", "DeploymentConfig", "packages", "PackageConfig", repeated=True),
+            RustBlock("crates/registry-coordinator/src/deployment.rs", "WorkflowDeploymentConfig", "package", "PackageConfig"),
             RustBlock("crates/registry-coordinator/src/deployment.rs", "DeploymentConfig", "listener", "PrivateListenerConfig"),
             # The issuer entry either reads the policy keys or lists its clients.
         ),

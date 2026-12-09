@@ -1041,7 +1041,7 @@ The [earlier appointment alert example](https://github.com/registrystack/registr
 
 ## Admit callers safely
 
-An access profile that grants `start` names a confidential backend client the institution trusts, never a browser or other public client.
+An access profile with `actsAs: requester` named in a workflow's `startingProfiles` lists confidential backend clients the institution trusts, never a browser or other public client.
 Each profile lists in `subjects` the exact token `sub` values it admits: the client's own service-account subject, or the named people an operator profile serves.
 Admission accepts a verified token only when its client has a profile, its `sub` is one of that profile's `subjects`, and it carries every required scope.
 Otherwise it answers 403 `operation.not-authorized`, the same answer as a missing scope, and creates no run.
@@ -1122,11 +1122,11 @@ same for Python. Regenerate after any change that moves the revision.
 Give the operator the package directory, its package digest, and a `runtime.yaml` template with
 secret references and no secret values. For each connection, list the product, the access profile
 or review policy it needs, and for Messaging the template and sender profile the Transforms name.
-The operator pins the package in `deployment.packages` by `root` and `expectedDigest`. One
-deployment serves up to sixteen workflows; each is applied, upgraded, and rolled back on its own,
+The operator pins the package in `deployment.workflows.<workflowId>.package` by `root` and `expectedDigest`, alongside that workflow's `startingProfiles`, `operatorProfiles`, and `recoveryProfiles`. One
+deployment serves up to sixteen workflows. Each is applied, upgraded, and rolled back on its own,
 and a run keeps the definition it started with.
 
-{/* Evidence: crates/registry-coordinator/src/deployment.rs, DeploymentConfig;
+{/* Evidence: crates/registry-coordinator/src/deployment.rs, DeploymentConfig, WorkflowDeploymentConfig;
     crates/registry-coordinator/src/deployment.rs, expected_digest. */}
 
 The

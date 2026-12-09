@@ -14,12 +14,11 @@ use reqwest::{
     Method, RequestBuilder, Response, StatusCode,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::json;
 
 use crate::{
     BearerToken, CoordinatorClientConfig, CoordinatorClientError as Error,
-    CoordinatorProtocolFailure as Failure, RetryScheduled, RunInspection, RunList, RunListQuery,
-    RunStatus, StartRunRequest, Uuid, WorkflowContract,
+    CoordinatorProtocolFailure as Failure, CoordinatorReason, RetryScheduled, RunInspection,
+    RunList, RunListQuery, RunStatus, StartRunRequest, Uuid, WorkflowContract,
 };
 
 const MAXIMUM_REQUEST_BYTES: usize = 65_536;
@@ -302,13 +301,13 @@ impl CoordinatorClient {
     }
 
     /// Observe the original receipt using the runtime's saved command. Requires
-    /// independently authorized reconciliation and ownership/operator access.
+    /// independently authorized reconciliation and operator recovery access.
     /// This is never a command resubmission. Unknown receipts remain uncertain.
     pub async fn reconcile(
         &self,
         token: &BearerToken,
         run: Uuid,
-        reason: &str,
+        reason: &CoordinatorReason,
     ) -> Result<CoordinatorComplete<RunInspection>, Error> {
         let value: RunInspection = self
             .exchange(
@@ -334,7 +333,7 @@ impl CoordinatorClient {
         &self,
         token: &BearerToken,
         run: Uuid,
-        reason: &str,
+        reason: &CoordinatorReason,
     ) -> Result<CoordinatorComplete<RetryScheduled>, Error> {
         let value: RetryScheduled = self
             .exchange(
@@ -360,7 +359,7 @@ impl CoordinatorClient {
         &self,
         token: &BearerToken,
         run: Uuid,
-        reason: &str,
+        reason: &CoordinatorReason,
     ) -> Result<CoordinatorComplete<RunStatus>, Error> {
         let value: RunStatus = self
             .exchange(
@@ -561,13 +560,13 @@ fn request_bytes(value: &impl Serialize) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-/// A `{reason}` body within the runtime's bound: 1 to 256 bytes, no control
-/// characters. Refused before sending.
-fn reason_body(reason: &str) -> Result<Vec<u8>, Error> {
-    if reason.is_empty() || reason.len() > 256 || reason.chars().any(char::is_control) {
-        return Err(Error::invalid_request("the reason is invalid"));
-    }
-    request_bytes(&json!({ "reason": reason }))
+/// A `{reasonCode, operatorReference?}` body validated against the shared
+/// operator reason rules before sending.
+fn reason_body(reason: &CoordinatorReason) -> Result<Vec<u8>, Error> {
+    reason.check().map_err(|_| {
+        Error::invalid_request("the operator reason requires an operator reference")
+    })?;
+    request_bytes(reason)
 }
 
 fn protocol(status: u16, failure: Failure) -> Error {

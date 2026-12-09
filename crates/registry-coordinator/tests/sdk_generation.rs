@@ -58,17 +58,23 @@ fn exported_clients_pin_the_compiled_revision_and_use_maintained_clients() {
     assert!(!typescript.contains("@registrystack/client-node'"));
     assert!(!typescript.contains("@registrystack/client'"));
     assert!(python.contains(
-        "from registry_coordinator_client import CoordinatorClient, RunStatus, StartRunRequest"
+        "from registry_coordinator_client import CoordinatorClient, OperatorReason, RunStatus, StartRunRequest"
     ));
     assert!(!python.contains("registry_client.coordinator"));
     assert!(typescript.contains("\"name\": string"));
     assert!(typescript.contains("\"channel\"?: \"email\" | \"sms\""));
     assert!(typescript.contains("client.start(token, idempotencyKey"));
     assert!(typescript.contains("client.status(token, runId)"));
+    assert!(
+        typescript.contains("cancel(token: string, run: Run, reason: coordinator.OperatorReason)")
+    );
     assert!(typescript.contains("checked(run.status);"));
     assert!(python.contains("\"name\": Required[str]"));
     assert!(python.contains("Literal[\"email\", \"sms\"]"));
     assert!(python.contains("client.start(token, idempotency_key"));
+    assert!(
+        python.contains("def cancel(self, token: str, run: Run, reason: OperatorReason) -> Run:")
+    );
     assert!(python.contains("_checked(run[\"status\"])"));
     assert_eq!(
         typescript,

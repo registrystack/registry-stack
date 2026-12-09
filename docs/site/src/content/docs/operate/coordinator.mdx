@@ -137,11 +137,11 @@ coordinatorctl package --project ./follow-up --output ./follow-up-package
 When the project has a `fixtures/` directory, `package` runs it first and writes nothing unless every fixture passes.
 `coordinatorctl test --project DIR` runs the same fixtures on their own.
 Existing output is never overwritten, so build a fresh directory for each update.
-Install the directory read-only, record the package digest it prints, and pin it as that workflow's `deployment.packages` entry, with `root` and `expectedDigest`.
+Install the directory read-only, record the package digest it prints, and pin it under `deployment.workflows.<workflowId>.package`, with `root` and `expectedDigest`, alongside that workflow's `startingProfiles`, `operatorProfiles`, and `recoveryProfiles`.
 
-One project is one workflow and one package; its workflow ID is the workflow name callers start.
-A deployment lists one pinned package per workflow, up to sixteen.
-Offline checks and startup refuse an empty list, a package root or digest listed twice, and two packages with the same workflow ID, each naming the entry to fix.
+One project is one workflow and one package. Its workflow ID is the local identifier key under `deployment.workflows` and the workflow name callers start.
+A deployment declares one pinned package per workflow, up to sixteen.
+Offline checks and startup refuse an empty `workflows` map, a key that does not match its package's workflow ID, a package root or digest used twice, and two packages with the same workflow ID, each naming the entry to fix.
 The [two-flow runtime example](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples) serves the delayed follow-up and governed action examples from one deployment.
 Runtime files, endpoints, credentials, state keys, and audit custody are deployment configuration, outside the package.
 
@@ -331,7 +331,7 @@ The runtime role needs only `CONNECT`.
 - `USAGE` on the schema.
 - `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on `runs`, `jobs`, `admission_lock`, and `completion_waits`.
 - `SELECT` on `control`, `coordinator_activations`, and `coordinator_migrations`.
-- `UPDATE` on the four recovery-hold columns of `control`.
+- `UPDATE` on the two recovery-hold columns (`restore_hold` and `admissions_hold`) of `control`.
 
 `apply`, `deployment-status`, and startup check the runtime role's effective authority, including indirect role membership.
 They refuse a runtime role that is a superuser, bypasses row-level security, belongs to the migration role, can create objects in the schema, holds `TRIGGER`, or owns objects there.
@@ -359,7 +359,9 @@ Keep the project runtime's `secretProviders`, `database.runtimeUrlRef`, `namespa
 | `eventSources` | Optional trusted producers whose signed events start runs, each with its `source` URI and distinct HMAC keys under `triggers.<workflow>.<trigger>`. |
 | `deployment.databaseId` | The deployment's durable identity; a mismatch refuses startup and apply. |
 | `deployment.runtimeRole` | The runtime role, matching the role in `database.runtimeUrlRef`. |
-| `deployment.packages` | One `root` and `expectedDigest` per workflow, up to sixteen. |
+| `deployment.operatorProfiles` | Operator profiles allowed to call `doctor` (`[]` grants nobody). |
+| `deployment.recoveryProfiles` | Operator profiles allowed to run holds, recovery attestations, and `retain` (subset of `deployment.operatorProfiles`, `[]` grants nobody). |
+| `deployment.workflows` | Served workflows keyed by workflow ID, up to sixteen, each holding `package` (`root` and `expectedDigest`) plus `startingProfiles`, `operatorProfiles`, and `recoveryProfiles`. |
 | `deployment.listener` | The service socket `bind`, with `tlsTermination: operator-controlled-upstream` behind your TLS terminator. |
 | `deployment.metricsListener` | Optional private address that serves `/metrics`. |
 | `deployment.authentication` | The issuer, audience, signing-key source, and access profiles. |
@@ -417,8 +419,7 @@ deployment:
 ### Admit callers
 
 Name each `deployment.authentication.accessProfiles` entry with a local identifier.
-List the exact OAuth client identifiers in `requesterClients`, each at most 128 bytes.
-Each profile declares the token subjects it admits, the required scopes, the actions, and the permitted `workflows` for run actions.
+Each profile declares `actsAs` (`requester` or `operator`), the exact OAuth client identifiers in `requesterClients` (each at most 128 bytes), the token subjects it admits in `subjects`, and its `requiredScopes`.
 List each client once across the deployment, with at most 64 requester clients in total.
 Use `allowedClients: from-access-profiles` for a single issuer or list each issuer's clients explicitly.
 Keep all clients in a profile on the same issuer entry.
@@ -430,30 +431,40 @@ Name only confidential backend clients that your institution runs and trusts, ne
 Whoever holds an admitted token chooses the records, subjects, and recipients a workflow acts on.
 
 `subjects` is required and lists one to sixty-four exact `sub` values, each at most 512 bytes without control characters, compared exactly as the issuer writes them.
-Give each producer client with its own service-account subject a separate profile.
-An operator profile lists the named people who operate the deployment. Each requester client in the profile can present any of those subjects.
+Give each producer client with its own service-account subject a separate `actsAs: requester` profile.
+An `actsAs: operator` profile lists the named people who operate the deployment. Each requester client in the profile can present any of those subjects.
 A verified token from a listed client whose `sub` is not listed is refused with 403 `operation.not-authorized`, the same as a missing scope, and no run is created.
 A token that carries an `act` claim receives 401 `authentication.refused` because it represents a delegated identity.
 There is no `unrestricted` form.
 
 To find a client's service-account subject, request a token with that client's own credentials (the client credentials grant, as the client will in production) and read the `sub` claim of the access token.
 Or read the service-account user's identifier in your identity provider's administration console.
-Many providers write a generated identifier such as a UUID rather than the client name; copy it exactly, including case.
+Many providers write a generated identifier such as a UUID rather than the client name. Copy it exactly, including case.
 Repeat this after you recreate the client or its service account, because the subject may change.
 
-The run actions `start`, `status`, `inspect`, `retry-same`, `cancel`, and `reconcile` reach only the workflows the profile lists in `workflows`, which is required when the profile lists any of them.
-The deployment-wide actions `doctor`, `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, and `retain` act on every workflow at once, including workflows added later, and need `operator: true`.
-They take no workflow list: a profile that lists only deployment-wide actions omits `workflows`, and the configuration check refuses one that sets it.
-Keep producers and operators in separate profiles, and do not give institutional producers operator authority.
+Workflows and the deployment name the access profiles allowed on them, and every list is required (`[]` grants nobody):
+
+- Under `deployment.workflows.<workflowId>`:
+  - `startingProfiles` lists `actsAs: requester` profiles allowed to start runs of that workflow, discover its contract, and read or list their own runs. Write `[]` for a workflow started only by signed events or calendar triggers.
+  - `operatorProfiles` lists `actsAs: operator` profiles allowed to read, list, inspect, and check any owner's runs of that workflow.
+  - `recoveryProfiles` lists `actsAs: operator` profiles allowed to run `retry-same`, `cancel`, and `reconcile` on that workflow's runs. It must be a subset of that workflow's `operatorProfiles`.
+- Under `deployment`:
+  - `operatorProfiles` lists `actsAs: operator` profiles allowed to call `doctor`.
+  - `recoveryProfiles` lists `actsAs: operator` profiles allowed to run `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, and `retain`. It must be a subset of `deployment.operatorProfiles`.
+
+Because each client belongs to one profile and each profile has one `actsAs` role, a backend that both starts and recovers runs needs two separate clients and profiles.
+A run's owner cannot inspect, cancel, retry, or reconcile its own run.
+Offline checks refuse an unknown profile ID, a role mismatch, or a recovery profile omitted from the matching `operatorProfiles` list, and warn on a declared profile that no list names.
 A task-exchanged inbound token also requires the matching declared assertion issuer for that client, and like any other token it is admitted only when its `sub` is listed and it carries no `act`.
 
 A run belongs to its starting token's exact verified `iss`, `sub`, and client identifier. Admission idempotency uses the same identity.
 The subject decides who owns the run, never which record the start input names.
 Coordinator does not check that a record, subject, or recipient identifier in the input belongs to anyone, so the calling backend must already have authorised every identifier it passes for the person it acts for.
 
-{/* Evidence: crates/registry-coordinator/src/access.rs AccessProfile, subjects, authenticate, scope_claim;
+{/* Evidence: crates/registry-coordinator/src/access.rs AccessProfile, ActsAs, subjects, authenticate, scope_claim;
+    crates/registry-coordinator/src/deployment.rs DeploymentConfig, WorkflowDeploymentConfig;
     crates/registry-coordinator/tests/deployment_surface.rs scope_claim;
-    products/coordinator/generated/runtime/runtime.schema.json AccessProfile. */}
+    products/coordinator/generated/runtime/runtime.schema.json AccessProfile, WorkflowDeploymentConfig. */}
 
 ### Configure signed product events
 
@@ -619,7 +630,7 @@ Startup refuses when a runtime file change alters a live run's endpoint, client 
 Restore the original binding, or investigate with `coordinator --runtime-config FILE --recovery-only`, which admits and dispatches nothing.
 Recovery-only still verifies the active package, database, schema, role, and custody, and its readiness remains false.
 
-The service requires protected state schema version 7.
+The service requires protected state schema version 8.
 An earlier layout is refused: `apply` reports `coordinator.command.schema-version`, and runtime state access, including `deployment-status`, fails closed as `coordinator.command.store-unavailable`.
 Apply does not adopt or rewrite an earlier layout, and there is no in-place state migration.
 Settle the retained work with its matching binary, then create a fresh namespace and database identity for this version, and keep the original keys, packages, and audit history until retention permits erasure.
@@ -782,8 +793,8 @@ The [API reference](../../reference/apis/registry-coordinator/) lists every code
 
 Each workflow's package is applied on its own.
 One deployment is one trust domain, so workflows that must not share connections run in separate deployments.
-To add a workflow, list its pinned package.
-To upgrade or roll one back, change only that entry's `root` and `expectedDigest` to the new or previous package, then `plan`, `apply`, and restart every service.
+To add a workflow, add an entry under `deployment.workflows.<workflowId>` with its pinned `package` (`root` and `expectedDigest`) and profile lists.
+To upgrade or roll one back, change only that entry's `package.root` and `package.expectedDigest` to the new or previous package, then `plan`, `apply`, and restart every service.
 Apply reports each workflow's change and leaves every other workflow's active package and runs untouched.
 Runs in flight on a replaced workflow keep the definition they were admitted with, and new starts of that workflow use the replacement.
 Any apply that changes the listed set fences services started under the previous set until they restart.
@@ -915,8 +926,8 @@ A mismatch on new work returns `workflow.revision-mismatch`, and conflicting key
 If admission is unknown, resend the original identity, key, revision, and input, including after a package change.
 
 A start is admitted under the named workflow's active definition, and retained runs keep their original definitions.
-A caller whose policy does not list the workflow is refused with HTTP 403 `operation.not-authorized`.
-An allowed workflow this deployment does not serve is refused with HTTP 404 `workflow.not-served`.
+A caller whose `requester` profile is not listed in that workflow's `startingProfiles` is refused with HTTP 403 `operation.not-authorized`.
+A workflow this deployment does not serve is refused with HTTP 404 `workflow.not-served`.
 
 Use the authenticated HTTP API for application integration, through the maintained Coordinator client where one fits: the `registry-coordinator-client` Rust crate, or the `coordinator` namespace of the unified Node.js and Python clients from `v0.44.0`.
 The client resends an admission whose outcome is unknown only under its original key; retain that key through recovery, as with the key file.
@@ -927,8 +938,8 @@ The client resends an admission whose outcome is unknown only under its original
 
 ### List and inspect runs
 
-`GET /v1/runs`, and `coordinatorctl list`, return at most 100 of the caller's most recently admitted runs, newest first by admission time and run ID, from the workflows its access profile lists.
-An operator policy lists every owner's runs in those workflows.
+`GET /v1/runs`, and `coordinatorctl list`, return at most 100 of the caller's most recently admitted runs, newest first by admission time and run ID, from the workflows whose `startingProfiles` (for a `requester`) or `operatorProfiles` (for an `operator`) list that profile.
+An operator profile lists every owner's runs in the workflows that name it in `operatorProfiles`.
 `limit` takes 1 to 100 and defaults to 20.
 Pass `nextCursor` as `cursor` with the same filters to continue; each page rechecks current caller and workflow permissions.
 Keep the run ID a start returns for direct lookup with `GET /v1/runs/{runId}`.
@@ -975,25 +986,44 @@ The [Registry Coordinator overview](../../start/coordinator/#uncertain-calls-and
 
 The authenticated operator surface also exposes `doctor`, `cancel`, `reconcile`, `retry-same`, `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, and `retain`.
 Use each command's `--help` for its exact arguments.
-Supply a bounded investigation reference such as `incident-2026-10-09`; reasons must not contain personal data.
-The audit request records a keyed `reasonRef`, scoped to the logical database and shared across recovery actions.
-Raw investigation references stay outside the audit stream, and you retain the external investigation record.
 
-- An authenticated, authorised request with an empty, overlong, or control-character reason, or an out-of-bounds retention cutoff or limit, returns HTTP 400 `request.reason-invalid` or `request.retention-invalid`.
+Each reasoned action (`cancel`, `reconcile`, `retry-same`, `restore-hold`, `release-restore-hold`, `release-admission-hold`, and `complete-execution-recovery`) takes a closed `--reason-code` (`reasonCode` on the wire) and an optional `--operator-reference` (`operatorReference` on the wire):
+
+| Reason code | When to use it |
+| --- | --- |
+| `receiver-recovered` | The receiving product or provider answers again after an outage. |
+| `response-lost` | A call's answer was lost, so its effect is unknown. |
+| `settled-out-of-band` | The effect was checked or settled in the provider's own records. |
+| `request-withdrawn` | The request behind the run was withdrawn or is no longer needed. |
+| `superseded` | A corrected run or workflow revision replaces this run. |
+| `database-restore` | A restore or point-in-time recovery of the Coordinator database. |
+| `incident` | Investigation of a suspected fault, duplicated effect, or compromise. |
+| `other` | Any other reason (`--operator-reference` is required). |
+
+`--operator-reference` is also required on `release-restore-hold`, `release-admission-hold`, and `complete-execution-recovery`, where it points to your external fencing and recovery record.
+It must match `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`, for example `INC-1482` or `CHG-42`.
+Coordinator writes `reasonCode` and any supplied `operatorReference` in clear to the `registry-coordinator/audit/v2` journal (while keeping historical `registry-coordinator/audit/v1` entries readable and verifiable).
+Pass only the institution's change or incident tracker identifier, never personal data or free prose, and retain the external record under institutional custody.
+
+- An authenticated, authorised request with an unknown `reasonCode`, a malformed `operatorReference`, or a missing `operatorReference` where one is required returns HTTP 400 `request.reason-invalid`, with `detail` and `pointer` naming `/reasonCode` or `/operatorReference`.
+- An out-of-bounds retention cutoff or limit returns HTTP 400 `request.retention-invalid`.
 - State and recovery conflicts return HTTP 409.
-- Every refusal is an RFC 9457 `application/problem+json` document whose `code` names the refusal; the generated OpenAPI document owns the full code vocabulary.
+- Every refusal is an RFC 9457 `application/problem+json` document whose `code` names the refusal. The generated OpenAPI document owns the full code vocabulary.
 - Recovery POSTs authenticate and authorise before releasing malformed-body errors.
-  They require `application/json` or an application media type ending in `+json`; unsupported or absent media types return 415 `request.unsupported-media-type` only after authorisation.
+  They require `application/json` or an application media type ending in `+json`. Unsupported or absent media types return 415 `request.unsupported-media-type` only after authorisation.
 - Bodies remain bounded to 65,536 bytes, and duplicate or unknown fields are refused.
 
-{/* Evidence: crates/registry-coordinator/src/problem.rs request.reason-invalid, request.retention-invalid;
+{/* Evidence: crates/registry-coordinator/src/reason.rs CoordinatorReasonCode, OperatorReference,
+    OPERATOR_REFERENCE_PATTERN, parse_wire_reason;
+    crates/registry-coordinator/src/store.rs AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry;
+    crates/registry-coordinator/src/problem.rs request.reason-invalid, request.retention-invalid;
     crates/registry-coordinator/tests/deployment_postgres.rs request.reason-invalid, request.retention-invalid;
     crates/registry-coordinator/src/http.rs request.unsupported-media-type. */}
 
 ## Read a waiting step now
 
 A run that waits for a result can be read early with Check now.
-It needs only the `inspect` grant and takes no reason.
+It needs only membership in the workflow's `operatorProfiles` and takes no reason.
 It brings the next read forward, never closer than the read floor to the last one, and each read counts against the wait's read budget.
 That budget is sized at the read floor, so an early read never stops a wait reaching its timeout route, and a wait that nothing settles still does.
 A step that is not waiting answers 409 `check.not-waiting`.
@@ -1010,7 +1040,7 @@ coordinatorctl check-now --run <run-id> --step <waiting-step> \
 
 Coordinator retries a call by itself only after a definite retryable answer, one the receiving product reports it did not act on, and it resends the saved command and key.
 An uncertain answer is never retried automatically; it waits for you.
-Inspect first, then choose one, with a `--reason` that is an investigation reference holding no personal data:
+Inspect first, then choose one, with a `--reason-code` and optional `--operator-reference` (only your change or incident tracker identifier, holding no personal data):
 
 - **`reconcile`** asks Messaging or Scheduling for authoritative evidence of the stored command, using its original key and owner.
   A missing or expired receipt, or an unavailable receiver, does not prove absence.
@@ -1030,9 +1060,9 @@ Messaging acceptance is separate from delivery.
     crates/registry-coordinator/tests/scheduling_adapter.rs unkeyed_hold_release_holds_an_ambiguous_dispatch_without_replay. */}
 
 ```sh
-coordinatorctl reconcile --run <run-id> --reason incident-2026-10-12 \
+coordinatorctl reconcile --run <run-id> --reason-code response-lost --operator-reference INC-2026-10-12 \
   --url https://coordinator.example.org --token-file /run/operator-token
-coordinatorctl retry-same --run <run-id> --reason incident-2026-10-12 \
+coordinatorctl retry-same --run <run-id> --reason-code receiver-recovered --operator-reference INC-2026-10-12 \
   --url https://coordinator.example.org --token-file /run/operator-token
 ```
 
@@ -1276,7 +1306,7 @@ Keep every registered key file under backup custody, because a restored database
 
 ### Rotate the audit key
 
-The audit key derives the keyed references in the audit journal, such as `runRef`, `actorRef`, `stepRef`, and `reasonRef`.
+The audit key derives the keyed references in the audit journal, such as `runRef`, `actorRef`, and `stepRef` (historical `registry-coordinator/audit/v1` entries also carry a keyed `reasonRef`).
 The database holds no record of it, so a rotation needs no apply.
 
 1. Create the new key file:
@@ -1298,7 +1328,7 @@ The database holds no record of it, so a rotation needs no apply.
    coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml check
    ```
 
-The same run, actor, step, or reason gets a different reference under each key, so records written before the rotation do not join records written after it.
+The same run, actor, or step gets a different reference under each key, so records written before the rotation do not join records written after it.
 Keep the old key with the journal it wrote: an investigator needs it to match a known run or actor to those records.
 
 {/* Evidence: crates/registry-coordinator/src/deployment.rs audit_key_ref;
@@ -1310,8 +1340,8 @@ The admission key stays the same for the deployment's lifetime: `apply` refuses 
 When the key is exposed, close the deployment and admit new work in a fresh one.
 
 1. Stop admissions.
-   Remove `start` from each access profile's `actions`, remove a profile left with no action, and restart the service.
-   Starts are then refused with HTTP 403 `operation.not-authorized`, while status, inspection, and operator actions keep working.
+   Set `startingProfiles: []` on each workflow under `deployment.workflows` and restart the service.
+   Starts are then refused with HTTP 403 `operation.not-authorized`, while operator status, inspection, and recovery actions keep working.
    Do not use `restore-hold` for this step: it also stops dispatch, so runs in flight cannot finish.
 
 2. Let runs finish, or cancel the ones you will not wait for.
@@ -1321,7 +1351,7 @@ When the key is exposed, close the deployment and admit new work in a fresh one.
    ```sh
    coordinatorctl doctor --url https://coordinator.example.org --token-file /run/operator-token
    coordinatorctl list --limit 100 --url https://coordinator.example.org --token-file /run/operator-token
-   coordinatorctl cancel --run RUN_UUID --reason incident-2026-10-11 \
+   coordinatorctl cancel --run RUN_UUID --reason-code incident --operator-reference INC-2026-10-11 \
      --url https://coordinator.example.org --token-file /run/operator-token
    ```
 
@@ -1334,7 +1364,7 @@ When the key is exposed, close the deployment and admit new work in a fresh one.
    (umask 077 && openssl rand -out /run/registry-coordinator/secrets/admission-key-2 32)
    ```
 
-5. Write a runtime file for the new deployment with a new `namespace`, a new `deployment.databaseId`, and the new key, and restore `start` to the access profiles:
+5. Write a runtime file for the new deployment with a new `namespace`, a new `deployment.databaseId`, and the new key, and restore `startingProfiles` on each workflow:
 
    ```yaml
    namespace: coordinator_follow_up_2
@@ -1385,17 +1415,17 @@ Start only `coordinator --recovery-only` until you release the restore hold.
 7. Stop the recovery-only instance, start the ordinary `coordinator`, and `retry-same` or `cancel` what remains.
 8. Reopen admissions with `release-admission-hold` only once every spent key is established.
 
-Each `--reason` and `--recovery-reference` is the investigation reference, holding no personal data:
+Each `--operator-reference` is your institution's change or incident tracker identifier (holding no personal data), written in clear beside `--reason-code` in the audit journal:
 
 ```sh
-coordinatorctl restore-hold --reason <reference> \
+coordinatorctl restore-hold --reason-code database-restore --operator-reference <reference> \
   --url https://coordinator.example.org --token-file /run/operator-token
-coordinatorctl complete-execution-recovery --recovery-reference <reference> \
+coordinatorctl complete-execution-recovery --reason-code database-restore --operator-reference <reference> \
   --execution-history-complete --prior-deployment-fenced \
   --url https://coordinator.example.org --token-file /run/operator-token
-coordinatorctl release-restore-hold --reason <reference> \
+coordinatorctl release-restore-hold --reason-code database-restore --operator-reference <reference> \
   --url https://coordinator.example.org --token-file /run/operator-token
-coordinatorctl release-admission-hold --recovery-reference <reference> \
+coordinatorctl release-admission-hold --reason-code database-restore --operator-reference <reference> \
   --admission-history-complete --prior-deployment-fenced \
   --url https://coordinator.example.org --token-file /run/operator-token
 ```
@@ -1417,7 +1447,7 @@ An older backup can omit entire admissions, so reconciling the runs it contains 
 Keep admissions held until complete PITR/WAL recovery, or separately retained authoritative admission evidence, establishes the full spent-key history.
 An incomplete backup must remain closed to new admissions.
 
-Only after the execution hold is released, complete admission history is established, and the previous deployment is externally fenced may an explicitly authorised operator run `release-admission-hold --recovery-reference REFERENCE --admission-history-complete --prior-deployment-fenced`.
+Only after the execution hold is released, complete admission history is established, and the previous deployment is externally fenced may an explicitly authorised operator run `release-admission-hold --reason-code database-restore --operator-reference REFERENCE --admission-history-complete --prior-deployment-fenced`.
 Preserve the original admission key and command identities, so a restored history gap does not become a fresh effect.
 
 {/* Evidence: crates/registry-coordinator/src/store/recovery.rs admissions_hold;
@@ -1430,7 +1460,7 @@ Those rows may have progressed externally after the backup.
 Hold release refuses until each review mark is resolved by a final authoritative receipt with no later external call, or complete execution history and prior fencing are explicitly attested.
 Do not cancel a restored run to erase its unresolved external-effect history.
 
-When complete PITR/WAL or separately retained authoritative execution evidence establishes that history, an operator may run `complete-execution-recovery --recovery-reference REFERENCE --execution-history-complete --prior-deployment-fenced` while the execution hold remains.
+When complete PITR/WAL or separately retained authoritative execution evidence establishes that history, an operator may run `complete-execution-recovery --reason-code database-restore --operator-reference REFERENCE --execution-history-complete --prior-deployment-fenced` while the execution hold remains.
 This audited attestation clears execution review marks for resolved work.
 In that same locked transaction it can settle safe expired reads and local steps into held failed work, after validating their original protected definition and any prepared command.
 

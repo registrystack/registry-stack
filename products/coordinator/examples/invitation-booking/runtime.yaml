@@ -68,11 +68,23 @@ connections:
 deployment:
   databaseId: coordinator-institution-invitations
   runtimeRole: coordinator_runtime
-  packages:
-    - root: /opt/registry-coordinator/package/issue-invitation
-      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-    - root: /opt/registry-coordinator/package/accept-invitation
-      expectedDigest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+  operatorProfiles: [institution-operator]
+  recoveryProfiles: [institution-operator]
+  workflows:
+    issue-invitation:
+      package:
+        root: /opt/registry-coordinator/package/issue-invitation
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: [institution-issuer]
+      operatorProfiles: [institution-operator]
+      recoveryProfiles: [institution-operator]
+    accept-invitation:
+      package:
+        root: /opt/registry-coordinator/package/accept-invitation
+        expectedDigest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      startingProfiles: [authorized-acceptance-producer]
+      operatorProfiles: [institution-operator]
+      recoveryProfiles: [institution-operator]
   listener:
     bind: 127.0.0.1:8108
     tlsTermination: operator-controlled-upstream
@@ -90,35 +102,20 @@ deployment:
     # for any other subject, or any token carrying `act`, is refused.
     accessProfiles:
       institution-issuer:
+        actsAs: requester
         requesterClients: [institution-issuer]
         subjects: [institution-issuer-service-account]
         requiredScopes: [coordinator:issue-invitation]
-        workflows: [issue-invitation]
-        actions: [start, status]
       authorized-acceptance-producer:
+        actsAs: requester
         requesterClients: [authorized-acceptance-producer]
         subjects: [authorized-acceptance-producer-service-account]
         requiredScopes: [coordinator:accept-invitation]
-        workflows: [accept-invitation]
-        actions: [start, status]
       institution-operator:
+        actsAs: operator
         requesterClients: [institution-operator]
         subjects: [operations-lead, on-call-operator]
         requiredScopes: [coordinator:operate]
-        workflows: [issue-invitation, accept-invitation]
-        actions:
-          - status
-          - inspect
-          - retry-same
-          - cancel
-          - reconcile
-          - doctor
-          - restore-hold
-          - release-restore-hold
-          - release-admission-hold
-          - complete-execution-recovery
-          - retain
-        operator: true
   auditFile: /var/lib/registry-coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

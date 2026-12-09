@@ -230,7 +230,8 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
                               "casework_principal": CASEWORK_PRINCIPALS["administrator"]}, human=True),
         _owner_client("case-system", ["messaging:send"]),
         _owner_client("scheduling-reader", ["scheduling:read"]),
-        _owner_client("coordinator-producer", ["coordinator:start", "coordinator:operate"]),
+        _owner_client("coordinator-producer", ["coordinator:start"]),
+        _owner_client("coordinator-operator", ["coordinator:operate"]),
     ]
     # Human staff gets separate single-audience tokens for Casework and BReg.
     next(client for client in clients if client["id"] == "staff")["grants"] = [
@@ -263,7 +264,8 @@ def write_breg(root, urls, review_policy=None, *, borrower=False):
                                 "scheduling-status": CASEWORK_RESOURCE,
                                 "case-system": MESSAGING_RESOURCE,
                                 "scheduling-reader": SCHEDULING_RESOURCE,
-                                "coordinator-producer": COORDINATOR_RESOURCE},
+                                "coordinator-producer": COORDINATOR_RESOURCE,
+                                "coordinator-operator": COORDINATOR_RESOURCE},
             "exchangeClients": ["task-agent"],
             "exchangeIssuers": [{
                 "id": "casework", "issuer": AUTHORITY,

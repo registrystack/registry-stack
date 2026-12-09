@@ -56,9 +56,16 @@ connections:
 deployment:
   databaseId: permit-flow
   runtimeRole: coordinator_runtime
-  packages:
-    - root: /opt/registry-coordinator/package
-      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  operatorProfiles: []
+  recoveryProfiles: []
+  workflows:
+    permit-flow:
+      package:
+        root: /opt/registry-coordinator/package
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: [permit-starter]
+      operatorProfiles: []
+      recoveryProfiles: []
   listener:
     bind: 127.0.0.1:8108
     tlsTermination: operator-controlled-upstream
@@ -70,11 +77,10 @@ deployment:
         allowedClients: from-access-profiles
     accessProfiles:
       permit-starter:
+        actsAs: requester
         requesterClients: [permit-applicant]
         subjects: [applicant, neighbour]
         requiredScopes: [coordinator:permit:start]
-        workflows: [permit-flow]
-        actions: [status, start]
   auditFile: /var/lib/registry-coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

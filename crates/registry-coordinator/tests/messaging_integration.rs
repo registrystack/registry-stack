@@ -146,9 +146,24 @@ workflow:
         restore.status.success(),
         "isolated namespace restore failed"
     );
+    let restore_reason = |code: registry_coordinator::reason::CoordinatorReasonCode,
+                          reference: &str| {
+        registry_coordinator::reason::CoordinatorReason {
+            reason_code: code,
+            operator_reference: Some(
+                registry_coordinator::reason::OperatorReference::parse(reference).unwrap(),
+            ),
+        }
+    };
     let restored = Arc::new(Store::connect(&url, &config.namespace).await.unwrap());
     restored
-        .set_restore_hold(&operator, "older-backup-old-worker-fenced")
+        .set_restore_hold(
+            &operator,
+            &restore_reason(
+                registry_coordinator::reason::CoordinatorReasonCode::DatabaseRestore,
+                "older-backup-old-worker-fenced",
+            ),
+        )
         .await
         .unwrap();
     let worker = Worker::new(restored.clone(), adapters.clone());
@@ -161,14 +176,23 @@ workflow:
             run,
             &binding,
             &operator,
-            "missing-frozen-command",
+            &restore_reason(
+                registry_coordinator::reason::CoordinatorReasonCode::ResponseLost,
+                "missing-frozen-command",
+            ),
             adapters.as_ref()
         )
         .await
         .is_err());
     assert_eq!(
         restored
-            .release_restore_hold(&operator, "fence-without-history")
+            .release_restore_hold(
+                &operator,
+                &restore_reason(
+                    registry_coordinator::reason::CoordinatorReasonCode::DatabaseRestore,
+                    "fence-without-history",
+                ),
+            )
             .await
             .unwrap_err()
             .code,

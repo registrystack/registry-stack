@@ -208,8 +208,10 @@ def stage_coordinator(path, yq, stage, values):
         raise BundleError("The Coordinator chart package digest differs from the runtime's workflow set digest.")
     package["expectedDigest"] = digest
     mount = PurePosixPath("/var/lib/registry-coordinator/package")
-    for package_pin in deployment["packages"]:
-        source = package_pin.get("root")
+    workflows = json_object(deployment.get("workflows"), "Coordinator workflows")
+    for workflow in workflows.values():
+        package_pin = json_object(workflow, "Coordinator workflow").get("package")
+        source = json_object(package_pin, "Coordinator workflow package").get("root")
         if not isinstance(source, str):
             raise BundleError("Declare each Coordinator workflow root inside its package mount.")
         source = PurePosixPath(source)

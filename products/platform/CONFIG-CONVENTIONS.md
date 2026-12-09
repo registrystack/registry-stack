@@ -451,7 +451,7 @@ here is added to the list in the same change that first uses it. See CFG-QTY.
 | Identifiers of several Registry Records | `recordIds` | `recordIdentifiers` |
 | Named grants that admit verified callers and bound what they can do | `accessProfiles` | `authentication.policies` |
 | Current and optional previous HMAC-SHA256 signing key references for a shared URL hook destination | `hmacSha256KeyRef`, `previousHmacSha256KeyRef` | |
-| What a caller resolved to an access profile is to the service (Casework, Documents, Messaging; `role` keeps its data sense elsewhere, so review refuses it here) | `actsAs` under an access profile | |
+| What a caller resolved to an access profile is to the service (Casework, Coordinator, Documents, Messaging; `role` keeps its data sense elsewhere, so review refuses it here) | `actsAs` under an access profile | |
 | Human-readable name of an authored item (project, workflow, function, operation, step, event trigger); a project's own is `project.label` | `label` | `title` |
 | A holiday set (the Casework holiday-set file, Scheduling `holidaySets`) | `id`, `revision`, `label`, `dates`; each product keeps its own placement and mirrors the shape, since the two share no crate | |
 | Trust anchors for an outbound TLS peer: a secret reference holding PEM roots | `caBundleRef` | |

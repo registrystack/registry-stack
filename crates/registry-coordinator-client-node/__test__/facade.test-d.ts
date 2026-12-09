@@ -32,7 +32,7 @@ const inspected: Promise<CoordinatorOutcome<RunInspection>> = client.inspect(
 const reconciled: Promise<CoordinatorOutcome<RunInspection>> = client.reconcile(
   'header.payload.signature',
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
-  'operator reviewed the original receipt',
+  { reasonCode: 'response-lost', operatorReference: 'OPS-4821' },
 )
 const listed: Promise<CoordinatorOutcome<RunList>> = client.list('header.payload.signature', 20)
 const attention: Promise<CoordinatorOutcome<RunList>> = client.list(
@@ -44,12 +44,12 @@ const followed: Promise<CoordinatorOutcome<RunList>> = client.list(
 const retried: Promise<CoordinatorOutcome<RetryScheduled>> = client.retrySame(
   'header.payload.signature',
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
-  'operator reviewed the inspection',
+  { reasonCode: 'receiver-recovered' },
 )
 const cancelled: Promise<CoordinatorOutcome<RunStatus>> = client.cancel(
   'header.payload.signature',
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
-  'caller withdrew the request',
+  { reasonCode: 'request-withdrawn', operatorReference: 'INC-1042' },
 )
 void [started, status, inspected, reconciled, listed, attention, followed, retried, cancelled]
 

@@ -52,9 +52,16 @@ connections:
 deployment:
   databaseId: reviewed-notice-coordinator
   runtimeRole: coordinator_runtime
-  packages:
-    - root: /run/coordinator/package
-      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  operatorProfiles: []
+  recoveryProfiles: []
+  workflows:
+    reviewed-notice:
+      package:
+        root: /run/coordinator/package
+        expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      startingProfiles: [intake-starter]
+      operatorProfiles: []
+      recoveryProfiles: []
   listener:
     bind: 127.0.0.1:8108
     tlsTermination: operator-controlled-upstream
@@ -71,11 +78,10 @@ deployment:
     # the generated machine client's, set from the identity receipt.
     accessProfiles:
       intake-starter:
+        actsAs: requester
         requesterClients: [application-intake]
         subjects: [application-intake]
         requiredScopes: ["coordinator:start"]
-        workflows: [reviewed-notice]
-        actions: [start, status]
   auditFile: /var/lib/coordinator/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1

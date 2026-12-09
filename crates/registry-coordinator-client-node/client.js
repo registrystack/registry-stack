@@ -118,10 +118,10 @@ for (const [method, jsonIndexes] of [
   ['workflow', []],
   ['status', []],
   ['inspect', []],
-  ['reconcile', []],
+  ['reconcile', [2]],
   ['list', []],
-  ['retrySame', []],
-  ['cancel', []],
+  ['retrySame', [2]],
+  ['cancel', [2]],
 ]) {
   CoordinatorClient.prototype[method] = function (...args) {
     try {

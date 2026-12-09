@@ -819,12 +819,58 @@ fn runtime_for_facts(
             let profiles = coordinator_access_profiles(&authored)?;
             let mut access = issuer_set(oidc);
             access["accessProfiles"] = profiles.clone();
+            let dep_operators = authored
+                .pointer("/deployment/operatorProfiles")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let dep_recovery = authored
+                .pointer("/deployment/recoveryProfiles")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let mut workflows = serde_json::Map::new();
+            let placeholder_pkg = json!({
+                "root": package,
+                "expectedDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            });
+            if let Some(authored_workflows) = authored
+                .pointer("/deployment/workflows")
+                .and_then(Value::as_object)
+            {
+                for (id, entry) in authored_workflows {
+                    let mut workflow = entry.clone();
+                    workflow["package"] = placeholder_pkg.clone();
+                    workflows.insert(id.clone(), workflow);
+                }
+            } else {
+                let mut starting = Vec::new();
+                let mut operators = Vec::new();
+                if let Some(map) = profiles.as_object() {
+                    for (id, profile) in map {
+                        if profile.get("actsAs").and_then(Value::as_str) == Some("operator") {
+                            operators.push(json!(id));
+                        } else {
+                            starting.push(json!(id));
+                        }
+                    }
+                }
+                workflows.insert(
+                    "dev-facts".to_owned(),
+                    json!({
+                        "package": placeholder_pkg,
+                        "startingProfiles": starting,
+                        "operatorProfiles": operators,
+                        "recoveryProfiles": operators,
+                    }),
+                );
+            }
             return Ok(json!({
                 "apiVersion": version, "kind": kind, "secretProviders": secret_providers, "database": database,
                 "namespace": "coordinator_dev_facts", "connections": authored["connections"],
                 "deployment": {
                     "databaseId": "dev-facts", "runtimeRole": "coordinator_runtime", "listener": listener,
-                    "packages": [{"root": package, "expectedDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}],
+                    "operatorProfiles": dep_operators,
+                    "recoveryProfiles": dep_recovery,
+                    "workflows": workflows,
                     "authentication": access, "auditFile": scratch.join("audit.jsonl"), "auditKeyRef": "secret:file/audit-key",
                     "activeStateKey": 1, "stateKeys": {"1": {"keyRef": "secret:file/state-key"}},
                     "admissionKeyRef": "secret:file/admission-key"
@@ -1452,10 +1498,10 @@ mod tests {
     #[test]
     fn coordinator_projection_validates_subjects_without_enlarging_profile_admission() {
         let runtime = json!({"deployment": {"authentication": {"accessProfiles": {
-            "reader": {"requesterClients": ["worker", "other-client"], "subjects": ["fixture-user", "another-user"],
-                "requiredScopes": ["read"], "workflows": ["fixture"], "actions": ["status"]},
-            "other": {"requesterClients": ["other-client"], "subjects": ["other-user"],
-                "requiredScopes": ["write"], "workflows": ["fixture"], "actions": ["start"]},
+            "reader": {"actsAs": "requester", "requesterClients": ["worker", "other-client"], "subjects": ["fixture-user", "another-user"],
+                "requiredScopes": ["read"]},
+            "other": {"actsAs": "requester", "requesterClients": ["other-client"], "subjects": ["other-user"],
+                "requiredScopes": ["write"]},
         }}}});
         let mut plan: Plan = serde_json::from_value(json!({
             "issuer": "https://issuer.example.test",
@@ -1466,8 +1512,8 @@ mod tests {
         assert_eq!(
             coordinator_profiles_for_run(&runtime, &plan).unwrap(),
             json!({
-                "reader": {"requesterClients": ["worker"], "subjects": ["fixture-user"],
-                    "requiredScopes": ["read"], "workflows": ["fixture"], "actions": ["status"]},
+                "reader": {"actsAs": "requester", "requesterClients": ["worker"], "subjects": ["fixture-user"],
+                    "requiredScopes": ["read"]},
             })
         );
         plan.people.get_mut("worker").unwrap().subject = "unlisted".to_owned();

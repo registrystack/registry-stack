@@ -6,6 +6,7 @@ use crate::{
     metrics::AuthenticationRefusal,
     problem::{for_error, type_uri, ProblemCode},
     protocol::AdapterSet,
+    reason::{parse_wire_reason, CoordinatorReasonCode, OPERATOR_REFERENCE_PATTERN},
     runtime::RuntimeConfig,
     store::{ProposalTurn, RunListFilter, RunListState, RunStatus, Store},
     CoordinatorError, Result,
@@ -82,9 +83,11 @@ struct Start {
     input: Value,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Reason {
-    reason: String,
+    reason_code: String,
+    #[serde(default)]
+    operator_reference: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -321,7 +324,24 @@ pub(crate) fn problem(error: CoordinatorError) -> Response {
         );
     }
     let check = refusal_check(&error, problem);
-    let mut response = problem_response(problem);
+    let mut response = match error.code.as_str() {
+        "reason-code-invalid" => problem_response_detail(
+            problem,
+            "reasonCode must be one of Coordinator's closed operator reason codes.",
+            Some("/reasonCode"),
+        ),
+        "reason-reference-invalid" => problem_response_detail(
+            problem,
+            "operatorReference must be 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit.",
+            Some("/operatorReference"),
+        ),
+        "reason-reference-required" => problem_response_detail(
+            problem,
+            "operatorReference is required for this reasonCode or recovery operation.",
+            Some("/operatorReference"),
+        ),
+        _ => problem_response(problem),
+    };
     if let Some(check) = check {
         use crate::error::RefusalDetail;
         let mut note = RefusalNote::new(check);
@@ -414,6 +434,14 @@ fn problem_response(problem: ProblemCode) -> Response {
 }
 
 fn problem_response_at(problem: ProblemCode, pointer: Option<&str>) -> Response {
+    problem_response_detail(problem, problem.detail(), pointer)
+}
+
+fn problem_response_detail(
+    problem: ProblemCode,
+    detail: &'static str,
+    pointer: Option<&str>,
+) -> Response {
     #[derive(serde::Serialize)]
     struct ResponseBody<'a> {
         #[serde(flatten)]
@@ -428,7 +456,7 @@ fn problem_response_at(problem: ProblemCode, pointer: Option<&str>) -> Response 
         type_uri: type_uri(problem.code()),
         title: problem.title(),
         status,
-        detail: problem.detail(),
+        detail,
         code: problem.code(),
         trace_id: trace.trace_id.clone(),
     };
@@ -806,7 +834,7 @@ mod problem_tests {
 
     #[tokio::test]
     async fn admission_refusals_answer_403_while_anonymous_and_concealed_keep_their_status() {
-        use crate::access::{AccessProfile, Action, Authenticator};
+        use crate::access::{AccessProfile, Authenticator};
         use base64::Engine as _;
         use jsonwebtoken::{Algorithm, EncodingKey, Header};
         use registry_platform_oidc::{
@@ -846,19 +874,16 @@ mod problem_tests {
                 declared,
             );
             let policy = AccessProfile {
+                acts_as: crate::access::ActsAs::Requester,
                 requester_clients: vec![CLIENT.to_owned()],
                 subjects: vec![SUBJECT.to_owned()],
                 required_scopes: vec!["coordinator:operate".to_owned()],
-                workflows: vec!["follow-up".to_owned()],
-                actions: vec![Action::Status],
-                operator: false,
             };
+            let caller_id = registry_platform_yaml::LocalId::new("caller").unwrap();
             Authenticator::new(
                 vec![(entry, "scope".to_owned(), false)],
-                BTreeMap::from([(
-                    registry_platform_yaml::LocalId::new("caller").unwrap(),
-                    policy,
-                )]),
+                BTreeMap::from([(caller_id.clone(), policy)]),
+                BTreeMap::from([(caller_id, crate::access::ProfileGrants::default())]),
             )
             .expect("authenticator")
         };
@@ -1787,6 +1812,19 @@ async fn check_now(
         .await,
     )
 }
+async fn run_recovery_caller(
+    s: &HttpState,
+    headers: &HeaderMap,
+    run: RunPath,
+    action: Action,
+) -> Result<(Caller, RunStatus)> {
+    // Look up the run under workflow operator visibility first so an operator
+    // outside this workflow's `operatorProfiles` gets `run.not-visible`, then
+    // check `recoveryProfiles` so a read-only operator gets 403.
+    let (c, status) = run_caller(s, headers, run, Action::Inspect).await?;
+    c.authorize(action, Some(&status.workflow))?;
+    Ok((c, status))
+}
 async fn retry(
     State(s): State<HttpState>,
     headers: HeaderMap,
@@ -1795,11 +1833,13 @@ async fn retry(
 ) -> Response {
     answer(
         async {
-            let (c, run) = run_caller(&s, &headers, run, Action::RetrySame).await?;
+            let (c, run) = run_recovery_caller(&s, &headers, run, Action::RetrySame).await?;
             let run = run.run_id;
-            let reason: Reason = json_body(&headers, body).await?;
+            let body: Reason = json_body(&headers, body).await?;
+            let reason =
+                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
             s.store
-                .retry_same_owned(run, &binding(&s, run, &c).await?, &c.actor, &reason.reason)
+                .retry_same_owned(run, &binding(&s, run, &c).await?, &c.actor, &reason)
                 .await?;
             Ok(json!({"runId":run,"status":"retry-scheduled"}))
         }
@@ -1814,10 +1854,12 @@ async fn cancel(
 ) -> Response {
     answer(
         async {
-            let (c, run) = run_caller(&s, &headers, run, Action::Cancel).await?;
+            let (c, run) = run_recovery_caller(&s, &headers, run, Action::Cancel).await?;
             let run = run.run_id;
-            let reason: Reason = json_body(&headers, body).await?;
-            encode(s.store.cancel_owned(run, &c.actor, &reason.reason).await?)
+            let body: Reason = json_body(&headers, body).await?;
+            let reason =
+                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
+            encode(s.store.cancel_owned(run, &c.actor, &reason).await?)
         }
         .await,
     )
@@ -1830,16 +1872,18 @@ async fn reconcile(
 ) -> Response {
     answer(
         async {
-            let (c, run) = run_caller(&s, &headers, run, Action::Reconcile).await?;
+            let (c, run) = run_recovery_caller(&s, &headers, run, Action::Reconcile).await?;
             let run = run.run_id;
-            let reason: Reason = json_body(&headers, body).await?;
+            let body: Reason = json_body(&headers, body).await?;
+            let reason =
+                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
             encode(
                 s.store
                     .reconcile_owned(
                         run,
                         &binding(&s, run, &c).await?,
                         &c.actor,
-                        &reason.reason,
+                        &reason,
                         s.adapters.as_ref(),
                     )
                     .await?,
@@ -1879,8 +1923,10 @@ async fn hold(State(s): State<HttpState>, headers: HeaderMap, body: BoundedBody)
         async {
             let c = caller(&s, &headers).await?;
             c.authorize_deployment(Action::RestoreHold)?;
-            let reason: Reason = json_body(&headers, body).await?;
-            s.store.set_restore_hold(&c.actor, &reason.reason).await?;
+            let body: Reason = json_body(&headers, body).await?;
+            let reason =
+                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
+            s.store.set_restore_hold(&c.actor, &reason).await?;
             Ok(json!({"restoreHold":true}))
         }
         .await,
@@ -1891,10 +1937,10 @@ async fn release(State(s): State<HttpState>, headers: HeaderMap, body: BoundedBo
         async {
             let c = caller(&s, &headers).await?;
             c.authorize_deployment(Action::ReleaseRestoreHold)?;
-            let reason: Reason = json_body(&headers, body).await?;
-            s.store
-                .release_restore_hold(&c.actor, &reason.reason)
-                .await?;
+            let body: Reason = json_body(&headers, body).await?;
+            let reason =
+                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), true)?;
+            s.store.release_restore_hold(&c.actor, &reason).await?;
             Ok(json!({"restoreHold":false}))
         }
         .await,
@@ -1903,7 +1949,9 @@ async fn release(State(s): State<HttpState>, headers: HeaderMap, body: BoundedBo
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AdmissionRelease {
-    recovery_reference: String,
+    reason_code: String,
+    #[serde(default)]
+    operator_reference: Option<String>,
     admission_history_complete: bool,
     prior_deployment_fenced: bool,
 }
@@ -1917,10 +1965,12 @@ async fn release_admission(
             let c = caller(&s, &headers).await?;
             c.authorize_deployment(Action::ReleaseAdmissionHold)?;
             let body: AdmissionRelease = json_body(&headers, body).await?;
+            let reason =
+                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), true)?;
             s.store
                 .release_admission_hold(
                     &c.actor,
-                    &body.recovery_reference,
+                    &reason,
                     body.admission_history_complete,
                     body.prior_deployment_fenced,
                 )
@@ -1933,7 +1983,9 @@ async fn release_admission(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExecutionRecovery {
-    recovery_reference: String,
+    reason_code: String,
+    #[serde(default)]
+    operator_reference: Option<String>,
     execution_history_complete: bool,
     prior_deployment_fenced: bool,
 }
@@ -1947,10 +1999,12 @@ async fn complete_execution(
             let c = caller(&s, &headers).await?;
             c.authorize_deployment(Action::CompleteExecutionRecovery)?;
             let body: ExecutionRecovery = json_body(&headers, body).await?;
+            let reason =
+                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), true)?;
             s.store
                 .complete_execution_recovery(
                     &c.actor,
-                    &body.recovery_reference,
+                    &reason,
                     body.execution_history_complete,
                     body.prior_deployment_fenced,
                 )
@@ -2253,7 +2307,7 @@ pub fn openapi() -> Value {
             "/v1/release-restore-hold",
             "post",
             "releaseRestoreHold",
-            Some("Reason"),
+            Some("ReferencedReason"),
             "Hold",
             [
                 &BODY_PROBLEMS[..],
@@ -2393,13 +2447,14 @@ pub fn openapi() -> Value {
         .map(|operation| operation.id)
         .collect();
     let status = json!({"type":"object","required":["runId","workflow","workflowRevision","bindingDigest","step","state","admittedAt","deadlineAt","uncertain","cancelRequested","authoredCancelRequested","restoreReviewRequired"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"bindingDigest":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"],"description":"The authored label of the current step, as packaged in the workflow definition this run was admitted on; a later package that relabels the step does not change it. Null when the step has no label or retention erased the run payload."},"state":run_state,"outcome":nullable_text,"output":{},"failureCode":nullable_text,"failurePath":nullable_text,"admittedAt":date,"deadlineAt":date,"nextDueAt":{"type":["string","null"],"format":"date-time"},"uncertain":{"type":"boolean"},"cancelRequested":{"type":"boolean","description":"Ordinary cancellation is irreversible and prevents later workflow effects; an uncertain evaluation may still have run at its provider."},"authoredCancelRequested":{"type":"boolean","description":"An authorized cancellation took a parked wait's authored onCancel path; cleanup on that path remains runnable."},"restoreReviewRequired":{"type":"boolean"}}});
+    let reason_codes: Vec<&str> = CoordinatorReasonCode::ALL
+        .iter()
+        .map(|code| code.as_str())
+        .collect();
     let mut schemas = json!({
       "WorkflowContract":{"type":"object","additionalProperties":false,"required":["workflow","workflowRevision","input","outcomes"],"properties":{"workflow":{"type":"string"},"workflowRevision":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"input":{},"outcomes":{"type":"object","minProperties":1,"maxProperties":64}}},
       "Start":{"type":"object","additionalProperties":false,"required":["workflow","workflowRevision","input"],"properties":{"workflow":{"type":"string","minLength":1,"maxLength":64},"workflowRevision":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"input":{}}},
-      "Reason":{"type":"object","additionalProperties":false,"required":["reason"],"properties":{"reason":{"type":"string","minLength":1,"maxLength":256}}},
-      "ExecutionRecovery":{"type":"object","additionalProperties":false,"required":["recoveryReference","executionHistoryComplete","priorDeploymentFenced"],"properties":{"recoveryReference":{"type":"string","minLength":1,"maxLength":256},"executionHistoryComplete":{"type":"boolean"},"priorDeploymentFenced":{"type":"boolean"}}},
       "ExecutionReviewed":{"type":"object","required":["executionRecoveryReviewed"],"properties":{"executionRecoveryReviewed":{"type":"boolean"}}},
-      "AdmissionRelease":{"type":"object","additionalProperties":false,"required":["recoveryReference","admissionHistoryComplete","priorDeploymentFenced"],"properties":{"recoveryReference":{"type":"string","minLength":1,"maxLength":256},"admissionHistoryComplete":{"type":"boolean"},"priorDeploymentFenced":{"type":"boolean"}}},
       "AdmissionHold":{"type":"object","required":["admissionsHold"],"properties":{"admissionsHold":{"type":"boolean"}}},
       "Retention":{"type":"object","additionalProperties":false,"required":["before","limit"],"properties":{"before":{"type":"string","format":"date-time"},"limit":{"type":"integer","minimum":1,"maximum":100}}},
       "RunStatus":status,"RunList":{"type":"object","required":["runs"],"properties":{"runs":{"type":"array","maxItems":100,"items":{"$ref":"#/components/schemas/RunStatus"}},"nextCursor":{"type":"string","description":"Present when another page may exist; continue with the same filters."}}},
@@ -2413,6 +2468,12 @@ pub fn openapi() -> Value {
       "Hold":{"type":"object","required":["restoreHold"],"properties":{"restoreHold":{"type":"boolean"}}},"Erased":{"type":"object","required":["erased"],"properties":{"erased":{"type":"integer","minimum":0}}},
       "Problem":{"type":"object","additionalProperties":false,"required":["type","title","status","detail","code","traceId"],"properties":{"type":{"type":"string","enum":problem_types},"title":{"type":"string"},"status":{"type":"integer"},"detail":{"type":"string"},"code":{"type":"string","enum":problem_codes},"traceId":{"type":"string"},"pointer":{"type":"string"},"failedCheck":{"type":"string","description":"The check that refused the request, included only in development."}}}
     });
+    schemas["ReasonCode"] = json!({"type":"string","enum":reason_codes,"description":"Closed operator reason code recorded in the audit journal in clear."});
+    schemas["OperatorReference"] = json!({"type":"string","minLength":1,"maxLength":64,"pattern":OPERATOR_REFERENCE_PATTERN,"description":"The identifier of the operator's change or incident record in an external tracker: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Recorded in the audit journal in clear."});
+    schemas["Reason"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}},"allOf":[{"if":{"required":["reasonCode"],"properties":{"reasonCode":{"const":"other"}}},"then":{"required":["operatorReference"]}}]});
+    schemas["ReferencedReason"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
+    schemas["ExecutionRecovery"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference","executionHistoryComplete","priorDeploymentFenced"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"},"executionHistoryComplete":{"type":"boolean"},"priorDeploymentFenced":{"type":"boolean"}}});
+    schemas["AdmissionRelease"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference","admissionHistoryComplete","priorDeploymentFenced"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"},"admissionHistoryComplete":{"type":"boolean"},"priorDeploymentFenced":{"type":"boolean"}}});
     let count = json!({"type":"integer","minimum":0});
     schemas["HeldRuns"] = json!({"type":"array","maxItems":100,"description":"The first live runs by run id held because this Coordinator version does not restore their retained definition; heldRunCount counts them all.","items":{"$ref":"#/components/schemas/HeldRun"}});
     schemas["HeldRun"] = json!({"type":"object","description":"A live run held because this Coordinator version does not restore its retained definition. Nothing runs for it; every other run continues.","required":["runId","workflow","workflowRevision","reason","findingCode","advice"],"additionalProperties":false,"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"reason":{"const":"definition-refused"},"findingCode":{"type":"string"},"advice":{"type":"string"}}});
@@ -2684,8 +2745,13 @@ pub(crate) mod refusal_recording_tests {
             Router::new().route(
                 "/v1/denied",
                 get(|| async {
-                    let caller =
-                        crate::access::synthetic_caller(vec![Action::Start], &["workflow"], false);
+                    let caller = crate::access::synthetic_caller(
+                        crate::access::ActsAs::Requester,
+                        crate::access::ProfileGrants {
+                            starting_workflows: vec!["workflow".into()],
+                            ..crate::access::ProfileGrants::default()
+                        },
+                    );
                     answer(
                         caller
                             .authorize(Action::Start, Some("another-workflow"))

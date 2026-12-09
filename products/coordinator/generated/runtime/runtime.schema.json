@@ -36,54 +36,13 @@
     },
     "AccessProfile": {
       "additionalProperties": false,
-      "allOf": [
-        {
-          "else": {
-            "required": [
-              "workflows"
-            ]
-          },
-          "if": {
-            "properties": {
-              "actions": {
-                "items": {
-                  "enum": [
-                    "doctor",
-                    "restore-hold",
-                    "release-restore-hold",
-                    "release-admission-hold",
-                    "complete-execution-recovery",
-                    "retain"
-                  ]
-                }
-              }
-            }
-          },
-          "then": {
-            "not": {
-              "required": [
-                "workflows"
-              ]
-            }
-          }
-        }
-      ],
       "properties": {
-        "actions": {
-          "items": {
-            "$ref": "#/$defs/Action"
-          },
-          "maxItems": 15,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "operator": {
-          "default": false,
-          "type": "boolean"
+        "actsAs": {
+          "$ref": "#/$defs/ActsAs",
+          "description": "Whether callers resolved to this profile act as a requester or an operator."
         },
         "requesterClients": {
-          "description": "Exact OAuth client identifiers admitted under this profile. All clients\nin the profile must be admitted by one issuer entry and each receives\nthe same subjects, scopes, workflow and action rules.",
+          "description": "Exact OAuth client identifiers admitted under this profile. All clients\nin the profile must be admitted by one issuer entry and each receives\nthe same subjects, scopes and role rules.",
           "items": {
             "$ref": "#/$defs/ExternalId",
             "maxLength": 128
@@ -111,25 +70,13 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
-        },
-        "workflows": {
-          "description": "The workflows this profile's run actions reach: start, status, inspect,\nretry-same, cancel and reconcile. Required when the profile lists a run\naction and refused when it lists none.",
-          "items": {
-            "$ref": "#/$defs/ExternalId",
-            "maxLength": 64,
-            "pattern": "^[A-Za-z0-9_-]+$"
-          },
-          "maxItems": 64,
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
         }
       },
       "required": [
+        "actsAs",
         "requesterClients",
         "subjects",
-        "requiredScopes",
-        "actions"
+        "requiredScopes"
       ],
       "type": "object"
     },
@@ -148,22 +95,20 @@
         }
       ]
     },
-    "Action": {
-      "enum": [
-        "start",
-        "status",
-        "inspect",
-        "retry-same",
-        "cancel",
-        "reconcile",
-        "doctor",
-        "restore-hold",
-        "release-restore-hold",
-        "release-admission-hold",
-        "complete-execution-recovery",
-        "retain"
-      ],
-      "type": "string"
+    "ActsAs": {
+      "description": "What a caller resolved to an access profile is to the Coordinator service.",
+      "oneOf": [
+        {
+          "const": "requester",
+          "description": "A trusted backend that starts runs and reads its own runs.",
+          "type": "string"
+        },
+        {
+          "const": "operator",
+          "description": "An operator that reads, inspects, or recovers runs and deployment state.",
+          "type": "string"
+        }
+      ]
     },
     "AuthorizationConfig": {
       "additionalProperties": false,
@@ -722,28 +667,21 @@
           "$ref": "#/$defs/MetricsListenerConfig",
           "description": "The operator-private socket `/metrics` is served on. When it is\nomitted, no metrics are served."
         },
-        "packages": {
-          "description": "One pinned package per workflow. List each package root and digest once.",
+        "operatorProfiles": {
+          "description": "Access profiles with `actsAs: operator` allowed to call `doctor`. Write `[]` to grant nobody.",
           "items": {
-            "allOf": [
-              {
-                "$ref": "#/$defs/PackageConfig"
-              },
-              {
-                "properties": {
-                  "expectedDigest": {
-                    "$ref": "#/$defs/Digest"
-                  }
-                },
-                "required": [
-                  "expectedDigest"
-                ]
-              }
-            ],
-            "unevaluatedProperties": false
+            "$ref": "#/$defs/LocalId"
           },
-          "maxItems": 16,
-          "minItems": 1,
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "recoveryProfiles": {
+          "description": "Access profiles with `actsAs: operator` allowed to run deployment recovery\nactions (`restore-hold`, `release-restore-hold`, `release-admission-hold`,\n`complete-execution-recovery`, `retain`). Must be a subset of\n`deployment.operatorProfiles`. Write `[]` to grant nobody.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 64,
           "type": "array",
           "uniqueItems": true
         },
@@ -767,12 +705,26 @@
             "pattern": "^[1-9][0-9]*$"
           },
           "type": "object"
+        },
+        "workflows": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WorkflowDeploymentConfig"
+          },
+          "description": "Served workflows keyed by workflow id. Each entry pins one package and names the access profiles allowed on that workflow.",
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         }
       },
       "required": [
         "databaseId",
         "runtimeRole",
-        "packages",
+        "operatorProfiles",
+        "recoveryProfiles",
+        "workflows",
         "listener",
         "authentication",
         "auditFile",
@@ -1275,6 +1227,65 @@
       "maxLength": 2048,
       "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+([/?#][^\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*)?$",
       "type": "string"
+    },
+    "WorkflowDeploymentConfig": {
+      "additionalProperties": false,
+      "description": "One served workflow's package pin and the access profiles allowed on it.",
+      "properties": {
+        "operatorProfiles": {
+          "description": "Access profiles with `actsAs: operator` allowed to read, list, inspect, and\ncheck runs of this workflow. Write `[]` to grant nobody.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "package": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/PackageConfig"
+            },
+            {
+              "properties": {
+                "expectedDigest": {
+                  "$ref": "#/$defs/Digest"
+                }
+              },
+              "required": [
+                "expectedDigest"
+              ]
+            }
+          ],
+          "description": "The pinned package serving this workflow. Its workflow id must match the map key.",
+          "unevaluatedProperties": false
+        },
+        "recoveryProfiles": {
+          "description": "Access profiles with `actsAs: operator` allowed to retry, cancel, and reconcile\nruns of this workflow. Must be a subset of this workflow's `operatorProfiles`.\nWrite `[]` to grant nobody.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "startingProfiles": {
+          "description": "Access profiles with `actsAs: requester` allowed to start runs of this workflow,\ndiscover its contract, and read or list their own runs. Write `[]` to grant nobody.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "package",
+        "startingProfiles",
+        "operatorProfiles",
+        "recoveryProfiles"
+      ],
+      "type": "object"
     },
     "WorkflowTriggerKeys": {
       "additionalProperties": {

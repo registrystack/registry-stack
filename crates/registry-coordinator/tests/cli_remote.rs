@@ -357,7 +357,7 @@ async fn a_known_refusal_code_gets_its_own_advice_and_never_the_service_text() {
             403,
             Some("operation.not-authorized"),
             "service-refused",
-            "operator: true",
+            "actsAs: requester or operator",
         ),
         (
             401,
@@ -905,7 +905,15 @@ async fn typed_commands_refuse_a_development_peer_only_in_production() {
         (&["status", "--run", RUN], "GET", status_path.as_str()),
         (&["list", "--limit", "1"], "GET", "/v1/runs"),
         (
-            &["cancel", "--run", RUN, "--reason", "incident-1"],
+            &[
+                "cancel",
+                "--run",
+                RUN,
+                "--reason-code",
+                "incident",
+                "--operator-reference",
+                "INC-1",
+            ],
             "POST",
             &cancel_path,
         ),
@@ -1036,8 +1044,10 @@ async fn production_mutation_requires_a_valid_probe_on_the_api_routes() {
                     "cancel",
                     "--run",
                     RUN,
-                    "--reason",
-                    "incident-1",
+                    "--reason-code",
+                    "incident",
+                    "--operator-reference",
+                    "INC-1",
                 ])
                 .args(["--url", &origin, "--token-file"])
                 .arg(token)

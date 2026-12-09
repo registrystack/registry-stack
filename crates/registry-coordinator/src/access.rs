@@ -20,9 +20,18 @@ use std::{
     time::Duration,
 };
 
+/// What a caller resolved to an access profile is to the Coordinator service.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
+pub enum ActsAs {
+    /// A trusted backend that starts runs and reads its own runs.
+    Requester,
+    /// An operator that reads, inspects, or recovers runs and deployment state.
+    Operator,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum Action {
     Start,
     Status,
@@ -56,9 +65,11 @@ impl Action {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccessProfile {
+    /// Whether callers resolved to this profile act as a requester or an operator.
+    pub acts_as: ActsAs,
     /// Exact OAuth client identifiers admitted under this profile. All clients
     /// in the profile must be admitted by one issuer entry and each receives
-    /// the same subjects, scopes, workflow and action rules.
+    /// the same subjects, scopes and role rules.
     #[serde(deserialize_with = "requester_clients")]
     #[cfg_attr(
         feature = "schema",
@@ -91,33 +102,21 @@ pub struct AccessProfile {
         )
     )]
     pub required_scopes: Vec<String>,
-    /// The workflows this profile's run actions reach: start, status, inspect,
-    /// retry-same, cancel and reconcile. Required when the profile lists a run
-    /// action and refused when it lists none.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "crate::runtime::unique_strings"
-    )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(
-            with = "registry_platform_yaml::UniqueList<registry_platform_yaml::ExternalId>",
-            length(min = 1, max = 64)
-        )
-    )]
-    pub workflows: Vec<String>,
-    #[serde(deserialize_with = "unique_actions")]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(
-            with = "registry_platform_yaml::UniqueList<Action>",
-            length(min = 1, max = 15)
-        )
-    )]
-    pub actions: Vec<Action>,
-    #[serde(default)]
-    pub operator: bool,
+}
+
+/// The deployment-resolved grants held by one access profile.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProfileGrants {
+    /// Workflows whose `startingProfiles` list names this requester profile.
+    pub starting_workflows: Vec<String>,
+    /// Workflows whose `operatorProfiles` list names this operator profile.
+    pub operator_workflows: Vec<String>,
+    /// Workflows whose `recoveryProfiles` list names this operator profile.
+    pub recovery_workflows: Vec<String>,
+    /// Whether `deployment.operatorProfiles` names this operator profile.
+    pub deployment_operator: bool,
+    /// Whether `deployment.recoveryProfiles` names this operator profile.
+    pub deployment_recovery: bool,
 }
 #[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -330,13 +329,6 @@ impl AccessConfig {
                     ));
                 }
             }
-            if p.actions.is_empty()
-                || p.actions.len() > 15
-                || p.actions.iter().collect::<BTreeSet<_>>().len() != p.actions.len()
-                || (!p.operator && p.actions.iter().any(|a| a.is_deployment_wide()))
-            {
-                errors.push(access_error(&format!("{field}/actions"), "list distinct authorized actions; recovery administration requires operator: true"));
-            }
             if p.subjects.is_empty() || p.subjects.len() > 64 {
                 errors.push(access_error(
                     &format!("{field}/subjects"),
@@ -359,25 +351,6 @@ impl AccessConfig {
                     != p.required_scopes.len()
             {
                 errors.push(access_error(&format!("{field}/requiredScopes"), "list one to sixty-four distinct OAuth scope tokens within the 1024-byte wire bound"));
-            }
-            if !p.actions.iter().any(|a| !a.is_deployment_wide()) {
-                if !p.workflows.is_empty() {
-                    errors.push(access_error(
-                        &format!("{field}/workflows"),
-                        "remove workflows: it scopes only the run actions start, status, inspect, retry-same, cancel and reconcile, and deployment-wide actions reach every workflow",
-                    ));
-                }
-            } else if p.workflows.is_empty()
-                || p.workflows.len() > 64
-                || p.workflows
-                    .iter()
-                    .any(|f| !crate::definition::valid_name(f))
-                || p.workflows.iter().collect::<BTreeSet<_>>().len() != p.workflows.len()
-            {
-                errors.push(access_error(
-                    &format!("{field}/workflows"),
-                    "list one to sixty-four distinct exact workflow identifiers that this profile's run actions may reach",
-                ));
             }
         }
         errors
@@ -646,10 +619,11 @@ impl AccessConfig {
         Ok(IdentityAdmission { clients, profiles })
     }
 
-    pub async fn authenticator(
+    pub async fn authenticator_with_grants(
         &self,
         secrets: &SecretProvidersConfig,
         development: Option<&registry_platform_config::DevelopmentWitness>,
+        grants: BTreeMap<LocalId, ProfileGrants>,
     ) -> Result<Authenticator> {
         let requesters = self.validate_requesters(secrets)?;
         let mut entries = Vec::new();
@@ -688,6 +662,7 @@ impl AccessConfig {
         Authenticator::from_resolved(
             entries,
             self.access_profiles.clone(),
+            grants,
             requesters.into_owned(),
         )
     }
@@ -772,6 +747,7 @@ impl IssuerConfig {
 pub struct Authenticator {
     issuers: IssuerSet,
     access_profiles: BTreeMap<LocalId, AccessProfile>,
+    grants: BTreeMap<LocalId, ProfileGrants>,
     requester_profiles: BTreeMap<String, LocalId>,
     settings: BTreeMap<Arc<str>, IssuerSettings>,
 }
@@ -783,57 +759,103 @@ struct IssuerSettings {
 pub struct Caller {
     pub actor: Actor,
     pub kind: CallerKind,
-    policy: AccessProfile,
+    acts_as: ActsAs,
+    grants: ProfileGrants,
 }
 impl Caller {
+    pub fn acts_as(&self) -> ActsAs {
+        self.acts_as
+    }
+
+    /// Workflows this caller may reach under `action`.
+    ///
+    /// For `Status`, both requesters (`startingProfiles`, own runs only) and
+    /// operators (`operatorProfiles`, any owner's runs) receive their visible
+    /// workflow list (possibly empty, so runs outside their lists read as
+    /// `run.not-visible` and `list` omits them). `Inspect` is operator-only
+    /// (`operatorProfiles`). `Start` is requester-only and refuses when no
+    /// workflow lists this profile in `startingProfiles`.
     pub fn authorized_workflows(&self, action: Action) -> Result<&[String]> {
-        self.authorize(action, None)?;
-        Ok(&self.policy.workflows)
+        match action {
+            Action::Start => {
+                if self.acts_as != ActsAs::Requester || self.grants.starting_workflows.is_empty() {
+                    return Err(denied(FailedCheck::Operation));
+                }
+                Ok(&self.grants.starting_workflows)
+            }
+            Action::Status => match self.acts_as {
+                ActsAs::Requester => Ok(&self.grants.starting_workflows),
+                ActsAs::Operator => Ok(&self.grants.operator_workflows),
+            },
+            Action::Inspect => match self.acts_as {
+                ActsAs::Operator => Ok(&self.grants.operator_workflows),
+                ActsAs::Requester => Err(denied(FailedCheck::Operation)),
+            },
+            Action::RetrySame | Action::Cancel | Action::Reconcile => match self.acts_as {
+                ActsAs::Operator => Ok(&self.grants.recovery_workflows),
+                ActsAs::Requester => Err(denied(FailedCheck::Operation)),
+            },
+            Action::Doctor
+            | Action::RestoreHold
+            | Action::ReleaseRestoreHold
+            | Action::ReleaseAdmissionHold
+            | Action::CompleteExecutionRecovery
+            | Action::Retain => Err(denied(FailedCheck::Operation)),
+        }
     }
 
     pub fn authorize(&self, action: Action, workflow: Option<&str>) -> Result<()> {
-        if !self.policy.actions.contains(&action)
-            || workflow.is_some_and(|workflow| !self.policy.workflows.iter().any(|f| f == workflow))
-        {
-            return Err(denied(FailedCheck::Operation));
+        let workflows = self.authorized_workflows(action)?;
+        match workflow {
+            Some(workflow) => {
+                if !workflows.iter().any(|f| f == workflow) {
+                    return Err(denied(FailedCheck::Operation));
+                }
+            }
+            None => {
+                if workflows.is_empty() {
+                    return Err(denied(FailedCheck::Operation));
+                }
+            }
         }
         Ok(())
     }
 
-    /// A deployment-wide action reaches every workflow this deployment serves,
-    /// including workflows added after the policy was written. It is authorized
-    /// by the listed action on an operator policy alone; `workflows` scopes run
-    /// actions and plays no part here.
+    /// A deployment-wide action reaches every workflow this deployment serves.
+    /// `Doctor` requires `deployment.operatorProfiles`; the hold, recovery
+    /// attestation, and retention actions require `deployment.recoveryProfiles`.
     pub fn authorize_deployment(&self, action: Action) -> Result<()> {
-        if !action.is_deployment_wide()
-            || !self.policy.operator
-            || !self.policy.actions.contains(&action)
-        {
+        if self.acts_as != ActsAs::Operator {
+            return Err(denied(FailedCheck::Operation));
+        }
+        let allowed = match action {
+            Action::Doctor => self.grants.deployment_operator,
+            Action::RestoreHold
+            | Action::ReleaseRestoreHold
+            | Action::ReleaseAdmissionHold
+            | Action::CompleteExecutionRecovery
+            | Action::Retain => self.grants.deployment_recovery,
+            _ => false,
+        };
+        if !allowed {
             return Err(denied(FailedCheck::Operation));
         }
         Ok(())
     }
 }
-/// A resolved caller for tests that need no token: the policy lists
-/// `actions` on `workflows`.
+/// A resolved caller for unit tests that need no token.
 #[cfg(test)]
-pub(crate) fn synthetic_caller(actions: Vec<Action>, workflows: &[&str], operator: bool) -> Caller {
+pub(crate) fn synthetic_caller(acts_as: ActsAs, grants: ProfileGrants) -> Caller {
     Caller {
         kind: CallerKind::Unspecified,
         actor: Actor {
             issuer: "https://issuer.example".into(),
             subject: "subject".into(),
             client_id: "client".into(),
-            operator,
+            operator: acts_as == ActsAs::Operator,
         },
-        policy: AccessProfile {
-            requester_clients: vec!["client".into()],
-            subjects: vec!["subject".into()],
-            required_scopes: vec!["coordinator:operate".into()],
-            workflows: workflows.iter().map(|w| (*w).to_owned()).collect(),
-            actions,
-            operator,
-        },
+        acts_as,
+        grants,
     }
 }
 fn denied(check: FailedCheck) -> CoordinatorError {
@@ -873,18 +895,20 @@ impl Authenticator {
     pub fn new(
         entries: Vec<(IssuerEntry, String, bool)>,
         access_profiles: BTreeMap<LocalId, AccessProfile>,
+        grants: BTreeMap<LocalId, ProfileGrants>,
     ) -> Result<Self> {
         let (requesters, diagnostics) = RequesterIndex::build(&access_profiles, None);
         if !diagnostics.is_empty() {
             return Err(CoordinatorError::from_diagnostics(&diagnostics));
         }
         let requester_profiles = requesters.into_owned();
-        Self::from_resolved(entries, access_profiles, requester_profiles)
+        Self::from_resolved(entries, access_profiles, grants, requester_profiles)
     }
 
     fn from_resolved(
         entries: Vec<(IssuerEntry, String, bool)>,
         access_profiles: BTreeMap<LocalId, AccessProfile>,
+        grants: BTreeMap<LocalId, ProfileGrants>,
         requester_profiles: BTreeMap<String, LocalId>,
     ) -> Result<Self> {
         let mut settings = BTreeMap::new();
@@ -913,6 +937,7 @@ impl Authenticator {
         Ok(Self {
             issuers,
             access_profiles,
+            grants,
             requester_profiles,
             settings,
         })
@@ -961,11 +986,11 @@ impl Authenticator {
         if verified.claims.extra.contains_key("act") {
             return Err(unauthenticated(FailedCheck::Delegation));
         }
-        let p = self
+        let (profile_id, p) = self
             .requester_profiles
             .get(client)
-            .and_then(|profile| self.access_profiles.get(profile))
-            .filter(|p| p.subjects.iter().any(|s| s == subject))
+            .and_then(|id| self.access_profiles.get(id).map(|p| (id, p)))
+            .filter(|(_, p)| p.subjects.iter().any(|s| s == subject))
             .ok_or_else(|| denied(FailedCheck::AccessProfile))?;
         if let Some(missing) = p
             .required_scopes
@@ -976,15 +1001,17 @@ impl Authenticator {
                 DeclaredScope::new(&settings.scope_claim).with_required_scope(missing),
             ));
         }
+        let grants = self.grants.get(profile_id).cloned().unwrap_or_default();
         Ok(Caller {
             kind: caller.kind,
             actor: Actor {
                 issuer: issuer.into(),
                 subject: subject.into(),
                 client_id: client.into(),
-                operator: p.operator,
+                operator: p.acts_as == ActsAs::Operator,
             },
-            policy: p.clone(),
+            acts_as: p.acts_as,
+            grants,
         })
     }
 }
@@ -1008,11 +1035,6 @@ pub(crate) fn unauthenticated(check: FailedCheck) -> CoordinatorError {
         "a verified access token is required",
     )
     .failing(check)
-}
-
-fn unique_actions<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Action>, D::Error> {
-    registry_platform_yaml::UniqueList::<Action>::deserialize(d)
-        .map(registry_platform_yaml::UniqueList::into_vec)
 }
 
 impl Serialize for AccessConfig {
@@ -1074,35 +1096,86 @@ mod token_characterisation;
 mod tests {
     use super::*;
 
-    fn caller(actions: Vec<Action>, workflows: &[&str], operator: bool) -> Caller {
-        synthetic_caller(actions, workflows, operator)
-    }
-
     #[test]
-    fn deployment_wide_actions_need_an_operator_policy_listing_the_action_and_no_workflow() {
-        let operator = caller(vec![Action::Doctor, Action::Retain], &[], true);
+    fn deployment_wide_actions_need_an_operator_profile_named_in_deployment_lists() {
+        let operator = synthetic_caller(
+            ActsAs::Operator,
+            ProfileGrants {
+                deployment_operator: true,
+                deployment_recovery: false,
+                ..ProfileGrants::default()
+            },
+        );
         operator.authorize_deployment(Action::Doctor).unwrap();
-        operator.authorize_deployment(Action::Retain).unwrap();
-        for refused in [Action::RestoreHold, Action::Status] {
+        for refused in [
+            Action::RestoreHold,
+            Action::ReleaseRestoreHold,
+            Action::ReleaseAdmissionHold,
+            Action::CompleteExecutionRecovery,
+            Action::Retain,
+            Action::Status,
+        ] {
             assert_eq!(
                 operator.authorize_deployment(refused).unwrap_err().code,
                 "access.denied"
             );
         }
-        // Configuration refuses this policy; the route refuses it as well.
-        let not_operator = caller(vec![Action::Doctor], &[], false);
-        assert_eq!(
-            not_operator
-                .authorize_deployment(Action::Doctor)
-                .unwrap_err()
-                .code,
-            "access.denied"
+
+        let recovery_operator = synthetic_caller(
+            ActsAs::Operator,
+            ProfileGrants {
+                deployment_operator: true,
+                deployment_recovery: true,
+                ..ProfileGrants::default()
+            },
         );
+        for allowed in [
+            Action::Doctor,
+            Action::RestoreHold,
+            Action::ReleaseRestoreHold,
+            Action::ReleaseAdmissionHold,
+            Action::CompleteExecutionRecovery,
+            Action::Retain,
+        ] {
+            recovery_operator.authorize_deployment(allowed).unwrap();
+        }
+
+        // Configuration refuses listing a requester under deployment lists; runtime refuses it too.
+        let requester = synthetic_caller(
+            ActsAs::Requester,
+            ProfileGrants {
+                starting_workflows: vec!["workflow-a".into()],
+                deployment_operator: true,
+                deployment_recovery: true,
+                ..ProfileGrants::default()
+            },
+        );
+        for refused in [Action::Doctor, Action::RestoreHold, Action::Retain] {
+            assert_eq!(
+                requester.authorize_deployment(refused).unwrap_err().code,
+                "access.denied"
+            );
+        }
+
         // Run actions keep their exact per-workflow check.
-        let scoped = caller(vec![Action::Status, Action::Doctor], &["workflow-a"], true);
+        let scoped = synthetic_caller(
+            ActsAs::Operator,
+            ProfileGrants {
+                operator_workflows: vec!["workflow-a".into()],
+                recovery_workflows: vec!["workflow-a".into()],
+                deployment_operator: true,
+                ..ProfileGrants::default()
+            },
+        );
         scoped.authorize_deployment(Action::Doctor).unwrap();
         scoped
             .authorize(Action::Status, Some("workflow-a"))
+            .unwrap();
+        scoped
+            .authorize(Action::Inspect, Some("workflow-a"))
+            .unwrap();
+        scoped
+            .authorize(Action::RetrySame, Some("workflow-a"))
             .unwrap();
         assert_eq!(
             scoped
@@ -1115,18 +1188,60 @@ mod tests {
             scoped.authorized_workflows(Action::Status).unwrap(),
             ["workflow-a"]
         );
+
+        // A requester starts and reads its own workflow, and never inspects or recovers.
+        requester
+            .authorize(Action::Start, Some("workflow-a"))
+            .unwrap();
+        assert_eq!(
+            requester.authorized_workflows(Action::Status).unwrap(),
+            ["workflow-a"]
+        );
+        for refused in [
+            Action::Inspect,
+            Action::RetrySame,
+            Action::Cancel,
+            Action::Reconcile,
+        ] {
+            assert_eq!(
+                requester
+                    .authorize(refused, Some("workflow-a"))
+                    .unwrap_err()
+                    .code,
+                "access.denied"
+            );
+        }
     }
 
     #[test]
     fn a_policy_denial_after_authentication_names_the_operation_check() {
-        let scoped = caller(vec![Action::Status, Action::Doctor], &["workflow-a"], true);
-        let not_operator = caller(vec![Action::Doctor], &[], false);
+        let scoped = synthetic_caller(
+            ActsAs::Operator,
+            ProfileGrants {
+                operator_workflows: vec!["workflow-a".into()],
+                deployment_operator: true,
+                ..ProfileGrants::default()
+            },
+        );
+        let requester = synthetic_caller(
+            ActsAs::Requester,
+            ProfileGrants {
+                starting_workflows: vec!["workflow-a".into()],
+                ..ProfileGrants::default()
+            },
+        );
         for denial in [
             scoped.authorize(Action::Start, Some("workflow-a")),
             scoped.authorize(Action::Status, Some("workflow-b")),
+            scoped.authorize(Action::RetrySame, Some("workflow-a")),
+            scoped.authorize(Action::Cancel, Some("workflow-a")),
+            scoped.authorize(Action::Reconcile, Some("workflow-a")),
             scoped.authorized_workflows(Action::Start).map(|_| ()),
             scoped.authorize_deployment(Action::Status),
-            not_operator.authorize_deployment(Action::Doctor),
+            scoped.authorize_deployment(Action::RestoreHold),
+            requester.authorize(Action::Start, Some("workflow-b")),
+            requester.authorize(Action::Inspect, Some("workflow-a")),
+            requester.authorize_deployment(Action::Doctor),
         ] {
             let denial = denial.unwrap_err();
             assert_eq!(denial.code, "access.denied");
@@ -1159,12 +1274,17 @@ mod tests {
         let policies = BTreeMap::from([(
             LocalId::new("producer").unwrap(),
             AccessProfile {
+                acts_as: ActsAs::Requester,
                 requester_clients: vec!["producer".into()],
                 subjects: vec!["producer-sub".to_owned()],
                 required_scopes: vec!["coordinator:start".to_owned()],
-                workflows: vec!["reviewed-notice".to_owned()],
-                actions: vec![Action::Start],
-                operator: false,
+            },
+        )]);
+        let grants = BTreeMap::from([(
+            LocalId::new("producer").unwrap(),
+            ProfileGrants {
+                starting_workflows: vec!["reviewed-notice".to_owned()],
+                ..ProfileGrants::default()
             },
         )]);
         let auth = Authenticator::new(
@@ -1178,6 +1298,7 @@ mod tests {
                 true,
             )],
             policies,
+            grants,
         )
         .unwrap();
         let now = std::time::SystemTime::now()
@@ -1268,16 +1389,22 @@ mod tests {
                 DeclaredKinds::None,
             );
             let policy = AccessProfile {
+                acts_as: ActsAs::Requester,
                 requester_clients: vec![CLIENT.to_owned()],
                 subjects: vec![SUBJECT.to_owned()],
                 required_scopes: vec!["coordinator:operate".to_owned()],
-                workflows: vec!["follow-up".to_owned()],
-                actions: vec![Action::Status],
-                operator: false,
             };
+            let grants = BTreeMap::from([(
+                LocalId::new("caller").unwrap(),
+                ProfileGrants {
+                    starting_workflows: vec!["follow-up".to_owned()],
+                    ..ProfileGrants::default()
+                },
+            )]);
             Authenticator::new(
                 vec![(entry, "scope".to_owned(), false)],
                 BTreeMap::from([(LocalId::new("caller").unwrap(), policy)]),
+                grants,
             )
             .expect("authenticator")
             .with_peer_policy(peer_policy)
