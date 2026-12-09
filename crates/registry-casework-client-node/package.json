@@ -1,6 +1,6 @@
 {
   "name": "@registrystack/casework-client-native",
-  "version": "0.56.1",
+  "version": "0.57.0",
   "description": "Internal Node.js native binding used by @registrystack/client-node.",
   "private": true,
   "license": "Apache-2.0",
