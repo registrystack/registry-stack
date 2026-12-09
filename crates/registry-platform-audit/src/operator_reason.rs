@@ -4,10 +4,11 @@
 //! An [`OperatorReason`] pairs a reason code from a product's closed list
 //! with an optional [`OperatorReference`], the identifier of the operator's
 //! change or incident record in an external tracker. Both are recorded in
-//! the audit journal in clear, so neither takes free text: the code is from
-//! a closed list and the reference is a bounded token with no whitespace,
-//! which refuses prose. The grammar cannot refuse an identifier, so a
-//! reference can still hold one that names a person. A product's operators
+//! the audit journal in clear, so neither is a free-text field: the code is
+//! from a closed list and the reference is a bounded token with no
+//! whitespace. That refuses a sentence written with spaces, but not words
+//! joined by separators or an identifier, so a reference can still name a
+//! person. A product's operators
 //! must name a ticket or change with it, never a person.
 //!
 //! Shared here: the reference grammar and its validator
@@ -49,8 +50,8 @@ pub mod reason_code {
 /// The identifier of the operator's change or incident record in an
 /// external tracker: 1 to 64 ASCII characters, the first a letter or a
 /// digit, the rest letters, digits, and `.` `_` `:` `/` `#` `-`. It holds no
-/// whitespace, so it refuses prose, but any identifier fits it, a person's
-/// included: what it names is the operator's obligation, not the grammar's.
+/// whitespace, so it refuses a sentence, but separator-joined words and any
+/// identifier fit it, a person's included: what it names is the operator's obligation, not the grammar's.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
 pub struct OperatorReference(String);
