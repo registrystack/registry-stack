@@ -688,8 +688,9 @@ impl DocumentsClient {
     /// left to the caller to recover under the same key, exactly as for
     /// `reserve_document`: a repeat under the key answers the job as it
     /// stands and never acts twice. A repeat answered 409
-    /// `OperatorGenerationMismatch` means the first attempt took effect
-    /// but its key was not recorded. `request` is checked by
+    /// `OperatorGenerationMismatch` means the item moved since, either
+    /// because the first attempt took effect without its key being recorded
+    /// or because another operator acted; read the item before acting again. `request` is checked by
     /// `OperatorActionRequest::check` before any request is sent.
     pub async fn replay_verification_job(
         &self,

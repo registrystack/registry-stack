@@ -618,8 +618,8 @@ decisions:
       journal pair; a repeat's response records the outcome repeated, so the
       change itself is journaled once. A replay that committed when its key
       could not be recorded leaves the key free, so a repeat then answers
-      operator.generation-mismatch, which means the first attempt took
-      effect.
+      operator.generation-mismatch, as it does when another operator acted
+      in between, so the operator reads the item before acting again.
     evidence:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_repeated_command_answers_its_first_outcome_and_another_body_under_its_key_is_refused}
   - id: DOCUMENTS-DEC-45
