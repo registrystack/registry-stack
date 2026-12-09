@@ -569,12 +569,13 @@ for internal routing. For default K3s this starts with `10.42.0.0/16` and
 The proxy policy excludes these ranges along with private, loopback,
 link-local and metadata ranges. The proxy itself also refuses those
 destinations. The egress proxy is the default route for HTTP clients that use
-Node's global dispatcher, not a loopback boundary inside the Pod: function code
-can open a direct socket or pass its own dispatcher to any listener in its own
-network namespace, while the network namespace having no other outbound route
-is the isolation boundary. Same-pod peer services are outside the reference
-hosts. Use a named connection for an approved private service, or a Unix socket
-for a same-pod peer.
+Node's global dispatcher. It is not a boundary inside the Pod: function code
+can open a direct socket, or pass its own dispatcher, to any listener on the
+Pod's loopback. Traffic leaving the Pod is limited by the application
+NetworkPolicy described above, so keep `application.networkPolicy.enabled` at
+`true` on a CNI that enforces it. Same-pod peer services are outside the
+reference hosts. Use a named connection for an approved private service, or a
+Unix socket for a same-pod peer.
 
 On Compose, an outside name lookup from the function host fails. On the chart,
 the configured cluster resolver may answer or forward an outside name lookup.

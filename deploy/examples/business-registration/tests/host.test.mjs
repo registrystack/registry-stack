@@ -263,7 +263,7 @@ test('the host checks the exact manifest and every mounted declaration before li
   await assert.rejects(start(t, root, options), /Connection unused.*mapping file/)
   await writeFile(join(connectionsDir, 'unused.json'), '{"kind":"postgres","host":"relay","port":15432}')
   await assert.rejects(start(t, root, options), /Connection unused.*mapping file/)
-  for (const blockedHost of ['127.0.0.1', 'localhost', 'sub.localhost', '0.0.0.0', '169.254.169.254', '168.63.129.16', '100.100.100.200', 'metadata.google.internal', '[::1]', '2130706433', '0x7f000001']) {
+  for (const blockedHost of ['127.0.0.1', 'localhost', 'sub.localhost', '0.0.0.0', '169.254.169.254', '168.63.129.16', '100.100.100.200', 'metadata.google.internal', '[::1]', '2130706433', '0x7f000001', '0x7f.0x1', '127.0.0.0x1', '169.254.169.0xfe', '127.0.0.0x', '0x']) {
     await writeFile(join(connectionsDir, 'unused.json'), JSON.stringify({ kind: 'tcp', host: blockedHost, port: 15432 }))
     await assert.rejects(start(t, root, options), /Connection unused.*mapping file/, blockedHost)
   }

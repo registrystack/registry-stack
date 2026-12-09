@@ -25,7 +25,7 @@ export function isValidRelayHost(host) {
   const labels = host.split('.')
   const last = labels[labels.length - 1]
   // Refuse numeric and hexadecimal IPv4 shorthands as well as loopback and metadata names.
-  if (/^[0-9]+$/u.test(last) || (labels.length === 1 && /^0x[0-9a-f]+$/u.test(last))) {
+  if (/^[0-9]+$/u.test(last) || /^0x[0-9a-f]*$/u.test(last)) {
     return false
   }
   if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata' || host.startsWith('metadata.')) {
