@@ -13,14 +13,22 @@
 //! - [`redact`] minimizes query strings, email addresses, and phone numbers.
 //! - [`AuthorizationAuditEvent`] is one privacy-safe authorization event shape.
 //! - [`require_audit_under`] keeps an audit path under a persistent root.
+//! - [`operator_reason`] is the reason an operator gives for an action: a
+//!   product's reason code and an optional [`OperatorReference`], both
+//!   recorded in clear.
 //!
 //! Entries are not hash-chained. Tamper evidence is a deployment concern: ship
 //! the stream to append-only storage.
 
 mod authorization;
+pub mod operator_reason;
 mod persistent_root;
 
 pub use authorization::{AuthorizationAuditError, AuthorizationAuditEvent, AuthorizationOutcome};
+pub use operator_reason::{
+    InvalidOperatorReference, MissingOperatorReference, OperatorReason, OperatorReference,
+    ReasonCode,
+};
 pub use persistent_root::{require_audit_under, PersistentRootFault};
 
 /// Add this tracing target at warning level to operational log filters so

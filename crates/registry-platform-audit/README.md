@@ -22,6 +22,13 @@ authorization event shape for Registry Stack services.
 - `AuthorizationAuditEvent` for one privacy-safe authorization event shape
   across products, using pseudonyms from each product's existing audit profile.
 - `require_audit_under` to keep an audit path under a persistent root.
+- `operator_reason` for the reason an operator gives for an action:
+  `OperatorReference`, validated against `OPERATOR_REFERENCE_PATTERN` and
+  never echoed when refused, the shared reason-code spellings (`incident`,
+  `other`, `receiver-recovered`), and `OperatorReason<C>` over a product's
+  own `ReasonCode` list, recorded in clear as `reasonCode` and
+  `operatorReference`. Each product keeps its code list and decides which
+  codes and actions require a reference; `other` always does.
 
 Every new journal line records the writer's declared `posture` as
 `development` or `production`. The transitional constructors record
