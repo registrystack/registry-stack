@@ -12,7 +12,7 @@ use jsonwebtoken::Algorithm;
 use registry_platform_config::SecretResolver;
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::client::{
-    valid_scope_token, ClientSecretClient, ClientSecretConfig, IssuedTokenParts, OAuthErrorCode,
+    scope_claim_tokens, ClientSecretClient, ClientSecretConfig, IssuedTokenParts, OAuthErrorCode,
     PrivateKeyJwt, PrivateKeyJwtConfig, TokenError,
 };
 use registry_platform_httputil::{BearerToken, PeerPolicy};
@@ -315,31 +315,8 @@ fn exchange_scope_claim_accepted(claim: Option<&Value>, requested: &[String]) ->
     let Some(claim) = claim else {
         return true;
     };
-    let tokens: Vec<&str> = match claim {
-        Value::String(value) => {
-            if value.is_empty() {
-                Vec::new()
-            } else if value.len() > 16 * 1024 {
-                return false;
-            } else {
-                let split: Vec<&str> = value.split(' ').collect();
-                if split.iter().any(|token| !valid_scope_token(token)) {
-                    return false;
-                }
-                split
-            }
-        }
-        Value::Array(values) => {
-            let mut collected = Vec::with_capacity(values.len());
-            for value in values {
-                let Some(token) = value.as_str().filter(|token| valid_scope_token(token)) else {
-                    return false;
-                };
-                collected.push(token);
-            }
-            collected
-        }
-        _ => return false,
+    let Some(tokens) = scope_claim_tokens(claim) else {
+        return false;
     };
     tokens
         .iter()
@@ -382,6 +359,7 @@ fn exchange_token_accepted(
             == AccessTokenCheck::Matches
             && claims.get("sub").and_then(Value::as_str) == Some(subject)
             && exchange_scope_claim_accepted(claims.get("scope"), requested_scopes)
+            && exchange_scope_claim_accepted(claims.get("scp"), requested_scopes)
     })
 }
 
@@ -1325,5 +1303,53 @@ mod tests {
         ] {
             assert!(!refusal_reason(&error).is_empty());
         }
+    }
+
+    #[test]
+    fn exchange_token_accepted_refuses_widened_or_malformed_scope_and_scp_claims() {
+        let resource = "https://api.example/person";
+        let subject = "person-1";
+        let requested = vec!["records:read".to_owned()];
+        let check = |claims: Value, scopes: &[String]| {
+            exchange_token_accepted(&jwt(&claims), resource, subject, scopes, PEER_POLICY, false)
+        };
+
+        assert!(check(
+            json!({"aud": resource, "sub": subject, "scp": "records:read"}),
+            &requested
+        ));
+        assert!(check(
+            json!({"aud": resource, "sub": subject, "scp": ["records:read"]}),
+            &requested
+        ));
+        assert!(check(
+            json!({"aud": resource, "sub": subject, "scp": ""}),
+            &[]
+        ));
+        assert!(check(
+            json!({"aud": resource, "sub": subject, "scp": []}),
+            &[]
+        ));
+
+        let over_limit =
+            "a".repeat(registry_platform_httputil::client::MAXIMUM_SCOPE_PARAMETER_BYTES + 1);
+        for refused in [
+            json!({"aud": resource, "sub": subject, "scp": "records:read records:write"}),
+            json!({"aud": resource, "sub": subject, "scp": ["records:read", "records:write"]}),
+            json!({"aud": resource, "sub": subject, "scp": 42}),
+            json!({"aud": resource, "sub": subject, "scp": over_limit}),
+            json!({"aud": resource, "sub": subject, "scope": over_limit}),
+            json!({"aud": resource, "sub": subject, "scope": "records:read", "scp": "records:write"}),
+        ] {
+            assert!(!check(refused.clone(), &requested), "{refused}");
+        }
+        assert!(!check(
+            json!({"aud": resource, "sub": subject, "scp": "records:read"}),
+            &[]
+        ));
+        assert!(!check(
+            json!({"aud": resource, "sub": subject, "scp": ["records:read"]}),
+            &[]
+        ));
     }
 }

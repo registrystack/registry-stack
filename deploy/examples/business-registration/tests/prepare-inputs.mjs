@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { functionRouteDifferences } from './routes.mjs'
 
 import {
-  applyClaimSession, claimantExchangeClient, claimServiceClient, issuerService, proofReaderClient,
+  applyClaimSession, claimantExchangeClient, claimantIssuer, claimServiceClient, issuerService, proofReaderClient,
   proofReaderRole, registrarOnly, stewardClient,
 } from './claim-config.mjs'
 
@@ -163,6 +163,9 @@ if (claim) {
     redirectUris: [app + '/session/callback'], postLogoutRedirectUris: [app + '/session/signed-out'],
     products: ['breg'], tokenAttributes: ['registry_actor_kind', 'registry_office'], roles: ['claim-steward-fixture'],
   })
+  identity.sessionExchangeClients = [{
+    id: claimantExchangeClient, identityProvider: claimantIssuer, products: ['breg'], roles: [],
+  }]
   identity.users.push({
     id: 'reference-steward', username: 'reference-steward', email: 'reference-steward@example.invalid',
     passwordRef: 'secret:env/STEWARD_PASSWORD', roles: ['claim-steward-fixture'],

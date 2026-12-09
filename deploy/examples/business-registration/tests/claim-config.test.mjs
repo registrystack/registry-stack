@@ -52,13 +52,33 @@ test('the external app binding preserves the generated identity and checks its p
     inputs: { service: { digest: digest(projected) } },
     clients: { 'business-claimant': { signingKeyRef: 'secret:file/claimant-exchange.jwk' } },
     sessionApps: { 'business-registrar': { roles: ['registrar'] } },
+    sessionExchangeClients: {
+      'business-claimant': {
+        roles: [],
+        products: {
+          breg: {
+            kind: 'breg', accessProfiles: [], audience: 'urn:example:business-register', scopes: [],
+          },
+        },
+        audiences: ['urn:example:business-register'],
+        scopes: { 'urn:example:business-register': [] },
+      },
+    },
   }
   const result = claimFunctionIdentity(receipt, session, declaration, projected, JSON.parse)
   assert.equal(result.inputs.service.digest, digest(declaration))
   assert.equal(result.clients, receipt.clients)
-  assert.deepEqual(result.sessionApps['business-claimant-pages'], {
-    roles: ['claimant'], products: ['breg'], audiences: ['urn:example:business-register'],
+  assert.equal(result.sessionApps, receipt.sessionApps)
+  assert.deepEqual(result.sessionExchangeClients['business-claimant'], {
+    roles: ['claimant'],
+    products: receipt.sessionExchangeClients['business-claimant'].products,
+    audiences: ['urn:example:business-register'],
+    scopes: { 'urn:example:business-register': [] },
   })
-  assert.deepEqual(receipt.sessionApps, { 'business-registrar': { roles: ['registrar'] } })
+  assert.deepEqual(receipt.sessionExchangeClients['business-claimant'].roles, [])
   assert.throws(() => claimFunctionIdentity(receipt, session, declaration, '{}', JSON.parse), /projection/)
+  assert.throws(
+    () => claimFunctionIdentity({ ...receipt, sessionExchangeClients: {} }, session, declaration, projected, JSON.parse),
+    /claimant exchange/,
+  )
 })

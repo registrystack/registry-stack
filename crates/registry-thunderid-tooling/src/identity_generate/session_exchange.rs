@@ -774,30 +774,73 @@ impl Projection {
     }
 }
 
+fn join_english_list<S: AsRef<str>>(items: &[S]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.as_ref().to_owned(),
+        [head @ .., last] => {
+            let prefix = head
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{prefix} and {}", last.as_ref())
+        }
+    }
+}
+
 fn format_exchange_report_line(
     kind: &str,
     roles: &[String],
     scoped_products: &[&str],
     unscoped_products: &[&str],
 ) -> String {
-    let roles_text = roles
-        .iter()
-        .map(|role| format!("`{role}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let wrapped_roles: Vec<String> = roles.iter().map(|role| format!("`{role}`")).collect();
+    let roles_text = join_english_list(&wrapped_roles);
     match (scoped_products.is_empty(), unscoped_products.is_empty()) {
         (false, false) => format!(
             "People who sign in through `{kind}` at its identity provider receive {roles_text} on {}, and reach {} without scopes.",
-            scoped_products.join(", "),
-            unscoped_products.join(", "),
+            join_english_list(scoped_products),
+            join_english_list(unscoped_products),
         ),
         (false, true) => format!(
             "People who sign in through `{kind}` at its identity provider receive {roles_text} on {}.",
-            scoped_products.join(", "),
+            join_english_list(scoped_products),
         ),
         (true, _) => format!(
             "People who sign in through `{kind}` at its identity provider reach {} without scopes.",
-            unscoped_products.join(", "),
+            join_english_list(unscoped_products),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_exchange_report_line;
+
+    #[test]
+    fn format_exchange_report_line_uses_grammatical_product_and_role_lists() {
+        assert_eq!(
+            format_exchange_report_line(
+                "citizen",
+                &["resident-applicant".to_owned()],
+                &["casework", "documents"],
+                &["breg"],
+            ),
+            "People who sign in through `citizen` at its identity provider receive `resident-applicant` on casework and documents, and reach breg without scopes."
+        );
+        assert_eq!(
+            format_exchange_report_line(
+                "citizen",
+                &["applicant".to_owned(), "reader".to_owned()],
+                &["breg", "casework", "documents"],
+                &[],
+            ),
+            "People who sign in through `citizen` at its identity provider receive `applicant` and `reader` on breg, casework and documents."
+        );
+        assert_eq!(
+            format_exchange_report_line("citizen", &[], &[], &["breg"]),
+            "People who sign in through `citizen` at its identity provider reach breg without scopes."
+        );
     }
 }

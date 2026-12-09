@@ -536,12 +536,39 @@ async fn widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in() {
             "scope": 42,
         }),
     );
+    let widened_jwt_scp_string = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": CASEWORK_AUDIENCE,
+            "scp": "casework:work casework:admin",
+        }),
+    );
+    let widened_jwt_scp_array = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": CASEWORK_AUDIENCE,
+            "scp": ["casework:work", "casework:admin"],
+        }),
+    );
+    let malformed_jwt_scp = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": CASEWORK_AUDIENCE,
+            "scp": 42,
+        }),
+    );
 
     for second_answer in [
         json!({"scope": "casework:work casework:admin"}),
         json!({"access_token": widened_jwt_string}),
         json!({"access_token": widened_jwt_array}),
         json!({"access_token": malformed_jwt_scope}),
+        json!({"access_token": widened_jwt_scp_string}),
+        json!({"access_token": widened_jwt_scp_array}),
+        json!({"access_token": malformed_jwt_scp}),
     ] {
         harness
             .issuer
@@ -618,10 +645,28 @@ async fn empty_exchange_scope_request_refuses_any_returned_response_or_claim_sco
             "scope": ["records:read"],
         }),
     );
+    let scoped_scp_claim = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": PERSON_AUDIENCE,
+            "scp": "records:read",
+        }),
+    );
+    let scoped_scp_array_claim = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": PERSON_AUDIENCE,
+            "scp": ["records:read"],
+        }),
+    );
     for first_answer in [
         json!({"scope": "records:read"}),
         json!({"access_token": scoped_claim}),
         json!({"access_token": scoped_array_claim}),
+        json!({"access_token": scoped_scp_claim}),
+        json!({"access_token": scoped_scp_array_claim}),
     ] {
         harness.issuer.exchange_answers(vec![first_answer]);
         let answer = harness.sign_in_attempt("/staff/", "person").await;

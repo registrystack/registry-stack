@@ -30,9 +30,9 @@ pub use outbound::{
     send_failure_kind, transport_protects_the_credential, OutboundOptions,
 };
 pub use private_key_jwt::{
-    valid_resource_uri, valid_scope_token, validate_requested_scopes, ExchangedIdToken,
-    PrivateKeyJwt, PrivateKeyJwtConfig, RedeemedAuthorizationCode, SubjectTokenType,
-    DEFAULT_ASSERTION_LIFETIME_SECONDS, DEFAULT_REFRESH_MARGIN_SECONDS,
+    scope_claim_tokens, valid_resource_uri, valid_scope_token, validate_requested_scopes,
+    ExchangedIdToken, PrivateKeyJwt, PrivateKeyJwtConfig, RedeemedAuthorizationCode,
+    SubjectTokenType, DEFAULT_ASSERTION_LIFETIME_SECONDS, DEFAULT_REFRESH_MARGIN_SECONDS,
     MAXIMUM_ASSERTION_LIFETIME_SECONDS, MAXIMUM_REQUESTED_SCOPES, MAXIMUM_REQUESTED_SCOPE_BYTES,
     MAXIMUM_SCOPE_PARAMETER_BYTES,
 };

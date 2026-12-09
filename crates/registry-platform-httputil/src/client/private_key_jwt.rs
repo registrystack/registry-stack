@@ -325,9 +325,10 @@ fn split_scope_string(value: &str) -> Result<Vec<&str>, ()> {
     Ok(tokens)
 }
 
-/// Parse an issuer's standard scope claim as an OAuth scope string or an
-/// array of scope tokens. Any malformed member makes the whole claim unusable.
-fn scope_claim_tokens(claim: &serde_json::Value) -> Option<Vec<&str>> {
+/// Parse an issuer's standard scope claim as an OAuth scope string (bounded by
+/// [`MAXIMUM_SCOPE_PARAMETER_BYTES`]) or an array of scope tokens. Any
+/// malformed member makes the whole claim unusable.
+pub fn scope_claim_tokens(claim: &serde_json::Value) -> Option<Vec<&str>> {
     match claim {
         serde_json::Value::String(value) => split_scope_string(value).ok(),
         serde_json::Value::Array(values) => values
@@ -3576,5 +3577,40 @@ mod tests {
         let rendered = format!("{redeemed:?}");
         assert!(!rendered.contains(ISSUED_CREDENTIAL), "{rendered}");
         assert!(!rendered.contains("synthetic-id-token"), "{rendered}");
+    }
+
+    #[test]
+    fn scope_claim_tokens_parses_strings_and_arrays_within_bounds() {
+        assert_eq!(scope_claim_tokens(&json!("")), Some(vec![]));
+        assert_eq!(
+            scope_claim_tokens(&json!("records:read casework:work")),
+            Some(vec!["records:read", "casework:work"])
+        );
+        assert_eq!(scope_claim_tokens(&json!([])), Some(vec![]));
+        assert_eq!(
+            scope_claim_tokens(&json!(["records:read", "casework:work"])),
+            Some(vec!["records:read", "casework:work"])
+        );
+        let at_limit = "a".repeat(MAXIMUM_SCOPE_PARAMETER_BYTES);
+        assert_eq!(
+            scope_claim_tokens(&json!(at_limit)),
+            Some(vec![at_limit.as_str()])
+        );
+        let over_limit = "a".repeat(MAXIMUM_SCOPE_PARAMETER_BYTES + 1);
+        for malformed in [
+            json!(over_limit),
+            json!(" records:read"),
+            json!("records:read "),
+            json!("records:read  casework:work"),
+            json!("records:read\tcasework:work"),
+            json!(["records:read", "bad scope"]),
+            json!(["records:read", 42]),
+            json!(42),
+            json!(null),
+            json!(true),
+            json!({"scope": "records:read"}),
+        ] {
+            assert_eq!(scope_claim_tokens(&malformed), None, "{malformed}");
+        }
     }
 }
