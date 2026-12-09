@@ -276,6 +276,7 @@ fn unclassified_binary_payload_is_rejected() {
         "registry-language-server-extra-v0.44.0-linux-amd64",
         "registry-session-v0.44.0-macos-arm64",
         "registry-session-v0.44.0-windows-amd64",
+        "documents-v0.44.0-linux-amd64",
     ] {
         let mut value = stack_v3_document();
         push_binary_payload(&mut value, name);

@@ -586,19 +586,23 @@ class NightlyTest(unittest.TestCase):
         self.assertIn("coordinator", reviewed["images"])
         self.assertIn("coordinator", reviewed_images)
 
-    def test_no_nightly_roster_carries_the_document_store_while_it_is_held_out(self):
-        # The Document Store is held out by DOCUMENTS_FIRST_RELEASE and has no
-        # release packaging yet, so no nightly roster profile may name it.
-        self.assertIsNone(nightly.release_roster.DOCUMENTS_FIRST_RELEASE)
-        for base in ("0.44.0", "1.0.0"):
+    def test_nightlies_carry_the_document_store_binaries_from_base_v0_57_0(self):
+        # Nightlies follow DOCUMENTS_FIRST_RELEASE for the binaries and
+        # installer and never carry the Document Store image.
+        self.assertEqual((0, 57, 0), nightly.release_roster.DOCUMENTS_FIRST_RELEASE)
+        for base, released in (("0.44.0", False), ("0.56.0", False), ("0.57.0", True), ("1.0.0", True)):
             with self.subTest(base=base):
-                roster = nightly.current_roster(
-                    base, f"v{base}-nightly.20261022.{SHA}"
+                tag = f"v{base}-nightly.20261022.{SHA}"
+                roster = nightly.current_roster(base, tag)
+                self.assertFalse(
+                    any(name.startswith("documents") for name in roster["images"])
                 )
-                for field in ("images", "installers", "payloads"):
-                    self.assertFalse(
-                        any(name.startswith("documents") for name in roster[field])
-                    )
+                self.assertEqual(released, "documents" in roster["installers"])
+                self.assertEqual(
+                    released, f"documents-{tag}-linux-amd64" in roster["payloads"]
+                )
+                if released:
+                    self.assertEqual(nightly.V2_8_ROSTER_PROFILE, roster["profile"])
 
     @roster_patch("release_roster.COORDINATOR_FIRST_RELEASE", (0, 42, 0))
     @roster_patch("release_roster.COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE", (0, 42, 0))

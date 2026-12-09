@@ -1074,7 +1074,7 @@ fn an_installable_component_is_missing_with_the_install_command_unchanged() {
 }
 
 #[test]
-fn a_missing_document_store_tool_names_the_variable_and_not_install() {
+fn a_missing_document_store_tool_names_its_install_and_the_variable() {
     let workspace = Workspace::new();
     let deployment = workspace.deployment();
     let output = workspace.path("out");
@@ -1095,9 +1095,9 @@ fn a_missing_document_store_tool_names_the_variable_and_not_install() {
     assert_eq!(run.status.code(), Some(1));
     let stderr = text(&run.stderr);
     assert!(
-        stderr.contains("not installable through rstack yet")
+        stderr.contains("Run rstack install documents.")
             && stderr.contains("RSTACK_DOCUMENTSCTL_BIN")
-            && !stderr.contains("rstack install"),
+            && !stderr.contains("not installable through rstack yet"),
         "{stderr}"
     );
 }
@@ -1351,7 +1351,15 @@ fn a_missing_product_binary_is_reported() {
         stderr.contains("registry-mcp") && stderr.contains("RSTACK_MCP_BIN"),
         "{stderr}"
     );
-    assert!(!stderr.contains("rstack install"), "{stderr}");
+    // The Document Store tool installs through rstack; registry-mcp does not.
+    assert!(stderr.contains("Run rstack install documents."), "{stderr}");
+    assert!(!stderr.contains("rstack install mcp"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "mcp (registry-mcp) is missing. The tool is not installable through rstack yet."
+        ),
+        "{stderr}"
+    );
 }
 
 #[test]

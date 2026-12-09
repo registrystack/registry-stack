@@ -21,7 +21,7 @@ an authorized caller, from a reviewed template through an operator-configured
 provider), **Registry Coordinator** (finite, reviewed workflows of product
 API calls separated by durable waits), **Document Store** (document bytes held
 in custody for an owning system, with an exact, verified version released to
-the recipient a document grant names; held out of releases), **Registry
+the recipient a document grant names; released from v0.57.0), **Registry
 Discovery** (a curated, immutable index over public provider descriptions),
 and **Registry Adapter** (a governed facade exposing a standard registry API
 over a source an institution already operates, from reviewed, digest-pinned
@@ -309,8 +309,9 @@ request to Casework as a producer; Coordinator is not a Review provider.
 `registry-documentsctl`, `registry-documents-client`) owns its custody records,
 document grants, stored bytes, content verification state, and audit journal;
 why a document exists, who it concerns, and whether a recipient is entitled to
-it stay with the owning system. It is held out of releases while
-`DOCUMENTS_FIRST_RELEASE` in `release/scripts/release_roster.py` is unset. No
+it stay with the owning system. Its binaries and installer ship from v0.57.0
+under `DOCUMENTS_FIRST_RELEASE` in `release/scripts/release_roster.py`; its
+image stays held while `DOCUMENTS_IMAGE_FIRST_RELEASE` is unset. No
 Document Store crate reaches a BReg, Casework, Coordinator, Evidence,
 Messaging, or Scheduling crate, and no product crate reaches the Document
 Store runtime or `documentsctl`: products reach it over its public HTTP

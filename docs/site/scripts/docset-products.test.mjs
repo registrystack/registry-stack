@@ -73,16 +73,23 @@ test('the latest docset publishes Registry Coordinator', () => {
   );
 });
 
-// The Document Store is unreleased and held out of releases. The latest
-// docset publishes it from main source, and no archived docset names it.
-test('the latest docset alone publishes the Document Store', () => {
+// The Document Store ships its binaries from v0.57.0. The latest docset
+// publishes it from main source, and no docset archived before v0.57.0
+// names it.
+test('the latest docset publishes the Document Store and no earlier archive does', () => {
   const manifest = parse(readFileSync(resolve(siteRoot, 'src/data/docsets.yaml'), 'utf8'));
-  for (const docset of manifest.docsets) {
-    assert.deepEqual(
-      docset.products?.['registry-documents'],
-      docset.id === 'latest' ? { version: 'main source (unreleased)', ref: 'HEAD' } : undefined,
-      docset.id,
-    );
+  const latest = manifest.docsets.find((docset) => docset.id === 'latest');
+  assert.deepEqual(
+    latest.products?.['registry-documents'],
+    { version: 'main source (unreleased)', ref: 'HEAD' },
+  );
+  const earlier = manifest.docsets.filter((docset) => {
+    const match = /^v0\.(\d+)\.\d+$/.exec(docset.id);
+    return match !== null && Number(match[1]) < 57;
+  });
+  assert.ok(earlier.length > 0, 'docsets.yaml must keep archived docsets');
+  for (const docset of earlier) {
+    assert.equal(docset.products?.['registry-documents'], undefined, docset.id);
   }
 });
 

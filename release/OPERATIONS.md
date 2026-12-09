@@ -217,7 +217,8 @@ exclude its image, binaries, installers, and client namespace.
 `BREG_SERVICES_FIRST_RELEASE`, `MESSAGING_FIRST_RELEASE`,
 `RENDER_FIRST_RELEASE`, and `EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE` in
 `release/scripts/release_roster.py` own those boundaries. The Document Store
-is held out of every release while `DOCUMENTS_FIRST_RELEASE` is `None`.
+binaries, installer pair and `rstack` component join from `v0.57.0` under
+`DOCUMENTS_FIRST_RELEASE`; its image stays held.
 `SESSION_FIRST_RELEASE` adds the `registry-session` binary for Linux amd64,
 Linux arm64 and macOS arm64 from `v0.51.0`. It is a standalone asset of the
 `session` release unit, not an `rstack` component, and has no installer.

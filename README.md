@@ -40,10 +40,10 @@ release manifests, and docs.
 
 ## What It Includes
 
-Registry Stack ships ten installable products on one release train. Each has
-its own deployment contract and adopter tooling, and each one is optional. An
-eleventh, the Document Store, is documented and built from source but held out
-of releases.
+Registry Stack ships eleven installable products on one release train. Each
+has its own deployment contract and adopter tooling, and each one is optional.
+The eleventh, the Document Store, is in Beta: its binaries and installer ship
+from v0.57.0, and its container image follows under its own release gate.
 
 - **Base Registry Engine:** a configuration-defined writable registry backed by
   PostgreSQL. A registry project declares Record Types, relationships,
@@ -93,6 +93,10 @@ of releases.
   over a source an institution already operates, from reviewed, digest-pinned
   packs. Binaries and installer ship from v0.46.0.
   Docs: [Registry Adapter](products/adapter/README.md).
+- **Document Store:** holds document bytes in custody for an owning system
+  and releases one exact, verified version to the recipient a document grant
+  names. In Beta: binaries and installer ship from v0.57.0.
+  Docs: [Document Store](products/documents/README.md).
 
 Evidence Gateway reads its sources through reviewed Adapter pack routes, such
 as a fixed Base Registry Engine route or another bounded HTTP endpoint, and
@@ -114,7 +118,7 @@ Use the product-owned projects to inspect each component separately:
 | Registry Coordinator | [Maintained flows](products/coordinator/README.md#start-from-a-maintained-project), including external directory and job examples |
 | Registry Scheduling | [Exact-time project](products/scheduling/examples/standalone-exact-time/) and [arrival-window project](products/scheduling/examples/standalone-arrival-window/), with [setup instructions](products/scheduling/README.md#start-from-an-authored-project) |
 | Registry Messaging | [Starter project](products/messaging/examples/starter/) and [local development instructions](products/messaging/README.md) |
-| Document Store | [Starter project](products/documents/examples/starter/) with three document policies and event hooks, held out of releases ([product notes](products/documents/README.md)) |
+| Document Store | [Starter project](products/documents/examples/starter/) with three document policies and event hooks, in Beta from v0.57.0 ([product notes](products/documents/README.md)) |
 | Registry Discovery | [Offline catalog project](products/discovery/fixtures/project/README.md) |
 | Registry Manifest | [Static publication examples](products/manifest/examples/README.md) |
 | Registry Render | [Receipt, certificate, and card bundles](products/render/bundles/), with [compile instructions](products/render/README.md#the-10-minute-path) |

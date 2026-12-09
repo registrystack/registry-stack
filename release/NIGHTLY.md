@@ -66,8 +66,8 @@ v0.52.0 use v2.6, which carries the Coordinator binaries without the image.
 `registry-stack.nightly-roster.v2.8` and `registry-stack.nightly-roster.v2.9`
 add the Registry Document Store `documents` and `documentsctl` binaries on all
 three platforms and the `documents` installer to v2.6 and v2.7 respectively,
-from the base version that `DOCUMENTS_FIRST_RELEASE` names. No nightly carries
-them while it is `None`, and no profile carries the Document Store image.
+from base version v0.57.0, which `DOCUMENTS_FIRST_RELEASE` names. No profile
+carries the Document Store image.
 No profile carries the Session binary or image. Numbered releases add the
 binary in v0.51.0 and the image in v0.52.0.
 An incompatible inventory requires a new schema and profile. The reader still accepts frozen
