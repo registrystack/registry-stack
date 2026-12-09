@@ -348,9 +348,18 @@ native_image registry-session
 native_image casework caseworkctl
 docker build --quiet --build-arg FUNCTIONS_HOST_VERSION=0.57.0 \
   --tag "one-host-host-$suffix" "$recipe" >/dev/null
+built_images+=("one-host-host-$suffix")
 test "$(docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges "one-host-host-$suffix" --version)" = "functions-host 0.57.0"
-built_images+=("one-host-host-$suffix")
+docker run --rm --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --entrypoint /bin/bash "one-host-host-$suffix" -ec '
+    test "$(id -u):$(id -g)" = 65532:65532
+    if command -v npm || command -v yarn; then
+      printf "The runtime image contains a build-stage package manager.\n" >&2
+      exit 1
+    fi
+    node --input-type=module -e "await import(\"srvx\"); await import(\"undici\")"
+  '
 host_digest=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$REGISTRY_FUNCTIONS_BUNDLE,target=/run/bundle,readonly" \
   "one-host-host-$suffix" --digest /run/bundle)
 [[ "$host_digest" == "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" ]] || refuse 'The host bundle digest differs from the preview export.'
