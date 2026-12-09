@@ -600,6 +600,10 @@ class Installation:
         if expected_digest and digest != expected_digest:
             raise OperationError("The configured package changed during the operation.")
         name = job["metadata"]["name"]
+        if product == "coordinator" and kind == "apply-initial":
+            prior = self.kubectl("get", "job", name, "--ignore-not-found", "-o", "name")
+            if prior.strip():
+                raise OperationError(f"Reviewed Coordinator Job {name} already exists. Inspect its outcome and deployment-status before retrying.")
         if policy:
             self.kubectl("create", "-f", "-", "-o", "name", data=json.dumps(policy))
         # If creation times out, the Job might still exist. Leave the lock for
