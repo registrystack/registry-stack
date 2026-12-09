@@ -825,3 +825,235 @@ async fn a_verification_of_content_being_removed_is_not_replayed() {
     .await);
     assert_eq!(view["state"], "expired");
 }
+
+/// How many sessions wait, directly or behind another waiter, on a lock
+/// this deployment's admin session holds. It reads `pg_locks`, which is
+/// read afresh on every statement, where the activity view would be read
+/// once for the admin session's whole open transaction.
+const WAITING_BEHIND_ADMIN: &str = "
+    WITH RECURSIVE waiting(pid) AS (
+        SELECT pid FROM pg_locks
+         WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+      UNION
+        SELECT lock.pid FROM pg_locks AS lock, waiting
+         WHERE NOT lock.granted AND waiting.pid = ANY(pg_blocking_pids(lock.pid)))
+    SELECT count(*) FROM waiting";
+
+/// Wait until `settled` holds for the number of sessions waiting behind
+/// the admin session: an observed database wait, never a guessed sleep.
+async fn settle(deployment: &Deployment, settled: impl Fn(i64) -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if settled(deployment.scalar::<i64>(WAITING_BEHIND_ADMIN).await) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the concurrent work reaches the expected wait");
+}
+
+/// A discard of a dead-lettered verification and another instance's
+/// startup under a new verifier binding run concurrently over one version.
+/// The admin session holds the version's row until both wait behind it or
+/// have finished, so each starts before the other can commit. When
+/// `discard_first`, the discard starts first; otherwise the sweep does. Returns the discard's answer, the second instance, and the
+/// document and version.
+async fn discard_beside_a_rebinding_start(
+    discard_first: bool,
+    seed: u8,
+) -> (
+    Deployment,
+    Answer,
+    registry_documents::runtime::Prepared,
+    Api,
+    String,
+    String,
+) {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, version) = uploaded(&api, POLICY_A, seed).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+
+    deployment
+        .execute(&format!(
+            "BEGIN; SELECT 1 FROM documents_versions WHERE version_id = '{version}' FOR UPDATE"
+        ))
+        .await;
+    // The second instance writes its own journal, as each instance does.
+    let rebound = FakeVerifier::new("binding-b", APPROVE);
+    let runtime = deployment.directory.path().join("runtime-rebound.yaml");
+    let audit = deployment.audit_path().display().to_string();
+    let contents = std::fs::read_to_string(&deployment.runtime).unwrap();
+    assert!(contents.contains(&audit));
+    std::fs::write(
+        &runtime,
+        contents.replace(
+            &audit,
+            &deployment
+                .directory
+                .path()
+                .join("audit-rebound.ndjson")
+                .display()
+                .to_string(),
+        ),
+    )
+    .unwrap();
+    let starting = || {
+        let (runtime, rebound) = (runtime.clone(), rebound.clone());
+        tokio::spawn(async move {
+            prepare_with_verifier(&runtime, rebound, support::TEST_POSTURE)
+                .await
+                .expect("the rebound runtime prepares")
+        })
+    };
+    let discarding = || {
+        let (api, item) = (api.clone(), item.clone());
+        tokio::spawn(async move { act_at(&api, OPERATOR, &item, "discard", 1).await })
+    };
+    let (rebinding, discard) = if discard_first {
+        let discard = discarding();
+        settle(&deployment, |waiting| {
+            usize::try_from(waiting).unwrap() + usize::from(discard.is_finished()) == 1
+        })
+        .await;
+        let rebinding = starting();
+        settle(&deployment, |waiting| {
+            usize::try_from(waiting).unwrap()
+                + usize::from(discard.is_finished())
+                + usize::from(rebinding.is_finished())
+                == 2
+        })
+        .await;
+        (rebinding, discard)
+    } else {
+        let rebinding = starting();
+        settle(&deployment, |waiting| waiting == 1).await;
+        let discard = discarding();
+        settle(&deployment, |waiting| {
+            usize::try_from(waiting).unwrap() + usize::from(discard.is_finished()) == 2
+        })
+        .await;
+        (rebinding, discard)
+    };
+    deployment.execute("COMMIT").await;
+    let answer = discard.await.unwrap();
+    let rebound_prepared = rebinding.await.unwrap();
+    let rebound_api = Api::new(&rebound_prepared);
+    drop((prepared, api));
+    (
+        deployment,
+        answer,
+        rebound_prepared,
+        rebound_api,
+        document,
+        version,
+    )
+}
+
+/// The state of every verification job of `version`, by generation.
+async fn verification_jobs_of(deployment: &Deployment, version: &str) -> Vec<(String, i64)> {
+    deployment
+        .admin
+        .query(
+            &format!(
+                "SELECT state, generation FROM {}.documents_verification_jobs
+                  WHERE version_id = $1 ORDER BY state, part",
+                deployment.schema
+            ),
+            &[&Uuid::parse_str(version).unwrap()],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_discard_committed_while_a_rebinding_sweep_waits_is_never_released() {
+    let (deployment, answer, prepared, api, document, version) =
+        discard_beside_a_rebinding_start(true, 14).await;
+    let view = ok(&answer);
+    assert_eq!(view["state"], "expired");
+    assert_eq!(view["generation"], 2);
+
+    // The sweep read the discard: the version keeps its one, discarded
+    // job, and the later verifier neither attempts nor releases it.
+    assert_eq!(
+        verification_jobs_of(&deployment, &version).await,
+        [("expired".to_owned(), 2)]
+    );
+    assert_eq!(prepared.verify_due().await, 0);
+    api.download(CITIZEN, &document, &version)
+        .await
+        .assert_problem(ProblemCode::DocumentVersionNotReleasable);
+}
+
+#[tokio::test]
+async fn a_discard_after_a_rebinding_sweep_read_the_job_is_refused_and_ends_nothing() {
+    let (deployment, answer, prepared, _api, _document, version) =
+        discard_beside_a_rebinding_start(false, 15).await;
+    // The sweep moved the version to the new binding first, so the job the
+    // operator read is no longer the version's current job: the discard is
+    // refused and never reported as done.
+    answer.assert_problem(ProblemCode::OperatorNotDeadLettered);
+    let jobs = verification_jobs_of(&deployment, &version).await;
+    assert_eq!(jobs.len(), 2, "{jobs:?}");
+    assert!(jobs.contains(&("dead-lettered".to_owned(), 1)), "{jobs:?}");
+    assert!(jobs.contains(&("pending".to_owned(), 1)), "{jobs:?}");
+    let outcomes: Vec<Value> = entries_of(&deployment, OPERATOR_ACTION_EVENT)
+        .into_iter()
+        .filter(|entry| entry["phase"] == "response")
+        .map(|entry| entry["record"]["outcome"].clone())
+        .collect();
+    assert!(!outcomes.contains(&json!("discarded")), "{outcomes:?}");
+    // The version is verified under the new binding like any other.
+    assert_eq!(prepared.verify_due().await, 1);
+}
+
+#[tokio::test]
+async fn an_action_s_idempotency_record_keeps_neither_its_reason_nor_a_plain_digest_of_it() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 16).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    let key = "operator-discard-0001";
+
+    // A repeat under the key answers the first outcome; another reason
+    // under the key is another command.
+    let first = ok(&act(&api, OPERATOR, &item, "discard", key, &body(1)).await);
+    assert_eq!(
+        ok(&act(&api, OPERATOR, &item, "discard", key, &body(1)).await),
+        first
+    );
+    act(
+        &api,
+        OPERATOR,
+        &item,
+        "discard",
+        key,
+        &json!({"expectedGeneration": 1, "reason": "another reason"}),
+    )
+    .await
+    .assert_problem(ProblemCode::IdempotencyKeyReused);
+
+    // The record holds no reason text and no unkeyed digest of it, nor of
+    // the body that carried it.
+    let record: String = deployment
+        .scalar(&format!(
+            "SELECT row_to_json(record)::text FROM documents_idempotency AS record
+              WHERE resource_id = '{version}'"
+        ))
+        .await;
+    let plain = |text: &str| support::sha256(text.as_bytes())["sha256:".len()..].to_owned();
+    let canonical_body = format!(r#"{{"expectedGeneration":1,"reason":"{REASON}"}}"#);
+    assert!(!record.contains(REASON), "{record}");
+    assert!(!record.contains(&plain(REASON)), "{record}");
+    assert!(!record.contains(&plain(&canonical_body)), "{record}");
+}

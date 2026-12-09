@@ -1097,7 +1097,8 @@ invariants:
       of two racing commands exactly one commits. The idempotency key is
       scoped to the caller, the action, and the item and held under a
       transaction lock for the whole action; it is recorded only after the
-      change commits.
+      change commits, with a body digest over the generation and the keyed
+      reason reference, never over the reason text.
     refusal: >-
       Answer 404 resource.not-found byte for byte as for an unknown item,
       403 profile.not-authorized to an operator without recovery authority,
@@ -1121,7 +1122,12 @@ invariants:
       next generation and leaves the version pending and suspended; nothing
       claims, replays, or re-arms an expired job, and the verifier binding
       sweep skips a version whose current job was discarded, so a later
-      verifier cannot verify it. The custodian may still remove it. An
+      verifier cannot verify it. The discard and the sweep each lock the
+      version row before they read or change its job, so a sweep run by
+      another instance starting under a new binding reads a discard that
+      committed first, and a discard after the sweep moved the version finds
+      its job no longer current and changes nothing. The custodian may still
+      remove it. An
       erasure discard is refused before its idempotency key is read and
       changes nothing. A hook delivery discard runs through the shared
       discard, which leaves the row expired with its attempt count and is
@@ -1132,8 +1138,9 @@ invariants:
       the discarded version, 409 operator.erasure-discard-refused with the job
       still dead-lettered, the version erasure-pending, and its bytes held,
       409 operator.not-dead-lettered to a replay or discard of a discarded
-      item, and 409 operator.not-recoverable to a replay of a verification
-      whose content is being removed.
+      item or to a discard of a job a binding sweep has just replaced, and
+      409 operator.not-recoverable to a replay of a verification whose
+      content is being removed.
     negativeTest:
       path: crates/registry-documents/tests/postgres_operator_actions.rs
       name: a_discarded_verification_never_releases_its_version

@@ -234,12 +234,23 @@ pub async fn replay(
 /// never released; its custodian may still remove it. The update locks the
 /// row and changes it only while it is dead-lettered at
 /// `expected_generation`, so a concurrent replay or discard changes it at
-/// most once. Returns whether it changed the job.
+/// most once. It first locks the version row, which the binding sweep
+/// ([`sweep_bindings`]) locks before it reads job states, so a discard and
+/// a sweep of one version run one after the other: a sweep that moved the
+/// version first leaves this job no longer current, and the discard changes
+/// nothing; a discard that commits first is read by the sweep. Returns
+/// whether it changed the job.
 pub(crate) async fn discard(
     transaction: &Transaction<'_>,
     version_id: Uuid,
     expected_generation: i64,
 ) -> Result<bool, tokio_postgres::Error> {
+    transaction
+        .execute(
+            "SELECT 1 FROM documents_versions WHERE version_id = $1 FOR SHARE",
+            &[&version_id],
+        )
+        .await?;
     let changed = transaction
         .execute(
             &format!(
@@ -1043,6 +1054,11 @@ impl DispatchTransport for VerificationTransport {
     }
 }
 
+/// A version the binding sweep moves to the binding `$1`: finalized,
+/// unrejected, not being erased, and recorded under another binding.
+const SWEPT_VERSION: &str = "v.upload_state = 'finalized' AND v.verification_state <> 'rejected'
+     AND v.erasure_state = 'none' AND v.verification_binding_digest <> $1";
+
 /// Suspend every finalized, unrejected version recorded under a verifier
 /// binding other than `binding`, record it under `binding`, and give it a
 /// pending job under that binding. A job that already finished under the
@@ -1050,19 +1066,34 @@ impl DispatchTransport for VerificationTransport {
 /// other binding is cancelled, so no worker spends an attempt on a binding
 /// that can no longer record a verdict. A version whose job an operator
 /// discarded ([`discard`]) is left as it is: it is never verified again.
-/// Returns how many versions were suspended.
+/// The sweep locks every version it may move before it reads their job
+/// states, in a later statement that sees every discard committed while it
+/// waited for those locks. Returns how many versions were suspended.
 pub async fn sweep_bindings(store: &PostgresStore, binding: &str) -> Result<u64, StoreError> {
     let mut client = store.client().await?;
     let transaction = client.transaction().await?;
     store.fence(&transaction).await?;
+    let candidates: Vec<Uuid> = transaction
+        .query(
+            &format!(
+                "SELECT v.version_id FROM documents_versions AS v
+                  WHERE {SWEPT_VERSION}
+                  ORDER BY v.version_id
+                    FOR NO KEY UPDATE"
+            ),
+            &[&binding],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0))
+        .collect::<Result<_, _>>()?;
     let rows = transaction
         .query(
             &format!(
                 "UPDATE documents_versions AS v
                     SET eligibility = 'suspended', verification_binding_digest = $1,
                         revision = v.revision + 1
-                  WHERE v.upload_state = 'finalized' AND v.verification_state <> 'rejected'
-                    AND v.erasure_state = 'none' AND v.verification_binding_digest <> $1
+                  WHERE v.version_id = ANY($3) AND {SWEPT_VERSION}
                     AND NOT EXISTS (
                         SELECT 1 FROM documents_verification_jobs AS j
                          WHERE j.version_id = v.version_id AND j.state = 'expired'
@@ -1070,7 +1101,7 @@ pub async fn sweep_bindings(store: &PostgresStore, binding: &str) -> Result<u64,
                   RETURNING v.version_id",
                 current = current_part_condition("$2"),
             ),
-            &[&binding, &JOB_DOMAIN],
+            &[&binding, &JOB_DOMAIN, &candidates],
         )
         .await?;
     for row in &rows {
