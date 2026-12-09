@@ -408,13 +408,15 @@ documents:
     pathType: Prefix
     tls:
       secretName: ""
+  # Uploads, downloads and verifications hold whole versions in memory and can
+  # reach about 512 MiB together at the default transfer budget.
   resources:
     requests:
       cpu: 100m
-      memory: 128Mi
+      memory: 256Mi
     limits:
       cpu: 500m
-      memory: 512Mi
+      memory: 1Gi
   # One documentsctl command as a Job: plan, apply or status.
   operation:
     enabled: false
