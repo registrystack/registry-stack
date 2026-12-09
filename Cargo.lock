@@ -7023,9 +7023,11 @@ dependencies = [
 name = "registry-documentsctl"
 version = "0.57.0"
 dependencies = [
+ "axum",
  "clap",
  "registry-cli-report",
  "registry-documents",
+ "registry-documents-client",
  "registry-documents-core",
  "registry-platform-buildinfo",
  "registry-platform-config",
@@ -7038,6 +7040,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "url",
  "uuid",
  "zeroize",
 ]

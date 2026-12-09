@@ -608,3 +608,16 @@ decisions:
       change itself is journaled once.
     evidence:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_repeated_command_answers_its_first_outcome_and_another_body_under_its_key_is_refused}
+  - id: DOCUMENTS-DEC-45
+    subject: The queue gauges count what the operator list routes show
+    decision: >-
+      documents_verification_jobs and its oldest overdue age count a content
+      verification job only while it is the job under its version's current
+      verifier binding, the one the operator routes list and replay. A job a
+      later binding superseded keeps its stored row and state, but it is not
+      counted, so a dead letter no operator can see or act on never holds a
+      dead-letter alert up. The erasure and hook delivery gauges count every
+      row of their tables, which are exactly the items the routes show to an
+      operator of every policy.
+    evidence:
+      - {path: crates/registry-documents/tests/postgres_metrics.rs, name: every_queue_gauge_counts_what_the_operator_lists_show_state_by_state}

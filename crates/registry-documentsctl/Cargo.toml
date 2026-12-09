@@ -39,6 +39,7 @@ registry-rstack-dev.workspace = true
 clap.workspace = true
 registry-cli-report.workspace = true
 registry-documents.workspace = true
+registry-documents-client.workspace = true
 registry-documents-core.workspace = true
 registry-platform-buildinfo.workspace = true
 registry-platform-config.workspace = true
@@ -49,10 +50,12 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt"] }
+url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 registry-platform-provision = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tokio-postgres.workspace = true

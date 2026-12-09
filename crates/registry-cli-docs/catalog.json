@@ -17487,7 +17487,7 @@
         {
           "name": "verification",
           "invocation": "documentsctl verification",
-          "about": "Inspect and replay dead-lettered content verification jobs",
+          "about": "Inspect, replay, and discard content verification jobs",
           "long_about": null,
           "usage": "documentsctl verification [OPTIONS] <COMMAND>",
           "arguments": [],
@@ -17521,15 +17521,42 @@
             {
               "name": "list",
               "invocation": "documentsctl verification list",
-              "about": "List the oldest dead-lettered content verification jobs",
+              "about": "List the oldest dead-lettered content verification jobs, or over HTTP one page of the jobs in any state",
               "long_about": null,
-              "usage": "documentsctl verification list [OPTIONS] --runtime-config <FILE>",
+              "usage": "documentsctl verification list [OPTIONS] <--runtime-config <FILE>|--url <URL>>",
               "arguments": [],
               "options": [
                 {
                   "display": "--runtime-config <FILE>",
-                  "description": "Runtime configuration file",
-                  "always_required": true,
+                  "description": "Runtime configuration file: reach the database directly",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included: call its operator routes instead of reaching the database",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token, with --url. Never printed",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority, with --url",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -17546,12 +17573,159 @@
                 },
                 {
                   "display": "--limit <COUNT>",
-                  "description": "The most dead letters to report, oldest first",
+                  "description": "The most items to report, oldest first: up to 500 dead letters from the database, or a page of up to 100 over HTTP",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
                     "50"
                   ],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--state <STATE>",
+                  "description": "Only jobs in this state, with --url. The database mode lists dead-lettered jobs alone",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--cursor <CURSOR>",
+                  "description": "The page after the one that reported this cursor, with --url",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [
+                {
+                  "kind": "required-exactly-one",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--url <URL>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--ca-file <FILE>",
+                    "--runtime-config <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--cursor <CURSOR>",
+                    "--runtime-config <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--state <STATE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--token-file <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--url <URL>"
+                  ]
+                }
+              ],
+              "subcommands": []
+            },
+            {
+              "name": "show",
+              "invocation": "documentsctl verification show",
+              "about": "Read one content verification job over HTTP",
+              "long_about": null,
+              "usage": "documentsctl verification show [OPTIONS] --url <URL> --token-file <FILE> --version-id <UUID>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token. Never printed",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--version-id <UUID>",
+                  "description": "The document version whose job is read",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
                   "possible_values": [],
                   "environment": null
                 },
@@ -17587,13 +17761,40 @@
               "invocation": "documentsctl verification replay",
               "about": "Return one dead-lettered content verification job to pending",
               "long_about": null,
-              "usage": "documentsctl verification replay [OPTIONS] --runtime-config <FILE> --version-id <UUID> --expected-generation <GENERATION>",
+              "usage": "documentsctl verification replay [OPTIONS] --version-id <UUID> --expected-generation <GENERATION> <--runtime-config <FILE>|--url <URL>>",
               "arguments": [],
               "options": [
                 {
                   "display": "--runtime-config <FILE>",
-                  "description": "Runtime configuration file",
-                  "always_required": true,
+                  "description": "Runtime configuration file: reach the database directly",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included: call its operator routes instead of reaching the database",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token, with --url. Never printed",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority, with --url",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -17627,6 +17828,24 @@
                   "environment": null
                 },
                 {
+                  "display": "--reason <TEXT>",
+                  "description": "Why the operator acts, 1 to 500 characters, required with --url. The journal keeps a keyed reference to it, never the text",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--idempotency-key <KEY>",
+                  "description": "The action's idempotency key, with --url. Omitted, one is generated and reported: to retry a command whose outcome is unknown, rerun it with that key, which never acts twice",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--format <FORMAT>",
                   "description": "Emit the selected command's report in this format",
                   "always_required": false,
@@ -17650,6 +17869,162 @@
                   "environment": null
                 }
               ],
+              "constraints": [
+                {
+                  "kind": "required-exactly-one",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--url <URL>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--ca-file <FILE>",
+                    "--runtime-config <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--idempotency-key <KEY>",
+                    "--runtime-config <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--reason <TEXT>",
+                    "--runtime-config <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--token-file <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--url <URL>"
+                  ]
+                }
+              ],
+              "subcommands": []
+            },
+            {
+              "name": "discard",
+              "invocation": "documentsctl verification discard",
+              "about": "End one dead-lettered content verification job for good, over HTTP",
+              "long_about": "End one dead-lettered content verification job for good, over HTTP. Irreversible: the job becomes expired and its version is never verified or released; its custodian may still remove the document.",
+              "usage": "documentsctl verification discard [OPTIONS] --url <URL> --token-file <FILE> --version-id <UUID> --expected-generation <GENERATION> --reason <TEXT>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token. Never printed",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--version-id <UUID>",
+                  "description": "The document version whose job is discarded",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--expected-generation <GENERATION>",
+                  "description": "The generation the list or show command reported for the item",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--reason <TEXT>",
+                  "description": "Why the operator acts, 1 to 500 characters. The journal keeps a keyed reference to it, never the text",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--idempotency-key <KEY>",
+                  "description": "The action's idempotency key. Omitted, one is generated and reported: to retry a command whose outcome is unknown, rerun it with that key, which never acts twice",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
               "constraints": [],
               "subcommands": []
             }
@@ -17658,7 +18033,7 @@
         {
           "name": "erasure",
           "invocation": "documentsctl erasure",
-          "about": "Report erasure, and inspect and replay dead-lettered erasure jobs",
+          "about": "Report erasure, and inspect and replay erasure jobs",
           "long_about": null,
           "usage": "documentsctl erasure [OPTIONS] <COMMAND>",
           "arguments": [],
@@ -17745,15 +18120,42 @@
             {
               "name": "list",
               "invocation": "documentsctl erasure list",
-              "about": "List the oldest dead-lettered erasure jobs",
+              "about": "List the oldest dead-lettered erasure jobs, or over HTTP one page of the jobs in any state",
               "long_about": null,
-              "usage": "documentsctl erasure list [OPTIONS] --runtime-config <FILE>",
+              "usage": "documentsctl erasure list [OPTIONS] <--runtime-config <FILE>|--url <URL>>",
               "arguments": [],
               "options": [
                 {
                   "display": "--runtime-config <FILE>",
-                  "description": "Runtime configuration file",
-                  "always_required": true,
+                  "description": "Runtime configuration file: reach the database directly",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included: call its operator routes instead of reaching the database",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token, with --url. Never printed",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority, with --url",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -17770,12 +18172,159 @@
                 },
                 {
                   "display": "--limit <COUNT>",
-                  "description": "The most dead letters to report, oldest first",
+                  "description": "The most items to report, oldest first: up to 500 dead letters from the database, or a page of up to 100 over HTTP",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
                     "50"
                   ],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--state <STATE>",
+                  "description": "Only jobs in this state, with --url. The database mode lists dead-lettered jobs alone",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--cursor <CURSOR>",
+                  "description": "The page after the one that reported this cursor, with --url",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [
+                {
+                  "kind": "required-exactly-one",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--url <URL>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--ca-file <FILE>",
+                    "--runtime-config <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--cursor <CURSOR>",
+                    "--runtime-config <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--state <STATE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--token-file <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--url <URL>"
+                  ]
+                }
+              ],
+              "subcommands": []
+            },
+            {
+              "name": "show",
+              "invocation": "documentsctl erasure show",
+              "about": "Read one erasure job over HTTP",
+              "long_about": null,
+              "usage": "documentsctl erasure show [OPTIONS] --url <URL> --token-file <FILE> --version-id <UUID>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token. Never printed",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--version-id <UUID>",
+                  "description": "The document version whose job is read",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
                   "possible_values": [],
                   "environment": null
                 },
@@ -17811,13 +18360,40 @@
               "invocation": "documentsctl erasure replay",
               "about": "Return one dead-lettered erasure job to pending",
               "long_about": null,
-              "usage": "documentsctl erasure replay [OPTIONS] --runtime-config <FILE> --version-id <UUID> --expected-generation <GENERATION>",
+              "usage": "documentsctl erasure replay [OPTIONS] --version-id <UUID> --expected-generation <GENERATION> <--runtime-config <FILE>|--url <URL>>",
               "arguments": [],
               "options": [
                 {
                   "display": "--runtime-config <FILE>",
-                  "description": "Runtime configuration file",
-                  "always_required": true,
+                  "description": "Runtime configuration file: reach the database directly",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included: call its operator routes instead of reaching the database",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token, with --url. Never printed",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority, with --url",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -17851,6 +18427,24 @@
                   "environment": null
                 },
                 {
+                  "display": "--reason <TEXT>",
+                  "description": "Why the operator acts, 1 to 500 characters, required with --url. The journal keeps a keyed reference to it, never the text",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--idempotency-key <KEY>",
+                  "description": "The action's idempotency key, with --url. Omitted, one is generated and reported: to retry a command whose outcome is unknown, rerun it with that key, which never acts twice",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--format <FORMAT>",
                   "description": "Emit the selected command's report in this format",
                   "always_required": false,
@@ -17867,6 +18461,619 @@
                 {
                   "display": "-h, --help",
                   "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [
+                {
+                  "kind": "required-exactly-one",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--url <URL>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--ca-file <FILE>",
+                    "--runtime-config <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--idempotency-key <KEY>",
+                    "--runtime-config <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--reason <TEXT>",
+                    "--runtime-config <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--token-file <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--runtime-config <FILE>",
+                    "--url <URL>"
+                  ]
+                }
+              ],
+              "subcommands": []
+            },
+            {
+              "name": "discard",
+              "invocation": "documentsctl erasure discard",
+              "about": "Ask to end one erasure job, over HTTP",
+              "long_about": "Ask to end one erasure job, over HTTP. Always refused: an owed erasure is never abandoned. Replay the job once its storage answers, or pause erasure while it does not.",
+              "usage": "documentsctl erasure discard [OPTIONS] --url <URL> --token-file <FILE> --version-id <UUID> --expected-generation <GENERATION> --reason <TEXT>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token. Never printed",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--version-id <UUID>",
+                  "description": "The document version whose job is discarded",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--expected-generation <GENERATION>",
+                  "description": "The generation the list or show command reported for the item",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--reason <TEXT>",
+                  "description": "Why the operator acts, 1 to 500 characters. The journal keeps a keyed reference to it, never the text",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--idempotency-key <KEY>",
+                  "description": "The action's idempotency key. Omitted, one is generated and reported: to retry a command whose outcome is unknown, rerun it with that key, which never acts twice",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "name": "hook",
+          "invocation": "documentsctl hook",
+          "about": "Inspect, replay, and discard hook deliveries over HTTP",
+          "long_about": null,
+          "usage": "documentsctl hook [OPTIONS] <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--format <FORMAT>",
+              "description": "Emit the selected command's report in this format",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "list",
+              "invocation": "documentsctl hook list",
+              "about": "List one page of hook deliveries over HTTP",
+              "long_about": null,
+              "usage": "documentsctl hook list [OPTIONS] --url <URL> --token-file <FILE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token. Never printed",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--limit <COUNT>",
+                  "description": "The most deliveries to report, in capture order",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "50"
+                  ],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--state <STATE>",
+                  "description": "Only deliveries in this state",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--cursor <CURSOR>",
+                  "description": "The page after the one that reported this cursor",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "show",
+              "invocation": "documentsctl hook show",
+              "about": "Read one hook delivery over HTTP",
+              "long_about": null,
+              "usage": "documentsctl hook show [OPTIONS] --url <URL> --token-file <FILE> --event-id <UUID> --delivery-id <HOOK_ID>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token. Never printed",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--event-id <UUID>",
+                  "description": "The event id the delivery list reports",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--delivery-id <HOOK_ID>",
+                  "description": "The delivery id the delivery list reports: a hook id",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "replay",
+              "invocation": "documentsctl hook replay",
+              "about": "Return one dead-lettered hook delivery to pending, over HTTP",
+              "long_about": null,
+              "usage": "documentsctl hook replay [OPTIONS] --url <URL> --token-file <FILE> --event-id <UUID> --delivery-id <HOOK_ID> --expected-generation <GENERATION> --reason <TEXT>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token. Never printed",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--event-id <UUID>",
+                  "description": "The event id the delivery list reports",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--delivery-id <HOOK_ID>",
+                  "description": "The delivery id the delivery list reports: a hook id",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--expected-generation <GENERATION>",
+                  "description": "The generation the list or show command reported for the item",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--reason <TEXT>",
+                  "description": "Why the operator acts, 1 to 500 characters. The journal keeps a keyed reference to it, never the text",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--idempotency-key <KEY>",
+                  "description": "The action's idempotency key. Omitted, one is generated and reported: to retry a command whose outcome is unknown, rerun it with that key, which never acts twice",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "discard",
+              "invocation": "documentsctl hook discard",
+              "about": "End one dead-lettered hook delivery for good, over HTTP",
+              "long_about": "End one dead-lettered hook delivery for good, over HTTP. Irreversible: the delivery becomes expired, is never sent again, and its payload is erased; its attempt count is kept.",
+              "usage": "documentsctl hook discard [OPTIONS] --url <URL> --token-file <FILE> --event-id <UUID> --delivery-id <HOOK_ID> --expected-generation <GENERATION> --reason <TEXT>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--url <URL>",
+                  "description": "Document Store base URL, deployment prefix included",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-file <FILE>",
+                  "description": "File holding the operator's access token. Never printed",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--ca-file <FILE>",
+                  "description": "PEM certificate authority bundle for a service behind a private authority",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--event-id <UUID>",
+                  "description": "The event id the delivery list reports",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--delivery-id <HOOK_ID>",
+                  "description": "The delivery id the delivery list reports: a hook id",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--expected-generation <GENERATION>",
+                  "description": "The generation the list or show command reported for the item",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--reason <TEXT>",
+                  "description": "Why the operator acts, 1 to 500 characters. The journal keeps a keyed reference to it, never the text",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--idempotency-key <KEY>",
+                  "description": "The action's idempotency key. Omitted, one is generated and reported: to retry a command whose outcome is unknown, rerun it with that key, which never acts twice",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],

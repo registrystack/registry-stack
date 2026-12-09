@@ -16,7 +16,15 @@
 //! - `erasure status` reports the erasure setting and how many versions
 //!   wait for erasure; `erasure list` and `erasure replay` do for the
 //!   dead-lettered erasure jobs what the verification commands do for
-//!   theirs. No HTTP route replays a job.
+//!   theirs.
+//! - With `--url` and `--token-file` in place of `--runtime-config`, the
+//!   `verification` and `erasure` commands call a running Document Store's
+//!   operator routes instead of its database, as the operator the token
+//!   names: `list`, `show`, `replay`, and `discard`. `hook list`, `show`,
+//!   `replay`, and `discard` do the same for hook deliveries, over HTTP
+//!   only. A replay or discard names the generation it read and a reason,
+//!   under an idempotency key the operator gives or the command generates
+//!   and reports.
 //!
 //! Exit codes: 0 when the command succeeds, 1 when the input or the
 //! database state is refused, 2 for a usage error, and 3 when a file,
@@ -42,7 +50,8 @@ use registry_documents::package::{load_package, package_limits, PACKAGE_COMMAND}
 use registry_documents::runtime::RuntimeError;
 use registry_documents::verification::MAXIMUM_DEAD_LETTER_LISTING;
 use registry_documents_core::{
-    DocumentsProject, DOCUMENTS_PROJECT_KIND, DOCUMENTS_RUNTIME_KIND, PROJECT_FILE,
+    DocumentsProject, WorkState, DOCUMENTS_PROJECT_KIND, DOCUMENTS_RUNTIME_KIND, MAXIMUM_PAGE_SIZE,
+    PROJECT_FILE,
 };
 use registry_platform_config::{declared_with_production_alias, DeclaredPosture};
 use registry_platform_config::{plan_package, write_package, PackageErrorKind};
@@ -53,6 +62,7 @@ use uuid::Uuid;
 mod identity_facts;
 mod operate;
 mod provision;
+mod remote;
 mod report;
 mod starter;
 
@@ -105,12 +115,15 @@ enum Command {
     Apply(ApplyArgs),
     /// Report the active package and the activation history.
     Status(ActivationArgs),
-    /// Inspect and replay dead-lettered content verification jobs.
+    /// Inspect, replay, and discard content verification jobs.
     #[command(subcommand)]
     Verification(VerificationCommand),
-    /// Report erasure, and inspect and replay dead-lettered erasure jobs.
+    /// Report erasure, and inspect and replay erasure jobs.
     #[command(subcommand)]
     Erasure(ErasureCommand),
+    /// Inspect, replay, and discard hook deliveries over HTTP.
+    #[command(subcommand)]
+    Hook(HookCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -145,20 +158,51 @@ struct GenerateIdentityFactsArgs {
 
 #[derive(Debug, Subcommand)]
 enum VerificationCommand {
-    /// List the oldest dead-lettered content verification jobs.
+    /// List the oldest dead-lettered content verification jobs, or over
+    /// HTTP one page of the jobs in any state.
     List(ListArgs),
+    /// Read one content verification job over HTTP.
+    Show(ShowArgs),
     /// Return one dead-lettered content verification job to pending.
     Replay(ReplayArgs),
+    /// End one dead-lettered content verification job for good, over HTTP.
+    ///
+    /// Irreversible: the job becomes expired and its version is never
+    /// verified or released; its custodian may still remove the document.
+    Discard(DiscardArgs),
 }
 
 #[derive(Debug, Subcommand)]
 enum ErasureCommand {
     /// Report the erasure setting and how many versions wait for erasure.
     Status(ActivationArgs),
-    /// List the oldest dead-lettered erasure jobs.
+    /// List the oldest dead-lettered erasure jobs, or over HTTP one page of
+    /// the jobs in any state.
     List(ListArgs),
+    /// Read one erasure job over HTTP.
+    Show(ShowArgs),
     /// Return one dead-lettered erasure job to pending.
     Replay(ReplayArgs),
+    /// Ask to end one erasure job, over HTTP.
+    ///
+    /// Always refused: an owed erasure is never abandoned. Replay the job
+    /// once its storage answers, or pause erasure while it does not.
+    Discard(DiscardArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum HookCommand {
+    /// List one page of hook deliveries over HTTP.
+    List(HookListArgs),
+    /// Read one hook delivery over HTTP.
+    Show(HookShowArgs),
+    /// Return one dead-lettered hook delivery to pending, over HTTP.
+    Replay(HookActionArgs),
+    /// End one dead-lettered hook delivery for good, over HTTP.
+    ///
+    /// Irreversible: the delivery becomes expired, is never sent again, and
+    /// its payload is erased; its attempt count is kept.
+    Discard(HookActionArgs),
 }
 
 /// The kind of dead-lettered job a list or replay command reaches.
@@ -262,11 +306,110 @@ struct ApplyArgs {
     backups: Vec<String>,
 }
 
+/// Where a job command reaches: the database through the runtime
+/// configuration, or a running Document Store's operator routes over HTTP.
+#[derive(Debug, Args)]
+#[command(group(
+    ArgGroup::new("target")
+        .args(["runtime_config", "url"])
+        .required(true)
+))]
+struct TargetArgs {
+    /// Runtime configuration file: reach the database directly.
+    #[arg(long, value_name = "FILE")]
+    runtime_config: Option<PathBuf>,
+    #[command(flatten)]
+    service: ServiceArgs,
+    #[arg(
+        long,
+        value_name = "POSTURE",
+        help = "Declared posture: development or production. Unset means production."
+    )]
+    posture: Option<String>,
+}
+
+/// The running service a job command calls in place of the database.
+#[derive(Debug, Args)]
+struct ServiceArgs {
+    /// Document Store base URL, deployment prefix included: call its
+    /// operator routes instead of reaching the database.
+    #[arg(long, value_name = "URL")]
+    url: Option<String>,
+    /// File holding the operator's access token, with --url. Never printed.
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with = "runtime_config",
+        required_unless_present = "runtime_config"
+    )]
+    token_file: Option<PathBuf>,
+    /// PEM certificate authority bundle for a service behind a private
+    /// authority, with --url.
+    #[arg(long, value_name = "FILE", conflicts_with = "runtime_config")]
+    ca_file: Option<PathBuf>,
+}
+
+/// The running service an HTTP-only command calls.
+#[derive(Debug, Args)]
+struct ConnectionArgs {
+    /// Document Store base URL, deployment prefix included.
+    #[arg(long, value_name = "URL")]
+    url: String,
+    /// File holding the operator's access token. Never printed.
+    #[arg(long, value_name = "FILE")]
+    token_file: PathBuf,
+    /// PEM certificate authority bundle for a service behind a private
+    /// authority.
+    #[arg(long, value_name = "FILE")]
+    ca_file: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "POSTURE",
+        help = "Declared posture: development or production. Unset means production."
+    )]
+    posture: Option<String>,
+}
+
+impl ConnectionArgs {
+    fn connection(&self) -> remote::Connection<'_> {
+        remote::Connection {
+            url: &self.url,
+            token_file: &self.token_file,
+            ca_file: self.ca_file.as_deref(),
+        }
+    }
+}
+
+/// The mode a job command runs in: exactly one, which clap enforces.
+enum Target<'a> {
+    Database(&'a Path),
+    Service(remote::Connection<'a>),
+}
+
+impl TargetArgs {
+    fn target(&self) -> Target<'_> {
+        match (&self.runtime_config, &self.service.url) {
+            (Some(path), _) => Target::Database(path),
+            (None, Some(url)) => Target::Service(remote::Connection {
+                url,
+                token_file: self
+                    .service
+                    .token_file
+                    .as_deref()
+                    .expect("clap requires --token-file with --url"),
+                ca_file: self.service.ca_file.as_deref(),
+            }),
+            (None, None) => unreachable!("clap requires --runtime-config or --url"),
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 struct ListArgs {
     #[command(flatten)]
-    activation: ActivationArgs,
-    /// The most dead letters to report, oldest first.
+    target: TargetArgs,
+    /// The most items to report, oldest first: up to 500 dead letters from
+    /// the database, or a page of up to 100 over HTTP.
     #[arg(
         long,
         value_name = "COUNT",
@@ -274,12 +417,19 @@ struct ListArgs {
         value_parser = clap::value_parser!(u16).range(1..=i64::from(MAXIMUM_DEAD_LETTER_LISTING)),
     )]
     limit: u16,
+    /// Only jobs in this state, with --url. The database mode lists
+    /// dead-lettered jobs alone.
+    #[arg(long, value_name = "STATE", conflicts_with = "runtime_config", value_parser = remote::work_state)]
+    state: Option<WorkState>,
+    /// The page after the one that reported this cursor, with --url.
+    #[arg(long, value_name = "CURSOR", conflicts_with = "runtime_config")]
+    cursor: Option<String>,
 }
 
 #[derive(Debug, Args)]
 struct ReplayArgs {
     #[command(flatten)]
-    activation: ActivationArgs,
+    target: TargetArgs,
     /// The document version whose job is replayed.
     #[arg(long, value_name = "UUID")]
     version_id: Uuid,
@@ -290,6 +440,130 @@ struct ReplayArgs {
         value_parser = clap::value_parser!(i64).range(1..),
     )]
     expected_generation: i64,
+    /// Why the operator acts, 1 to 500 characters, required with --url.
+    /// The journal keeps a keyed reference to it, never the text.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        conflicts_with = "runtime_config",
+        required_unless_present = "runtime_config",
+        value_parser = remote::reason
+    )]
+    reason: Option<String>,
+    /// The action's idempotency key, with --url. Omitted, one is generated
+    /// and reported: to retry a command whose outcome is unknown, rerun it
+    /// with that key, which never acts twice.
+    #[arg(long, value_name = "KEY", conflicts_with = "runtime_config", value_parser = remote::idempotency_key)]
+    idempotency_key: Option<String>,
+}
+
+/// What a replay or discard over HTTP sends.
+#[derive(Debug, Args)]
+struct ActionArgs {
+    /// The generation the list or show command reported for the item.
+    #[arg(
+        long,
+        value_name = "GENERATION",
+        value_parser = clap::value_parser!(u64).range(1..),
+    )]
+    expected_generation: u64,
+    /// Why the operator acts, 1 to 500 characters. The journal keeps a
+    /// keyed reference to it, never the text.
+    #[arg(long, value_name = "TEXT", value_parser = remote::reason)]
+    reason: String,
+    /// The action's idempotency key. Omitted, one is generated and
+    /// reported: to retry a command whose outcome is unknown, rerun it with
+    /// that key, which never acts twice.
+    #[arg(long, value_name = "KEY", value_parser = remote::idempotency_key)]
+    idempotency_key: Option<String>,
+}
+
+impl ActionArgs {
+    fn request(&self) -> remote::ActionRequest {
+        remote::ActionRequest {
+            expected_generation: self.expected_generation,
+            reason: self.reason.clone(),
+            idempotency_key: self.idempotency_key.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct ShowArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// The document version whose job is read.
+    #[arg(long, value_name = "UUID")]
+    version_id: Uuid,
+}
+
+#[derive(Debug, Args)]
+struct DiscardArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// The document version whose job is discarded.
+    #[arg(long, value_name = "UUID")]
+    version_id: Uuid,
+    #[command(flatten)]
+    action: ActionArgs,
+}
+
+/// One hook delivery: the event and the hook it was captured for.
+#[derive(Debug, Args)]
+struct DeliveryArgs {
+    /// The event id the delivery list reports.
+    #[arg(long, value_name = "UUID")]
+    event_id: Uuid,
+    /// The delivery id the delivery list reports: a hook id.
+    #[arg(long, value_name = "HOOK_ID", value_parser = remote::delivery_id)]
+    delivery_id: String,
+}
+
+impl DeliveryArgs {
+    fn item(&self) -> remote::Item {
+        remote::Item::Delivery {
+            event_id: self.event_id,
+            delivery_id: self.delivery_id.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct HookListArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    /// The most deliveries to report, in capture order.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value_t = DEFAULT_DEAD_LETTER_LISTING,
+        value_parser = clap::value_parser!(u16).range(1..=i64::from(MAXIMUM_PAGE_SIZE)),
+    )]
+    limit: u16,
+    /// Only deliveries in this state.
+    #[arg(long, value_name = "STATE", value_parser = remote::work_state)]
+    state: Option<WorkState>,
+    /// The page after the one that reported this cursor.
+    #[arg(long, value_name = "CURSOR")]
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct HookShowArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    #[command(flatten)]
+    delivery: DeliveryArgs,
+}
+
+#[derive(Debug, Args)]
+struct HookActionArgs {
+    #[command(flatten)]
+    connection: ConnectionArgs,
+    #[command(flatten)]
+    delivery: DeliveryArgs,
+    #[command(flatten)]
+    action: ActionArgs,
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -334,6 +608,12 @@ enum View {
     DeadLetters(Job),
     Replayed,
     Erasure,
+    /// One page of operator work read over HTTP.
+    WorkList(remote::Work),
+    /// One item of operator work read over HTTP.
+    WorkItem(remote::Work),
+    /// An item as a replay or discard over HTTP left it.
+    Acted(remote::Action),
 }
 
 impl Outcome {
@@ -534,6 +814,62 @@ fn guidance(code: &str, exit: u8) -> (&'static str, &'static str) {
             "erasure-job",
             "Run documentsctl erasure list to see whether the job is still dead-lettered before replaying it again.",
         ),
+        "operator.generation-mismatch" => (
+            "operator-item",
+            "Read the item with its show command, then rerun with its current generation as --expected-generation if it still needs the action.",
+        ),
+        "operator.not-dead-lettered" => (
+            "operator-item",
+            "Read the item with its show command: only a dead-lettered item can be replayed or discarded.",
+        ),
+        "operator.not-recoverable" => (
+            "operator-item",
+            "Leave the item: its document's removal was requested, its erasure has begun, or its hook delivery no longer holds its payload.",
+        ),
+        "operator.erasure-discard-refused" => (
+            "erasure-job",
+            "Replay the erasure job once its storage answers, or set cleanup.erasure to paused while it does not.",
+        ),
+        "profile.not-authorized" => (
+            "access-profile",
+            "Use a token whose access profile the item's policy lists in recoveryProfiles.",
+        ),
+        "authentication.refused" => (
+            "access-token",
+            "Write a current access token for an operator profile into the --token-file file, then retry.",
+        ),
+        "service.unavailable" => (
+            "service",
+            "Retry the command once the Document Store is ready; a replay or discard keeps its --idempotency-key.",
+        ),
+        "documentsctl.service.unreachable" => (
+            "service",
+            "Check that --url reaches the Document Store, then retry; a replay or discard keeps its --idempotency-key.",
+        ),
+        "documentsctl.service.protocol" => (
+            "service",
+            "Check that --url names the Document Store itself, not a proxy that changes its answers, then retry.",
+        ),
+        "documentsctl.service.development-peer" => (
+            "service",
+            "Pass --posture development to operate a development service, or name the production service in --url.",
+        ),
+        "documentsctl.connection.invalid" => (
+            "command-arguments",
+            "Pass the service's base URL, deployment prefix included, without credentials, query, or fragment, and a usable --ca-file.",
+        ),
+        "documentsctl.token.unreadable" => (
+            "access-token",
+            "Name a readable regular file holding the access token in --token-file.",
+        ),
+        "documentsctl.token.invalid" => (
+            "access-token",
+            "Write one access token, visible ASCII on one line, into the --token-file file.",
+        ),
+        "documentsctl.ca.unreadable" => (
+            "certificate-authority",
+            "Name a readable PEM bundle of at most 1 MiB in --ca-file.",
+        ),
         _ if exit == OPERATIONAL_FAILURE_EXIT => (
             "runtime-dependency",
             "Restore the file, secret, database, or service the message names, then retry.",
@@ -596,12 +932,21 @@ where
         | Command::Erasure(ErasureCommand::Status(args)) => (args.posture.as_deref(), false),
         Command::Apply(args) => (args.activation.posture.as_deref(), false),
         Command::Verification(VerificationCommand::List(args))
-        | Command::Erasure(ErasureCommand::List(args)) => {
-            (args.activation.posture.as_deref(), false)
-        }
+        | Command::Erasure(ErasureCommand::List(args)) => (args.target.posture.as_deref(), false),
         Command::Verification(VerificationCommand::Replay(args))
-        | Command::Erasure(ErasureCommand::Replay(args)) => {
-            (args.activation.posture.as_deref(), false)
+        | Command::Erasure(ErasureCommand::Replay(args)) => (args.target.posture.as_deref(), false),
+        Command::Verification(VerificationCommand::Show(args))
+        | Command::Erasure(ErasureCommand::Show(args)) => {
+            (args.connection.posture.as_deref(), false)
+        }
+        Command::Verification(VerificationCommand::Discard(args))
+        | Command::Erasure(ErasureCommand::Discard(args)) => {
+            (args.connection.posture.as_deref(), false)
+        }
+        Command::Hook(HookCommand::List(args)) => (args.connection.posture.as_deref(), false),
+        Command::Hook(HookCommand::Show(args)) => (args.connection.posture.as_deref(), false),
+        Command::Hook(HookCommand::Replay(args) | HookCommand::Discard(args)) => {
+            (args.connection.posture.as_deref(), false)
         }
         Command::Generate(GenerateCommand::IdentityFacts(args)) => (args.posture.as_deref(), false),
         Command::Init(_) | Command::Package(_) => (None, false),
@@ -646,34 +991,64 @@ where
             &args.backups,
         ),
         Command::Status(args) => operate::status(&args.runtime_config, declared),
-        Command::Verification(VerificationCommand::List(args)) => operate::dead_letters(
-            Job::Verification,
-            &args.activation.runtime_config,
+        Command::Verification(VerificationCommand::List(args)) => {
+            list(Job::Verification, args, declared)
+        }
+        Command::Verification(VerificationCommand::Show(args)) => remote::show(
+            remote::Work::Verification,
+            &args.connection.connection(),
             declared,
-            args.limit,
+            &remote::Item::Version(args.version_id),
         ),
-        Command::Verification(VerificationCommand::Replay(args)) => operate::replay(
-            Job::Verification,
-            &args.activation.runtime_config,
-            declared,
-            args.version_id,
-            args.expected_generation,
-        ),
+        Command::Verification(VerificationCommand::Replay(args)) => {
+            replay(Job::Verification, args, declared)
+        }
+        Command::Verification(VerificationCommand::Discard(args)) => {
+            discard(remote::Work::Verification, args, declared)
+        }
         Command::Erasure(ErasureCommand::Status(args)) => {
             operate::erasure_status(&args.runtime_config, declared)
         }
-        Command::Erasure(ErasureCommand::List(args)) => operate::dead_letters(
-            Job::Erasure,
-            &args.activation.runtime_config,
+        Command::Erasure(ErasureCommand::List(args)) => list(Job::Erasure, args, declared),
+        Command::Erasure(ErasureCommand::Show(args)) => remote::show(
+            remote::Work::Erasure,
+            &args.connection.connection(),
+            declared,
+            &remote::Item::Version(args.version_id),
+        ),
+        Command::Erasure(ErasureCommand::Replay(args)) => replay(Job::Erasure, args, declared),
+        Command::Erasure(ErasureCommand::Discard(args)) => {
+            discard(remote::Work::Erasure, args, declared)
+        }
+        Command::Hook(HookCommand::List(args)) => remote::list(
+            remote::Work::Hook,
+            &args.connection.connection(),
             declared,
             args.limit,
+            args.state,
+            args.cursor.clone(),
         ),
-        Command::Erasure(ErasureCommand::Replay(args)) => operate::replay(
-            Job::Erasure,
-            &args.activation.runtime_config,
+        Command::Hook(HookCommand::Show(args)) => remote::show(
+            remote::Work::Hook,
+            &args.connection.connection(),
             declared,
-            args.version_id,
-            args.expected_generation,
+            &args.delivery.item(),
+        ),
+        Command::Hook(HookCommand::Replay(args)) => remote::act(
+            remote::Work::Hook,
+            &args.connection.connection(),
+            declared,
+            &args.delivery.item(),
+            remote::Action::Replay,
+            args.action.request(),
+        ),
+        Command::Hook(HookCommand::Discard(args)) => remote::act(
+            remote::Work::Hook,
+            &args.connection.connection(),
+            declared,
+            &args.delivery.item(),
+            remote::Action::Discard,
+            args.action.request(),
         ),
     };
     outcome.report["posture"] = json!({
@@ -681,6 +1056,72 @@ where
         "source": declared.source.as_str(),
     });
     finish(&outcome, command, cli.format, stdout, stderr)
+}
+
+impl From<Job> for remote::Work {
+    fn from(job: Job) -> Self {
+        match job {
+            Job::Verification => Self::Verification,
+            Job::Erasure => Self::Erasure,
+        }
+    }
+}
+
+/// `verification list` or `erasure list`, in the mode the command line
+/// chose.
+fn list(job: Job, args: &ListArgs, declared: DeclaredPosture) -> Outcome {
+    match args.target.target() {
+        Target::Database(path) => operate::dead_letters(job, path, declared, args.limit),
+        Target::Service(connection) => remote::list(
+            job.into(),
+            &connection,
+            declared,
+            args.limit,
+            args.state,
+            args.cursor.clone(),
+        ),
+    }
+}
+
+/// `verification replay` or `erasure replay`, in the mode the command line
+/// chose.
+fn replay(job: Job, args: &ReplayArgs, declared: DeclaredPosture) -> Outcome {
+    match args.target.target() {
+        Target::Database(path) => operate::replay(
+            job,
+            path,
+            declared,
+            args.version_id,
+            args.expected_generation,
+        ),
+        Target::Service(connection) => remote::act(
+            job.into(),
+            &connection,
+            declared,
+            &remote::Item::Version(args.version_id),
+            remote::Action::Replay,
+            remote::ActionRequest {
+                expected_generation: u64::try_from(args.expected_generation)
+                    .expect("clap admits a generation of 1 or more"),
+                reason: args
+                    .reason
+                    .clone()
+                    .expect("clap requires --reason with --url"),
+                idempotency_key: args.idempotency_key.clone(),
+            },
+        ),
+    }
+}
+
+fn discard(work: remote::Work, args: &DiscardArgs, declared: DeclaredPosture) -> Outcome {
+    remote::act(
+        work,
+        &args.connection.connection(),
+        declared,
+        &remote::Item::Version(args.version_id),
+        remote::Action::Discard,
+        args.action.request(),
+    )
 }
 
 /// The subcommand path a parsed invocation selected, as its report names it.
@@ -696,10 +1137,18 @@ fn command_path(command: &Command) -> &'static str {
         Command::Apply(_) => "apply",
         Command::Status(_) => "status",
         Command::Verification(VerificationCommand::List(_)) => "verification list",
+        Command::Verification(VerificationCommand::Show(_)) => "verification show",
         Command::Verification(VerificationCommand::Replay(_)) => "verification replay",
+        Command::Verification(VerificationCommand::Discard(_)) => "verification discard",
         Command::Erasure(ErasureCommand::Status(_)) => "erasure status",
         Command::Erasure(ErasureCommand::List(_)) => "erasure list",
+        Command::Erasure(ErasureCommand::Show(_)) => "erasure show",
         Command::Erasure(ErasureCommand::Replay(_)) => "erasure replay",
+        Command::Erasure(ErasureCommand::Discard(_)) => "erasure discard",
+        Command::Hook(HookCommand::List(_)) => "hook list",
+        Command::Hook(HookCommand::Show(_)) => "hook show",
+        Command::Hook(HookCommand::Replay(_)) => "hook replay",
+        Command::Hook(HookCommand::Discard(_)) => "hook discard",
     }
 }
 
@@ -1242,6 +1691,48 @@ fn render_human(
             writeln!(stdout, "awaiting grace: {}", report["awaitingGrace"])?;
             writeln!(stdout, "due: {}", report["due"])?;
             writeln!(stdout, "dead-lettered: {}", report["deadLettered"])
+        }
+        View::WorkList(work) => {
+            let items = report["items"].as_array().cloned().unwrap_or_default();
+            if items.is_empty() {
+                writeln!(
+                    stdout,
+                    "{}",
+                    remote::empty_page(work, report["state"].as_str())
+                )?;
+            }
+            for item in &items {
+                writeln!(stdout, "{}", remote::item_line(work, item))?;
+            }
+            if let Some(cursor) = report["nextCursor"].as_str() {
+                writeln!(stdout, "next page: --cursor {cursor}")?;
+            }
+            Ok(())
+        }
+        View::WorkItem(work) => writeln!(stdout, "{}", remote::item_line(work, &report["item"])),
+        View::Acted(action) => {
+            let item = &report["item"];
+            let verb = match action {
+                remote::Action::Replay => "replayed",
+                remote::Action::Discard => "discarded",
+            };
+            writeln!(
+                stdout,
+                "{verb}: {} is {} at generation {}",
+                remote::item_key(item),
+                text(&item["state"]),
+                item["generation"],
+            )?;
+            let generated = if report["idempotencyKeyGenerated"] == json!(true) {
+                " (generated; rerun with it as --idempotency-key to retry)"
+            } else {
+                ""
+            };
+            writeln!(
+                stdout,
+                "idempotency key: {}{generated}",
+                text(&report["idempotencyKey"])
+            )
         }
     }
 }
@@ -1952,6 +2443,20 @@ mod tests {
             "audit.unavailable",
             "package.outcome-unknown",
             "database.unavailable",
+            "operator.generation-mismatch",
+            "operator.not-dead-lettered",
+            "operator.not-recoverable",
+            "operator.erasure-discard-refused",
+            "profile.not-authorized",
+            "authentication.refused",
+            "service.unavailable",
+            "documentsctl.service.unreachable",
+            "documentsctl.service.protocol",
+            "documentsctl.service.development-peer",
+            "documentsctl.connection.invalid",
+            "documentsctl.token.unreadable",
+            "documentsctl.token.invalid",
+            "documentsctl.ca.unreadable",
         ] {
             let fallback = guidance("unlisted.code", DOMAIN_REFUSAL_EXIT);
             assert_ne!(guidance(code, DOMAIN_REFUSAL_EXIT), fallback, "{code}");

@@ -4,7 +4,10 @@
 //! each queue gauge reads the rows it counts, the oldest overdue age leaves
 //! back-off out, a read that fails is counted and its gauges are omitted
 //! while the others still render, the serving listener never answers
-//! `/metrics`, and the metrics listener answers it over a real socket.
+//! `/metrics`, and the metrics listener answers it over a real socket. The
+//! queue gauges count, state by state, exactly the items an operator of
+//! every policy is shown by the operator list routes, read through the Rust
+//! client.
 
 mod support;
 
@@ -14,6 +17,14 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use registry_documents::runtime::{prepare_with_verifier, Prepared};
+use registry_documents_client::{
+    BearerToken, DocumentsClient, DocumentsClientConfig, DocumentsClientError,
+    OperatorActionRequest, PageRequest, PeerPolicy, ProblemCode, WorkState, MAXIMUM_PAGE_SIZE,
+};
+use support::operator::{
+    dead_letter_verifications, dead_lettered_erasure, fail_hook_deliveries, operator_deployment,
+    uploaded, OPERATOR, POLICY_A, POLICY_B,
+};
 use support::{
     pdf, request, reservation, Api, Deployment, FakeVerifier, APP, APPROVE, CITIZEN,
     DATABASE_STORAGE, DISABLED_VERIFIER, UNAVAILABLE,
@@ -412,4 +423,331 @@ async fn a_read_that_waits_on_a_lock_is_cancelled_on_the_server_and_counted_once
             "{sample}\n{exposition}"
         );
     }
+}
+
+/// The work families an operator reads, each with the gauge that counts it
+/// and the states that gauge exports.
+#[derive(Clone, Copy, Debug)]
+enum Family {
+    Verification,
+    Erasure,
+    Hook,
+}
+
+impl Family {
+    const ALL: [Self; 3] = [Self::Verification, Self::Erasure, Self::Hook];
+
+    const fn gauge(self) -> &'static str {
+        match self {
+            Self::Verification => "documents_verification_jobs",
+            Self::Erasure => "documents_erasure_jobs",
+            Self::Hook => "documents_hook_deliveries",
+        }
+    }
+
+    const fn age(self) -> &'static str {
+        match self {
+            Self::Verification => "documents_verification_oldest_overdue_age_seconds",
+            Self::Erasure => "documents_erasure_oldest_overdue_age_seconds",
+            Self::Hook => "documents_hook_oldest_overdue_age_seconds",
+        }
+    }
+}
+
+/// The serving router alone on a loopback socket, and the client an
+/// operator of every policy reads it with. No worker runs, so nothing moves
+/// between the reads and the scrape.
+async fn operator_client(prepared: &Prepared) -> (DocumentsClient, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = prepared.router();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = DocumentsClient::new(DocumentsClientConfig::new(
+        url::Url::parse(&format!("http://{address}/")).unwrap(),
+        PeerPolicy::AcceptDevelopmentPeer,
+    ))
+    .unwrap();
+    (client, server)
+}
+
+fn operator_token() -> BearerToken {
+    BearerToken::new(support::token(OPERATOR)).unwrap()
+}
+
+/// The `nextAttemptAt` of every item of `family` the list route shows in
+/// `state`, read page by page.
+async fn listed(client: &DocumentsClient, family: Family, state: WorkState) -> Vec<Option<String>> {
+    let token = operator_token();
+    let mut page = PageRequest {
+        cursor: None,
+        limit: Some(MAXIMUM_PAGE_SIZE),
+    };
+    let mut shown = Vec::new();
+    loop {
+        let state = Some(state);
+        let next = match family {
+            Family::Verification => {
+                let listed = client
+                    .verification_jobs(&token, state, &page)
+                    .await
+                    .unwrap()
+                    .value;
+                shown.extend(listed.items.into_iter().map(|item| item.next_attempt_at));
+                listed.next_cursor
+            }
+            Family::Erasure => {
+                let listed = client
+                    .erasure_jobs(&token, state, &page)
+                    .await
+                    .unwrap()
+                    .value;
+                shown.extend(listed.items.into_iter().map(|item| item.next_attempt_at));
+                listed.next_cursor
+            }
+            Family::Hook => {
+                let listed = client
+                    .hook_deliveries(&token, state, &page)
+                    .await
+                    .unwrap()
+                    .value;
+                shown.extend(listed.items.into_iter().map(|item| item.next_attempt_at));
+                listed.next_cursor
+            }
+        };
+        match next {
+            Some(cursor) => page.cursor = Some(cursor),
+            None => return shown,
+        }
+    }
+}
+
+/// The value of the one sample `name{labels}` in `exposition`, if any.
+fn sample(exposition: &str, series: &str) -> Option<i64> {
+    exposition
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{series} ")))
+        .map(|value| value.parse().unwrap())
+}
+
+fn act(reason: &str, generation: u64) -> OperatorActionRequest {
+    OperatorActionRequest {
+        expected_generation: generation,
+        reason: reason.to_owned(),
+    }
+}
+
+/// Items of every family in every state an operator acts on: pending,
+/// dead-lettered, discarded, a refused erasure discard, and a verification
+/// job a later verifier binding superseded. For each family and each state,
+/// the gauge counts exactly the items the list route shows in that state,
+/// and the oldest overdue age is the age of the oldest due pending item the
+/// route shows.
+#[tokio::test]
+async fn every_queue_gauge_counts_what_the_operator_lists_show_state_by_state() {
+    let mut deployment = operator_deployment().await;
+    deployment.configure(&format!(
+        "metricsListener:\n  bind: 127.0.0.1:{}\n",
+        free_port()
+    ));
+
+    // Under a first verifier binding, one version's verification job is
+    // dead-lettered. The next start, under another binding, gives the
+    // version a new job; the old one is no longer the one a replay reaches.
+    let first = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = support::operator::start(&deployment, &first).await;
+    let (_, superseded) = uploaded(&api, POLICY_A, 1).await;
+    dead_letter_verifications(&deployment, &prepared, &[&superseded]).await;
+    drop((prepared, api));
+
+    let verifier = FakeVerifier::new("binding-b", APPROVE);
+    let (prepared, api) = support::operator::start(&deployment, &verifier).await;
+    // Approved versions capture ready events; every delivery dead-letters
+    // against a receiver nothing listens on.
+    for seed in 2..5 {
+        uploaded(&api, POLICY_B, seed).await;
+    }
+    assert!(prepared.verify_due().await >= 3);
+    fail_hook_deliveries(&deployment, &prepared, 2).await;
+    // Verification: one waiting, two dead-lettered.
+    verifier.answer(UNAVAILABLE);
+    uploaded(&api, POLICY_A, 5).await;
+    let (_, dead) = uploaded(&api, POLICY_A, 6).await;
+    let (_, discarded) = uploaded(&api, POLICY_B, 7).await;
+    dead_letter_verifications(&deployment, &prepared, &[&dead, &discarded]).await;
+    // Erasure: two dead-lettered jobs.
+    let (refused_document, refused) = uploaded(&api, POLICY_A, 8).await;
+    let (replayed_document, replayed) = uploaded(&api, POLICY_A, 9).await;
+    dead_lettered_erasure(&deployment, &api, CITIZEN, &refused_document, 1).await;
+    dead_lettered_erasure(&deployment, &api, CITIZEN, &replayed_document, 1).await;
+
+    let (client, server) = operator_client(&prepared).await;
+    let token = operator_token();
+    let reason = "the operator settles the queue after the outage";
+    let key = || uuid::Uuid::new_v4().to_string();
+
+    // A stale generation is answered with the job's current one.
+    let job = client.verification_job(&token, &discarded).await.unwrap();
+    let stale = client
+        .discard_verification_job(
+            &token,
+            &key(),
+            &discarded,
+            &act(reason, job.value.generation + 1),
+        )
+        .await
+        .expect_err("a stale generation");
+    assert!(
+        matches!(
+            stale,
+            DocumentsClientError::Problem {
+                code: ProblemCode::OperatorGenerationMismatch,
+                current_generation: Some(current),
+                ..
+            } if current == job.value.generation
+        ),
+        "{stale:?}"
+    );
+    let gone = client
+        .discard_verification_job(
+            &token,
+            &key(),
+            &discarded,
+            &act(reason, job.value.generation),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gone.value.state, WorkState::Expired);
+
+    // An owed erasure is never discarded; the other is replayed.
+    let erasure = client.erasure_job(&token, &refused).await.unwrap();
+    let refusal = client
+        .discard_erasure_job(
+            &token,
+            &key(),
+            &refused,
+            &act(reason, erasure.value.generation),
+        )
+        .await
+        .expect_err("an owed erasure is never discarded");
+    assert!(
+        matches!(
+            refusal,
+            DocumentsClientError::Problem {
+                code: ProblemCode::OperatorErasureDiscardRefused,
+                ..
+            }
+        ),
+        "{refusal:?}"
+    );
+    let erasure = client.erasure_job(&token, &replayed).await.unwrap();
+    let pending = client
+        .replay_erasure_job(
+            &token,
+            &key(),
+            &replayed,
+            &act(reason, erasure.value.generation),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.value.state, WorkState::Pending);
+
+    // Hooks: one delivery discarded, one replayed, the rest dead-lettered.
+    let dead_letters = client
+        .hook_deliveries(
+            &token,
+            Some(WorkState::DeadLettered),
+            &PageRequest::default(),
+        )
+        .await
+        .unwrap()
+        .value
+        .items;
+    assert!(dead_letters.len() >= 3, "{dead_letters:?}");
+    for (delivery, discard) in dead_letters.iter().take(2).zip([true, false]) {
+        let request = act(reason, delivery.generation);
+        let acted = if discard {
+            client
+                .discard_hook_delivery(
+                    &token,
+                    &key(),
+                    &delivery.event_id,
+                    &delivery.delivery_id,
+                    &request,
+                )
+                .await
+        } else {
+            client
+                .replay_hook_delivery(
+                    &token,
+                    &key(),
+                    &delivery.event_id,
+                    &delivery.delivery_id,
+                    &request,
+                )
+                .await
+        }
+        .unwrap();
+        let expected = if discard {
+            WorkState::Expired
+        } else {
+            WorkState::Pending
+        };
+        assert_eq!(acted.value.state, expected);
+    }
+
+    let exposition = scrape(&prepared).await;
+    let now = chrono::Utc::now();
+    for family in Family::ALL {
+        let mut oldest_due = None;
+        for state in WorkState::ALL {
+            let shown = listed(&client, family, state).await;
+            let series = format!(r#"{}{{state="{}"}}"#, family.gauge(), state.as_str());
+            match sample(&exposition, &series) {
+                Some(count) => assert_eq!(
+                    count,
+                    shown.len() as i64,
+                    "{family:?} {state:?}: the gauge counts what the route shows\n{exposition}"
+                ),
+                None => assert!(
+                    shown.is_empty(),
+                    "{family:?} {state:?}: the route shows items no gauge counts\n{exposition}"
+                ),
+            }
+            if state == WorkState::Pending {
+                oldest_due = shown
+                    .iter()
+                    .flatten()
+                    .map(|at| chrono::DateTime::parse_from_rfc3339(at).unwrap())
+                    .filter(|at| *at <= now)
+                    .min();
+            }
+        }
+        let expected =
+            oldest_due.map_or(0, |at| (now - at.with_timezone(&chrono::Utc)).num_seconds());
+        let age = sample(&exposition, family.age()).expect("an age sample");
+        assert!(
+            (age - expected).abs() <= 5,
+            "{family:?}: the gauge's oldest overdue age {age} is the route's {expected}"
+        );
+    }
+
+    // Every state the operator acts on was present, so no count above was
+    // vacuous.
+    for (family, state) in [
+        (Family::Verification, WorkState::Pending),
+        (Family::Verification, WorkState::DeadLettered),
+        (Family::Verification, WorkState::Expired),
+        (Family::Verification, WorkState::Delivered),
+        (Family::Erasure, WorkState::Pending),
+        (Family::Erasure, WorkState::DeadLettered),
+        (Family::Hook, WorkState::Pending),
+        (Family::Hook, WorkState::DeadLettered),
+        (Family::Hook, WorkState::Expired),
+    ] {
+        assert!(
+            !listed(&client, family, state).await.is_empty(),
+            "{family:?} {state:?} was not set up"
+        );
+    }
+    server.abort();
 }

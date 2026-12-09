@@ -15,7 +15,11 @@
 //! labels.
 //!
 //! The job and hook-delivery series are gauges sampled from PostgreSQL when
-//! the metrics are scraped, never per request. Each scrape's reads share one
+//! the metrics are scraped, never per request. They count the items the
+//! operator list routes show: a content verification job counts only while
+//! it is the job under its version's current verifier binding, so a job a
+//! later binding superseded, which no route lists and no replay reaches,
+//! never holds a dead-letter count up. Each scrape's reads share one
 //! deadline, and each runs in a read-only transaction whose server-side
 //! statement timeout is the time left. When a read fails, its gauges have no
 //! samples for that scrape, so the series goes stale rather than reporting
@@ -46,6 +50,7 @@ use registry_platform_metrics::{
 };
 
 use crate::store::PostgresStore;
+use tokio_postgres::types::ToSql;
 
 /// The path the metrics listener serves.
 pub const METRICS_PATH: &str = "/metrics";
@@ -132,11 +137,29 @@ impl Sample {
         }
     }
 
-    const fn table(self) -> &'static str {
+    /// The rows this sample counts under `schema`: a `FROM` list whose
+    /// counted table is `j`, then a `WHERE` condition, and the parameters
+    /// that condition binds.
+    fn rows(self, schema: &str) -> (String, Vec<&'static (dyn ToSql + Sync)>) {
         match self {
-            Self::VerificationJobs => crate::verification::JOB_TABLE,
-            Self::ErasureJobs => crate::erasure::JOB_TABLE,
-            Self::HookDeliveries => "registry_webhook_delivery_state",
+            Self::VerificationJobs => (
+                format!(
+                    "{schema}.{jobs} AS j
+                       JOIN {schema}.documents_versions AS v ON v.version_id = j.version_id
+                      WHERE {current}",
+                    jobs = crate::verification::JOB_TABLE,
+                    current = crate::verification::current_part_condition("$1"),
+                ),
+                vec![&crate::verification::JOB_DOMAIN],
+            ),
+            Self::ErasureJobs => (
+                format!("{schema}.{} AS j WHERE TRUE", crate::erasure::JOB_TABLE),
+                Vec::new(),
+            ),
+            Self::HookDeliveries => (
+                format!("{schema}.registry_webhook_delivery_state AS j WHERE TRUE"),
+                Vec::new(),
+            ),
         }
     }
 }
@@ -422,10 +445,7 @@ impl Sampler {
                 Sample::ErasureJobs => &mut sampled.erasure_jobs,
                 Sample::HookDeliveries => &mut sampled.hook_deliveries,
             };
-            match deadline
-                .run(self.queue_depth(sample.table(), deadline))
-                .await
-            {
+            match deadline.run(self.queue_depth(sample, deadline)).await {
                 Ok(depth) => *slot = Some(depth),
                 Err(class) => {
                     metrics.record_sample_failure(sample);
@@ -440,17 +460,18 @@ impl Sampler {
         sampled
     }
 
-    /// The rows of `table` by state and the age of the oldest due pending
-    /// row, in one read-only transaction whose server-side statement
+    /// The rows `sample` counts by state and the age of the oldest due
+    /// pending one, in one read-only transaction whose server-side statement
     /// timeout is the time left before `deadline`, so a slow query is
     /// cancelled on the server and not only abandoned by the client. A read
     /// that starts with no time left never starts, and one that spent the budget
     /// getting a connection fails before it queries.
     async fn queue_depth(
         &self,
-        table: &str,
+        sample: Sample,
         deadline: ScrapeDeadline,
     ) -> Result<QueueDepth, String> {
+        let (rows, parameters) = sample.rows(&self.schema);
         let mut client = self.store.client().await.map_err(|error| match error {
             crate::store::StoreError::Pool(deadpool_postgres::PoolError::Backend(error)) => {
                 database_error_class(&error)
@@ -473,11 +494,8 @@ impl Sampler {
         let mut by_state = Vec::new();
         for row in transaction
             .query(
-                &format!(
-                    "SELECT state, count(*) FROM {}.{table} GROUP BY state",
-                    self.schema
-                ),
-                &[],
+                &format!("SELECT j.state, count(*) FROM {rows} GROUP BY j.state"),
+                &parameters,
             )
             .await
             .map_err(|error| database_error_class(&error))?
@@ -493,13 +511,12 @@ impl Sampler {
             .query_one(
                 &format!(
                     "SELECT coalesce(floor(extract(epoch FROM
-                                transaction_timestamp() - min(next_attempt_at)))::bigint, 0)
-                       FROM {}.{table}
-                      WHERE state = 'pending'
-                        AND next_attempt_at <= transaction_timestamp()",
-                    self.schema
+                                transaction_timestamp() - min(j.next_attempt_at)))::bigint, 0)
+                       FROM {rows}
+                        AND j.state = 'pending'
+                        AND j.next_attempt_at <= transaction_timestamp()"
                 ),
-                &[],
+                &parameters,
             )
             .await
             .map_err(|error| database_error_class(&error))?

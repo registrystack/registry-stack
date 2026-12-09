@@ -61,7 +61,7 @@ pub(crate) fn load(path: &Path, declared: DeclaredPosture) -> Result<Runtime, Ou
 }
 
 /// A single-threaded async runtime for one database command.
-fn block_on<F: std::future::Future>(future: F) -> Result<F::Output, Outcome> {
+pub(crate) fn block_on<F: std::future::Future>(future: F) -> Result<F::Output, Outcome> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
