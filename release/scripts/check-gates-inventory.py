@@ -1271,6 +1271,7 @@ REQUIRED_RELEASE_SECURITY_GATES = (
             '    "scheduling",\n',
             '    "messaging",\n',
             '    "coordinator",\n',
+            '    "documents",\n',
             '    "relay",\n',
             "if package in PUBLIC_PACKAGES:",
             "if package not in CANDIDATE_PACKAGES:",

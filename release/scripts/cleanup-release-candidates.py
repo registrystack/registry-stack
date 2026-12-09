@@ -59,6 +59,7 @@ PUBLIC_PACKAGES = (
     "scheduling",
     "messaging",
     "coordinator",
+    "documents",
     "relay",
 )
 
