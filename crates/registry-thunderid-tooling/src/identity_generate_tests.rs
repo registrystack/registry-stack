@@ -68,23 +68,131 @@ session:
   absoluteLifetimeSeconds: 900
 "#;
 
-fn run_session_projection(runtime: &str) -> Result<Generated, ToolingError> {
+fn session_exchange_case() -> Case {
     let mut case = case();
+    case.facts[0].1 = case.facts[0].1.replace(
+        "  - staff-portal\n",
+        "  - staff-portal\n  - citizen-product-exchange\n",
+    );
+    case.facts.push((
+        "casework".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: casework
+issuer: https://id.registry.example
+audience: urn:casework:review
+allowedClients:
+  - citizen-product-exchange
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: resident-applications
+    scopes: [casework:apply]
+    requesterClients: [citizen-product-exchange]
+"#
+        .to_owned(),
+    ));
+    case.facts.push((
+        "documents".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: documents
+issuer: https://id.registry.example
+audience: urn:breg:source
+allowedClients:
+  - citizen-product-exchange
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: resident-documents
+    scopes: [documents:read]
+    requesterClients: [citizen-product-exchange]
+"#
+        .to_owned(),
+    ));
     case.jwks.insert(
         "keys/citizen-product-exchange.jwks.json".to_owned(),
         fixture("keys/case-portal.jwks.json").into_bytes(),
     );
-    let facts: Vec<_> = case.facts.iter().map(|(label, value)| Source {
-        label,
-        bytes: value.as_bytes(),
-    }).collect();
-    let (deployment, service) = role_documents(&case.deployment, &facts);
-    generate_with_session_runtime(&Inputs {
-        deployment: Source { label: "deployment.yaml", bytes: &deployment },
-        service: Source { label: "service.yaml", bytes: &service },
-        facts: &facts,
-        public_jwks: &case.jwks,
-    }, Some(Source { label: "session.yaml", bytes: runtime.as_bytes() }))
+    case
+}
+
+fn merge_service_roles(service: Vec<u8>, extra_roles: &Value) -> Vec<u8> {
+    let Some(extra) = extra_roles.as_object() else {
+        return service;
+    };
+    if extra.is_empty() {
+        return service;
+    }
+    let mut document: Value = serde_json::from_slice(&service).expect("service JSON");
+    let roles = document["roles"].as_object_mut().expect("roles map");
+    for (name, definition) in extra {
+        roles.insert(name.clone(), definition.clone());
+    }
+    serde_json::to_vec_pretty(&document).expect("service serializes")
+}
+
+const DEFAULT_EXCHANGE_CLIENT_ENTRY: &str = "\nsessionExchangeClients:\n  - id: citizen-product-exchange\n    identityProvider: https://upstream.example/issuer\n    products: [breg, casework, documents]\n    roles: []\n";
+
+fn run_session_projection_with(
+    runtime: &str,
+    exchange_section: &str,
+    extra_service_roles: &Value,
+    enforces_exchange_grants: bool,
+) -> Result<Generated, ToolingError> {
+    let case = session_exchange_case();
+    let facts: Vec<_> = case
+        .facts
+        .iter()
+        .map(|(label, value)| Source {
+            label,
+            bytes: value.as_bytes(),
+        })
+        .collect();
+    let deployment_template = format!("{}{exchange_section}", case.deployment);
+    let (deployment, service) = role_documents(&deployment_template, &facts);
+    let service = merge_service_roles(service, extra_service_roles);
+    generate_with_session_runtime_enforcement(
+        &Inputs {
+            deployment: Source {
+                label: "deployment.yaml",
+                bytes: &deployment,
+            },
+            service: Source {
+                label: "service.yaml",
+                bytes: &service,
+            },
+            facts: &facts,
+            public_jwks: &case.jwks,
+        },
+        Some(Source {
+            label: "session.yaml",
+            bytes: runtime.as_bytes(),
+        }),
+        enforces_exchange_grants,
+    )
+}
+
+fn run_session_projection(runtime: &str) -> Result<Generated, ToolingError> {
+    run_session_projection_with(
+        runtime,
+        DEFAULT_EXCHANGE_CLIENT_ENTRY,
+        &json!({}),
+        session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
+    )
+}
+
+fn refusal_codes(result: Result<Generated, ToolingError>) -> Vec<String> {
+    match result {
+        Ok(_) => Vec::new(),
+        Err(ToolingError::FileRefused { report, .. }) => report
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.code.clone())
+            .collect(),
+        Err(ToolingError::IdentityRefused { code, .. }) => vec![code.to_owned()],
+        Err(other) => panic!("unexpected error: {other}"),
+    }
 }
 
 #[test]
@@ -92,38 +200,68 @@ fn external_session_identity_projects_exchange_only() {
     let generated = run_session_projection(SESSION_EXCHANGE_RUNTIME).unwrap();
     let resources = resources(&generated);
     let connections = of_type(&resources, "connection");
-    let connection = connections.iter().find(|value| {
-        value["issuer"] == "https://upstream.example/issuer"
-    }).unwrap();
+    let connection = connections
+        .iter()
+        .find(|value| value["issuer"] == "https://upstream.example/issuer")
+        .unwrap();
     assert_eq!(connection["type"], "oidc");
     assert_eq!(connection["jwksEndpoint"], "https://upstream.example/keys");
     assert_eq!(connection["tokenExchangeEnabled"], true);
     assert_eq!(connection["trustedTokenAudience"], "citizen-external");
+    assert!(connection.get("clients").is_none());
     assert!(connection.get("attributeConfiguration").is_none());
     let agent = agent_for(&generated, "citizen-product-exchange");
     let config = &agent["inboundAuthConfig"][0]["config"];
-    assert_eq!(config["grantTypes"], json!(["urn:ietf:params:oauth:grant-type:token-exchange"]));
+    assert_eq!(
+        config["grantTypes"],
+        json!(["urn:ietf:params:oauth:grant-type:token-exchange"])
+    );
     assert_eq!(config["tokenEndpointAuthMethod"], "private_key_jwt");
     assert_eq!(config["publicClient"], false);
-    assert_eq!(config["token"]["accessToken"]["userConfig"], json!({
-        "validityPeriod": 900, "attributes": []
-    }));
+    assert_eq!(
+        config["token"]["accessToken"]["userConfig"],
+        json!({
+            "validityPeriod": 900, "attributes": []
+        })
+    );
     assert!(config["token"]["accessToken"].get("clientConfig").is_none());
     assert_eq!(agent["attributes"], json!({}));
+    assert!(!of_type(&resources, "role")
+        .iter()
+        .any(|role| role["name"] == "Session exchange citizen-product-exchange"));
     let servers = of_type(&resources, "resource_server");
     for audience in ["urn:breg:example", "urn:casework:review", "urn:breg:source"] {
-        assert!(servers.iter().any(|server| server["identifier"] == audience), "{audience}");
+        assert!(
+            servers.iter().any(|server| server["identifier"] == audience),
+            "{audience}"
+        );
     }
-    assert!(!servers.iter().any(|server| server["identifier"] == "urn:excluded"));
+    assert!(!servers
+        .iter()
+        .any(|server| server["identifier"] == "urn:excluded"));
     let legacy = agent_for(&generated, "task-agent");
-    assert_eq!(legacy["inboundAuthConfig"][0]["config"]["grantTypes"][0], "client_credentials");
+    assert_eq!(
+        legacy["inboundAuthConfig"][0]["config"]["grantTypes"][0],
+        "client_credentials"
+    );
     let capped = run_session_projection(&SESSION_EXCHANGE_RUNTIME.replace("900", "7200")).unwrap();
-    assert_eq!(agent_for(&capped, "citizen-product-exchange")["inboundAuthConfig"][0]["config"]
-        ["token"]["accessToken"]["userConfig"]["validityPeriod"], 3600);
+    assert_eq!(
+        agent_for(&capped, "citizen-product-exchange")["inboundAuthConfig"][0]["config"]["token"]
+            ["accessToken"]["userConfig"]["validityPeriod"],
+        3600
+    );
+    assert_eq!(
+        generated.summary.exchange_grants,
+        vec![
+            "People who sign in through `citizen` at its identity provider reach breg, casework, documents without scopes."
+        ]
+    );
 }
 
 #[test]
 fn external_session_identity_applies_the_product_scope_rule_to_every_audience() {
+    // G10: scope-free entry with roles: [] renders byte-identical ThunderID output
+    // for list and per-audience empty scopes.
     let empty = SESSION_EXCHANGE_RUNTIME.replace(
         "      scopes: []",
         "      scopes:\n        urn:breg:example: []\n        urn:casework:review: []\n        urn:breg:source: []",
@@ -134,15 +272,16 @@ fn external_session_identity_applies_the_product_scope_rule_to_every_audience() 
         agent_for(&mapped, "citizen-product-exchange"),
         agent_for(&legacy, "citizen-product-exchange"),
     );
+    assert_eq!(
+        mapped.files["resources/resources.yaml"],
+        legacy.files["resources/resources.yaml"],
+    );
     for audience in ["urn:breg:example", "urn:casework:review", "urn:breg:source"] {
         let nonempty = empty.replace(&format!("{audience}: []"), &format!("{audience}: [review]"));
-        assert!(matches!(
-            run_session_projection(&nonempty),
-            Err(ToolingError::IdentityRefused {
-                code: "identity.session.exchange-scopes",
-                ..
-            })
-        ));
+        assert_eq!(
+            refusal_codes(run_session_projection(&nonempty)),
+            vec!["identity.session.exchange-grant-scopes"]
+        );
     }
 }
 
@@ -159,7 +298,6 @@ session:
         ("clientId: citizen-external", "clientId: https://id.registry.example"),
         ("clientId: citizen-product-exchange", "clientId: task-agent"),
         ("https://upstream.example/issuer", "https://id.registry.example"),
-        ("scopes: []", "scopes: [records:get]"),
         ("secret:file/citizen-exchange.jwk", "secret:env/WRONG_PROVIDER"),
         ("  staff:\n    clientId: staff-portal", r#"  staff:
     clientId: staff-external
@@ -180,54 +318,522 @@ session:
 }
 
 #[test]
+fn external_session_exchange_grants_enforce_all_seven_agreement_checks_g1_through_g12() {
+    let applicant_role = json!({
+        "resident-applicant": {
+            "actorKind": "human",
+            "accessProfiles": {"casework": ["resident-applications"]}
+        }
+    });
+    let two_product_role = json!({
+        "resident-applicant": {
+            "actorKind": "human",
+            "accessProfiles": {
+                "casework": ["resident-applications"],
+                "documents": ["resident-documents"]
+            }
+        }
+    });
+    let two_product_runtime = SESSION_EXCHANGE_RUNTIME.replace(
+        "      scopes: []",
+        "      scopes:\n        urn:breg:example: []\n        urn:casework:review: [casework:apply]\n        urn:breg:source: []",
+    );
+
+    // G1: missing sessionExchangeClients entry.
+    assert_eq!(
+        refusal_codes(run_session_projection_with(
+            SESSION_EXCHANGE_RUNTIME,
+            "",
+            &json!({}),
+            false,
+        )),
+        vec!["identity.session.exchange-grant-missing"]
+    );
+
+    // G2: unused sessionExchangeClients entry (with and without Session runtime).
+    let extra_entry = format!(
+        "{DEFAULT_EXCHANGE_CLIENT_ENTRY}  - id: orphan-exchange\n    identityProvider: https://other.example/issuer\n    products: [breg]\n    roles: []\n"
+    );
+    assert_eq!(
+        refusal_codes(run_session_projection_with(
+            SESSION_EXCHANGE_RUNTIME,
+            &extra_entry,
+            &json!({}),
+            false,
+        )),
+        vec!["identity.session.exchange-grant-unused"]
+    );
+    {
+        let case = session_exchange_case();
+        let facts: Vec<_> = case
+            .facts
+            .iter()
+            .map(|(label, value)| Source {
+                label,
+                bytes: value.as_bytes(),
+            })
+            .collect();
+        let template = format!("{}{DEFAULT_EXCHANGE_CLIENT_ENTRY}", case.deployment);
+        let (deployment, service) = role_documents(&template, &facts);
+        let without_session = generate(&Inputs {
+            deployment: Source {
+                label: "deployment.yaml",
+                bytes: &deployment,
+            },
+            service: Source {
+                label: "service.yaml",
+                bytes: &service,
+            },
+            facts: &facts,
+            public_jwks: &case.jwks,
+        });
+        assert_eq!(
+            refusal_codes(without_session),
+            vec!["identity.session.exchange-grant-unused"]
+        );
+    }
+
+    // G3: provider mismatch.
+    assert_eq!(
+        refusal_codes(run_session_projection_with(
+            SESSION_EXCHANGE_RUNTIME,
+            &DEFAULT_EXCHANGE_CLIENT_ENTRY.replace(
+                "https://upstream.example/issuer",
+                "https://wrong-provider.example/issuer",
+            ),
+            &json!({}),
+            false,
+        )),
+        vec!["identity.session.exchange-grant-provider"]
+    );
+
+    // G4: audience mismatch in both directions (missing product and extra product).
+    assert_eq!(
+        refusal_codes(run_session_projection_with(
+            SESSION_EXCHANGE_RUNTIME,
+            &DEFAULT_EXCHANGE_CLIENT_ENTRY.replace("[breg, casework, documents]", "[breg, casework]"),
+            &json!({}),
+            false,
+        )),
+        vec!["identity.session.exchange-grant-audience"]
+    );
+    assert_eq!(
+        refusal_codes(run_session_projection_with(
+            SESSION_EXCHANGE_RUNTIME,
+            &DEFAULT_EXCHANGE_CLIENT_ENTRY
+                .replace("[breg, casework, documents]", "[breg, casework, documents, evidence]"),
+            &json!({}),
+            false,
+        )),
+        vec!["identity.session.exchange-grant-audience"]
+    );
+
+    // G5: scope mismatch in both directions (extra requested scope and missing requested scope).
+    let scoped_entry =
+        DEFAULT_EXCHANGE_CLIENT_ENTRY.replace("roles: []", "roles: [resident-applicant]");
+    assert_eq!(
+        refusal_codes(run_session_projection_with(
+            &two_product_runtime.replace(
+                "urn:casework:review: [casework:apply]",
+                "urn:casework:review: [casework:apply, casework:extra]",
+            ),
+            &scoped_entry,
+            &applicant_role,
+            true,
+        )),
+        vec!["identity.session.exchange-grant-scopes"]
+    );
+    assert_eq!(
+        refusal_codes(run_session_projection_with(
+            &two_product_runtime.replace(
+                "urn:casework:review: [casework:apply]",
+                "urn:casework:review: []",
+            ),
+            &scoped_entry,
+            &applicant_role,
+            true,
+        )),
+        vec!["identity.session.exchange-grant-scopes"]
+    );
+
+    // G6: role must be human and carry no issuer-set claims.
+    let service_role = json!({
+        "machine-applicant": {
+            "actorKind": "service",
+            "accessProfiles": {"casework": ["resident-applications"]}
+        }
+    });
+    let claimed_role = json!({
+        "claimed-applicant": {
+            "actorKind": "human",
+            "claims": ["registry_role"],
+            "accessProfiles": {"casework": ["resident-applications"]}
+        }
+    });
+    for (role_name, role_json) in [
+        ("machine-applicant", &service_role),
+        ("claimed-applicant", &claimed_role),
+    ] {
+        let codes = refusal_codes(run_session_projection_with(
+            SESSION_EXCHANGE_RUNTIME,
+            &DEFAULT_EXCHANGE_CLIENT_ENTRY.replace("roles: []", &format!("roles: [{role_name}]")),
+            role_json,
+            true,
+        ));
+        assert!(
+            codes.contains(&"identity.session.exchange-role".to_owned()),
+            "{role_name}: {codes:?}"
+        );
+    }
+
+    // G7: capability hold refuses matched scoped grant on ThunderID 1.0.3.
+    assert_eq!(
+        refusal_codes(run_session_projection_with(
+            &two_product_runtime,
+            &scoped_entry,
+            &applicant_role,
+            false,
+        )),
+        vec!["identity.session.exchange-grant-unenforced"]
+    );
+
+    // G8: reused client-not-admitted when product or profile does not admit exchange client.
+    {
+        let mut case = session_exchange_case();
+        case.facts[2].1 = case.facts[2].1.replace(
+            "requesterClients: [citizen-product-exchange]",
+            "requesterClients: [other-client]",
+        );
+        let facts: Vec<_> = case
+            .facts
+            .iter()
+            .map(|(label, value)| Source {
+                label,
+                bytes: value.as_bytes(),
+            })
+            .collect();
+        let template = format!("{}{scoped_entry}", case.deployment);
+        let (deployment, service) = role_documents(&template, &facts);
+        let service = merge_service_roles(service, &applicant_role);
+        let codes = refusal_codes(generate_with_session_runtime_enforcement(
+            &Inputs {
+                deployment: Source {
+                    label: "deployment.yaml",
+                    bytes: &deployment,
+                },
+                service: Source {
+                    label: "service.yaml",
+                    bytes: &service,
+                },
+                facts: &facts,
+                public_jwks: &case.jwks,
+            },
+            Some(Source {
+                label: "session.yaml",
+                bytes: two_product_runtime.as_bytes(),
+            }),
+            true,
+        ));
+        assert!(
+            codes.contains(&"identity.deployment.client-not-admitted".to_owned()),
+            "{codes:?}"
+        );
+    }
+
+    // G9: reused grant-outside-products when role names a product not listed in products.
+    let outside_role = json!({
+        "outside-applicant": {
+            "actorKind": "human",
+            "accessProfiles": {"evidence": ["invoke"]}
+        }
+    });
+    let codes = refusal_codes(run_session_projection_with(
+        SESSION_EXCHANGE_RUNTIME,
+        &DEFAULT_EXCHANGE_CLIENT_ENTRY.replace("roles: []", "roles: [outside-applicant]"),
+        &outside_role,
+        true,
+    ));
+    assert!(
+        codes.contains(&"identity.deployment.grant-outside-products".to_owned()),
+        "{codes:?}"
+    );
+
+    // D8 modification: role selecting an exchange profile is refused with exchange-not-interactive.
+    let exchange_profile_role = json!({
+        "delegated-applicant": {
+            "actorKind": "human",
+            "accessProfiles": {"evidence": ["task-invoke"]}
+        }
+    });
+    let codes = refusal_codes(run_session_projection_with(
+        SESSION_EXCHANGE_RUNTIME,
+        &DEFAULT_EXCHANGE_CLIENT_ENTRY
+            .replace("[breg, casework, documents]", "[breg, casework, documents, evidence]")
+            .replace("roles: []", "roles: [delegated-applicant]"),
+        &exchange_profile_role,
+        true,
+    ));
+    assert!(
+        codes.contains(&"identity.deployment.exchange-not-interactive".to_owned()),
+        "{codes:?}"
+    );
+
+    // CFG-DIAG-5 / R11: multiple agreement failures are reported in one run.
+    let multi_codes = refusal_codes(run_session_projection_with(
+        &two_product_runtime,
+        &DEFAULT_EXCHANGE_CLIENT_ENTRY
+            .replace("https://upstream.example/issuer", "https://wrong.example/issuer")
+            .replace("[breg, casework, documents]", "[breg, casework]")
+            .replace("roles: []", "roles: [machine-applicant]"),
+        &service_role,
+        false,
+    ));
+    for expected in [
+        "identity.session.exchange-grant-provider",
+        "identity.session.exchange-grant-audience",
+        "identity.session.exchange-role",
+        "identity.session.exchange-grant-scopes",
+    ] {
+        assert!(
+            multi_codes.contains(&expected.to_owned()),
+            "missing {expected} in {multi_codes:?}"
+        );
+    }
+
+    // Step 6: profile-without-own-scope extends to profiles reachable by an exchange client.
+    {
+        let mut case = session_exchange_case();
+        case.facts[2].1.push_str(
+            "  - id: broader-applications\n    scopes: [casework:apply, casework:review]\n    requesterClients: [citizen-product-exchange]\n",
+        );
+        let facts: Vec<_> = case
+            .facts
+            .iter()
+            .map(|(label, value)| Source {
+                label,
+                bytes: value.as_bytes(),
+            })
+            .collect();
+        let template = format!("{}{DEFAULT_EXCHANGE_CLIENT_ENTRY}", case.deployment);
+        let (deployment, service) = role_documents(&template, &facts);
+        let codes = refusal_codes(generate_with_session_runtime_enforcement(
+            &Inputs {
+                deployment: Source {
+                    label: "deployment.yaml",
+                    bytes: &deployment,
+                },
+                service: Source {
+                    label: "service.yaml",
+                    bytes: &service,
+                },
+                facts: &facts,
+                public_jwks: &case.jwks,
+            },
+            Some(Source {
+                label: "session.yaml",
+                bytes: SESSION_EXCHANGE_RUNTIME.as_bytes(),
+            }),
+            false,
+        ));
+        assert!(
+            codes.contains(&"identity.deployment.profile-without-own-scope".to_owned()),
+            "{codes:?}"
+        );
+    }
+
+    // G11: with enforcing capability enabled, a two-product grant renders per-audience
+    // permissions, binds the connection to the exchange client, populates the receipt
+    // reusing ServiceProductBinding, and writes the plain-word report line.
+    let two_scoped_runtime = SESSION_EXCHANGE_RUNTIME.replace(
+        "      scopes: []",
+        "      scopes:\n        urn:breg:example: []\n        urn:casework:review: [casework:apply]\n        urn:breg:source: [documents:read]",
+    );
+    let generated = run_session_projection_with(
+        &two_scoped_runtime,
+        &scoped_entry,
+        &two_product_role,
+        true,
+    )
+    .expect("enforcing capability renders scoped external grant");
+    let rendered = resources(&generated);
+    let connection = of_type(&rendered, "connection")
+        .into_iter()
+        .find(|value| value["issuer"] == "https://upstream.example/issuer")
+        .expect("exchange connection");
+    assert_eq!(connection["clients"], json!(["citizen-product-exchange"]));
+    let role = of_type(&rendered, "role")
+        .into_iter()
+        .find(|value| value["name"] == "Session exchange citizen-product-exchange")
+        .expect("exchange client role");
+    let agent = agent_for(&generated, "citizen-product-exchange");
+    assert_eq!(role["assignments"], json!([{"id": agent["id"], "type": "agent"}]));
+    let permissions = role["permissions"].as_array().expect("permissions");
+    assert_eq!(permissions.len(), 2);
+    let granted_scopes: BTreeSet<&str> = permissions
+        .iter()
+        .flat_map(|entry| entry["permissions"].as_array().unwrap())
+        .map(|scope| scope.as_str().unwrap())
+        .collect();
+    assert_eq!(granted_scopes, BTreeSet::from(["casework:apply", "documents:read"]));
+    assert_eq!(
+        generated.summary.exchange_grants,
+        vec![
+            "People who sign in through `citizen` at its identity provider receive `resident-applicant` on casework, documents, and reach breg without scopes."
+        ]
+    );
+    let receipt = session_receipt::read("receipt.json", &generated.files[RECEIPT_FILE])
+        .expect("receipt parses")
+        .value;
+    let exchange_receipt = receipt
+        .session_exchange_clients
+        .get(&registry_platform_yaml::ExternalId::new("citizen-product-exchange").unwrap())
+        .expect("receipt records sessionExchangeClients entry");
+    assert_eq!(
+        exchange_receipt
+            .roles
+            .iter()
+            .map(|r| r.as_str())
+            .collect::<Vec<_>>(),
+        vec!["resident-applicant"]
+    );
+    assert_eq!(
+        exchange_receipt.products[&registry_platform_yaml::LocalId::new("casework").unwrap()]
+            .scopes
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["casework:apply"]
+    );
+    assert!(
+        exchange_receipt.products[&registry_platform_yaml::LocalId::new("breg").unwrap()]
+            .scopes
+            .is_empty()
+    );
+    assert_eq!(
+        exchange_receipt.scopes
+            [&registry_platform_yaml::ExternalId::new("urn:casework:review").unwrap()]
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>(),
+        vec!["casework:apply"]
+    );
+    assert!(
+        exchange_receipt.scopes
+            [&registry_platform_yaml::ExternalId::new("urn:breg:example").unwrap()]
+        .is_empty()
+    );
+
+    // G12: the maintained pin is 1.0.3 and the capability constant stays false.
+    assert_eq!(ThunderIdPin::load().unwrap().version, "1.0.3");
+    const {
+        assert!(!session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS);
+    }
+}
+
+#[test]
 fn the_host_keeps_the_exchange_key_in_owner_only_session_custody() {
     use std::os::unix::fs::PermissionsExt as _;
-    let case = case();
+    let case = session_exchange_case();
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
-    let facts: Vec<_> = case.facts.iter().map(|(label, value)| Source {
-        label,
-        bytes: value.as_bytes(),
-    }).collect();
-    let (deployment, service) = role_documents(&case.deployment, &facts);
+    let facts: Vec<_> = case
+        .facts
+        .iter()
+        .map(|(label, value)| Source {
+            label,
+            bytes: value.as_bytes(),
+        })
+        .collect();
+    let template = format!("{}{DEFAULT_EXCHANGE_CLIENT_ENTRY}", case.deployment);
+    let (deployment, service) = role_documents(&template, &facts);
     let deployment_path = root.join("identity-deployment.yaml");
     fs::write(&deployment_path, deployment).unwrap();
     fs::write(root.join("service.yaml"), service).unwrap();
     fs::create_dir(root.join("keys")).unwrap();
     for (name, bytes) in &case.jwks {
-        fs::write(root.join(name), bytes).unwrap();
+        if name != "keys/citizen-product-exchange.jwks.json" {
+            fs::write(root.join(name), bytes).unwrap();
+        }
     }
-    let facts: Vec<_> = case.facts.iter().map(|(label, value)| {
-        let path = root.join(format!("{label}.yaml"));
-        fs::write(&path, value).unwrap();
-        path
-    }).collect();
+    let facts: Vec<_> = case
+        .facts
+        .iter()
+        .map(|(label, value)| {
+            let path = root.join(format!("{label}.yaml"));
+            fs::write(&path, value).unwrap();
+            path
+        })
+        .collect();
     let runtime = root.join("session.yaml");
     fs::write(&runtime, SESSION_EXCHANGE_RUNTIME).unwrap();
     let initial = root.join("initial");
     let next = root.join("next");
-    assert!(matches!(generate_to_directory_with_session_runtime(
-        &deployment_path, &facts, &initial, None, Some(&runtime)
-    ), Err(ToolingError::FunctionKeyHostRequired)));
+    assert!(matches!(
+        generate_to_directory_with_session_runtime(
+            &deployment_path,
+            &facts,
+            &initial,
+            None,
+            Some(&runtime)
+        ),
+        Err(ToolingError::FunctionKeyHostRequired)
+    ));
     assert!(!initial.exists());
     for (output, previous) in [(&initial, None), (&next, Some(initial.as_path()))] {
-        generate_on_host_with_session_runtime(&deployment_path, &facts, output, None,
-            FunctionKeyOptions { previous, change: None }, Some(&runtime)).unwrap();
+        generate_on_host_with_session_runtime(
+            &deployment_path,
+            &facts,
+            output,
+            None,
+            FunctionKeyOptions {
+                previous,
+                change: None,
+            },
+            Some(&runtime),
+        )
+        .unwrap();
         let private_path = output.join("secrets/session/citizen-exchange.jwk");
-        assert_eq!(fs::metadata(&private_path).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(private_path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&private_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(private_path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
         let private = zeroize::Zeroizing::new(fs::read_to_string(private_path).unwrap());
         let key = registry_platform_crypto::PrivateJwk::parse(&private).unwrap();
         let registered: Value = serde_json::from_slice(
-            &fs::read(output.join("keys/citizen-product-exchange.jwks.json")).unwrap()
-        ).unwrap();
+            &fs::read(output.join("keys/citizen-product-exchange.jwks.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(registered, json!({"keys": [key.public()]}));
-        let receipt = session_receipt::read("receipt.json", &fs::read(output.join(RECEIPT_FILE)).unwrap()).unwrap();
+        let receipt = session_receipt::read(
+            "receipt.json",
+            &fs::read(output.join(RECEIPT_FILE)).unwrap(),
+        )
+        .unwrap();
         assert!(receipt.value.inputs.session_runtime.is_some());
-        assert!(!receipt.value.session_apps.keys().any(|key| key.as_str() == "citizen-external"));
+        assert!(!receipt
+            .value
+            .session_apps
+            .keys()
+            .any(|key| key.as_str() == "citizen-external"));
+        assert!(receipt
+            .value
+            .session_exchange_clients
+            .keys()
+            .any(|key| key.as_str() == "citizen-product-exchange"));
     }
     let public = "keys/citizen-product-exchange.jwks.json";
-    assert_eq!(fs::read(initial.join(public)).unwrap(), fs::read(next.join(public)).unwrap());
+    assert_eq!(
+        fs::read(initial.join(public)).unwrap(),
+        fs::read(next.join(public)).unwrap()
+    );
 }
 
 impl Case {

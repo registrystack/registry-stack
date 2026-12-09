@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- BREAKING: Require a `sessionExchangeClients` entry (`id`, `identityProvider`,
+  `products`, `roles`) in `PlatformIdentityDeployment` for every external
+  sign-in kind when running `rstack identity generate thunderid
+  --session-runtime-config FILE`. Existing scope-free hosted deployments must
+  add one entry per external sign-in kind with `roles: []` and list every
+  product whose audience that kind reaches. The generator checks pairing,
+  provider identity, audience equality, human claim-free non-exchange roles,
+  exact per-audience scope equality, client admission, and profile scope
+  isolation in one run, replaces `identity.session.exchange-scopes` with
+  `identity.session.exchange-grant-unenforced` on ThunderID 1.0.3, records
+  `sessionExchangeClients` in `identity-receipt.json`, and prints a
+  plain-language summary line per entry.
+- Registry Session refuses the whole sign-in when an external product token
+  exchange returns an unrequested scope in the token response `scope` parameter
+  or the JWT `scope` claim, including any scope returned on an empty scope
+  request.
+- `rstack service session-functions` validates external sign-in kinds against
+  `sessionExchangeClients` in `identity-receipt.json` instead of refusing them
+  as missing `sessionApps`, and maps `callers.page.roles` to external sign-in
+  kinds through the receipt.
 - The reference Functions host exempts each mapped connection relay `host:port`
   from the egress proxy automatically alongside the products door, so `fetch`
   and `node:http` calls over a `tcp` connection reach their approved relay

@@ -2,14 +2,24 @@
 //! The issuer-facing subset of the Session runtime file. Session owns the
 //! runtime schema and checks the configuration before opening a listener.
 
+use super::session_receipt::{ServiceProductBinding, SessionExchangeClient as ExchangeReceipt};
 use super::*;
 use registry_platform_config::{
-    session_scopes::ProductTokenScopes, SecretProvider, SecretReference,
+    service_roles::ServiceRoles, session_scopes::ProductTokenScopes, SecretProvider,
+    SecretReference,
 };
 use registry_platform_yaml::{
-    ApiVersion, EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, Reader, UniqueList,
+    ApiVersion, Document, EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, Reader, Severity,
+    UniqueList,
 };
 use serde::Deserialize;
+
+/// Whether the pinned ThunderID release enforces per-client, per-provider and
+/// per-audience scope grants on RFC 8693 external ID token exchange.
+///
+/// Remains `false` on ThunderID 1.0.3 until real-container integration tests
+/// prove enforcement of every out-of-grant refusal.
+pub(crate) const PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS: bool = false;
 
 const FORMAT: FormatSpec<'static> = FormatSpec {
     kind: "PlatformSessionRuntimeConfig",
@@ -113,6 +123,7 @@ pub(super) struct Exchange {
     trusted_audience: String,
     pub(super) client_id: ExternalId,
     pub(super) signing_key_ref: SecretReference,
+    scopes: ProductTokenScopes,
     audiences: BTreeSet<String>,
     lifetime_seconds: u32,
 }
@@ -121,6 +132,7 @@ pub(super) struct Exchange {
 pub(super) struct Projection {
     pub(super) exchanges: Vec<Exchange>,
     pub(super) issuer: Option<String>,
+    session_document: Option<Document>,
 }
 
 fn invalid(code: &'static str, message: &'static str, kind: &str) -> ToolingError {
@@ -242,13 +254,6 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
                 at,
             ));
         }
-        if tokens.scopes.requests_scopes() {
-            return Err(invalid(
-                "identity.session.exchange-scopes",
-                "ThunderID 1.0.3 requires every productTokens.scopes list to be empty",
-                at,
-            ));
-        }
         let mut audiences = BTreeSet::new();
         for module in &runtime.modules {
             if module
@@ -307,11 +312,13 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
             trusted_audience: sign_in.client_id.clone(),
             client_id: tokens.client_id.clone(),
             signing_key_ref: tokens.signing_key_ref.clone(),
+            scopes: tokens.scopes.clone(),
             audiences,
             lifetime_seconds: lifetime_seconds.min(3600),
         });
     }
     result.issuer = Some(runtime.issuer.id);
+    result.session_document = Some(document);
     Ok(result)
 }
 
@@ -349,17 +356,22 @@ impl Projection {
         Ok(())
     }
 
-    pub(super) fn render(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply(
         &self,
-        description: &mut crate::description::IssuerDescription,
+        deployment: &IdentityDeployment,
+        service_roles: &ServiceRoles,
+        facts: &MergedFacts,
         inputs: &Inputs<'_>,
-        issuer: &str,
+        findings: &mut Findings<'_>,
+        description: &mut crate::description::IssuerDescription,
         identities: &mut BTreeMap<String, Value>,
-    ) -> Result<(), ToolingError> {
+        enforces_exchange_grants: bool,
+    ) -> Result<(BTreeMap<ExternalId, ExchangeReceipt>, Vec<String>), ToolingError> {
         if self
             .issuer
             .as_deref()
-            .is_some_and(|session| session != issuer)
+            .is_some_and(|session| session != facts.issuer)
         {
             return Err(ToolingError::IdentityRefused {
                 code: "identity.session.issuer-mismatch",
@@ -367,10 +379,233 @@ impl Projection {
                 location: "Session runtime /issuer/id".to_owned(),
             });
         }
-        let seed = description.session.id.clone();
+        let session_error = |findings: &mut Findings<'_>,
+                             pointer: &str,
+                             code: &str,
+                             message: &str,
+                             action: &str| {
+            if let Some(document) = &self.session_document {
+                findings.found.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    code,
+                    pointer,
+                    message,
+                    action,
+                ));
+            } else {
+                findings
+                    .found
+                    .push(Diagnostic::error(code, pointer, message, action));
+            }
+        };
+
+        // Step 1: Pairing. Every external kind matches one deployment entry,
+        // and every deployment entry matches one external kind.
+        let entries_by_id: BTreeMap<&str, (usize, &deployment_file::SessionExchangeClient)> =
+            deployment
+                .session_exchange_clients
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| (entry.id.as_str(), (index, entry)))
+                .collect();
+        let exchanges_by_id: BTreeMap<&str, &Exchange> = self
+            .exchanges
+            .iter()
+            .map(|exchange| (exchange.client_id.as_str(), exchange))
+            .collect();
+
         for exchange in &self.exchanges {
+            if !entries_by_id.contains_key(exchange.client_id.as_str()) {
+                session_error(
+                    findings,
+                    &format!("/signIns/{}/productTokens/clientId", exchange.kind.as_str()),
+                    "identity.session.exchange-grant-missing",
+                    "the external sign-in kind's exchange client has no sessionExchangeClients entry",
+                    "Add a sessionExchangeClients entry with this client id, its identity provider, the products it reaches and its roles.",
+                );
+            }
+        }
+        for (index, entry) in deployment.session_exchange_clients.iter().enumerate() {
+            if !exchanges_by_id.contains_key(entry.id.as_str()) {
+                findings.error(
+                    &format!("/sessionExchangeClients/{index}/id"),
+                    "identity.session.exchange-grant-unused",
+                    "no external sign-in kind uses this exchange client",
+                    "Remove the entry or set productTokens.clientId to its id.",
+                );
+            }
+        }
+
+        let seed = description.session.id.clone();
+        let mut receipts = BTreeMap::new();
+        let mut report_lines = Vec::new();
+
+        for exchange in &self.exchanges {
+            let Some(&(index, entry)) = entries_by_id.get(exchange.client_id.as_str()) else {
+                continue;
+            };
+            let pointer = format!("/sessionExchangeClients/{index}");
             let at = exchange.kind.as_str();
             let client = exchange.client_id.as_str();
+            let findings_before = findings.found.len();
+
+            // Step 2: Provider agreement.
+            if entry.identity_provider != exchange.provider_id {
+                findings.error(
+                    &format!("{pointer}/identityProvider"),
+                    "identity.session.exchange-grant-provider",
+                    "the identity provider differs from the one the exchange client's grant names",
+                    "Make identityProvider equal the sign-in kind's identityProvider.id.",
+                );
+            }
+
+            // Step 3: Product resolution, admission, and audience agreement.
+            let mut product_audiences = BTreeSet::new();
+            let mut all_products_known = true;
+            for (position, name) in entry.products.iter().enumerate() {
+                let Some(product) = facts.products.get(name) else {
+                    all_products_known = false;
+                    findings.error(
+                        &format!("{pointer}/products/{position}"),
+                        "identity.deployment.unknown-product",
+                        "the session exchange client names a product no identity facts document describes",
+                        "Supply the product's identity facts, or name another product.",
+                    );
+                    continue;
+                };
+                if !product.allowed_clients.admits(&entry.id) {
+                    findings.error(
+                        &format!("{pointer}/products/{position}"),
+                        "identity.deployment.client-not-admitted",
+                        "the product does not admit the session exchange client",
+                        "Admit the client in the product's configuration and regenerate its facts, or remove the product.",
+                    );
+                }
+                product_audiences.insert(product.audience.clone());
+            }
+            if all_products_known && exchange.audiences != product_audiences {
+                findings.error(
+                    &format!("{pointer}/products"),
+                    "identity.session.exchange-grant-audience",
+                    "the sign-in kind's audiences differ from the audiences of the granted products",
+                    "List exactly the products whose audiences the kind reaches.",
+                );
+            }
+
+            // Step 4: Roles (human only, no issuer-set claims, listed products,
+            // admitted client, no exchange profiles).
+            let role_violates_exchange_rule = entry.roles.iter().any(|role_id| {
+                service_roles.get(role_id).is_some_and(|role| {
+                    role.actor_kind != ActorKind::Human || !role.claims.is_empty()
+                })
+            });
+            if role_violates_exchange_rule {
+                findings.error(
+                    &format!("{pointer}/roles"),
+                    "identity.session.exchange-role",
+                    "a role granted to an external sign-in must have actorKind human and require no issuer-set claims",
+                    "Grant a human role without claims.",
+                );
+            }
+            let assignment = (!entry.roles.is_empty() && !role_violates_exchange_rule)
+                .then(|| {
+                    assign_roles(service_roles, &entry.roles).map_or_else(
+                        |error| {
+                            findings.error(
+                                &format!("{pointer}/roles"),
+                                "identity.deployment.invalid-role-assignment",
+                                &error.to_string(),
+                                "Assign compatible roles declared in service.yaml.",
+                            );
+                            None
+                        },
+                        Some,
+                    )
+                })
+                .flatten();
+            for product in assignment.iter().flat_map(|role| role.profiles.keys()) {
+                if !entry.products.iter().any(|listed| listed == product) {
+                    findings.error(
+                        &format!("{pointer}/roles"),
+                        "identity.deployment.grant-outside-products",
+                        "the grant names a product the session exchange client does not list, so its tokens never reach it",
+                        "List the product in the session exchange client's products, or remove the grant.",
+                    );
+                }
+            }
+            let reaching = |_: &str| vec![entry.id.clone()];
+            let granted =
+                resolve_profiles(findings, facts, &pointer, assignment.as_ref(), &reaching);
+            if !granted.is_empty() {
+                check_required_actor_kind(findings, &pointer, &granted, ActorKind::Human.as_str());
+            }
+            if granted
+                .iter()
+                .any(|(_, profile)| profile.exchange.is_some())
+            {
+                findings.error(
+                    &format!("{pointer}/roles"),
+                    "identity.deployment.exchange-not-interactive",
+                    "an exchange profile cannot be granted to a Session exchange client",
+                    "Grant exchange profiles to a machine client.",
+                );
+            }
+
+            // Step 5: Scopes agreement per audience.
+            let mut granted_scopes_by_audience: BTreeMap<String, BTreeSet<String>> = exchange
+                .audiences
+                .iter()
+                .map(|audience| (audience.clone(), BTreeSet::new()))
+                .collect();
+            for (product, profile) in &granted {
+                if profile.exchange.is_some() {
+                    continue;
+                }
+                if let Some(product_facts) = facts.products.get(*product) {
+                    granted_scopes_by_audience
+                        .entry(product_facts.audience.clone())
+                        .or_default()
+                        .extend(profile.scopes.iter().cloned());
+                }
+            }
+            let admitted_list: Vec<&str> = exchange.audiences.iter().map(String::as_str).collect();
+            let mut scopes_differ = !exchange
+                .scopes
+                .audience_mismatches(&admitted_list)
+                .is_empty();
+            for audience in &exchange.audiences {
+                let requested: Option<BTreeSet<String>> = exchange
+                    .scopes
+                    .for_audience(audience)
+                    .map(|list| list.iter().map(|token| token.as_str().to_owned()).collect());
+                let expected = granted_scopes_by_audience.get(audience);
+                if requested.as_ref() != expected {
+                    scopes_differ = true;
+                }
+            }
+            if scopes_differ {
+                session_error(
+                    findings,
+                    &format!("/signIns/{at}/productTokens/scopes"),
+                    "identity.session.exchange-grant-scopes",
+                    "the requested scopes for this audience differ from the scopes of the granted access profiles",
+                    "Request exactly the granted profiles' scopes for this audience, or change the roles.",
+                );
+            }
+
+            // Step 7: Capability hold on pinned issuer.
+            let has_granted_scopes = granted_scopes_by_audience
+                .values()
+                .any(|scopes| !scopes.is_empty());
+            if !enforces_exchange_grants && has_granted_scopes {
+                findings.error(
+                    &format!("{pointer}/roles"),
+                    "identity.session.exchange-grant-unenforced",
+                    "ThunderID 1.0.3 does not enforce scoped grants for external sign-ins",
+                    "Set roles to [] and every requested scope list to [] until the pinned ThunderID version enforces exchange grants.",
+                );
+            }
+
             if description
                 .exchange_issuers
                 .iter()
@@ -385,6 +620,23 @@ impl Projection {
             for audience in &exchange.audiences {
                 local::declare_resource_as(description, audience, &[], local::Wording::Deployment)?;
             }
+            let role_permissions = if enforces_exchange_grants {
+                let perms = permissions(description, facts, &granted);
+                check_permission_bound(findings, &pointer, &perms);
+                perms
+            } else {
+                Vec::new()
+            };
+            let path = functions::jwks_file(client);
+            let jwks = inputs.public_jwks.get(&path);
+            if let Some((code, message, _)) = key_file_refusal(jwks.map(Vec::as_slice)) {
+                return Err(invalid(code, message, at));
+            }
+
+            if findings.found.len() != findings_before {
+                continue;
+            }
+
             description.exchange_issuers.push(ExchangeIssuer {
                 id: local::derived_uuid(&format!(
                     "{seed}:connection:session:{}",
@@ -396,14 +648,13 @@ impl Projection {
                 mapping: ExchangeMapping::IdentityToken {
                     trusted_audience: exchange.trusted_audience.clone(),
                 },
-                clients: Vec::new(),
+                clients: if enforces_exchange_grants {
+                    vec![client.to_owned()]
+                } else {
+                    Vec::new()
+                },
                 token_attributes: BTreeMap::new(),
             });
-            let path = functions::jwks_file(client);
-            let jwks = inputs.public_jwks.get(&path);
-            if let Some((code, message, _)) = key_file_refusal(jwks.map(Vec::as_slice)) {
-                return Err(invalid(code, message, at));
-            }
             let agent_id = local::derived_uuid(&format!("{seed}:machine:{client}"));
             description.machine_clients.push(MachineClient {
                 agent_id: agent_id.clone(),
@@ -418,6 +669,17 @@ impl Projection {
                 token_exchange: None,
                 identity_exchange_only: true,
             });
+            if enforces_exchange_grants && !role_permissions.is_empty() {
+                description.roles.push(Role {
+                    id: local::derived_uuid(&format!("{seed}:role:session-exchange:{client}")),
+                    name: format!("Session exchange {client}"),
+                    description: "Explicit Session exchange client permissions".to_owned(),
+                    permissions: role_permissions,
+                    assigned_agents: vec![agent_id.clone()],
+                    assigned_users: vec![],
+                    assigned_applications: vec![],
+                });
+            }
             identities.insert(
                 client.to_owned(),
                 json!({
@@ -429,7 +691,113 @@ impl Projection {
                     "signingKeyRef": exchange.signing_key_ref,
                 }),
             );
+
+            // Receipt entry reusing ServiceProductBinding, and plain-word report line.
+            let mut products_receipt = BTreeMap::new();
+            let mut scoped_products = Vec::new();
+            let mut unscoped_products = Vec::new();
+            for product_name in &entry.products {
+                let product_facts = &facts.products[product_name];
+                let mut access_profiles = Vec::new();
+                let mut scopes = BTreeSet::new();
+                for (_, profile) in granted.iter().filter(|(product, profile)| {
+                    *product == product_name && profile.exchange.is_none()
+                }) {
+                    access_profiles
+                        .push(LocalId::new(profile.id.as_str()).expect("validated profile id"));
+                    scopes.extend(profile.scopes.iter().cloned());
+                }
+                if scopes.is_empty() && access_profiles.is_empty() {
+                    unscoped_products.push(product_name.as_str());
+                } else {
+                    scoped_products.push(product_name.as_str());
+                }
+                let kind_id = LocalId::new(product_name.as_str()).expect("validated product name");
+                products_receipt.insert(
+                    kind_id.clone(),
+                    ServiceProductBinding {
+                        kind: kind_id,
+                        project: None,
+                        access_profiles: UniqueList::new(access_profiles)
+                            .expect("distinct access profiles"),
+                        audience: product_facts.audience.clone(),
+                        scopes: UniqueList::new(scopes.into_iter().collect())
+                            .expect("distinct product scopes"),
+                    },
+                );
+            }
+            let mut fetch_order: Vec<String> = exchange.audiences.iter().cloned().collect();
+            if let Some(position) = deployment
+                .person_audience
+                .as_ref()
+                .and_then(|person| fetch_order.iter().position(|audience| audience == person))
+            {
+                let person = fetch_order.remove(position);
+                fetch_order.insert(0, person);
+            }
+            let scopes_receipt: BTreeMap<ExternalId, UniqueList<String>> =
+                granted_scopes_by_audience
+                    .into_iter()
+                    .map(|(audience, scopes)| {
+                        (
+                            ExternalId::new(audience).expect("validated audience URI"),
+                            UniqueList::new(scopes.into_iter().collect())
+                                .expect("distinct audience scopes"),
+                        )
+                    })
+                    .collect();
+            receipts.insert(
+                exchange.client_id.clone(),
+                ExchangeReceipt {
+                    roles: UniqueList::new(
+                        entry
+                            .roles
+                            .iter()
+                            .map(|role| LocalId::new(role.as_str()).expect("validated role id"))
+                            .collect(),
+                    )
+                    .expect("distinct roles"),
+                    products: products_receipt,
+                    audiences: UniqueList::new(fetch_order).expect("distinct audiences"),
+                    scopes: scopes_receipt,
+                },
+            );
+            report_lines.push(format_exchange_report_line(
+                at,
+                &entry.roles,
+                &scoped_products,
+                &unscoped_products,
+            ));
         }
-        Ok(())
+
+        Ok((receipts, report_lines))
+    }
+}
+
+fn format_exchange_report_line(
+    kind: &str,
+    roles: &[String],
+    scoped_products: &[&str],
+    unscoped_products: &[&str],
+) -> String {
+    let roles_text = roles
+        .iter()
+        .map(|role| format!("`{role}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match (scoped_products.is_empty(), unscoped_products.is_empty()) {
+        (false, false) => format!(
+            "People who sign in through `{kind}` at its identity provider receive {roles_text} on {}, and reach {} without scopes.",
+            scoped_products.join(", "),
+            unscoped_products.join(", "),
+        ),
+        (false, true) => format!(
+            "People who sign in through `{kind}` at its identity provider receive {roles_text} on {}.",
+            scoped_products.join(", "),
+        ),
+        (true, _) => format!(
+            "People who sign in through `{kind}` at its identity provider reach {} without scopes.",
+            unscoped_products.join(", "),
+        ),
     }
 }

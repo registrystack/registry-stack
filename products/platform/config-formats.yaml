@@ -4057,7 +4057,15 @@ formats:
       optionalText: none
       integer: none
       boolean: none
-    securityMembers: []
+    securityMembers:
+      - pointer: /sessionExchangeClients/*/id
+        whenOmitted: refused
+      - pointer: /sessionExchangeClients/*/identityProvider
+        whenOmitted: refused
+      - pointer: /sessionExchangeClients/*/products
+        whenOmitted: refused
+      - pointer: /sessionExchangeClients/*/roles
+        whenOmitted: refused
     restrictingMembers: []
   - id: platform/identity-receipt
     product: platform

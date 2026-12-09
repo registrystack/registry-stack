@@ -912,3 +912,117 @@ fn a_roleless_machine_client_cannot_replace_the_default_client() {
         "{error}"
     );
 }
+
+#[test]
+fn external_sign_in_kinds_validate_against_session_exchange_clients_and_map_page_roles() {
+    let service = SERVICE
+        .replace(
+            "  clerk:\n",
+            "  resident-applicant:\n    actorKind: human\n    accessProfiles: {breg: [read]}\n  clerk:\n",
+        )
+        .replace(
+            "  visit: {}\n",
+            "  visit:\n    callers:\n      page: {roles: [resident-applicant]}\n    asCaller: [permits]\n",
+        );
+
+    let mut runtime = session();
+    runtime["modules"][0]["signIns"] = json!(["clerk", "citizen"]);
+    runtime["signIns"]["citizen"] = json!({
+        "clientId": "citizen-external",
+        "identityProvider": {
+            "id": "https://esignet.example.org"
+        },
+        "productTokens": {
+            "clientId": "citizen-product-exchange"
+        }
+    });
+
+    let mut identity = receipt(&service);
+    identity["sessionExchangeClients"] = json!({
+        "citizen-product-exchange": {
+            "roles": ["resident-applicant"],
+            "products": {
+                "breg": {
+                    "kind": "breg",
+                    "accessProfiles": ["read"],
+                    "audience": "urn:breg:permits",
+                    "scopes": ["permits:read"]
+                }
+            },
+            "audiences": ["urn:breg:permits"],
+            "scopes": {
+                "urn:breg:permits": ["permits:read"]
+            }
+        }
+    });
+
+    // Happy path: both the native clerk function and the external resident-applicant function succeed.
+    let functions = generated_functions(&service, &runtime, &identity);
+    assert_eq!(
+        functions["entries"]["visit"]["callers"]["page"]["signIns"],
+        json!(["citizen"])
+    );
+    assert_eq!(
+        functions["entries"]["renewal"]["callers"]["page"]["signIns"],
+        json!(["clerk"])
+    );
+
+    // Refusal: external sign-in kind with no sessionExchangeClients entry in the receipt.
+    let mut missing_entry = identity.clone();
+    missing_entry
+        .as_object_mut()
+        .unwrap()
+        .remove("sessionExchangeClients");
+    assert_refusal(
+        run(&service, &runtime, &missing_entry, false),
+        "rstack.service.function-sign-in-client",
+        "/signIns/citizen/productTokens/clientId",
+    );
+
+    // Refusal: external sign-in kind with empty roles cannot satisfy callers.page.roles.
+    let mut empty_roles = identity.clone();
+    empty_roles["sessionExchangeClients"]["citizen-product-exchange"]["roles"] = json!([]);
+    assert_refusal(
+        run(&service, &runtime, &empty_roles, false),
+        "rstack.service.function-role-no-sign-in",
+        "/functions/visit/callers/page/roles/0",
+    );
+
+    // Refusal: external sign-in kind whose exchange client requests the functions audience.
+    let mut wrong_audience = identity.clone();
+    wrong_audience["sessionExchangeClients"]["citizen-product-exchange"]["audiences"] =
+        json!(["urn:breg:permits", "urn:registry:service:permits:functions"]);
+    assert_refusal(
+        run(&service, &runtime, &wrong_audience, false),
+        "rstack.service.function-sign-in-audience",
+        "/signIns/citizen/productTokens/clientId",
+    );
+
+    // Even a Session file with a scope-free external kind (roles: []) passes for functions
+    // that admit only native kinds or unroled page callers.
+    let mut runtime_native_only = session();
+    runtime_native_only["signIns"]["citizen"] = runtime["signIns"]["citizen"].clone();
+    let mut scope_free_identity = receipt(SERVICE);
+    scope_free_identity["sessionExchangeClients"] = json!({
+        "citizen-product-exchange": {
+            "roles": [],
+            "products": {
+                "breg": {
+                    "kind": "breg",
+                    "accessProfiles": [],
+                    "audience": "urn:breg:permits",
+                    "scopes": []
+                }
+            },
+            "audiences": ["urn:breg:permits"],
+            "scopes": {
+                "urn:breg:permits": []
+            }
+        }
+    });
+    let functions = generated_functions(SERVICE, &runtime_native_only, &scope_free_identity);
+    assert_eq!(
+        functions["entries"]["renewal"]["callers"]["page"]["signIns"],
+        json!(["clerk"])
+    );
+}

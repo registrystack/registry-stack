@@ -125,10 +125,19 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         ("/properties/clients", "ExternalId"),
         ("/properties/users", "ExternalId"),
         ("/properties/sessionApps", "ExternalId"),
+        ("/properties/sessionExchangeClients", "ExternalId"),
         ("/$defs/ReceiptInputs/properties/facts", "LocalId"),
         ("/$defs/ReceiptInputs/properties/publicJwks", "ExternalId"),
         ("/$defs/FunctionBindings/properties/serviceRoles", "LocalId"),
         ("/$defs/ServiceRoleBinding/properties/products", "LocalId"),
+        (
+            "/$defs/SessionExchangeClient/properties/products",
+            "LocalId",
+        ),
+        (
+            "/$defs/SessionExchangeClient/properties/scopes",
+            "ExternalId",
+        ),
     ] {
         install_bounds(
             &mut receipt,
@@ -393,6 +402,7 @@ fn install_deployment_constraints(schema: &mut Value) {
         "/properties/clients",
         "/properties/browserApps",
         "/properties/sessionApps",
+        "/properties/sessionExchangeClients",
         "/properties/users",
     ] {
         install_bounds(
@@ -440,6 +450,24 @@ fn install_deployment_constraints(schema: &mut Value) {
         schema,
         "/$defs/SessionApp/properties/products",
         json!({"minItems": 1, "maxItems": deployment::MAXIMUM_SESSION_PRODUCTS}),
+    );
+    install_bounds(
+        schema,
+        "/$defs/SessionExchangeClient/properties/identityProvider",
+        json!({
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/?#@\\s\\\\]+(?:/[^?#\\s\\\\]*)?$",
+            "maxLength": 2048
+        }),
+    );
+    install_bounds(
+        schema,
+        "/$defs/SessionExchangeClient/properties/products",
+        json!({"minItems": 1, "maxItems": deployment::MAXIMUM_SESSION_PRODUCTS, "uniqueItems": true}),
+    );
+    install_bounds(
+        schema,
+        "/$defs/SessionExchangeClient/properties/roles",
+        json!({"maxItems": deployment::MAXIMUM_ROLES, "uniqueItems": true}),
     );
     // Any absolute URI, as the reader accepts: not only http or https.
     install_bounds(
@@ -1009,5 +1037,146 @@ mod tests {
             false,
             "an unknown member",
         );
+    }
+
+    #[test]
+    fn session_exchange_clients_are_judged_alike_by_schema_and_reader() {
+        let with_entry = |entry: Value| {
+            let mut document = identity_example("identity-deployment.yaml");
+            document["sessionExchangeClients"] = json!([entry]);
+            document
+        };
+        let valid = json!({
+            "id": "citizen-product-exchange",
+            "identityProvider": "https://esignet.example.org",
+            "products": ["breg", "casework"],
+            "roles": []
+        });
+        identity_judged_alike(
+            IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+            reads_deployment,
+            &with_entry(valid.clone()),
+            true,
+            "scope-free session exchange client",
+        );
+        let mut with_role = valid.clone();
+        with_role["roles"] = json!(["resident-applicant"]);
+        identity_judged_alike(
+            IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+            reads_deployment,
+            &with_entry(with_role),
+            true,
+            "scoped session exchange client",
+        );
+        for missing in ["id", "identityProvider", "products", "roles"] {
+            let mut stripped = valid.clone();
+            stripped.as_object_mut().unwrap().remove(missing);
+            identity_judged_alike(
+                IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+                reads_deployment,
+                &with_entry(stripped),
+                false,
+                &format!("missing {missing}"),
+            );
+        }
+        let mut http_provider = valid.clone();
+        http_provider["identityProvider"] = json!("http://esignet.example.org");
+        identity_judged_alike(
+            IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+            reads_deployment,
+            &with_entry(http_provider),
+            false,
+            "http identityProvider",
+        );
+        let mut empty_products = valid.clone();
+        empty_products["products"] = json!([]);
+        identity_judged_alike(
+            IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+            reads_deployment,
+            &with_entry(empty_products),
+            false,
+            "empty products",
+        );
+        let mut duplicate_product = valid.clone();
+        duplicate_product["products"] = json!(["breg", "breg"]);
+        identity_judged_alike(
+            IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+            reads_deployment,
+            &with_entry(duplicate_product),
+            false,
+            "duplicate product",
+        );
+        let mut duplicate_role = valid.clone();
+        duplicate_role["roles"] = json!(["resident-applicant", "resident-applicant"]);
+        identity_judged_alike(
+            IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+            reads_deployment,
+            &with_entry(duplicate_role),
+            false,
+            "duplicate role",
+        );
+        let many_roles: Vec<Value> = (0..=crate::identity_deployment::MAXIMUM_ROLES)
+            .map(|index| json!(format!("role-{index}")))
+            .collect();
+        let mut too_many_roles = valid;
+        too_many_roles["roles"] = Value::Array(many_roles);
+        identity_judged_alike(
+            IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+            reads_deployment,
+            &with_entry(too_many_roles),
+            false,
+            "too many roles",
+        );
+    }
+
+    #[test]
+    fn the_identity_receipt_accepts_session_exchange_clients_and_refuses_unknown_fields() {
+        use crate::identity_generate::session_receipt;
+        let schema =
+            serde_json::from_str(&schema_documents().unwrap()[IDENTITY_RECEIPT_SCHEMA_FILE])
+                .unwrap();
+        let validator = jsonschema::JSONSchema::compile(&schema).unwrap();
+        let mut document: Value = serde_json::from_slice(include_bytes!(
+            "../fixtures/identity/expected/identity-receipt.json"
+        ))
+        .unwrap();
+        document["sessionExchangeClients"] = json!({
+            "citizen-product-exchange": {
+                "roles": ["resident-applicant"],
+                "products": {
+                    "breg": {
+                        "kind": "breg",
+                        "accessProfiles": [],
+                        "audience": "urn:breg:example",
+                        "scopes": []
+                    },
+                    "casework": {
+                        "kind": "casework",
+                        "accessProfiles": ["resident-applications"],
+                        "audience": "urn:casework:applications",
+                        "scopes": ["casework:apply"]
+                    }
+                },
+                "audiences": ["urn:breg:example", "urn:casework:applications"],
+                "scopes": {
+                    "urn:breg:example": [],
+                    "urn:casework:applications": ["casework:apply"]
+                }
+            }
+        });
+        assert!(validator.is_valid(&document));
+        assert!(session_receipt::read(
+            "identity-receipt.json",
+            serde_json::to_vec(&document).unwrap().as_slice()
+        )
+        .is_ok());
+
+        document["sessionExchangeClients"]["citizen-product-exchange"]["extra"] = json!(true);
+        assert!(!validator.is_valid(&document));
+        assert!(session_receipt::read(
+            "identity-receipt.json",
+            serde_json::to_vec(&document).unwrap().as_slice()
+        )
+        .is_err());
     }
 }

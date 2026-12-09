@@ -250,6 +250,32 @@ pub struct SessionApp {
 /// The most products one session application reaches.
 pub const MAXIMUM_SESSION_PRODUCTS: usize = 8;
 
+/// A Session exchange client: the confidential client a session service uses
+/// to exchange an external identity provider's ID token for product tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionExchangeClient {
+    /// The OAuth client id at the Registry Stack issuer.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub id: String,
+    /// The external identity provider's exact HTTPS issuer identifier.
+    pub identity_provider: String,
+    /// The `product` values whose audiences this sign-in kind reaches: 1 to 8,
+    /// each once.
+    #[serde(deserialize_with = "set")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Vec<registry_platform_yaml::LocalId>")
+    )]
+    pub products: Vec<String>,
+    /// Job IDs defined under `roles` in the sibling `service.yaml`. Write `[]`
+    /// to grant no product scopes.
+    #[serde(deserialize_with = "set")]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<LocalId>"))]
+    pub roles: Vec<String>,
+}
+
 /// A user, with the claims their tokens carry stated explicitly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -305,6 +331,8 @@ pub struct IdentityDeployment {
     pub browser_apps: Vec<BrowserApp>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_apps: Vec<SessionApp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_exchange_clients: Vec<SessionExchangeClient>,
     /// The audience that the products a person calls from a page may share
     /// (an absolute URI). Omitted: every product keeps its own audience.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -568,23 +596,25 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
         && deployment.clients.is_empty()
         && deployment.browser_apps.is_empty()
         && deployment.session_apps.is_empty()
+        && deployment.session_exchange_clients.is_empty()
     {
         error(
             "/clients",
             "identity.deployment.no-principals",
-            "the file states no client, browser application or session application",
-            "State at least one client, browser application or session application.",
+            "the file states no client, browser application, session application or session exchange client",
+            "State at least one client, browser application, session application or session exchange client.",
         );
     }
     if deployment.clients.len() > MAXIMUM_PRINCIPALS
         || deployment.browser_apps.len() > MAXIMUM_PRINCIPALS
         || deployment.session_apps.len() > MAXIMUM_PRINCIPALS
+        || deployment.session_exchange_clients.len() > MAXIMUM_PRINCIPALS
         || deployment.users.len() > MAXIMUM_PRINCIPALS
     {
         error(
             "/clients",
             "identity.deployment.too-many",
-            "more than 256 clients, browser applications, session applications or users are stated",
+            "more than 256 clients, browser applications, session applications, session exchange clients or users are stated",
             "State at most 256 of each.",
         );
     }
@@ -760,6 +790,60 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
             );
         }
         check_roles(&pointer, &app.roles, &mut error);
+    }
+    for (index, client) in deployment.session_exchange_clients.iter().enumerate() {
+        let pointer = format!("/sessionExchangeClients/{index}");
+        if LocalId::new(client.id.clone()).is_err()
+            || !valid_client_id(&client.id)
+            || !client_ids.insert(client.id.as_str())
+        {
+            error(
+                &format!("{pointer}/id"),
+                "identity.deployment.duplicate-client",
+                "a client id is not a client id, or repeats an earlier client, browser application, session application or session exchange client",
+                "Give each client, browser application, session application and session exchange client its own id.",
+            );
+        }
+        if !crate::identity_facts::https_url(&client.identity_provider) {
+            error(
+                &format!("{pointer}/identityProvider"),
+                "identity.deployment.invalid-identity-provider",
+                "the identity provider is not an HTTPS issuer identifier",
+                "Write the provider's exact HTTPS issuer URL without user information, a query or a fragment.",
+            );
+        }
+        if client.products.is_empty()
+            || client.products.len() > MAXIMUM_SESSION_PRODUCTS
+            || client
+                .products
+                .iter()
+                .any(|product| LocalId::new(product.clone()).is_err())
+        {
+            error(
+                &format!("{pointer}/products"),
+                "identity.deployment.invalid-products",
+                "a session exchange client lists no product, more than 8, or a name that is not a local identifier",
+                "List 1 to 8 distinct products by their `product` name.",
+            );
+        }
+        if client.roles.len() > MAXIMUM_ROLES {
+            error(
+                &format!("{pointer}/roles"),
+                "identity.deployment.no-roles",
+                "a session exchange client must hold between 0 and 16 roles",
+                "List at most 16 roles defined in service.yaml, or write [] to grant no product scopes.",
+            );
+        }
+        for (role_index, role) in client.roles.iter().enumerate() {
+            if LocalId::new(role.clone()).is_err() {
+                error(
+                    &format!("{pointer}/roles/{role_index}"),
+                    "identity.deployment.invalid-role",
+                    "the role is not a local identifier",
+                    "List each role defined in service.yaml once.",
+                );
+            }
+        }
     }
     let mut usernames = BTreeSet::new();
     let mut emails = BTreeSet::new();

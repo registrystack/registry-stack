@@ -298,17 +298,28 @@ resolves no secret.
   applications apart from browser applications.
 - Add `--session-runtime-config FILE` to `rstack identity generate thunderid`
   to register Session's external identity providers and product-token exchange
-  clients. Provide literal values for the issuer, provider, client and audience
-  fields used for generation. Each provider connection trusts the exact
+  clients. Declare one `sessionExchangeClients` entry (`id`, `identityProvider`,
+  `products`, `roles`) in `PlatformIdentityDeployment` for every external
+  sign-in kind (`roles: []` for scope-free use). The generator checks pairing,
+  provider identity, audience equality (including Casework source audiences and
+  `personAudience`), human claim-free roles without exchange profiles, exact
+  per-audience scope equality against Session's `productTokens.scopes`,
+  product/profile client admission, and profile scope isolation in one run
+  (`CFG-DIAG-5`). Provide literal values for the issuer, provider, client and
+  audience fields used for generation. Each provider connection trusts the exact
   sign-in client ID at that provider. ThunderID also accepts its own issuer
-  identifier as an external token's audience, so reserve that identifier
-  across every client at each external provider. Session's exchange clients
-  use only the token exchange grant with `private_key_jwt`. The generator
-  registers the audiences reached by each kind as resource servers, including
-  Casework source audiences, without granting product permissions. Set
-  `productTokens.scopes: []` for the pinned ThunderID 1.0.3. If you use an
-  audience map, set every audience's scope list to `[]`. Token lifetimes use
-  the configured Session absolute lifetime, capped at 3600 seconds.
+  identifier as an external token's audience, so reserve that identifier across
+  every client at each external provider. Session's exchange clients use only
+  the token exchange grant with `private_key_jwt`. The generator registers the
+  audiences reached by each kind as resource servers, including Casework source
+  audiences. On the pinned ThunderID 1.0.3 issuer, any grant resolving to
+  non-empty scopes is refused with `identity.session.exchange-grant-unenforced`
+  (set `roles: []` and keep every `productTokens.scopes` list empty until a
+  proven ThunderID release enforces exchange grants). Token lifetimes use the
+  configured Session absolute lifetime, capped at 3600 seconds. The receipt
+  records each exchange client's `roles`, `products`, `audiences` and
+  per-audience `scopes` under `sessionExchangeClients`, and the generator
+  summary includes one plain-language grant line per entry.
 - Point Session's file secret provider to the hosted bundle's
   `secrets/session` directory or mount that directory at the configured root.
   The host generates each exchange signing key at its configured

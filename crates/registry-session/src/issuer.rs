@@ -12,8 +12,8 @@ use jsonwebtoken::Algorithm;
 use registry_platform_config::SecretResolver;
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::client::{
-    ClientSecretClient, ClientSecretConfig, IssuedTokenParts, OAuthErrorCode, PrivateKeyJwt,
-    PrivateKeyJwtConfig, TokenError,
+    valid_scope_token, ClientSecretClient, ClientSecretConfig, IssuedTokenParts, OAuthErrorCode,
+    PrivateKeyJwt, PrivateKeyJwtConfig, TokenError,
 };
 use registry_platform_httputil::{BearerToken, PeerPolicy};
 use registry_platform_oidc::{
@@ -305,10 +305,52 @@ fn exchange_deadline(
     Some(deadline.min(issuance_deadline))
 }
 
+fn exchange_scopes_within_request(granted: &[String], requested: &[String]) -> bool {
+    granted
+        .iter()
+        .all(|scope| requested.iter().any(|allowed| allowed == scope))
+}
+
+fn exchange_scope_claim_accepted(claim: Option<&Value>, requested: &[String]) -> bool {
+    let Some(claim) = claim else {
+        return true;
+    };
+    let tokens: Vec<&str> = match claim {
+        Value::String(value) => {
+            if value.is_empty() {
+                Vec::new()
+            } else if value.len() > 16 * 1024 {
+                return false;
+            } else {
+                let split: Vec<&str> = value.split(' ').collect();
+                if split.iter().any(|token| !valid_scope_token(token)) {
+                    return false;
+                }
+                split
+            }
+        }
+        Value::Array(values) => {
+            let mut collected = Vec::with_capacity(values.len());
+            for value in values {
+                let Some(token) = value.as_str().filter(|token| valid_scope_token(token)) else {
+                    return false;
+                };
+                collected.push(token);
+            }
+            collected
+        }
+        _ => return false,
+    };
+    tokens
+        .iter()
+        .all(|scope| requested.iter().any(|allowed| allowed == scope))
+}
+
 fn exchange_token_accepted(
     token: &BearerToken,
     resource: &str,
     subject: &str,
+    requested_scopes: &[String],
     peer: PeerPolicy,
     require_single_audience: bool,
 ) -> bool {
@@ -339,6 +381,7 @@ fn exchange_token_accepted(
         access_claims_check(&claims, resource, peer, require_single_audience)
             == AccessTokenCheck::Matches
             && claims.get("sub").and_then(Value::as_str) == Some(subject)
+            && exchange_scope_claim_accepted(claims.get("scope"), requested_scopes)
     })
 }
 
@@ -554,10 +597,24 @@ impl Redeemer for HttpIssuer {
             );
             return Err(GrantError::Refused);
         };
+        let (_, requested_scopes) = exchange.configured_resource_and_scopes();
+        if issued
+            .granted_scopes
+            .as_deref()
+            .is_some_and(|granted| !exchange_scopes_within_request(granted, requested_scopes))
+        {
+            tracing::warn!(
+                sign_in_kind = kind,
+                audience = resource,
+                "the product token exchange returned an unrequested scope"
+            );
+            return Err(GrantError::Refused);
+        }
         if !exchange_token_accepted(
             &issued.access_token,
             resource,
             &identity.subject,
+            requested_scopes,
             self.peer_policy,
             self.source_audiences.contains(resource),
         ) {

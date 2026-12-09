@@ -119,10 +119,22 @@ Bind the people profile to the Session exchange client through `requesterClients
 Limit each provider's client-bound profile to a disjoint set of Records when ownership uses `sub`.
 If profiles reach the same Record, the same subject string can match its owner under either profile.
 
+#### Scoped product token grants
+
+A scoped product token is issued for an external sign-in kind only under a `sessionExchangeClients` grant in `identity-deployment.yaml`. No claim from the external provider selects or widens that grant.
+The grant applies to every person the external provider authenticates through that sign-in kind. Grant only access profiles whose row boundaries bind records to the person's own `sub`.
+Session refuses the whole sign-in if any exchange fails or returns a response `scope` parameter or JWT `scope` claim carrying a scope Session did not request for that audience.
+On ThunderID 1.0.3, the identity generator refuses any grant that resolves to non-empty scopes (`identity.session.exchange-grant-unenforced`), and the sign-in kind stays scope-free.
+The existing delegation residual still holds: a registry-side client with the exchange grant and a live person token can obtain another token in its own client name.
+With a scoped grant, a stolen exchange signing key plus a live provider ID token yields the granted scopes. Keep the exchange signing key in Session custody.
+
 {/* Evidence: crates/registry-session/src/config.rs SignInConfig;
-    crates/registry-session/src/issuer.rs redeem, access_token_accepted;
+    crates/registry-session/src/issuer.rs redeem, access_token_accepted, exchange_identity, exchange_token_accepted;
+    crates/registry-session/tests/external_identity.rs widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in, invalid_scope_from_one_audience_exchange_refuses_the_whole_sign_in, empty_exchange_scope_request_refuses_any_returned_response_or_claim_scope;
     crates/registry-session/src/store.rs Session;
+    crates/registry-thunderid-tooling/src/identity_deployment.rs SessionExchangeClient;
     crates/registry-thunderid-tooling/src/identity_generate.rs;
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS;
     crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
     products/platform/conformance/tokens/expected.yaml. */}
 

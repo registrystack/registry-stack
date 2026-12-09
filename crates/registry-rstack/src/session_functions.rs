@@ -25,7 +25,7 @@ use registry_platform_yaml::{
     FormatSpec, LocalId, Reader, Related, RemovedKey, Report, Severity, UniqueList,
 };
 use registry_thunderid_tooling::identity_generate::session_receipt::{
-    self, ClientKind, FunctionBindings, SessionApp, SessionIdentityReceipt,
+    self, ClientKind, FunctionBindings, SessionIdentityReceipt,
 };
 use serde_json::Value;
 
@@ -397,38 +397,95 @@ fn machine_wiring(document: &Document, enabled: bool) -> Result<(), Report> {
     Ok(())
 }
 
+struct ValidatedSignIn<'a> {
+    client_id: &'a ExternalId,
+    roles: Option<&'a UniqueList<LocalId>>,
+    audiences: &'a UniqueList<String>,
+}
+
 fn validated_sign_ins<'a>(
     session: &'a SessionView,
     document: &Document,
     identity: &'a SessionIdentityReceipt,
     machine_audience: Option<&str>,
-) -> Result<BTreeMap<&'a LocalId, (&'a ExternalId, &'a SessionApp)>, Report> {
+) -> Result<BTreeMap<&'a LocalId, ValidatedSignIn<'a>>, Report> {
     let mut sign_ins = BTreeMap::new();
     for (kind, sign_in) in &session.sign_ins {
-        let at = format!("/signIns/{kind}/clientId");
-        let (id, app) = sign_in
-            .client_id
-            .as_ref()
-            .and_then(|id| identity.session_apps.get(id).map(|app| (id, app)))
-            .ok_or_else(|| {
-                problem(
+        let validated = match (&sign_in.identity_provider, &sign_in.product_tokens) {
+            (Some(_), Some(product_tokens)) => {
+                let at = format!("/signIns/{kind}/productTokens/clientId");
+                let exchange = identity
+                    .session_exchange_clients
+                    .get(&product_tokens.client_id)
+                    .ok_or_else(|| {
+                        problem(
+                            document,
+                            "function-sign-in-client",
+                            &at,
+                            "the external sign-in kind has no client in the generated Session exchange clients",
+                            "Declare a matching sessionExchangeClients entry and regenerate the identity receipt.",
+                        )
+                    })?;
+                if machine_audience
+                    .is_some_and(|audience| exchange.audiences.iter().any(|a| a == audience))
+                {
+                    return Err(problem(
+                        document,
+                        "function-sign-in-audience",
+                        &at,
+                        "the sign-in client requests the functions audience",
+                        "Give the sign-in client only the audiences of products it can reach.",
+                    ));
+                }
+                ValidatedSignIn {
+                    client_id: &product_tokens.client_id,
+                    roles: Some(&exchange.roles),
+                    audiences: &exchange.audiences,
+                }
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                return Err(problem(
                     document,
                     "function-sign-in-client",
-                    &at,
-                    "the sign-in kind has no client in the generated Session applications",
-                    "Set clientId to the matching Session app in the identity receipt.",
-                )
-            })?;
-        if machine_audience.is_some_and(|audience| app.audiences.iter().any(|a| a == audience)) {
-            return Err(problem(
-                document,
-                "function-sign-in-audience",
-                &at,
-                "the sign-in client requests the functions audience",
-                "Give the sign-in client only the audiences of products it can reach.",
-            ));
-        }
-        sign_ins.insert(kind, (id, app));
+                    &format!("/signIns/{kind}"),
+                    "an external sign-in kind must declare identityProvider and productTokens together",
+                    "Configure both identityProvider and productTokens, or remove both for a native Session app.",
+                ));
+            }
+            (None, None) => {
+                let at = format!("/signIns/{kind}/clientId");
+                let (id, app) = sign_in
+                    .client_id
+                    .as_ref()
+                    .and_then(|id| identity.session_apps.get(id).map(|app| (id, app)))
+                    .ok_or_else(|| {
+                        problem(
+                            document,
+                            "function-sign-in-client",
+                            &at,
+                            "the sign-in kind has no client in the generated Session applications",
+                            "Set clientId to the matching Session app in the identity receipt.",
+                        )
+                    })?;
+                if machine_audience
+                    .is_some_and(|audience| app.audiences.iter().any(|a| a == audience))
+                {
+                    return Err(problem(
+                        document,
+                        "function-sign-in-audience",
+                        &at,
+                        "the sign-in client requests the functions audience",
+                        "Give the sign-in client only the audiences of products it can reach.",
+                    ));
+                }
+                ValidatedSignIn {
+                    client_id: id,
+                    roles: app.roles.as_ref(),
+                    audiences: &app.audiences,
+                }
+            }
+        };
+        sign_ins.insert(kind, validated);
     }
     Ok(sign_ins)
 }
@@ -441,7 +498,7 @@ struct Generation<'a> {
     identity_doc: &'a Document,
     bindings: &'a FunctionBindings,
     service_roles: ServiceRoles,
-    sign_ins: BTreeMap<&'a LocalId, (&'a ExternalId, &'a SessionApp)>,
+    sign_ins: BTreeMap<&'a LocalId, ValidatedSignIn<'a>>,
     warnings: Vec<Diagnostic>,
     identities: BTreeMap<LocalId, ServiceIdentity>,
 }
@@ -473,7 +530,11 @@ impl Generation<'_> {
             .transpose()?;
         let machine = self.machine(function, service_id, &at)?;
         let coordinator = self.coordinator(function, &at)?;
-        let mut clients: BTreeSet<_> = self.sign_ins.values().map(|(id, _)| *id).collect();
+        let mut clients: BTreeSet<_> = self
+            .sign_ins
+            .values()
+            .map(|sign_in| sign_in.client_id)
+            .collect();
         if !machine
             .iter()
             .map(|caller| &caller.client_id)
@@ -521,8 +582,8 @@ impl Generation<'_> {
         for (index, role) in page.roles.iter().enumerate() {
             let at = format!("{at}/callers/page/roles/{index}");
             let mut matches = false;
-            for (&kind, &(_, app)) in &self.sign_ins {
-                let Some(roles) = &app.roles else { continue };
+            for (&kind, sign_in) in &self.sign_ins {
+                let Some(roles) = sign_in.roles else { continue };
                 if !roles.iter().any(|candidate| candidate == role) {
                     continue;
                 }
@@ -936,7 +997,6 @@ impl Generation<'_> {
                         .module_audience(module)
                         .is_some_and(|audience| {
                             self.sign_ins[kind]
-                                .1
                                 .audiences
                                 .iter()
                                 .any(|granted| granted == audience)

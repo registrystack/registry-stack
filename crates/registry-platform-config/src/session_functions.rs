@@ -551,6 +551,24 @@ pub struct SessionPage {
 #[serde(rename_all = "camelCase")]
 pub struct SessionSignIn {
     pub client_id: Option<ExternalId>,
+    pub identity_provider: Option<SessionSignInIdentityProvider>,
+    pub product_tokens: Option<SessionSignInProductTokens>,
+    #[serde(flatten)]
+    _other: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSignInIdentityProvider {
+    pub id: ExternalId,
+    #[serde(flatten)]
+    _other: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSignInProductTokens {
+    pub client_id: ExternalId,
     #[serde(flatten)]
     _other: BTreeMap<String, serde::de::IgnoredAny>,
 }

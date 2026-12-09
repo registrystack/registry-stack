@@ -938,6 +938,9 @@ async fn token(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Byte
                 "expires_in": lifetime,
             });
             if let Some(overrides) = inner.exchange_answers.get(index) {
+                if let Some(error) = overrides.get("oauth_error").and_then(Value::as_str) {
+                    return oauth_error(error);
+                }
                 for (field, value) in overrides.as_object().expect("test overrides") {
                     if value.is_null() {
                         response.as_object_mut().expect("response").remove(field);

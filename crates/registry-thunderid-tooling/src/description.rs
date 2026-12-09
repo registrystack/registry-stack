@@ -682,6 +682,7 @@ impl IssuerDescription {
         let mut issuer_names = BTreeSet::new();
         let mut issuer_urls = BTreeSet::new();
         let mut first_party_clients = BTreeSet::new();
+        let mut identity_token_clients = BTreeSet::new();
         let mut first_party_attributes = BTreeMap::new();
         if self.exchange_issuers.len() > 8 {
             return refuse("at most eight external exchange issuers are supported");
@@ -702,8 +703,7 @@ impl IssuerDescription {
             {
                 return refuse("first-party issuer clients and token attributes are bounded");
             }
-            if issuer.mapping != ExchangeMapping::FirstParty
-                && (!issuer.clients.is_empty() || !issuer.token_attributes.is_empty())
+            if issuer.mapping != ExchangeMapping::FirstParty && !issuer.token_attributes.is_empty()
             {
                 return refuse(match issuer.mapping {
                     ExchangeMapping::InstitutionalGrant => {
@@ -712,18 +712,38 @@ impl IssuerDescription {
                     _ => "ID token exchange has no first-party claim projection",
                 });
             }
+            if issuer.mapping == ExchangeMapping::InstitutionalGrant && !issuer.clients.is_empty() {
+                return refuse("institutional grant mapping has no first-party claim projection");
+            }
             if let ExchangeMapping::IdentityToken { trusted_audience } = &issuer.mapping {
                 if !crate::identity_facts::valid_client_id(trusted_audience)
                     || matches!(profile, Profile::Deployment { issuer } if issuer == trusted_audience)
                 {
                     return refuse("ID token exchange requires a distinct trusted client audience");
                 }
+                if issuer.clients.len() > 1 {
+                    return refuse("ID token exchange binds at most one exchange client");
+                }
             }
             for client_id in &issuer.clients {
-                if issuer.mapping != ExchangeMapping::FirstParty
-                    || !first_party_clients.insert(client_id)
-                {
-                    return refuse("each first-party client selects one signer");
+                match &issuer.mapping {
+                    ExchangeMapping::FirstParty => {
+                        if !first_party_clients.insert(client_id) {
+                            return refuse("each first-party client selects one signer");
+                        }
+                    }
+                    ExchangeMapping::IdentityToken { .. } => {
+                        if !identity_token_clients.insert(client_id) {
+                            return refuse(
+                                "each Session exchange client selects one identity provider",
+                            );
+                        }
+                    }
+                    ExchangeMapping::InstitutionalGrant => {
+                        return refuse(
+                            "institutional grant mapping has no first-party claim projection",
+                        );
+                    }
                 }
             }
             for (name, kind) in &issuer.token_attributes {
@@ -921,6 +941,16 @@ impl IssuerDescription {
                 .any(|client| &client.client_id == *id && client.token_exchange.is_some())
         }) {
             return refuse("first-party clients must be registered exchange clients");
+        }
+        if identity_token_clients.iter().any(|id| {
+            !self
+                .machine_clients
+                .iter()
+                .any(|client| &client.client_id == *id && client.identity_exchange_only)
+        }) {
+            return refuse(
+                "Session exchange connections must name registered exchange-only clients",
+            );
         }
         for client in &self.compatibility_clients {
             if !valid_uuid(&client.agent_id) || !agent_ids.insert(client.agent_id.clone()) {

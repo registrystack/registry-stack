@@ -307,6 +307,13 @@ fn check_public_functions(
                 .position(|app| has_public_role(&app.roles)),
         ),
         (
+            "sessionExchangeClients",
+            deployment
+                .session_exchange_clients
+                .iter()
+                .position(|client| has_public_role(&client.roles)),
+        ),
+        (
             "users",
             deployment
                 .users
@@ -428,12 +435,13 @@ pub(super) fn bind(
         if deployment.clients.is_empty()
             && deployment.browser_apps.is_empty()
             && deployment.session_apps.is_empty()
+            && deployment.session_exchange_clients.is_empty()
         {
             findings.error(
                 "/clients",
                 "identity.deployment.no-principals",
-                "the file has no client, browser application or session application",
-                "State at least one client, browser application or session application.",
+                "the file has no client, browser application, session application or session exchange client",
+                "State at least one client, browser application, session application or session exchange client.",
             );
             return Err(refused(document, findings.found));
         }
@@ -663,6 +671,12 @@ pub(super) fn bind(
         .map(|client| client.id.as_str())
         .chain(deployment.browser_apps.iter().map(|app| app.id.as_str()))
         .chain(deployment.session_apps.iter().map(|app| app.id.as_str()))
+        .chain(
+            deployment
+                .session_exchange_clients
+                .iter()
+                .map(|client| client.id.as_str()),
+        )
         .collect();
     let mut generated_clients = BTreeSet::new();
     for client in bindings.generated_clients() {
