@@ -372,6 +372,10 @@ class ReviewedNoticeSessionCleanupTests(unittest.TestCase):
                             self.assertTrue(failed.wait(2))
                         else:
                             self.assertTrue(ready.wait(2))
+                            self.assertEqual(
+                                journey.token_file.call_args_list,
+                                [unittest.mock.call("staff"), unittest.mock.call("coordinator-operator")],
+                            )
                             with self.assertRaisesRegex(SystemExit, "cleanup is incomplete"):
                                 session.signal_command(args, "stop")
                         state = session.read_state(root)

@@ -61,10 +61,11 @@ const NAMESPACE_MARKER: &str = "registry-coordinator protected-state";
 pub const AUDIT_SCHEMA: &str = "registry-coordinator/audit/v2";
 
 /// Historical Coordinator audit journal schema (keyed `reasonRef`). Existing
-/// v1 entries remain readable and verifiable beside v2 entries.
+/// v1 entries remain readable beside v2 entries. Tamper evidence for both
+/// schemas comes from the deployment's append-only journal shipping.
 pub const AUDIT_SCHEMA_V1: &str = "registry-coordinator/audit/v1";
 
-/// Decode and verify one Coordinator audit journal line, accepting both
+/// Decode one Coordinator audit journal line, accepting both
 /// `registry-coordinator/audit/v1` and `registry-coordinator/audit/v2` entries.
 pub fn parse_audit_entry(line: &[u8]) -> Result<registry_platform_audit::StoredAuditEntry> {
     let entry = registry_platform_audit::AuditSegments::parse_line(line)

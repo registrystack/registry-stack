@@ -926,8 +926,7 @@ A mismatch on new work returns `workflow.revision-mismatch`, and conflicting key
 If admission is unknown, resend the original identity, key, revision, and input, including after a package change.
 
 A start is admitted under the named workflow's active definition, and retained runs keep their original definitions.
-A caller whose `requester` profile is not listed in that workflow's `startingProfiles` is refused with HTTP 403 `operation.not-authorized`.
-A workflow this deployment does not serve is refused with HTTP 404 `workflow.not-served`.
+A caller whose `requester` profile is not listed in that workflow's `startingProfiles`, including when this deployment does not serve the named workflow, is refused with HTTP 403 `operation.not-authorized`.
 
 Use the authenticated HTTP API for application integration, through the maintained Coordinator client where one fits: the `registry-coordinator-client` Rust crate, or the `coordinator` namespace of the unified Node.js and Python clients from `v0.44.0`.
 The client resends an admission whose outcome is unknown only under its original key; retain that key through recovery, as with the key file.
@@ -1002,7 +1001,7 @@ Each reasoned action (`cancel`, `reconcile`, `retry-same`, `restore-hold`, `rele
 
 `--operator-reference` is also required on `release-restore-hold`, `release-admission-hold`, and `complete-execution-recovery`, where it points to your external fencing and recovery record.
 It must match `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`, for example `INC-1482` or `CHG-42`.
-Coordinator writes `reasonCode` and any supplied `operatorReference` in clear to the `registry-coordinator/audit/v2` journal (while keeping historical `registry-coordinator/audit/v1` entries readable and verifiable).
+Coordinator writes `reasonCode` and any supplied `operatorReference` in clear to the `registry-coordinator/audit/v2` journal (while keeping historical `registry-coordinator/audit/v1` entries readable). Tamper evidence for both schemas comes from the deployment's append-only journal shipping.
 Pass only the institution's change or incident tracker identifier, never personal data or free prose, and retain the external record under institutional custody.
 
 - An authenticated, authorised request with an unknown `reasonCode`, a malformed `operatorReference`, or a missing `operatorReference` where one is required returns HTTP 400 `request.reason-invalid`, with `detail` and `pointer` naming `/reasonCode` or `/operatorReference`.

@@ -9,23 +9,35 @@ input contract:
 import registry_coordinator_client as coordinator
 
 client = coordinator.CoordinatorClient("https://coordinator.example.invalid/")
-contract = client.workflow(token, "permit-notice")["value"]
+contract = client.workflow(requester_token, "permit-notice")["value"]
 # Persist this exact request and key before dispatch, then reuse them for recovery.
 request = {
     "workflow": contract["workflow"],
     "workflowRevision": contract["workflowRevision"],
     "input": {"requestId": "one"},
 }
-started = client.start(token, "permit-notice-0001", request)
+started = client.start(requester_token, "permit-notice-0001", request)
 run_id = started["value"]["runId"]
-status = client.status(token, run_id)
-inspection = client.inspect(token, run_id)
-recovered = client.reconcile(token, run_id, "operator-ticket-4821")
-latest = client.list(token, 20, None, "attention", True)
+status = client.status(requester_token, run_id)
+inspection = client.inspect(operator_token, run_id)
+recovered = client.reconcile(
+    operator_token,
+    run_id,
+    {"reasonCode": "response-lost", "operatorReference": "INC-4821"},
+)
+latest = client.list(operator_token, 20, None, "attention", True)
 cursor = latest["value"].get("nextCursor")
-next_page = client.list(token, 20, cursor, "attention", True) if cursor else None
-retried = client.retry_same(token, run_id, "operator-ticket-4822")
-cancelled = client.cancel(token, run_id, "operator-ticket-4823")
+next_page = client.list(operator_token, 20, cursor, "attention", True) if cursor else None
+retried = client.retry_same(
+    operator_token,
+    run_id,
+    {"reasonCode": "receiver-recovered", "operatorReference": "INC-4822"},
+)
+cancelled = client.cancel(
+    operator_token,
+    run_id,
+    {"reasonCode": "request-withdrawn", "operatorReference": "INC-4823"},
+)
 ```
 
 The computed Workflow revision identifies execution semantics, including the typed input,
@@ -94,10 +106,14 @@ serve is refused with 404 `workflow.not-served`, a known outcome never resent.
 `outcome_unknown` is false for a configuration or request
 defect, a connection never established, and every 4xx refusal.
 
-`reconcile` observes the original supported product receipt from the runtime's
-saved command. It never resubmits it. A missing or expired receipt remains
-uncertain. `cancel` never undoes a product effect. Operator routes are not part
-of this binding; `coordinatorctl` owns them.
+`reconcile`, `retry_same`, and `cancel` take a structured reason mapping
+`{"reasonCode": ..., "operatorReference": ...}` using Coordinator's closed reason
+codes and an optional `operatorReference` (1 to 64 ASCII letters, digits, and
+`. _ : / # -`, starting with a letter or digit, required when `reasonCode` is
+`"other"`), checked before sending. `reconcile` observes the original supported
+product receipt from the runtime's saved command. It never resubmits it. A missing
+or expired receipt remains uncertain. `cancel` never undoes a product effect.
+Deployment-wide operator routes are not part of this binding: `coordinatorctl` owns them.
 
 This crate is private and does not publish a standalone Python distribution.
 

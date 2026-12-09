@@ -490,7 +490,7 @@ def serve(args):
                 raise RuntimeError("run did not reach its review wait")
             time.sleep(0.2)
         staff_header = Path(journey.token_file("staff")["headerFile"])
-        producer_header = Path(journey.token_file("coordinator-producer")["headerFile"])
+        operator_header = Path(journey.token_file("coordinator-operator")["headerFile"])
         state = {
             "status": "ready", "supervisorPid": os.getpid(), "coordinatorRestarts": 0,
             "cleanupStatus": "pending",
@@ -499,7 +499,7 @@ def serve(args):
             "bregApi": journey.urls["breg"], "caseworkApi": casework_url,
             "coordinatorApi": coordinator_url, "mailpit": journey.mailpit_url,
             "caseworkProfile": "staff", "staffHeaderFile": str(staff_header),
-            "coordinatorHeaderFile": str(producer_header), "ownerProject": str(owner),
+            "coordinatorHeaderFile": str(operator_header), "ownerProject": str(owner),
             "messagingRuntime": str(messaging_runtime),
         }
         update_state(state_path, **state)
@@ -520,7 +520,7 @@ def serve(args):
                 update_state(
                     state_path,
                     staffHeaderFile=journey.token_file("staff")["headerFile"],
-                    coordinatorHeaderFile=journey.token_file("coordinator-producer")["headerFile"],
+                    coordinatorHeaderFile=journey.token_file("coordinator-operator")["headerFile"],
                 )
                 (control / "refresh.request").unlink()
                 (control / "refresh.done").touch(mode=0o600)

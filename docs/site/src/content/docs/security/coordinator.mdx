@@ -56,7 +56,11 @@ Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/
   run. For `retry-same`, `cancel`, and `reconcile`, Coordinator checks workflow operator visibility
   before recovery permission: an operator outside `operatorProfiles` receives `404 run.not-visible`,
   while a read-only operator in `operatorProfiles` but not `recoveryProfiles` receives
-  `403 operation.not-authorized`. See
+  `403 operation.not-authorized`. `GET /v1/doctor` is a deployment-wide read governed by
+  `deployment.operatorProfiles`: it returns deployment-wide run counts and `heldRuns` (run IDs,
+  workflow identifiers, and workflow revisions) across all workflows in the deployment, including
+  workflows whose per-workflow `operatorProfiles` omit that profile. Per-workflow run reads,
+  inspection, checks, and recovery still answer `404 run.not-visible` for those runs. See
   [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
   {/* Evidence: crates/registry-coordinator/src/access.rs, AccessConfig, IssuerConfig, AccessProfile, ActsAs, ProfileGrants, Authenticator::authenticate, Caller::authorize and Caller::authorize_deployment;
       crates/registry-coordinator/src/deployment.rs, DeploymentConfig, WorkflowDeploymentConfig;
@@ -73,7 +77,9 @@ Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/
   a delegated token (COORDINATOR-INV-10).
   Start input is the caller's assertion: Coordinator does not compare it with the caller's `sub`.
 - Coordinator writes its durable audit journal under schema `registry-coordinator/audit/v2`, while
-  keeping historical `registry-coordinator/audit/v1` entries readable and verifiable. Recovery and
+  keeping historical `registry-coordinator/audit/v1` entries readable. Tamper evidence for both
+  schemas comes from the deployment's append-only journal shipping, not from an entry chain or MAC.
+  Recovery and
   hold requests record `reasonCode` (from Coordinator's closed eight-code vocabulary) and, when
   supplied, `operatorReference` in clear instead of the keyed `reasonRef` used in `v1`.
   `operatorReference` must match `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$` and is required when
@@ -621,8 +627,9 @@ values, each at most 512 bytes without control characters.
 A producer profile lists its client's own service-account subject; an operator profile lists the
 named people who operate the deployment.
 The list has no unrestricted form.
-Coordinator verifies the token, refuses any token carrying an `act` claim, and admits it only when
-its matched client's access profile lists its `sub` and its required scopes are present.
+Coordinator verifies the token, refuses any token carrying an `act` claim, and admits a run start
+only when its matched client's access profile declares `actsAs: requester`, is listed in that
+workflow's `startingProfiles`, lists the token's exact `sub`, and carries every required scope.
 When the runtime file is loaded, Coordinator refuses an empty, oversized or out-of-bound `subjects`
 list; the shared reader refuses a missing list, a repeated subject and control characters.
 A token exchanged without an actor keeps the exchanging client's own service subject and carries no
@@ -699,6 +706,9 @@ anything.
 routed.
 A hold changes no uncertain outcome, prepared command, spent key or restore-review mark.
 Held runs appear in `attention=true`, the doctor report and `deployment-status` (`heldRuns`).
+The doctor report lists held run IDs and workflow identifiers across all workflows in the
+deployment for any profile in `deployment.operatorProfiles`, even when that profile is omitted from
+a workflow's `operatorProfiles`.
 
 Refused: any step, retry, reconcile or cancel of a held run.
 A snapshot that cannot be opened, a failed query or a failed transaction verification still fails
@@ -1081,6 +1091,13 @@ The residuals refer to them by number.
     example `INC-1482` or `CHG-42`), never personal data, national identifiers, or free prose.
     Coordinator writes `reasonCode` and `operatorReference` to the audit journal in clear
     (COORDINATOR-RES-30).
+18. Treat each workflow's `recoveryProfiles` and `deployment.recoveryProfiles` as grouped recovery
+    authority, and assign named human operators rather than unattended automation credentials where
+    possible. Membership in a workflow's `recoveryProfiles` grants `retry-same`, `cancel`, and
+    `reconcile` together. Membership in `deployment.recoveryProfiles` grants `restore-hold`,
+    `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, and `retain`
+    together, so a scheduled retention client placed in `deployment.recoveryProfiles` also holds
+    hold-release and recovery-attestation authority (COORDINATOR-RES-31).
 
 {/* Evidence: deploy/stack_operator.py coordinator_activation_evidence;
     deploy/OPERATIONS.md. */}
@@ -1307,8 +1324,9 @@ Each residual names the condition under which it applies, its consequence, and t
 - Condition: a listed backend credential is compromised.
 - Consequence: the subject binding does not contain it: the holder can reach every workflow and
   operation its profile is listed on.
-- Mitigation: keep each profile's workflow and deployment lists and scopes to what its client needs,
-  and protect the client credential.
+- Mitigation: list each profile only on the workflow (`startingProfiles`, `operatorProfiles`,
+  `recoveryProfiles`) and deployment (`operatorProfiles`, `recoveryProfiles`) lists its client
+  needs, keep its scopes minimal, and protect the client credential.
 
 ### COORDINATOR-RES-22: subjects are compared exactly
 
@@ -1420,7 +1438,8 @@ Each residual names the condition under which it applies, its consequence, and t
 - Condition: an operator supplies `operatorReference` on a recovery or hold action.
   The shared grammar (`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`) refuses spaces, `@`, quotes, and query
   punctuation, so it rejects free prose and email addresses, but a short identifier that names a
-  person (such as a national identifier or account number) still fits the grammar.
+  person (such as a national identifier, account number, dotted name like `jane.doe`, or URL path
+  like `https://host/x`) still fits the grammar.
 - Consequence: Coordinator writes `reasonCode` and any supplied `operatorReference` in clear to
   `registry-coordinator/audit/v2` entries, so a personal identifier supplied there enters the audit
   journal in clear.
@@ -1432,6 +1451,25 @@ Each residual names the condition under which it applies, its consequence, and t
     OPERATOR_REFERENCE_PATTERN;
     crates/registry-coordinator/src/store.rs AUDIT_SCHEMA, AUDIT_SCHEMA_V1, parse_audit_entry;
     crates/registry-coordinator/src/store/recovery.rs audit_begin. */}
+
+### COORDINATOR-RES-31: recovery profile lists grant grouped actions together
+
+- Condition: a profile is listed in a workflow's `recoveryProfiles` or in
+  `deployment.recoveryProfiles`.
+  Coordinator does not split those lists into per-action keys.
+- Consequence: a profile in a workflow's `recoveryProfiles` can run `retry-same`, `cancel`, and
+  `reconcile` together, including irreversible cancellation.
+  A profile in `deployment.recoveryProfiles` can run `restore-hold`, `release-restore-hold`,
+  `release-admission-hold`, `complete-execution-recovery`, and `retain` together.
+  If an institution places a scheduled retention machine client in `deployment.recoveryProfiles`,
+  that credential also holds hold-release and recovery-attestation authority, so a compromised
+  retention credential could release a restore or admission hold before fencing is complete.
+- Mitigation: operator obligation 18.
+  Keep unattended automation credentials out of recovery lists where possible, and assign recovery
+  lists to named human operators.
+
+{/* Evidence: crates/registry-coordinator/src/access.rs Caller::authorize,
+    Caller::authorize_deployment. */}
 
 ## Report a vulnerability
 

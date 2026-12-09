@@ -9,9 +9,16 @@
 deployment:
   databaseId: coordinator-journey
   runtimeRole: coordinator_runtime
-  packages:
-    - root: @PACKAGE@
-      expectedDigest: @DIGEST@
+  operatorProfiles: []
+  recoveryProfiles: []
+  workflows:
+    @WORKFLOW@:
+      package:
+        root: @PACKAGE@
+        expectedDigest: @DIGEST@
+      startingProfiles: [coordinator-producer]
+      operatorProfiles: []
+      recoveryProfiles: []
   listener:
     bind: 127.0.0.1:@PORT@
     tlsTermination: development-loopback
@@ -26,11 +33,10 @@ deployment:
         allowedClients: from-access-profiles
     accessProfiles:
       coordinator-producer:
+        actsAs: requester
         requesterClients: [coordinator-producer]
         subjects: [@SUBJECT@]
         requiredScopes: [coordinator:start]
-        workflows: [@WORKFLOW@]
-        actions: [start, status]
   auditFile: @WORK@/audit.jsonl
   auditKeyRef: secret:file/audit-key
   activeStateKey: 1
