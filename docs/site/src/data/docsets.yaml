@@ -1,5 +1,5 @@
 current: latest
-released: v0.55.0
+released: v0.55.1
 published_archive_limit: 3
 docsets:
   - id: latest
@@ -51,45 +51,45 @@ docsets:
     label: v0.55.1
     path: /v/0.55.1/
     status: archived
-    availability: candidate
+    availability: released
     source: registry-stack-v0.55.1
     repo_docs_source: monorepo
     published_at: 2026-12-08
-    description: Registry Stack v0.55.1 beta-68 candidate documentation set.
+    description: Released Registry Stack v0.55.1 beta-68 documentation set.
     products:
       registry-stack:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
       registry-discovery:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
       registry-manifest:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
       registry-evidence:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
       registry-casework:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
       registry-scheduling:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
       registry-render:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
       registry-messaging:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
       registry-breg-services:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
       registry-coordinator:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
       registry-adapter:
         version: v0.55.1
-        ref: v0.55.1
+        ref: f89c2bf0c8b4b887f8ca1f3adb75524219e0e71e
   - id: v0.55.0
     label: v0.55.0
     path: /v/0.55.0/
