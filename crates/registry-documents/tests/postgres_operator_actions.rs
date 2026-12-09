@@ -615,6 +615,55 @@ async fn only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found() {
 }
 
 #[tokio::test]
+async fn an_erasure_replay_is_refused_to_a_read_only_operator_and_at_another_generation() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, version) = uploaded(&api, POLICY_A, 17).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    dead_lettered_erasure(&deployment, &api, CITIZEN, &document, 1).await;
+    let item = format!("{ERASURE_JOBS}/{version}");
+
+    // The delivery operator reads policy A's erasure job but may not
+    // replay it, and the recovery operator may not replay it at a
+    // generation it did not read.
+    assert_eq!(api.get(DELIVERY_OPERATOR, &item).await.status, 200);
+    act_at(&api, DELIVERY_OPERATOR, &item, "replay", 1)
+        .await
+        .assert_problem(ProblemCode::ProfileNotAuthorized);
+    let refused = act_at(&api, OPERATOR, &item, "replay", 2).await;
+    refused.assert_problem(ProblemCode::OperatorGenerationMismatch);
+    assert_eq!(refused.json()["currentGeneration"], 1);
+    assert_eq!(
+        erasure_job(&deployment, &version).await,
+        ("dead-lettered".to_owned(), 1)
+    );
+}
+
+#[tokio::test]
+async fn a_hook_delivery_replay_is_refused_to_a_read_only_operator_and_at_another_generation() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, _, event, item) = dead_lettered_delivery(&deployment, &prepared, &api, 18).await;
+
+    // The delivery operator reads policy A's delivery but may not replay
+    // it, and the recovery operator may not replay it at a generation it
+    // did not read.
+    assert_eq!(api.get(DELIVERY_OPERATOR, &item).await.status, 200);
+    act_at(&api, DELIVERY_OPERATOR, &item, "replay", 1)
+        .await
+        .assert_problem(ProblemCode::ProfileNotAuthorized);
+    let refused = act_at(&api, OPERATOR, &item, "replay", 2).await;
+    refused.assert_problem(ProblemCode::OperatorGenerationMismatch);
+    assert_eq!(refused.json()["currentGeneration"], 1);
+    assert_eq!(
+        delivery_row(&deployment, event).await,
+        ("dead-lettered".to_owned(), 1, 2)
+    );
+}
+
+#[tokio::test]
 async fn a_discarded_verification_never_releases_its_version() {
     let deployment = deployment().await;
     let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
@@ -725,6 +774,55 @@ async fn an_owed_erasure_is_never_discarded() {
     assert_eq!(
         ok(&api.get(OPERATOR, &item).await)["state"],
         "dead-lettered"
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_operator_may_not_act_on_an_erasure_and_another_policy_s_items_are_not_found() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document_a, in_a) = uploaded(&api, POLICY_A, 21).await;
+    let (document_b, in_b) = uploaded(&api, POLICY_B, 22).await;
+    assert_eq!(prepared.verify_due().await, 2);
+    fail_hook_deliveries(&deployment, &prepared, 2).await;
+    let (event, delivery) = hook_delivery(&deployment, "document-version.ready", &document_b).await;
+    assert_eq!(delivery_row(&deployment, event).await.0, "dead-lettered");
+    dead_lettered_erasure(&deployment, &api, CITIZEN, &document_a, 1).await;
+    dead_lettered_erasure(&deployment, &api, APP, &document_b, 1).await;
+
+    // The delivery operator reads policy A's erasure job but may not act on
+    // it, a discard included.
+    let erasure_a = format!("{ERASURE_JOBS}/{in_a}");
+    assert_eq!(api.get(DELIVERY_OPERATOR, &erasure_a).await.status, 200);
+    for action in ["replay", "discard"] {
+        act_at(&api, DELIVERY_OPERATOR, &erasure_a, action, 1)
+            .await
+            .assert_problem(ProblemCode::ProfileNotAuthorized);
+    }
+
+    // Policy B's erasure job and hook delivery exist, and the delivery
+    // operator, which cannot read them, finds neither.
+    let erasure_b = format!("{ERASURE_JOBS}/{in_b}");
+    let delivery_b = format!("{HOOK_DELIVERIES}/{event}/{delivery}");
+    for item in [&erasure_b, &delivery_b] {
+        assert_eq!(api.get(OPERATOR, item).await.status, 200, "{item}");
+        for action in ["replay", "discard"] {
+            act_at(&api, DELIVERY_OPERATOR, item, action, 1)
+                .await
+                .assert_problem(ProblemCode::ResourceNotFound);
+        }
+    }
+
+    for version in [&in_a, &in_b] {
+        assert_eq!(
+            erasure_job(&deployment, version).await,
+            ("dead-lettered".to_owned(), 1)
+        );
+    }
+    assert_eq!(
+        delivery_row(&deployment, event).await,
+        ("dead-lettered".to_owned(), 1, 2)
     );
 }
 

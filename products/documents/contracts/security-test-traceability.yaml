@@ -382,6 +382,8 @@ entries:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_repeated_command_answers_its_first_outcome_and_another_body_under_its_key_is_refused}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_replay_returns_each_family_to_pending_under_the_next_generation_and_it_completes}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_action_s_idempotency_record_keeps_neither_its_reason_nor_a_plain_digest_of_it}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_erasure_replay_is_refused_to_a_read_only_operator_and_at_another_generation}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_hook_delivery_replay_is_refused_to_a_read_only_operator_and_at_another_generation}
       - {path: crates/registry-documents-core/src/wire.rs, name: an_operator_action_names_a_generation_and_a_bounded_printable_reason}
       - {path: crates/registry-documents-core/src/wire.rs, name: a_generation_mismatch_names_the_current_generation}
       - {path: crates/registry-documents/src/audit.rs, name: a_reason_reference_is_stable_and_hides_the_text}
@@ -394,3 +396,59 @@ entries:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_verification_of_content_being_removed_is_not_replayed}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_committed_while_a_rebinding_sweep_waits_is_never_released}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_after_a_rebinding_sweep_read_the_job_is_refused_and_ends_nothing}
+  - id: DOCUMENTS-SEC-60
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: the_state_filter_and_the_page_bounds_are_checked_and_paging_is_stable}
+  - id: DOCUMENTS-SEC-61
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource}
+  - id: DOCUMENTS-SEC-62
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: the_state_filter_and_the_page_bounds_are_checked_and_paging_is_stable}
+  - id: DOCUMENTS-SEC-63
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource}
+  - id: DOCUMENTS-SEC-64
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: hook_deliveries_follow_the_policy_of_their_document_or_grant}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: the_state_filter_and_the_page_bounds_are_checked_and_paging_is_stable}
+  - id: DOCUMENTS-SEC-65
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: hook_deliveries_follow_the_policy_of_their_document_or_grant}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource}
+  - id: DOCUMENTS-SEC-66
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_stale_generation_or_live_work_is_refused_and_changes_nothing}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_verification_of_content_being_removed_is_not_replayed}
+  - id: DOCUMENTS-SEC-67
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_stale_generation_or_live_work_is_refused_and_changes_nothing}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discarded_verification_never_releases_its_version}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discard_after_a_rebinding_sweep_read_the_job_is_refused_and_ends_nothing}
+  - id: DOCUMENTS-SEC-68
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_erasure_replay_is_refused_to_a_read_only_operator_and_at_another_generation}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_read_only_operator_may_not_act_on_an_erasure_and_another_policy_s_items_are_not_found}
+  - id: DOCUMENTS-SEC-69
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_owed_erasure_is_never_discarded}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_read_only_operator_may_not_act_on_an_erasure_and_another_policy_s_items_are_not_found}
+  - id: DOCUMENTS-SEC-70
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_hook_delivery_replay_is_refused_to_a_read_only_operator_and_at_another_generation}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_read_only_operator_may_not_act_on_an_erasure_and_another_policy_s_items_are_not_found}
+  - id: DOCUMENTS-SEC-71
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discarded_hook_delivery_is_never_sent_again_and_keeps_its_attempts}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_read_only_operator_may_not_act_on_an_erasure_and_another_policy_s_items_are_not_found}

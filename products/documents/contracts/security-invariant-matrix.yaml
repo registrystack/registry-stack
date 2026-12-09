@@ -1144,3 +1144,224 @@ invariants:
     negativeTest:
       path: crates/registry-documents/tests/postgres_operator_actions.rs
       name: a_discarded_verification_never_releases_its_version
+  - id: DOCUMENTS-SEC-60
+    state: enforced
+    threat: >-
+      GET /v1/operator/verification-jobs lists to a caller that operates no
+      policy, or its answer tells such a caller that work exists, so a client
+      or person token maps the verification queue.
+    enforcementPoint: >-
+      The verification job list route, under the operator read rules of
+      DOCUMENTS-SEC-57. The caller's policies come from its access profile
+      alone; a caller that operates none is answered before any query runs,
+      and an operator's page is filtered on its policies in SQL before it is
+      cut.
+    refusal: >-
+      Answer 404 resource.not-found, byte for byte as for an unknown item, to
+      every caller that operates no policy, whatever its query; answer 400
+      request.invalid to an operator's malformed state, limit, or cursor.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_reads.rs
+      name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource
+  - id: DOCUMENTS-SEC-61
+    state: enforced
+    threat: >-
+      GET /v1/operator/verification-jobs/{versionId} answers an operator for
+      a version under a policy it does not operate, or answers differently
+      for an existing and a missing version, so the route confirms that a
+      document exists.
+    enforcementPoint: >-
+      The verification job read route, under DOCUMENTS-SEC-57. The read is
+      filtered on the caller's policies in SQL; another policy's job, an
+      unknown version, and a malformed id read nothing.
+    refusal: >-
+      Answer 404 resource.not-found, byte for byte as for an unknown item.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_reads.rs
+      name: an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page
+  - id: DOCUMENTS-SEC-62
+    state: enforced
+    threat: >-
+      GET /v1/operator/erasure-jobs lists to a caller that operates no
+      policy, so a client or person token learns whose documents are being
+      removed.
+    enforcementPoint: >-
+      The erasure job list route, under DOCUMENTS-SEC-57. The caller's
+      policies come from its access profile alone; a caller that operates
+      none is answered before any query runs, and an operator's page is
+      filtered on its policies in SQL before it is cut.
+    refusal: >-
+      Answer 404 resource.not-found, byte for byte as for an unknown item, to
+      every caller that operates no policy; answer 400 request.invalid to an
+      operator's malformed state, limit, or cursor.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_reads.rs
+      name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource
+  - id: DOCUMENTS-SEC-63
+    state: enforced
+    threat: >-
+      GET /v1/operator/erasure-jobs/{versionId} answers an operator for a
+      version under a policy it does not operate, so the route confirms that
+      a removal was requested.
+    enforcementPoint: >-
+      The erasure job read route, under DOCUMENTS-SEC-57. The read is
+      filtered on the caller's policies in SQL; another policy's job, a
+      version with no erasure job, an unknown version, and a malformed id
+      read nothing.
+    refusal: >-
+      Answer 404 resource.not-found, byte for byte as for an unknown item.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_reads.rs
+      name: an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page
+  - id: DOCUMENTS-SEC-64
+    state: enforced
+    threat: >-
+      GET /v1/operator/hook-deliveries lists to a caller that operates no
+      policy, so a client or person token learns which documents and grants
+      changed and when.
+    enforcementPoint: >-
+      The hook delivery list route, under DOCUMENTS-SEC-57. The caller's
+      policies come from its access profile alone; a caller that operates
+      none is answered before any query runs, and a delivery is listed only
+      under the policy of the document its event's record reference names,
+      through the version or the grant, filtered in SQL before the page is
+      cut.
+    refusal: >-
+      Answer 404 resource.not-found, byte for byte as for an unknown item, to
+      every caller that operates no policy; answer 400 request.invalid to an
+      operator's malformed state, limit, or cursor.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_reads.rs
+      name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource
+  - id: DOCUMENTS-SEC-65
+    state: enforced
+    threat: >-
+      GET /v1/operator/hook-deliveries/{eventId}/{deliveryId} answers an
+      operator for a delivery about a document or grant under a policy it
+      does not operate, so the route confirms that the event happened.
+    enforcementPoint: >-
+      The hook delivery read route, under DOCUMENTS-SEC-57. The read
+      resolves the delivery's policy through its event's version or grant
+      and filters on the caller's policies in SQL; another policy's
+      delivery, an unknown event or delivery, and a malformed id read
+      nothing.
+    refusal: >-
+      Answer 404 resource.not-found, byte for byte as for an unknown item.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_reads.rs
+      name: hook_deliveries_follow_the_policy_of_their_document_or_grant
+  - id: DOCUMENTS-SEC-66
+    state: enforced
+    threat: >-
+      POST /v1/operator/verification-jobs/{versionId}/replay is accepted
+      from an operator that may only read the job, from a caller that may
+      not see it, or with a malformed request, so a version is verified
+      again on someone else's authority.
+    enforcementPoint: >-
+      The verification replay route, under DOCUMENTS-SEC-58 and
+      DOCUMENTS-SEC-59. An item the caller cannot read answers like a
+      missing one; an operator whose profile the policy does not list in
+      recoveryProfiles is refused; the request needs an idempotency key and
+      a closed body naming a generation and a bounded printable reason.
+    refusal: >-
+      Answer 404 resource.not-found byte for byte as for an unknown item, 403
+      profile.not-authorized to a read-only operator, 400 request.invalid
+      without a key, and 422 request.unprocessable to another body shape,
+      each with the job unchanged.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_actions.rs
+      name: only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found
+  - id: DOCUMENTS-SEC-67
+    state: enforced
+    threat: >-
+      POST /v1/operator/verification-jobs/{versionId}/discard ends a job at
+      a generation the operator did not read, or ends work that is not
+      dead-lettered, so a racing or stale command abandons a verification
+      that was progressing.
+    enforcementPoint: >-
+      The verification discard route, under DOCUMENTS-SEC-58 and
+      DOCUMENTS-SEC-59. The discard locks the version row and changes the
+      job only when it is dead-lettered at the named generation.
+    refusal: >-
+      Answer 409 operator.generation-mismatch naming currentGeneration, or
+      409 operator.not-dead-lettered, with the job unchanged; 403
+      profile.not-authorized to a read-only operator and 404
+      resource.not-found to a caller that cannot read the job.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_actions.rs
+      name: a_stale_generation_or_live_work_is_refused_and_changes_nothing
+  - id: DOCUMENTS-SEC-68
+    state: enforced
+    threat: >-
+      POST /v1/operator/erasure-jobs/{versionId}/replay is accepted from an
+      operator that may only read the job, or at a generation the operator
+      did not read, so a removal is driven on someone else's authority or
+      twice.
+    enforcementPoint: >-
+      The erasure replay route, under DOCUMENTS-SEC-58. An operator whose
+      profile the policy does not list in recoveryProfiles is refused; the
+      replay runs through the dispatcher's generation-checked replay.
+    refusal: >-
+      Answer 403 profile.not-authorized to a read-only operator and 409
+      operator.generation-mismatch naming currentGeneration to a stale
+      generation, with the job dead-lettered at its generation; 404
+      resource.not-found to a caller that cannot read the job.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_actions.rs
+      name: an_erasure_replay_is_refused_to_a_read_only_operator_and_at_another_generation
+  - id: DOCUMENTS-SEC-69
+    state: enforced
+    threat: >-
+      POST /v1/operator/erasure-jobs/{versionId}/discard abandons an
+      erasure its custodian is owed, so the bytes are kept after removal
+      was requested.
+    enforcementPoint: >-
+      The erasure discard route, under DOCUMENTS-SEC-59. The route refuses
+      every discard of an erasure job before its idempotency key is read.
+    refusal: >-
+      Answer 409 operator.erasure-discard-refused with the job still
+      dead-lettered, the version erasure-pending, and its bytes held; 403
+      profile.not-authorized to a read-only operator and 404
+      resource.not-found to a caller that cannot read the job.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_actions.rs
+      name: an_owed_erasure_is_never_discarded
+  - id: DOCUMENTS-SEC-70
+    state: enforced
+    threat: >-
+      POST /v1/operator/hook-deliveries/{eventId}/{deliveryId}/replay is
+      accepted from an operator that may only read the delivery, or at a
+      generation the operator did not read, so an event is sent again on
+      someone else's authority or twice.
+    enforcementPoint: >-
+      The hook delivery replay route, under DOCUMENTS-SEC-58. An operator
+      whose profile the policy does not list in recoveryProfiles is
+      refused; the replay runs through the shared hook delivery's
+      generation-checked replay.
+    refusal: >-
+      Answer 403 profile.not-authorized to a read-only operator and 409
+      operator.generation-mismatch naming currentGeneration to a stale
+      generation, with the delivery dead-lettered at its generation and
+      attempts; 404 resource.not-found to a caller that cannot read it.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_actions.rs
+      name: a_hook_delivery_replay_is_refused_to_a_read_only_operator_and_at_another_generation
+  - id: DOCUMENTS-SEC-71
+    state: enforced
+    threat: >-
+      POST /v1/operator/hook-deliveries/{eventId}/{deliveryId}/discard is
+      accepted from an operator that may only read the delivery, or a
+      discarded delivery is sent, replayed, or discarded again.
+    enforcementPoint: >-
+      The hook delivery discard route, under DOCUMENTS-SEC-58 and
+      DOCUMENTS-SEC-59. An operator whose profile the policy does not list
+      in recoveryProfiles is refused; the discard runs through the shared
+      discard, which leaves the row expired with its attempt count and
+      never claimed again.
+    refusal: >-
+      Answer 403 profile.not-authorized to a read-only operator and 409
+      operator.not-dead-lettered to a replay or discard of a discarded
+      delivery; 404 resource.not-found to a caller that cannot read it.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator_actions.rs
+      name: a_discarded_hook_delivery_is_never_sent_again_and_keeps_its_attempts
