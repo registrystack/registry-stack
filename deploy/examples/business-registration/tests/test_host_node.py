@@ -44,7 +44,7 @@ class ReferenceHost(unittest.TestCase):
             ):
                 (root / shared_fixture).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source_root / shared_fixture, root / shared_fixture)
-            for name in ("package.json", "package-lock.json", "host.mjs", "static-types.json"):
+            for name in ("package.json", "package-lock.json", "host.mjs", "static-types.json", "egress-fetch.mjs"):
                 shutil.copy2(EXAMPLE / name, work / name)
             shutil.copytree(EXAMPLE / "tests", work / "tests")
             for command in (

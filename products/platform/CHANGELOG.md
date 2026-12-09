@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The reference Functions host exempts each mapped connection relay `host:port`
+  from the egress proxy automatically alongside the products door, so `fetch`
+  and `node:http` calls over a `tcp` connection reach their approved relay
+  directly while inherited proxy environment variables remain discarded.
+  The Helm chart and Compose reference READMEs also clarify that the egress
+  proxy is the default HTTP client route rather than a same-namespace loopback
+  boundary.
 - BREAKING: `rstack service access-report` now includes each reached product's
   `accessProfiles` for the selected service role on both `identities[]` and
   `functions[].asService`, reports added or removed profiles in `--since` and

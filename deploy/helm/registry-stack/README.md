@@ -557,7 +557,10 @@ this release's application Pod, subject to the node-local behavior
 described under [Ingress and network policy](#ingress-and-network-policy).
 The proxy reaches cluster DNS and IPv4 destinations on
 TCP 80 and 443, subject to the address exclusions below. Use connection
-mappings for approved private services.
+mappings for approved private services. At startup, the Functions host exempts
+every mapped connection relay `host:port` from the egress proxy automatically
+alongside the products door, so `fetch` and `node:http` requests over a `tcp`
+connection reach the approved relay directly.
 
 Set `application.networkPolicy.clusterCidrs` to every IPv4 Pod and Service
 CIDR in the cluster and include any additional IPv4 ranges the deployment uses
@@ -565,12 +568,13 @@ for internal routing. For default K3s this starts with `10.42.0.0/16` and
 `10.43.0.0/16`. Keep the DNS selectors aligned with the cluster DNS Pods.
 The proxy policy excludes these ranges along with private, loopback,
 link-local and metadata ranges. The proxy itself also refuses those
-destinations. The proxy governs function HTTP requests made through the
-global dispatcher (`fetch` and the Node HTTP modules). Kubernetes
-NetworkPolicy governs traffic between network endpoints, not within a Pod,
-so function code with its own agent or a raw socket can reach any loopback
-listener in its Pod directly. Do not rely on the proxy to protect a same-Pod
-listener.
+destinations. The egress proxy is the default route for HTTP clients that use
+Node's global dispatcher, not a loopback boundary inside the Pod: function code
+can open a direct socket or pass its own dispatcher to any listener in its own
+network namespace, while the network namespace having no other outbound route
+is the isolation boundary. Same-pod peer services are outside the reference
+hosts. Use a named connection for an approved private service, or a Unix socket
+for a same-pod peer.
 
 On Compose, an outside name lookup from the function host fails. On the chart,
 the configured cluster resolver may answer or forward an outside name lookup.
@@ -591,7 +595,8 @@ refused. An unrestricted control Pod first reaches both listeners.
 By default, the application's loopback relay forwards product calls to the
 Session Service DNS name. If the deployment uses a different name for that
 Service, set `application.productsDoorHost` to its DNS name or IPv4 address.
-The host's proxy exemption remains `127.0.0.1:8130`.
+The host's products-door proxy exemption remains `127.0.0.1:8130`, alongside
+each mapped connection relay `host:port`.
 
 ### Bundle and caller policy
 

@@ -142,12 +142,22 @@ gateway mode. The recipe reserves the bridge subnet `172.30.51.0/28`.
 
 The host image configures Node and its HTTP clients at startup from
 `REGISTRY_FUNCTIONS_EGRESS_PROXY`, which Compose defaults to
-`http://egress:3128`. The functions door at `127.0.0.1:8130` bypasses the
-proxy. Use a DNS name or an IPv4 address for the products door (PF-8).
+`http://egress:3128`. The functions door at `127.0.0.1:8130` and each mapped
+connection relay `host:port` bypass the proxy automatically, while inherited
+`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `http_proxy`, `https_proxy` and
+`no_proxy` values are discarded. Use a DNS name or an IPv4 address for the
+products door (PF-8).
 The door's `NO_PROXY` entry also matches names beneath that name, which only
 the deployment's own DNS answers. Plain proxy requests must use HTTP on port 80. HTTPS uses CONNECT on
 port 443 and retains the client's certificate checks. The proxy denies Squid
 cache manager requests. Neither listener is published on the host.
+The egress proxy is the default route for HTTP clients that use Node's global
+dispatcher, not a loopback boundary inside the network namespace: function code
+can open a direct socket or pass its own dispatcher to any listener in its own
+namespace, while the isolated namespace having no other outbound route is the
+isolation boundary. Same-pod peer services are outside the reference hosts.
+Use a named connection for an approved private service, or a Unix socket for a
+same-pod peer.
 
 The proxy checks resolved destinations through its own DNS cache. Its address
 policy refuses private, loopback, link-local and metadata addresses. It also
@@ -213,7 +223,10 @@ Compose starts one relay for each mapping. The isolated bridge has room for
 11 connection relays. The renderer resolves DNS names on the deployment machine
 and pins an address. Render again if that address changes.
 
-The host gives your driver a relay endpoint in `ctx.connections`. Set the
+The host gives your driver a relay endpoint in `ctx.connections` and exempts
+each mapped relay `host:port` from the egress proxy automatically, so `fetch`
+and `node:http` calls over a `tcp` connection reach the approved relay
+directly. Set the
 driver's expected certificate name to the upstream name and keep normal CA
 verification enabled. The relay forwards TCP and the destination terminates TLS.
 The functions in a service share a process and network. The per-function list

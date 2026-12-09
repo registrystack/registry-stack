@@ -61,6 +61,21 @@ for _ in {1..20}; do
 done
 "$ready"
 
+docker create --name "$name-relay" --network "$name-front" --ip 172.30.51.4 \
+  --network-alias connection-reports -v "$recipe:/app:ro" \
+  "$node_image" node /app/tests/egress-client.mjs serve-relay >/dev/null
+containers+=("$name-relay")
+docker start "$name-relay" >/dev/null
+ready=false
+for _ in {1..20}; do
+  if [[ $(docker logs "$name-relay") == ready ]]; then
+    ready=true
+    break
+  fi
+  sleep 0.25
+done
+"$ready"
+
 for mode in default allow-private; do
   destination=
   if [[ "$mode" == allow-private ]]; then destination='allowed.private.test 10.205.14.20 80'; fi
@@ -124,6 +139,13 @@ JS
     -e REGISTRY_FUNCTIONS_EGRESS_PROXY=http://egress:3128 -e REGISTRY_FUNCTIONS_PRODUCTS_URL=127.0.0.1:8130 \
     -e NODE_EXTRA_CA_CERTS=/tls/cert.pem -v "$recipe:/app:ro" -v "$scratch/cert.pem:/tls/cert.pem:ro" \
     --entrypoint /bin/bash "$node_image" /app/function-node.sh /app/tests/egress-client.mjs "$mode"
+  if [[ "$mode" == default ]]; then
+    docker run --rm --name "$name-client-unix" --network "$name-front" --ip 172.30.51.3 \
+      --cap-drop ALL --security-opt no-new-privileges \
+      -e REGISTRY_FUNCTIONS_EGRESS_PROXY=http://egress:3128 -e REGISTRY_FUNCTIONS_PRODUCTS_URL=unix:/tmp/door.sock \
+      -v "$recipe:/app:ro" \
+      --entrypoint /bin/bash "$node_image" /app/function-node.sh /app/tests/egress-client.mjs unix-door
+  fi
   # The decision log is stdout. Squid's diagnostic log is stderr.
   if ! docker logs "$proxy" 2>/dev/null | awk '
     /egress-access-marker/ { exposed=1 }
@@ -135,6 +157,6 @@ JS
   fi
   if [[ "$mode" == default ]]; then
     docker rm -f "$proxy" >/dev/null
-    containers=("$name-target")
+    containers=("$name-target" "$name-relay")
   fi
 done

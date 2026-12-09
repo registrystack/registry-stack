@@ -550,6 +550,7 @@ functions:
 The deployment supplies the destinations and database credentials. In this example,
 `ctx.connections.ledger` is the PostgreSQL URL and `ctx.connections.mainframe` gives the
 TCP relay's `host` and `port`. Use your own database driver or TCP client.
+HTTP over a `tcp` connection works with `fetch` in both `rstack dev` and the reference hosts.
 
 The binding gives each handler only the connections its function lists. Functions in one service
 share a process and a network. Treat PostgreSQL URLs as secrets.
@@ -562,7 +563,10 @@ disclosure, and your handler can still send values it holds.
 
 {/* Evidence: clients/typescript/generate-service.ts generatePreviewFunctionBinding, configuredConnections, diagnosticScrubber;
     clients/typescript/functions/index.ts HostCall, HostConnection;
-    clients/typescript/tests/generate-preview.test.ts. */}
+    clients/typescript/tests/generate-preview.test.ts;
+    deploy/examples/business-registration/egress-fetch.mjs configureEgressProxy;
+    deploy/examples/business-registration/host.mjs startHost;
+    deploy/examples/business-registration/tests/egress-client.mjs. */}
 
 ### Test a function
 
