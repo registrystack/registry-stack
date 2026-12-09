@@ -216,7 +216,7 @@ test('a function declaration refuses the BReg kind when the service declares nam
 })
 
 
-test('rstack calls a preview with no caller file and service clients reach both declared audiences', { skip }, async t => {
+test('rstack calls a public-origin preview with no caller file and service clients reach both declared audiences', { skip }, async t => {
   const { project, run, env } = await fixture(t)
   const service = join(project, 'service.yaml')
   const declaration = (await readFile(service, 'utf8'))
@@ -264,7 +264,7 @@ test('rstack calls a preview with no caller file and service clients reach both 
   delete env.RSTACK_FUNCTION_CALLER
   let started
   try {
-    started = JSON.parse((await run('start', project, '--ttl', '5m')).stdout)
+    started = JSON.parse((await run('start', project, '--ttl', '5m', '--public-origin', 'https://preview.example.test')).stdout)
   } catch (error) {
     const report = error.stdout || String(error)
     const logs = /logs kept at ([^"]+)/u.exec(report)?.[1]
@@ -273,6 +273,8 @@ test('rstack calls a preview with no caller file and service clients reach both 
     assert.fail(buildLog ? report + buildLog : report)
   }
   try {
+    assert.equal(new URL(started.application).origin, 'https://preview.example.test')
+    assert.match(started.previewUpstream, /^http:\/\/127\.0\.0\.1:[1-9][0-9]*$/u)
     const call = (...args) => exec(rstack, ['function', 'call', ...args], { cwd: project, env, timeout: 20_000 })
     const open = await call('diagnostic')
     assert.deepEqual(JSON.parse(open.stdout), { kind: 'service', via: 'machine', role: null, clientId: 'register-business-functions-caller' })

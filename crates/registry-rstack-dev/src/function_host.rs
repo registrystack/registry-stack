@@ -255,6 +255,31 @@ fn find_preview_under(
     found.ok_or_else(|| lookup_error.unwrap_or_else(|| NO_CALLER.into()))
 }
 
+fn preview_call_origin(report: &serde_json::Value) -> Result<Url, CallError> {
+    let address = report
+        .get("previewUpstream")
+        .unwrap_or(&report["application"])
+        .as_str()
+        .ok_or(CallError::Operational(
+            "the preview did not report a valid origin",
+        ))?;
+    let origin = Url::parse(address)
+        .map_err(|_| CallError::Operational("the preview did not report a valid origin"))?;
+    if origin.scheme() != "http"
+        || origin.host_str() != Some("127.0.0.1")
+        || origin.port().is_none()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
+        return Err(CallError::Operational(
+            "the preview did not report a numeric loopback origin",
+        ));
+    }
+    Ok(origin)
+}
+
 fn invoke_preview(
     (root, input, report): (PathBuf, super::RunInput, serde_json::Value),
     role: Option<&LocalId>,
@@ -293,24 +318,7 @@ fn invoke_preview(
         .map_err(|_| {
             CallError::Operational("the preview issuer could not issue a function token")
         })?;
-    let mut origin = Url::parse(
-        report["application"]
-            .as_str()
-            .expect("find_preview returns an application"),
-    )
-    .map_err(|_| CallError::Operational("the preview did not report a valid origin"))?;
-    if origin.scheme() != "http"
-        || origin.host_str() != Some("127.0.0.1")
-        || origin.port().is_none()
-        || !origin.username().is_empty()
-        || origin.password().is_some()
-        || origin.query().is_some()
-        || origin.fragment().is_some()
-    {
-        return Err(CallError::Operational(
-            "the preview did not report a numeric loopback origin",
-        ));
-    }
+    let mut origin = preview_call_origin(&report)?;
     {
         let mut segments = origin
             .path_segments_mut()
@@ -464,6 +472,29 @@ fn diagnostic(stderr: &mut dyn Write, message: &dyn std::fmt::Display, code: u8)
 mod preview_lookup_tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn preview_calls_choose_the_local_upstream_and_keep_legacy_reports() {
+        let mut report = serde_json::json!({"application": "http://127.0.0.1:4200/page"});
+        assert_eq!(
+            preview_call_origin(&report).unwrap().as_str(),
+            "http://127.0.0.1:4200/page"
+        );
+
+        report["application"] = serde_json::json!("https://preview.example.test/page");
+        report["previewUpstream"] = serde_json::json!("http://127.0.0.1:4300");
+        assert_eq!(
+            preview_call_origin(&report).unwrap().as_str(),
+            "http://127.0.0.1:4300/"
+        );
+
+        report["application"] = serde_json::json!("http://127.0.0.1:4200/page");
+        report["previewUpstream"] = serde_json::json!("http://preview.example.test:4300");
+        assert!(matches!(
+            preview_call_origin(&report),
+            Err(CallError::Operational(_))
+        ));
+    }
 
     #[test]
     fn reports_invalid_run_privacy_and_supervisor_locks_as_operational() {
