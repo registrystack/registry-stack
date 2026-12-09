@@ -1565,7 +1565,7 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
 
 async function installReferenceHost(host) {
   await mkdir(host)
-  for (const name of ['package.json', 'package-lock.json', 'host.mjs', 'static-types.json']) {
+  for (const name of ['package.json', 'package-lock.json', 'host.mjs', 'static-types.json', 'egress-fetch.mjs']) {
     await cp(join(referenceHost, name), join(host, name))
   }
   await command('npm', ['ci', '--prefix', host, '--ignore-scripts', '--no-audit', '--no-fund'])

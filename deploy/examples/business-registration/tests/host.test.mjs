@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, copyFile, mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
-import { request as httpRequest } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
+import { once } from 'node:events'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
@@ -261,6 +263,10 @@ test('the host checks the exact manifest and every mounted declaration before li
   await assert.rejects(start(t, root, options), /Connection unused.*mapping file/)
   await writeFile(join(connectionsDir, 'unused.json'), '{"kind":"postgres","host":"relay","port":15432}')
   await assert.rejects(start(t, root, options), /Connection unused.*mapping file/)
+  for (const blockedHost of ['127.0.0.1', 'localhost', 'sub.localhost', '0.0.0.0', '169.254.169.254', '168.63.129.16', '100.100.100.200', 'metadata.google.internal', '[::1]', '2130706433', '0x7f000001']) {
+    await writeFile(join(connectionsDir, 'unused.json'), JSON.stringify({ kind: 'tcp', host: blockedHost, port: 15432 }))
+    await assert.rejects(start(t, root, options), /Connection unused.*mapping file/, blockedHost)
+  }
   await writeFile(join(connectionsDir, 'unused.json'), '{"kind":"tcp","host":"relay","port":15432}')
   await chmod(join(secretsDir, 'projected'), 0o644)
   await assert.rejects(start(t, root, options), /Connection ledger.*credential file/)
@@ -1367,6 +1373,7 @@ test('the reference host reads --version from a sibling VERSION file and ignores
   t.after(() => rm(staged, { recursive: true, force: true }))
   await copyFile(cli, join(staged, 'host.mjs'))
   await copyFile(fileURLToPath(new URL('../static-types.json', import.meta.url)), join(staged, 'static-types.json'))
+  await copyFile(fileURLToPath(new URL('../egress-fetch.mjs', import.meta.url)), join(staged, 'egress-fetch.mjs'))
   await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(staged, 'node_modules'))
   await writeFile(join(staged, 'VERSION'), '0.56.1\n')
   const fromImage = spawnSync(process.execPath, [join(staged, 'host.mjs'), '--version'], {
@@ -1375,4 +1382,139 @@ test('the reference host reads --version from a sibling VERSION file and ignores
   })
   assert.equal(fromImage.status, 0, fromImage.error || fromImage.stderr)
   assert.equal(fromImage.stdout, 'functions-host 0.56.1\n')
+})
+
+test('startHost exempts mapped connection relays alongside the products door and sends unlisted loopback through the proxy', async t => {
+  const { connectionsDir, secretsDir } = await mountedConnections(t)
+  const root = await fixture(t, {
+    manifest: connectionManifest(),
+    module: functionModule(`async (request) => {
+      const target = new URL(request.url).searchParams.get('target')
+      const response = await fetch(target)
+      return Response.json({ status: response.status, body: await response.text(), noProxy: process.env.NO_PROXY })
+    }`),
+  })
+  const digest = await bundleDigest(root)
+
+  const proxyRequests = []
+  let unlistedHits = 0
+  let doorHits = 0
+  const proxy = createServer((req, res) => {
+    proxyRequests.push(req.url)
+    res.writeHead(403).end('proxy-denied')
+  }).listen(0, '127.0.0.1')
+  const unlisted = createServer((_req, res) => {
+    unlistedHits += 1
+    res.end('unlisted-loopback')
+  }).listen(0, '127.0.0.1')
+  const door = createServer((_req, res) => {
+    doorHits += 1
+    res.end('tcp-door')
+  }).listen(0, '127.0.0.1')
+  t.after(() => {
+    proxy.closeAllConnections()
+    proxy.close()
+    unlisted.closeAllConnections()
+    unlisted.close()
+    door.closeAllConnections()
+    door.close()
+  })
+  await Promise.all([once(proxy, 'listening'), once(unlisted, 'listening'), once(door, 'listening')])
+
+  const preload = fileURLToPath(new URL('../egress-fetch.mjs', import.meta.url))
+  const hostUrl = new URL('../host.mjs', import.meta.url).href
+  const proxyOrigin = `http://127.0.0.1:${proxy.address().port}`
+  const doorAddr = `127.0.0.1:${door.address().port}`
+  const unlistedUrl = `http://127.0.0.1:${unlisted.address().port}/probe`
+
+  const childScript = `
+    import assert from 'node:assert/strict'
+    import { Agent } from 'undici'
+    import { startHost } from ${JSON.stringify(hostUrl)}
+    const [bundleDir, expectedDigest, connectionsDir, secretsDir, productsUrl, targetUrl, expectedNoProxy] = process.argv.slice(1)
+    const host = await startHost(bundleDir, expectedDigest, {
+      functionsPort: 0, pagesPort: 0, publicOrigin: ${JSON.stringify(publicOrigin)},
+      productsUrl, connectionsDir, secretsDir, report: () => {},
+    })
+    const direct = new Agent()
+    try {
+      assert.equal(process.env.NO_PROXY, expectedNoProxy)
+      const response = await fetch(host.functionsOrigin + '/api/functions/check-business?target=' + encodeURIComponent(targetUrl), {
+        headers: { 'registry-call-caller': ${JSON.stringify(coordinatorHeader)} },
+        dispatcher: direct,
+      })
+      assert.equal(response.status, 200)
+      console.log(await response.text())
+    } finally {
+      await direct.close()
+      await host.close()
+    }
+  `
+
+  // 1. TCP door + mapped connections: unlisted loopback gets 403 via proxy, door works directly.
+  const execFileAsync = promisify(execFile)
+  const recipeDir = fileURLToPath(new URL('..', import.meta.url))
+  const tcpExpectedNoProxy = `${doorAddr},connection-ledger:15432,connection-terminal:15432,connection-unused:15432`
+  const tcpResult = await execFileAsync(process.execPath, [
+    '--import', preload, '--input-type=module', '-e', childScript,
+    root, digest, connectionsDir, secretsDir, doorAddr, unlistedUrl, tcpExpectedNoProxy,
+  ], {
+    cwd: recipeDir,
+    env: {
+      ...process.env,
+      no_proxy: `127.0.0.1:${unlisted.address().port}`,
+      NO_PROXY: `127.0.0.1:${unlisted.address().port}`,
+      REGISTRY_FUNCTIONS_EGRESS_PROXY: proxyOrigin,
+      REGISTRY_FUNCTIONS_PRODUCTS_URL: doorAddr,
+    },
+    encoding: 'utf8',
+    timeout: 10_000,
+  })
+  assert.equal(tcpResult.stderr, '')
+  assert.deepEqual(JSON.parse(tcpResult.stdout), {
+    status: 403, body: 'proxy-denied', noProxy: tcpExpectedNoProxy,
+  })
+  assert.equal(unlistedHits, 0)
+  assert.deepEqual(proxyRequests, [unlistedUrl])
+
+  // 2. TCP door itself bypasses the proxy when called from a function.
+  const doorCall = await execFileAsync(process.execPath, [
+    '--import', preload, '--input-type=module', '-e', childScript,
+    root, digest, connectionsDir, secretsDir, doorAddr, `http://${doorAddr}/ok`, tcpExpectedNoProxy,
+  ], {
+    cwd: recipeDir,
+    env: {
+      ...process.env,
+      REGISTRY_FUNCTIONS_EGRESS_PROXY: proxyOrigin,
+      REGISTRY_FUNCTIONS_PRODUCTS_URL: doorAddr,
+    },
+    encoding: 'utf8',
+    timeout: 10_000,
+  })
+  assert.equal(doorCall.stderr, '')
+  assert.deepEqual(JSON.parse(doorCall.stdout), {
+    status: 200, body: 'tcp-door', noProxy: tcpExpectedNoProxy,
+  })
+  assert.equal(doorHits, 1)
+
+  // 3. Unix-socket door + mapped connections: NO_PROXY has only relays (no leading comma).
+  const unixExpectedNoProxy = 'connection-ledger:15432,connection-terminal:15432,connection-unused:15432'
+  const unixResult = await execFileAsync(process.execPath, [
+    '--import', preload, '--input-type=module', '-e', childScript,
+    root, digest, connectionsDir, secretsDir, 'unix:/run/door.sock', unlistedUrl, unixExpectedNoProxy,
+  ], {
+    cwd: recipeDir,
+    env: {
+      ...process.env,
+      REGISTRY_FUNCTIONS_EGRESS_PROXY: proxyOrigin,
+      REGISTRY_FUNCTIONS_PRODUCTS_URL: 'unix:/run/door.sock',
+    },
+    encoding: 'utf8',
+    timeout: 10_000,
+  })
+  assert.equal(unixResult.stderr, '')
+  assert.deepEqual(JSON.parse(unixResult.stdout), {
+    status: 403, body: 'proxy-denied', noProxy: unixExpectedNoProxy,
+  })
+  assert.equal(unlistedHits, 0)
 })

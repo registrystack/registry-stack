@@ -1,4 +1,5 @@
 import staticTypes from './static-types.json' with { type: 'json' }
+import { configureEgressProxy, isValidRelayHost } from './egress-fetch.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath, unlink } from 'node:fs/promises'
@@ -28,7 +29,6 @@ const defaultSecretsDir = '/run/secrets/functions'
 const defaultConnectionsDir = '/run/connections/functions'
 const connectionSecretPrefix = 'connection-'
 const connectionName = /^[a-z][a-z0-9-]{0,29}$/u
-const relayHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u
 const maximumConnectionBytes = 16 * 1024
 // The host's own answers outside a function call carry a short body, never error text.
 const answers = new Map([[401, 'Caller required'], [404, 'Not Found'], [405, 'Method Not Allowed']])
@@ -486,11 +486,12 @@ async function mountedConnections(declarations, directory, secretsDirectory) {
     const address = await readConnectionJson(join(directory, name + '.json'), invalidMapping)
     const postgres = kind === 'postgres'
     if (!object(address) || address.kind !== kind || typeof address.host !== 'string'
-      || address.host.length > 253 || !relayHost.test(address.host) || !counted(address.port, 65535)
+      || !isValidRelayHost(address.host) || !counted(address.port, 65535)
       || Object.keys(address).length !== (postgres ? 4 : 3)) throw invalidMapping
     const { host, port } = address
+    const relay = `${host}:${port}`
     if (!postgres) {
-      connections.set(name, { value: Object.freeze({ kind, host, port }), redact: [] })
+      connections.set(name, { value: Object.freeze({ kind, host, port }), redact: [], relay })
       continue
     }
     const { database } = address
@@ -508,6 +509,7 @@ async function mountedConnections(declarations, directory, secretsDirectory) {
     connections.set(name, {
       value: Object.freeze({ kind, url }),
       redact: [url, encodeURIComponent(url), password, encodedPassword, encodeURIComponent(encodedPassword)],
+      relay,
     })
   }
   return connections
@@ -1014,6 +1016,9 @@ export async function startHost(directory, expectedDigest, {
   const door = functionListener ? checkedProductsUrl(productsUrl) : undefined
   const secrets = await functionSecrets(bundle.functions, secretsDir)
   const connections = await mountedConnections(bundle.connections, connectionsDir, secretsDir)
+  if (functionListener) {
+    configureEgressProxy(Array.from(connections.values(), item => item.relay), { productsDoor: door })
+  }
   if (functionListener?.node) await clearStaleSocket(functionListener.node.path)
   const checked = checkedModules(bundle.root, bundle.modules)
   let modules

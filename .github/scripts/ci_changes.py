@@ -471,6 +471,7 @@ SERVICE_PREVIEW_INPUTS = (
     "deploy/examples/business-registration/session.yaml",
     # The end-to-end export check serves the exported bundle with this host.
     "deploy/examples/business-registration/host.mjs",
+    "deploy/examples/business-registration/egress-fetch.mjs",
     "deploy/examples/business-registration/static-types.json",
     "deploy/examples/business-registration/package.json",
     "deploy/examples/business-registration/package-lock.json",
