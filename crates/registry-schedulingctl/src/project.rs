@@ -447,9 +447,11 @@ pub(super) fn explain(project: &Path) -> Result<Value> {
             Ok(report)
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut windows = facts.windows;
-    windows.sort_by_key(|window| window.start);
-    let windows = windows
+    // Preserve the authored `windows` list order from `records.yaml`, because
+    // `records apply` reserves physical resources for new and revised windows
+    // in that order.
+    let windows = facts
+        .windows
         .into_iter()
         .map(|window| {
             let mut units_policy = serde_json::to_value(&window.units_policy)?;
@@ -1693,6 +1695,35 @@ mod tests {
         assert_eq!(fold["exactTime"]["durationMinutes"], 30);
         assert_eq!(fold["exactTime"]["startIncrementMinutes"], 30);
         assert!(fold["arrival"].is_null());
+    }
+
+    #[test]
+    fn explain_preserves_authored_window_order_when_starts_differ() {
+        let (_root, project) = initialized("standalone-arrival-window");
+        let records_path = project.join(SCHEDULING_RECORDS_FILE);
+        let original = fs::read_to_string(&records_path).unwrap();
+        let (header, rest) = original
+            .split_once("  - id: household-morning-window\n")
+            .unwrap();
+        let (morning_body, afternoon_body) = rest
+            .split_once("  - id: household-afternoon-window\n")
+            .unwrap();
+        let reordered = format!(
+            "{header}  - id: household-afternoon-window\n{afternoon_body}\n  - id: household-morning-window\n{morning_body}"
+        );
+        fs::write(&records_path, reordered).unwrap();
+
+        let report = explain(&project).unwrap();
+        let window_ids: Vec<&str> = report["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|window| window["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            window_ids,
+            ["household-afternoon-window", "household-morning-window"]
+        );
     }
 
     #[test]

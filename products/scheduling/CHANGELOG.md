@@ -7,9 +7,13 @@
   published offering in the deployment, so restrict at the issuer which
   service identities receive it.
 
-- `records apply` reserves resources for new and changed windows in
-  `windows` list order and rolls back the whole apply when a reservation
-  fails. A window whose record is unchanged keeps what it already holds.
+- `records apply` reserves resources for new and revised windows in
+  authored `windows` list order and rolls back the whole apply when a
+  reservation fails. A previously activated window whose record and
+  `revision` are unchanged keeps its retained allocations regardless of
+  list position. Advance that window's `revision` to release and recompute
+  its allocation on reapply. `schedulingctl explain` lists `windows` in
+  authored list order.
 
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.

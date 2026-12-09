@@ -1154,6 +1154,252 @@ async fn authored_window_order_decides_reservations_and_reverse_rolls_back() {
     assert_eq!(allocation_count, 0, "the refused batch rolls back");
 }
 
+#[tokio::test]
+async fn mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows() {
+    let policy_yaml = sessions_policy().replace(
+        "holdPolicy:",
+        "  registry-update-90:\n\
+         \x20   service: registry-update\n\
+         \x20   label: 90-minute counter update\n\
+         \x20   mode: exact-time\n\
+         \x20   location: north-counter\n\
+         \x20   because: test\n\
+         \x20   cancellationCutoffMinutes: 240\n\
+         \x20   exactTime:\n\
+         \x20     durationMinutes: 90\n\
+         \x20     bufferBeforeMinutes: 0\n\
+         \x20     bufferAfterMinutes: 0\n\
+         \x20     leadTimeMinutes: 60\n\
+         \x20     horizonDays: 60\n\
+         \x20     pool: north-counter\n\
+         \x20     startIncrementMinutes: 30\n\
+         \x20     maximumRecipients: 1\n\
+         \x20     partyCounts: optional\n\
+         \x20   reminders: [{offsetMinutes: 60, because: test}]\n\
+         holdPolicy:",
+    );
+    let policy = read_policy(&policy_yaml).expect("the extended sessions policy");
+
+    let base_end = session_start(2) + TimeDelta::minutes(60);
+    let mut retained = session("retained-flex", 1, session_start(2), 2);
+    retained.end = base_end;
+    retained.resources = vec![WindowResourceRequirement {
+        requirement: "room".to_owned(),
+        offering: "registry-update-60".to_owned(),
+        resource: None,
+        units: 1,
+    }];
+
+    let mut flexible = session(
+        "a-flexible",
+        1,
+        session_start(2) - TimeDelta::minutes(30),
+        2,
+    );
+    flexible.end = base_end;
+    flexible.resources = vec![WindowResourceRequirement {
+        requirement: "room".to_owned(),
+        offering: "registry-update-90".to_owned(),
+        resource: None,
+        units: 1,
+    }];
+
+    let fixed_for = |revision: u64, station: &str| {
+        let mut fixed = session(
+            "z-fixed",
+            revision,
+            session_start(2) + TimeDelta::minutes(30),
+            2,
+        );
+        fixed.end = base_end;
+        fixed.resources = vec![WindowResourceRequirement {
+            requirement: "room".to_owned(),
+            offering: OFFERING.to_owned(),
+            resource: Some(station.to_owned()),
+            units: 1,
+        }];
+        fixed
+    };
+
+    let mut base_facts = records_without(&[]);
+    let pool = base_facts
+        .pools
+        .iter_mut()
+        .find(|pool| pool.id == "north-counter")
+        .expect("the exact-time pool");
+    for extra in ["station-3", "station-4"] {
+        let mut spare = pool.members[0].clone();
+        spare.resource_id = extra.to_owned();
+        pool.members.push(spare);
+    }
+
+    let read_order = |windows: Vec<PublishedWindow>| {
+        let authored = SchedulingRecords {
+            api_version: SCHEDULING_RECORDS_API_VERSION.to_owned(),
+            kind: SCHEDULING_RECORDS_KIND.to_owned(),
+            locations: base_facts.locations.clone(),
+            pools: base_facts.pools.clone(),
+            windows,
+            exceptions: base_facts.exceptions.clone(),
+        };
+        let yaml = serde_norway::to_string(&authored).expect("write authored records");
+        SchedulingRecords::read("records.yaml", yaml.as_bytes(), &policy)
+            .expect("read authored records")
+            .value
+            .into_facts()
+    };
+
+    let fx = sessions_fixture_with_policy(&policy_yaml, Vec::new()).await;
+    fx.store
+        .replace_facts(SCHEDULING_ID, &read_order(vec![retained.clone()]))
+        .await
+        .expect("initial apply reserves station-1 for retained-flex");
+    let retained_parent = window_parent(&fx, "retained-flex").await;
+    let retained_allocations = allocation_rows(&fx, retained_parent).await;
+    assert_eq!(retained_allocations.len(), 1);
+    assert_eq!(retained_allocations[0]["resource_id"], "station-1");
+    let (_, initial_facts_revision) = fx.store.facts().await.unwrap();
+
+    // Putting a new window before an unchanged window does not release the
+    // unchanged window's retained allocation on station-1.
+    let refusal = fx
+        .store
+        .replace_facts(
+            SCHEDULING_ID,
+            &read_order(vec![fixed_for(1, "station-1"), retained.clone()]),
+        )
+        .await
+        .expect_err("unchanged retained-flex still holds station-1");
+    assert!(matches!(refusal, StoreError::FactsInUse(_)), "{refusal}");
+    assert!(
+        refusal
+            .to_string()
+            .contains("window z-fixed physical allocation refused"),
+        "{refusal}"
+    );
+    assert_eq!(fx.store.facts().await.unwrap().1, initial_facts_revision);
+    assert_eq!(window_parent(&fx, "retained-flex").await, retained_parent);
+    assert_eq!(
+        allocation_rows(&fx, retained_parent).await,
+        retained_allocations
+    );
+
+    // Mixed reapply with reversed new-window order fails and rolls back while
+    // leaving retained-flex untouched on station-1.
+    let refusal = fx
+        .store
+        .replace_facts(
+            SCHEDULING_ID,
+            &read_order(vec![
+                flexible.clone(),
+                fixed_for(1, "station-3"),
+                retained.clone(),
+            ]),
+        )
+        .await
+        .expect_err("a-flexible ahead of z-fixed takes station-3");
+    assert!(matches!(refusal, StoreError::FactsInUse(_)), "{refusal}");
+    assert!(
+        refusal
+            .to_string()
+            .contains("window z-fixed physical allocation refused"),
+        "{refusal}"
+    );
+    assert_eq!(fx.store.facts().await.unwrap().1, initial_facts_revision);
+    assert_eq!(window_parent(&fx, "retained-flex").await, retained_parent);
+    assert_eq!(
+        allocation_rows(&fx, retained_parent).await,
+        retained_allocations
+    );
+    let allocation_count: i64 = fx
+        .admin
+        .query_one("SELECT count(*) FROM scheduling_claim_allocations", &[])
+        .await
+        .expect("count allocations after rollback")
+        .get(0);
+    assert_eq!(allocation_count, 1);
+
+    // Mixed reapply in authored order: unchanged retained-flex keeps station-1
+    // even when placed last, while z-fixed and a-flexible reserve remaining
+    // supply in authored list order.
+    fx.store
+        .replace_facts(
+            SCHEDULING_ID,
+            &read_order(vec![
+                fixed_for(1, "station-3"),
+                flexible.clone(),
+                retained.clone(),
+            ]),
+        )
+        .await
+        .expect("mixed reapply keeps retained-flex and reserves new windows in authored order");
+    assert_eq!(window_parent(&fx, "retained-flex").await, retained_parent);
+    assert_eq!(
+        allocation_rows(&fx, retained_parent).await,
+        retained_allocations
+    );
+    for (window, station) in [("z-fixed", "station-3"), ("a-flexible", "station-4")] {
+        let parent = window_parent(&fx, window).await;
+        let allocations = allocation_rows(&fx, parent).await;
+        assert_eq!(allocations.len(), 1);
+        assert_eq!(allocations[0]["resource_id"], station);
+    }
+    let flexible_parent = window_parent(&fx, "a-flexible").await;
+    let flexible_allocations = allocation_rows(&fx, flexible_parent).await;
+
+    // Changing an existing window's allocation without advancing its revision
+    // is refused.
+    let mut unbumped = retained.clone();
+    unbumped.resources[0].resource = Some("station-3".to_owned());
+    let refusal = fx
+        .store
+        .replace_facts(
+            SCHEDULING_ID,
+            &read_order(vec![fixed_for(2, "station-1"), flexible.clone(), unbumped]),
+        )
+        .await
+        .expect_err("changing a window without advancing revision must be refused");
+    assert!(
+        matches!(
+            refusal,
+            StoreError::WindowRevision {
+                ref window,
+                current: 1,
+                proposed: 1,
+            } if window == "retained-flex"
+        ),
+        "{refusal}"
+    );
+
+    // Advancing retained-flex to revision 2 releases its prior station-1
+    // allocation so revised z-fixed (authored earlier) can take station-1,
+    // retained-flex moves to station-3, and unchanged a-flexible keeps station-4.
+    let mut revised_retained = retained.clone();
+    revised_retained.revision = 2;
+    fx.store
+        .replace_facts(
+            SCHEDULING_ID,
+            &read_order(vec![
+                fixed_for(2, "station-1"),
+                flexible.clone(),
+                revised_retained,
+            ]),
+        )
+        .await
+        .expect("advancing revision recomputes existing allocations in revised authored order");
+    assert_eq!(window_parent(&fx, "a-flexible").await, flexible_parent);
+    assert_eq!(
+        allocation_rows(&fx, flexible_parent).await,
+        flexible_allocations
+    );
+    for (window, station) in [("z-fixed", "station-1"), ("retained-flex", "station-3")] {
+        let parent = window_parent(&fx, window).await;
+        let allocations = allocation_rows(&fx, parent).await;
+        assert_eq!(allocations.len(), 1);
+        assert_eq!(allocations[0]["resource_id"], station);
+    }
+}
+
 /// A second window cannot take a room another window already holds over an
 /// overlapping span, and a room that is not available cannot back a window:
 /// each parent is admitted under the physical evaluator, so the records
