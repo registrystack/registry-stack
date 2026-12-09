@@ -338,7 +338,17 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             ("0.39.0", tools),
             ("0.40.0", tools),
             ("0.42.0", tools | {"coordinator": "coordinatorctl"}),
-            ("1.0.0", tools | {"coordinator": "coordinatorctl"}),
+            ("0.56.0", tools | {"coordinator": "coordinatorctl"}),
+            (
+                "0.57.0",
+                tools
+                | {"coordinator": "coordinatorctl", "documents": "documentsctl"},
+            ),
+            (
+                "1.0.0",
+                tools
+                | {"coordinator": "coordinatorctl", "documents": "documentsctl"},
+            ),
         ):
             with self.subTest(version=version):
                 results = [

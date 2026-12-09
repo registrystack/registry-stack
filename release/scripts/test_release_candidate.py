@@ -1174,7 +1174,7 @@ class ReleaseCandidateTest(TestCase):
                     self.module.image_operator_tools(version),
                 )
         # The Coordinator image carries coordinatorctl only from its first release.
-        for version in ("0.42.0", "1.0.0"):
+        for version in ("0.42.0", "0.56.0"):
             with self.subTest(version=version):
                 self.assertEqual(
                     {
@@ -1183,6 +1183,20 @@ class ReleaseCandidateTest(TestCase):
                         "scheduling": "schedulingctl",
                         "messaging": "messagingctl",
                         "coordinator": "coordinatorctl",
+                    },
+                    self.module.image_operator_tools(version),
+                )
+        # The Document Store image carries documentsctl from v0.57.0.
+        for version in ("0.57.0", "1.0.0"):
+            with self.subTest(version=version):
+                self.assertEqual(
+                    {
+                        "breg": "bregctl",
+                        "casework": "caseworkctl",
+                        "scheduling": "schedulingctl",
+                        "messaging": "messagingctl",
+                        "coordinator": "coordinatorctl",
+                        "documents": "documentsctl",
                     },
                     self.module.image_operator_tools(version),
                 )
@@ -1280,6 +1294,8 @@ class ReleaseCandidateTest(TestCase):
                         expected_images |= (
                             self.module.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
                         )
+                    if self.module.release_roster.documents_image_in_release(parsed):
+                        expected_images |= self.module.DOCUMENTS_RUNTIME_IMAGE_NAMES
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),
@@ -1413,15 +1429,18 @@ class ReleaseCandidateTest(TestCase):
             for version in ("0.48.0", "1.0.0"):
                 with self.subTest(version=version):
                     expected_images = held_images | (
-                        {"registry-session", "evidence-oid4vp", "functions-host"}
+                        {"registry-session", "evidence-oid4vp", "functions-host", "documents"}
                         if version == "1.0.0"
                         else set()
+                    )
+                    expected_tools = held_tools | (
+                        {"documents": "documentsctl"} if version == "1.0.0" else {}
                     )
                     self.assertEqual(
                         expected_images, self.module._candidate_image_names(version)
                     )
                     self.assertEqual(
-                        held_tools, self.module.image_operator_tools(version)
+                        expected_tools, self.module.image_operator_tools(version)
                     )
                     stdout = io.StringIO()
                     with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
@@ -1590,41 +1609,79 @@ class ReleaseCandidateTest(TestCase):
                 )
                 self.assertEqual(held["0.56.0"][2], self.module._candidate_image_names("0.56.0"))
 
-    def test_document_store_image_cannot_join_before_its_packages_are_bootstrapped(
+    def test_document_store_image_onboarding_requires_its_package_and_baseline(
         self,
     ) -> None:
-        # The Dockerfile, the staged binaries and the image recipe are ready;
-        # the private candidate package identity is an operator prerequisite.
-        roster = self.module.release_roster
-        with (
-            mock.patch.object(roster, "DOCUMENTS_FIRST_RELEASE", (0, 57, 0)),
-            mock.patch.object(roster, "DOCUMENTS_IMAGE_FIRST_RELEASE", (0, 57, 0)),
-        ):
-            with self.assertRaisesRegex(
-                self.module.CandidateError,
-                "CANDIDATE_PACKAGES must contain documents-candidate",
-            ):
-                self.module.check_image_onboarding(
-                    ROOT, "0.57.0", allow_missing_baseline=True
+        # The Dockerfile, the staged binaries, the image recipe and the private
+        # candidate package identity are in place; the reviewed advisory
+        # baseline is the last onboarding input.
+        names = self.module._candidate_image_names("0.57.0")
+        self.assertIn("documents", names)
+        root = self.root / "onboarding-documents"
+        paths = [
+            "release/scripts/build-release-binaries.sh",
+            "release/scripts/build-release-image.sh",
+            "release/scripts/cleanup-release-candidates.py",
+        ]
+        for image_name in names:
+            if image_name == "functions-host":
+                paths.extend(
+                    f"deploy/examples/business-registration/{filename}"
+                    for filename in (
+                        "Dockerfile",
+                        ".dockerignore",
+                        "package.json",
+                        "package-lock.json",
+                        "host.mjs",
+                        "static-types.json",
+                        "egress-fetch.mjs",
+                    )
                 )
-            with self.assertRaisesRegex(
-                self.module.CandidateError, "documents advisory baseline is missing"
-            ):
-                self.module.check_image_onboarding(ROOT, "0.57.0")
+            else:
+                paths.append(f"release/docker/Dockerfile.{image_name}")
+            if image_name != "documents":
+                paths.append(f"release/security/{image_name}-advisory-baseline.json")
+        for relative_path in paths:
+            destination = root / relative_path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative_path, destination)
+        self.assertEqual(
+            names,
+            self.module.check_image_onboarding(
+                root, "0.57.0", allow_missing_baseline=True
+            ),
+        )
+        with self.assertRaisesRegex(
+            self.module.CandidateError, "documents advisory baseline is missing"
+        ):
+            self.module.check_image_onboarding(root, "0.57.0")
+        self.without_candidate_packages(root, "documents")
+        with self.assertRaisesRegex(
+            self.module.CandidateError,
+            "CANDIDATE_PACKAGES must contain documents-candidate",
+        ):
+            self.module.check_image_onboarding(
+                root, "0.57.0", allow_missing_baseline=True
+            )
 
-    def test_document_store_binaries_ship_from_v0_57_0_without_an_image(
+    def test_document_store_binaries_and_image_ship_from_v0_57_0(
         self,
     ) -> None:
-        # DOCUMENTS_FIRST_RELEASE adds the binaries and installer pair; the
-        # image stays held while DOCUMENTS_IMAGE_FIRST_RELEASE is unset.
+        # DOCUMENTS_FIRST_RELEASE adds the binaries and installer pair, and
+        # DOCUMENTS_IMAGE_FIRST_RELEASE adds the image in the same release.
         self.assertEqual((0, 57, 0), self.module.release_roster.DOCUMENTS_FIRST_RELEASE)
+        self.assertEqual(
+            (0, 57, 0), self.module.release_roster.DOCUMENTS_IMAGE_FIRST_RELEASE
+        )
         for version, released in (("0.44.0", False), ("0.56.0", False), ("0.57.0", True), ("1.0.0", True)):
             with self.subTest(version=version):
-                self.assertFalse(
-                    any(
-                        name.startswith("documents")
+                self.assertEqual(
+                    {"documents"} if released else set(),
+                    {
+                        name
                         for name in self.module._candidate_image_names(version)
-                    )
+                        if name.startswith("documents")
+                    },
                 )
                 documents = {
                     name
@@ -1642,11 +1699,13 @@ class ReleaseCandidateTest(TestCase):
                     else set()
                 )
                 self.assertEqual(expected, documents)
-                self.assertFalse(
-                    any(
-                        name.startswith("documents")
-                        for name in self.module.image_operator_tools(version)
-                    )
+                self.assertEqual(
+                    {"documents": "documentsctl"} if released else {},
+                    {
+                        name: tool
+                        for name, tool in self.module.image_operator_tools(version).items()
+                        if name.startswith("documents")
+                    },
                 )
 
     def test_breg_services_join_only_the_rosters_from_their_first_release(
@@ -1737,6 +1796,8 @@ class ReleaseCandidateTest(TestCase):
                         expected_images |= (
                             self.module.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
                         )
+                    if self.module.release_roster.documents_image_in_release(parsed):
+                        expected_images |= self.module.DOCUMENTS_RUNTIME_IMAGE_NAMES
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),

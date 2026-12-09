@@ -27,6 +27,7 @@ CANDIDATE_PACKAGES = (
     "casework-candidate",
     "coordinator-candidate",
     "discovery-candidate",
+    "documents-candidate",
     "evidence-candidate",
     "evidence-oid4vci-candidate",
     "evidence-oid4vp-candidate",

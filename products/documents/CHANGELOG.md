@@ -5,9 +5,8 @@
 First release of the Registry Document Store, in Beta.
 
 - v0.57.0 ships the `documents` and `documentsctl` binaries for Linux amd64,
-  Linux arm64 and macOS arm64, their installer, and the `documents` component
-  of `rstack install`. The container image follows under its own release
-  gate. Until then, build it from `release/docker/Dockerfile.documents`.
+  Linux arm64 and macOS arm64, their installer, the `documents` component of
+  `rstack install`, and the `ghcr.io/registrystack/documents` container image.
   The reference Helm chart in `deploy/` gains an opt-in `documents` entry.
 - Operators read and act on stuck verification, erasure and hook work over
   HTTP, through the Rust client and `documentsctl`.
