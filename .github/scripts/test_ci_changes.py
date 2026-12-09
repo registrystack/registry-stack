@@ -4572,6 +4572,9 @@ on:
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
         steps = self.workflow_jobs["reference-host-smoke"]["steps"]
+        setup = next(step for step in steps if step["name"] == "Setup Node")
+        dockerfile = (Path(__file__).resolve().parents[2] / "deploy/examples/business-registration/Dockerfile").read_text()
+        self.assertIn(f'FROM node:{setup["with"]["node-version"]}-alpine', dockerfile)
         proof = next(step for step in steps if step["name"] == "Verify the function egress proxy")
         self.assertEqual(proof["if"], "matrix.profile == 'breg'")
         self.assertIn('npm --prefix "$recipe" ci', proof["run"])
