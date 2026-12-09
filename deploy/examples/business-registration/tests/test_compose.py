@@ -26,6 +26,13 @@ class HostImageContext(unittest.TestCase):
         self.assertIn("CMD []", final)
         self.assertFalse(any("function-node.sh" in line for line in final))
 
+    def test_host_build_version_is_copied_into_the_filesystem_without_oci_env(self):
+        stages = (EXAMPLE / "Dockerfile").read_text().split("\nFROM ")
+        self.assertIn("ARG FUNCTIONS_HOST_VERSION=development", stages[0].splitlines())
+        self.assertIn("COPY --from=dependencies /app/VERSION ./VERSION", stages[-1].splitlines())
+        self.assertNotIn("FUNCTIONS_HOST_VERSION", stages[-1])
+        self.assertNotIn("REGISTRY_FUNCTIONS_VERSION", stages[-1])
+
     def test_host_image_context_includes_every_copy_input(self):
         ignore = (EXAMPLE / ".dockerignore").read_text().splitlines()
         dockerfile = (EXAMPLE / "Dockerfile").read_text().splitlines()

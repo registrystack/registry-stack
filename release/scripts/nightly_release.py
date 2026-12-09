@@ -336,10 +336,11 @@ def read_manifest(path: Path) -> dict:
 
 
 def image_names(version: str) -> list[str]:
-    # Session is a numbered release image. Nightlies keep their frozen roster.
+    # Session and Functions host ship only in numbered releases.
     names = (
         release_candidate._candidate_image_names(version)
         - release_candidate.SESSION_RUNTIME_IMAGE_NAMES
+        - {"functions-host"}
     )
     parsed = tuple(int(part) for part in version.split("."))
     if not release_roster.coordinator_nightly_image_in_release(parsed):

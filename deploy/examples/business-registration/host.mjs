@@ -1,7 +1,7 @@
 import staticTypes from './static-types.json' with { type: 'json' }
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
-import { lstat, open, readdir, realpath, unlink } from 'node:fs/promises'
+import { lstat, open, readFile, readdir, realpath, unlink } from 'node:fs/promises'
 import { isBuiltin, registerHooks } from 'node:module'
 import { connect } from 'node:net'
 import { dirname, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
@@ -1083,7 +1083,14 @@ export async function startHost(directory, expectedDigest, {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv[2] === '--version') {
-    console.log(`functions-host ${process.env.REGISTRY_FUNCTIONS_VERSION || 'development'}`)
+    let version = 'development'
+    try {
+      version = (await readFile(new URL('./VERSION', import.meta.url), 'utf8')).trim()
+    } catch (error) {
+      // Running the host directly from source has no image build version.
+      if (error.code !== 'ENOENT') throw error
+    }
+    console.log(`functions-host ${version}`)
   } else if (process.argv[2] === '--digest') {
     console.log(await bundleDigest(process.argv[3]))
   } else {
