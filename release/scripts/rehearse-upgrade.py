@@ -113,7 +113,7 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 # release and creates fresh authority and audit. Messaging keeps its version
 # 100 baseline and migrates forward through version 101. Release 0.50.0
 # retained Evidence and Messaging state without a migration.
-FORWARD_PATH_FLOOR = (0, 55, 1)
+FORWARD_PATH_FLOOR = (0, 56, 1)
 EVIDENCE_FRESH_AUTHORITY_PREDECESSOR = (0, 48, 0)
 BREG_REHEARSAL_FIRST_PREDECESSOR = (0, 54, 0)
 

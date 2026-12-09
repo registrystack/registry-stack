@@ -1016,7 +1016,7 @@ gh workflow run release-upgrade-rehearsal.yml \
 ```
 
 `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py` names the
-earliest predecessor covered by this rehearsal, `v0.55.1`. The script refuses
+earliest predecessor covered by this rehearsal, `v0.56.1`. The script refuses
 an earlier `--from-tag`.
 `v0.43.0` continued the forward state path from `v0.42.0`; `v0.44.0` retained
 Evidence and Messaging state while starting the product baselines described

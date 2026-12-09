@@ -2,7 +2,7 @@
   "schemaVersion": "registry-stack.sdk-compatibility.v1",
   "sdkPackage": {
     "name": "registry-stack-client",
-    "version": "0.56.1"
+    "version": "0.57.0"
   },
   "namespaces": {
     "discovery": {
