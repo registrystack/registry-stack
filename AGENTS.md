@@ -310,8 +310,8 @@ request to Casework as a producer; Coordinator is not a Review provider.
 document grants, stored bytes, content verification state, and audit journal;
 why a document exists, who it concerns, and whether a recipient is entitled to
 it stay with the owning system. Its binaries and installer ship from v0.57.0
-under `DOCUMENTS_FIRST_RELEASE` in `release/scripts/release_roster.py`; its
-image stays held while `DOCUMENTS_IMAGE_FIRST_RELEASE` is unset. No
+under `DOCUMENTS_FIRST_RELEASE` in `release/scripts/release_roster.py`, and
+its image ships from v0.57.0 under `DOCUMENTS_IMAGE_FIRST_RELEASE`. No
 Document Store crate reaches a BReg, Casework, Coordinator, Evidence,
 Messaging, or Scheduling crate, and no product crate reaches the Document
 Store runtime or `documentsctl`: products reach it over its public HTTP

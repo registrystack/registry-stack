@@ -291,8 +291,9 @@ Registry Adapter binaries join in `v0.46.0`, as set by
 The Registry Document Store runtime `documents` and operator tool
 `documentsctl` join the payload on all three platforms, with their installer
 pair and `rstack` component, from `v0.57.0` under `DOCUMENTS_FIRST_RELEASE`.
-Its image is authored and remains held while
-`DOCUMENTS_IMAGE_FIRST_RELEASE` is unset.
+Its image, `ghcr.io/registrystack/documents`, packages both binaries and
+joins the numbered roster in `v0.57.0` under `DOCUMENTS_IMAGE_FIRST_RELEASE`.
+Nightlies never carry it.
 `SESSION_FIRST_RELEASE` controls the `registry-session` binary for numbered
 Linux amd64, Linux arm64 and macOS arm64 payloads from `v0.51.0`. It is a
 standalone asset outside the `rstack` component inventory. The Session image,
@@ -318,7 +319,7 @@ as their candidate bindings:
 ```sh
 while IFS=$'\t' read -r name digest final_ref; do
   case "${name}" in
-    breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-render|registry-session|relay|scheduling) ;;
+    breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-render|registry-session|relay|scheduling) ;;
     *) echo "unexpected release image: ${name}" >&2; exit 1 ;;
   esac
   resolved_digest="$(crane digest "${final_ref}")"

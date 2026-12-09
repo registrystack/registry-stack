@@ -218,7 +218,8 @@ exclude its image, binaries, installers, and client namespace.
 `RENDER_FIRST_RELEASE`, and `EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE` in
 `release/scripts/release_roster.py` own those boundaries. The Document Store
 binaries, installer pair and `rstack` component join from `v0.57.0` under
-`DOCUMENTS_FIRST_RELEASE`; its image stays held.
+`DOCUMENTS_FIRST_RELEASE`, and its image joins from `v0.57.0` under
+`DOCUMENTS_IMAGE_FIRST_RELEASE`.
 `SESSION_FIRST_RELEASE` adds the `registry-session` binary for Linux amd64,
 Linux arm64 and macOS arm64 from `v0.51.0`. It is a standalone asset of the
 `session` release unit, not an `rstack` component, and has no installer.
@@ -396,13 +397,14 @@ images and exact digests published for a release.
    those exact digests and run `verify-public`.
 
 The Document Store image, `documents` with `documentsctl` beside the runtime,
-is authored and held while `DOCUMENTS_IMAGE_FIRST_RELEASE` is `None`. To
-release it, complete the same five steps for `documents` on a branch where that
-constant names the intended release. On the same branch, add the image and its
-operator tool to `IMAGE_NAMES` and `OPERATOR_TOOLS` in
-`release/scripts/collect-rehearsal-advisory-evidence.py`, and add the image to
-the allowlist in `release/VERIFY.md`. The image never joins ahead of the
-binaries, and nightlies never carry it.
+joins the numbered roster from `v0.57.0` under `DOCUMENTS_IMAGE_FIRST_RELEASE`
+and follows the same five steps. `documents-candidate` is in
+`CANDIDATE_PACKAGES`, the image and its operator tool are in `IMAGE_NAMES` and
+`OPERATOR_TOOLS` in `release/scripts/collect-rehearsal-advisory-evidence.py`,
+and the image is in the allowlist in `release/VERIFY.md`. Strict onboarding
+refuses a candidate until `release/security/documents-advisory-baseline.json`
+is authored from the evidence-only rehearsal. The image never joins ahead of
+the binaries, and nightlies never carry it.
 
 ### Mirror the pinned BuildKit image
 
