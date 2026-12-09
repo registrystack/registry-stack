@@ -47,6 +47,44 @@ pub fn database_url() -> String {
         .expect("DOCUMENTS_TEST_DATABASE_URL names a disposable PostgreSQL test server")
 }
 
+/// A libpq command for `program`, such as `pg_dump`, connected to the test
+/// database through its environment: the password never reaches its
+/// command line.
+pub fn libpq(program: &str) -> std::process::Command {
+    let config = <tokio_postgres::Config as std::str::FromStr>::from_str(&database_url())
+        .expect("DOCUMENTS_TEST_DATABASE_URL is a PostgreSQL connection string");
+    let mut command = std::process::Command::new(program);
+    command.env_remove("PGPASSFILE");
+    if let Some(tokio_postgres::config::Host::Tcp(host)) = config.get_hosts().first() {
+        command.env("PGHOST", host);
+    }
+    if let Some(port) = config.get_ports().first() {
+        command.env("PGPORT", port.to_string());
+    }
+    if let Some(user) = config.get_user() {
+        command.env("PGUSER", user);
+    }
+    if let Some(password) = config.get_password() {
+        command.env("PGPASSWORD", String::from_utf8_lossy(password).as_ref());
+    }
+    if let Some(database) = config.get_dbname() {
+        command.env("PGDATABASE", database);
+    }
+    command
+}
+
+/// Run `command` and fail with its standard error unless it succeeds.
+pub fn succeed(command: &mut std::process::Command, what: &str) {
+    let output = command
+        .output()
+        .unwrap_or_else(|error| panic!("{what} starts: {error}"));
+    assert!(
+        output.status.success(),
+        "{what} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// An independent in-memory audit sink for direct worker boundary tests.
 pub fn worker_audit() -> registry_documents::audit::DocumentsAudit {
     registry_documents::audit::DocumentsAudit::new(

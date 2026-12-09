@@ -604,6 +604,10 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "cargo test --locked -p registry-documents --features postgres-test --test postgres_hooks",
     ),
     (
+        "Document Store verifier, metrics and refusal PostgreSQL suites",
+        "cargo test --locked -p registry-documents --features postgres-test --test postgres_content_verifier --test postgres_metrics --test refusal_golden --test refusal_key_source --test staff_scope_guard",
+    ),
+    (
         "Coordinator dependency-direction guard",
         "run: python3 products/coordinator/scripts/check_dependency_direction.py",
     ),

@@ -1762,6 +1762,10 @@ jobs:
         env:
           DOCUMENTS_TEST_DATABASE_URL: postgresql://documents:documents_test@localhost:${{ job.services.postgres.ports['5432'] }}/documents
         run: cargo test --locked -p registry-documents --features postgres-test --test postgres_hooks
+      - name: Verify content verification, metrics, refusal shapes, and staff scope against PostgreSQL
+        env:
+          DOCUMENTS_TEST_DATABASE_URL: postgresql://documents:documents_test@localhost:${{ job.services.postgres.ports['5432'] }}/documents
+        run: cargo test --locked -p registry-documents --features postgres-test --test postgres_content_verifier --test postgres_metrics --test refusal_golden --test refusal_key_source --test staff_scope_guard
 
   adapter-contracts:
     name: Registry Adapter product contracts

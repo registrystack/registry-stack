@@ -198,8 +198,9 @@ DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
 It takes a custom-format dump of its schema, then revokes a grant, removes
 and erases a document, and uploads a new one. It pauses erasure, drops the
 schema, and restores the dump while keeping the audit file, as when the
-journal is backed up apart from the database. On 2026-10-21 against
-PostgreSQL 17.10, the rehearsal found what step 4 says:
+journal is backed up apart from the database. On 2026-12-09 against
+PostgreSQL 17.11, with `pg_dump` and `pg_restore` 18.7, the rehearsal found
+what step 4 says, as it had on 2026-10-21 against PostgreSQL 17.10:
 
 - the revoked grant was active again and its recipient could download;
 - the document removed after the backup was `ready` in custody, its bytes
@@ -216,6 +217,31 @@ full `cleanupGraceHours`, not after the original request. After erasure was
 set back to `active` and the runtime restarted, the first sweep erased the
 due version and kept the repeated removal's bytes. Step 5 is not rehearsed:
 the rehearsal does not restore an S3 bucket.
+
+### Volume fit
+
+`volume_fit` measures what database storage costs at a given volume. It
+places `DOCUMENTS_VOLUME_COUNT` documents (default 1000) of
+`DOCUMENTS_VOLUME_BYTES` bytes each (default 262144) through the runtime's
+router, each reserved, uploaded, and verified as the HTTP path does, then
+reports the schema's size, the time and size of a custom-format `pg_dump`,
+and the time of a `pg_restore` into a fresh database. The content is
+incompressible, the worst case for both. It drops what it created before it
+ends:
+
+```bash
+DOCUMENTS_TEST_DATABASE_URL=<disposable database> DOCUMENTS_VOLUME_COUNT=5000 \
+  cargo test --locked -p registry-documents --features postgres-test \
+  --test volume_fit -- --ignored --nocapture
+```
+
+`volume-fit.yaml` records the points measured. On 2026-12-09 against
+PostgreSQL 17.11, on a shared development host whose timings are
+directional, the schema held 1.06 to 1.07 bytes per stored byte at 1,000
+and 5,000 documents of 256 KiB. At 5,000 documents (1.31 GB of content) the
+schema was 1.40 GB, the dump 1.50 GB in 67 seconds, and the restore took
+13 seconds. Plan backup space at about 1.15 times the content held, and
+expect dump time to grow linearly with it.
 
 ## Crates
 
@@ -517,7 +543,8 @@ DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-documents --features postgres-test \
   --test postgres_startup --test postgres_operator --test postgres_operator_reads \
   --test postgres_operator_actions --test postgres_documents --test postgres_s3 \
-  --test postgres_hooks
+  --test postgres_hooks --test postgres_content_verifier --test postgres_metrics \
+  --test refusal_golden --test refusal_key_source --test staff_scope_guard
 DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-documentsctl --features postgres-test --test postgres_cli
 cargo build --locked -p registry-render
@@ -532,11 +559,24 @@ offline `documentsctl` refusal cases. The PostgreSQL suites need a disposable
 database and fail, rather than skip, without `DOCUMENTS_TEST_DATABASE_URL`.
 Each test runs in its own schema. `postgres_s3` runs the S3 storage branch
 against a loopback fake object store and HTTP verifier it starts itself.
-`postgres_journey` is the golden journey over a real socket: a letter
-rendered by the `registry-render` binary is reserved under the digest Registry
-Render reported, uploaded into a citizen's custody, shared by the citizen with
-one named recipient, downloaded byte for byte, and kept after the share
-expires and the sweep runs. It fails, rather than skips, without
+`postgres_content_verifier` runs the runtime in the production posture, where
+`contentVerification.type: disabled` is refused, against a loopback stub
+verifier it starts itself: the request the stub receives must match the pinned
+request under `crates/registry-documents/tests/fixtures/content-verifier/`, and
+the pinned approval releases the version while the pinned rejection never
+does.
+`postgres_journey` is the golden journey over a real socket under the
+starter's `citizen-delivery` policy: a letter rendered by the
+`registry-render` binary is reserved by the owning system under the digest
+Registry Render reported and uploaded into a citizen's custody; the citizen
+lists it and downloads it byte for byte, then shares that exact version with
+one named recipient, who lists the grant and downloads it. After the citizen
+revokes the share the recipient is refused, a second share is refused once it
+expires, and the bytes are kept after the sweep runs. The journey also asserts
+four refusals by their problem codes: the citizen can neither reserve nor
+upload, the owning system is never released the bytes or shown the citizen's
+grants, and the named recipient signed in under a profile the policy does not
+list is shown nothing. It fails, rather than skips, without
 `REGISTRY_RENDER_BIN`. The database-isolation gate also refuses a suite that
 reads its database variable without failing when it is absent, or that
 ignores a test.

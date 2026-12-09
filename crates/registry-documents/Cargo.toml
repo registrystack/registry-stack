@@ -58,8 +58,18 @@ path = "tests/postgres_journey.rs"
 required-features = ["postgres-test"]
 
 [[test]]
+name = "postgres_content_verifier"
+path = "tests/postgres_content_verifier.rs"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "restore_drill"
 path = "tests/restore_drill.rs"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "volume_fit"
+path = "tests/volume_fit.rs"
 required-features = ["postgres-test"]
 
 [[test]]

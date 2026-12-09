@@ -1,0 +1,15 @@
+{
+  "method": "POST",
+  "path": "/verify",
+  "headers": {
+    "accept": "application/json",
+    "authorization": "Bearer synthetic-verifier-token",
+    "content-length": "4096",
+    "content-type": "application/pdf",
+    "x-content-sha256": "6cf3af8186e5e836295e5f0b8c37c2b38fa4858c4656d05b00314ba5d3a6ec43"
+  },
+  "body": {
+    "length": 4096,
+    "sha256": "sha256:6cf3af8186e5e836295e5f0b8c37c2b38fa4858c4656d05b00314ba5d3a6ec43"
+  }
+}
