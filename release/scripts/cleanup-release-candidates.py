@@ -29,6 +29,7 @@ CANDIDATE_PACKAGES = (
     "discovery-candidate",
     "evidence-candidate",
     "evidence-oid4vci-candidate",
+    "functions-host-candidate",
     "messaging-candidate",
     "mint-candidate",
     "registry-render-candidate",
