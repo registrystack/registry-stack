@@ -58,16 +58,23 @@
   independently of `rateLimits.globalSignIn` and `session.maximumPendingSignIns`.
   To keep today's public limit, set `globalPublic` to your current
   `globalSignIn` values.
-- `rstack service check` and `rstack dev` now make public BReg browse and scope
-  review explicit. A public function that reaches a BReg `list` grant with no
-  `requiredFilters` is refused (`rstack.service.function-public-browse`) unless
+- `rstack service check`, `rstack dev`, and `rstack identity generate` now make
+  public BReg browse and scope review explicit. A public function that reaches a
+  BReg `list` grant with no `requiredFilters` is refused by `rstack service check`
+  and `rstack dev` (`rstack.service.function-public-browse`) unless
   `callers.public.browse: owner-approved` is written in `service.yaml`, and
-  writing `browse: owner-approved` when every reached BReg list requires search
-  criteria is refused (`rstack.service.function-public-browse-unused`). Each
-  selected public BReg profile must also require at least one scope that no
-  non-selected profile in the project requires
-  (`rstack.service.function-public-authority`). `rstack service check` reports
-  each reached list's `mode` (`search` or `browse`) and `minimumLength`.
+  writing `browse: owner-approved` when the function reaches no BReg browse list
+  is refused (`rstack.service.function-public-browse-unused`). Each selected
+  public BReg profile must also require at least one scope that no non-selected
+  profile in the project requires, enforced by `rstack service check`
+  (`rstack.service.function-public-authority`), `rstack dev`
+  (`rstack.dev.invalid-role-assignment`), and `rstack identity generate`
+  (`identity.deployment.public-function-authority`). `rstack service check`
+  reports each reached list's `mode` (`search` or `browse`) and `minimumLength`.
+  When upgrading existing public functions, add a dedicated scope to each
+  selected public BReg profile and regenerate the deployment identity, and
+  either add `requiredFilters` to each reached BReg `list` grant or write
+  `callers.public.browse: owner-approved` in `service.yaml`.
 - BREAKING: `rstack service access-report` (`RStackAccessReport`) now includes
   each reached product's `accessProfiles` for the selected service role on both
   `identities[]` and `functions[].asService`, reports added or removed profiles

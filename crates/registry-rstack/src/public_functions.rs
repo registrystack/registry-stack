@@ -142,7 +142,10 @@ pub(super) fn check(
         .service_id()
         .expect("checked functions have a service id");
     let mut breg = BTreeMap::new();
-    let mut scheduling = None;
+    let mut scheduling: Option<Option<IdentityFacts>> = None;
+    let mut checked_bindings: BTreeMap<LocalId, Option<(&ServiceRoleBinding, &Document)>> =
+        BTreeMap::new();
+    let mut checked_receipt_grants: BTreeSet<(LocalId, LocalId)> = BTreeSet::new();
     let mut listing = Vec::new();
     let mut findings = Report::new(Vec::new());
     for function in public {
@@ -152,19 +155,25 @@ pub(super) fn check(
             .expect("checked public functions have a role");
         let client_id = format!("{service_id}-functions-{}", authority.role);
         let binding = match identity {
-            Some((receipt, receipt_doc)) => {
-                match public_binding(receipt, receipt_doc, &authority.role, &client_id) {
-                    Ok(found) => Some(found),
-                    Err(report) => {
-                        findings.extend(report);
-                        None
-                    }
+            Some((receipt, receipt_doc)) => match checked_bindings.entry(authority.role.clone()) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let resolved =
+                        match public_binding(receipt, receipt_doc, &authority.role, &client_id) {
+                            Ok(found) => Some(found),
+                            Err(diagnostic) => {
+                                findings.push(*diagnostic);
+                                None
+                            }
+                        };
+                    *entry.insert(resolved)
                 }
-            }
+            },
             None => None,
         };
         let role = &roles[authority.role.as_str()];
         let mut products = Vec::new();
+        let mut reached_breg_lists = Vec::new();
         let mut breg_complete = true;
         for product in &authority.products {
             let profiles = &role.access_profiles[product.kind.as_str()];
@@ -192,21 +201,29 @@ pub(super) fn check(
                     match explanation {
                         Ok(explanation) => {
                             match check_breg_profiles(explanation, profiles, &client_id) {
-                                Ok(checked) => Some((checked.scopes, None, checked.lists)),
-                                Err(PublicAuthorityError::BregScope(profile)) => {
-                                    findings.push(document.diagnostic_at_value(
-                                    Severity::Error,
-                                    "rstack.service.function-public-authority",
-                                    &role_pointer(function),
-                                    &format!(
-                                        "BReg profile {profile} requires no scope that only public profiles require."
-                                    ),
-                                    &format!(
-                                        "Add a scope only this profile requires, such as {}:public-read, to its requiredScopes, then regenerate the deployment identity.",
-                                        product.name
-                                    ),
-                                ));
-                                    breg_complete = false;
+                                Ok(checked) => {
+                                    reached_breg_lists.extend(checked.lists.iter().cloned());
+                                    Some((checked.scopes, None, checked.lists))
+                                }
+                                Err(PublicAuthorityError::BregScope {
+                                    profiles: failing_profiles,
+                                    lists,
+                                }) => {
+                                    for profile in failing_profiles {
+                                        findings.push(document.diagnostic_at_value(
+                                            Severity::Error,
+                                            "rstack.service.function-public-authority",
+                                            &role_pointer(function),
+                                            &format!(
+                                                "BReg profile {profile} requires no scope that no other profile in the project requires."
+                                            ),
+                                            &format!(
+                                                "Add a scope only this profile requires, such as {}:public-read, to its requiredScopes, then regenerate the deployment identity.",
+                                                product.name
+                                            ),
+                                        ));
+                                    }
+                                    reached_breg_lists.extend(lists);
                                     None
                                 }
                                 Err(error) => {
@@ -221,26 +238,32 @@ pub(super) fn check(
                             }
                         }
                         Err(failure) => {
-                            findings.extend(breg_tool_failure(document, function, failure));
+                            findings.push(breg_tool_failure(document, function, failure));
                             breg_complete = false;
                             None
                         }
                     }
                 }
                 ProductKind::Scheduling => {
-                    if scheduling.is_none() {
-                        scheduling = Some(read_scheduling_facts(
-                            document,
-                            function,
-                            scheduling_facts,
-                            identity,
-                        ));
-                    }
-                    match scheduling
-                        .as_ref()
-                        .expect("checked Scheduling facts were loaded")
-                    {
-                        Ok(facts) => {
+                    let facts = match &scheduling {
+                        Some(cached) => cached.as_ref(),
+                        None => {
+                            match read_scheduling_facts(
+                                document,
+                                function,
+                                scheduling_facts,
+                                identity,
+                            ) {
+                                Ok(facts) => scheduling.insert(Some(facts)).as_ref(),
+                                Err(report) => {
+                                    findings.extend(report);
+                                    scheduling.insert(None).as_ref()
+                                }
+                            }
+                        }
+                    };
+                    match facts {
+                        Some(facts) => {
                             match scheduling_availability_scope(facts, profiles, &client_id) {
                                 Ok(scope) => Some((
                                     BTreeSet::from([scope.to_owned()]),
@@ -257,10 +280,7 @@ pub(super) fn check(
                                 }
                             }
                         }
-                        Err(report) => {
-                            findings.extend(report.clone());
-                            None
-                        }
+                        None => None,
                     }
                 }
                 _ => {
@@ -276,28 +296,30 @@ pub(super) fn check(
                 continue;
             };
             if let Some((binding, receipt_doc)) = binding {
-                let at = format!(
-                    "/functionBindings/serviceRoles/{}/products/{}",
-                    authority.role, product.name
-                );
-                let grant = &binding.products[&product.name];
-                if audience.is_some_and(|expected| grant.audience != expected) {
-                    findings.extend(problem(
-                        receipt_doc,
-                        "function-public-audience",
-                        &format!("{at}/audience"),
-                        "The Scheduling audience differs from the checked identity facts.",
-                        "Regenerate the deployment identity with these Scheduling facts.",
-                    ));
-                }
-                if grant.scopes.iter().collect::<BTreeSet<_>>() != scopes.iter().collect() {
-                    findings.extend(problem(
-                        receipt_doc,
-                        "function-public-scopes",
-                        &format!("{at}/scopes"),
-                        "The identity receipt scopes differ from the checked public profile scopes.",
-                        "Regenerate the deployment identity with the current product facts and service role.",
-                    ));
+                if checked_receipt_grants.insert((authority.role.clone(), product.name.clone())) {
+                    let at = format!(
+                        "/functionBindings/serviceRoles/{}/products/{}",
+                        authority.role, product.name
+                    );
+                    let grant = &binding.products[&product.name];
+                    if audience.is_some_and(|expected| grant.audience != expected) {
+                        findings.push(problem_diagnostic(
+                            receipt_doc,
+                            "function-public-audience",
+                            &format!("{at}/audience"),
+                            "The Scheduling audience differs from the checked identity facts.",
+                            "Regenerate the deployment identity with these Scheduling facts.",
+                        ));
+                    }
+                    if grant.scopes.iter().collect::<BTreeSet<_>>() != scopes.iter().collect() {
+                        findings.push(problem_diagnostic(
+                            receipt_doc,
+                            "function-public-scopes",
+                            &format!("{at}/scopes"),
+                            "The identity receipt scopes differ from the checked public profile scopes.",
+                            "Regenerate the deployment identity with the current product facts and service role.",
+                        ));
+                    }
                 }
             }
             products.push(PublicProduct {
@@ -307,10 +329,7 @@ pub(super) fn check(
             });
         }
         if breg_complete {
-            let breg_lists: Vec<&BregPublicList> = products
-                .iter()
-                .flat_map(|product| product.lists.iter())
-                .collect();
+            let breg_lists: Vec<&BregPublicList> = reached_breg_lists.iter().collect();
             let mut browse_diagnostics = Vec::new();
             check_public_browse(
                 document,
@@ -384,7 +403,7 @@ fn public_binding<'a>(
     document: &'a Document,
     role: &LocalId,
     client_id: &str,
-) -> Result<(&'a ServiceRoleBinding, &'a Document), Report> {
+) -> Result<(&'a ServiceRoleBinding, &'a Document), Box<Diagnostic>> {
     // The full Session projection has checked that this binding exists and
     // names the generated client and every declared product.
     let bindings = receipt
@@ -398,13 +417,13 @@ fn public_binding<'a>(
         .values()
         .any(|grant| !audiences.insert(&grant.audience))
     {
-        return Err(problem(
+        return Err(Box::new(problem_diagnostic(
             document,
             "function-public-audience",
             &format!("/functionBindings/serviceRoles/{role}/products"),
             "The public service client uses the same audience for different products.",
             "Give its products distinct audiences so the issuer cannot combine their grants.",
-        ));
+        )));
     }
     if receipt.clients.iter().any(|(id, client)| {
         id.as_str() != client_id
@@ -417,13 +436,13 @@ fn public_binding<'a>(
             .as_ref()
             .is_some_and(|roles| roles.iter().any(|other| other == role))
     }) {
-        return Err(problem(
+        return Err(Box::new(problem_diagnostic(
             document,
             "function-public-client",
             &format!("/functionBindings/serviceRoles/{role}/clientId"),
             "Another identity in the receipt holds the public function's dedicated role.",
             "Remove this role from other identities and regenerate the deployment identity.",
-        ));
+        )));
     }
     Ok((binding, document))
 }
@@ -432,7 +451,7 @@ fn breg_tool_failure(
     document: &Document,
     function: &CompiledFunction,
     failure: &ReviewToolFailure,
-) -> Report {
+) -> Diagnostic {
     let message = match failure {
         ReviewToolFailure::Unavailable => {
             "The BReg authoring tool is unavailable to inspect public access."
@@ -445,7 +464,7 @@ fn breg_tool_failure(
         }
         ReviewToolFailure::Interrupted => "Public access inspection was interrupted.",
     };
-    problem(
+    problem_diagnostic(
         document,
         "function-public-authority",
         &role_pointer(function),
@@ -472,12 +491,22 @@ fn role_pointer(function: &CompiledFunction) -> String {
     format!("/functions/{}/asService/role", function.id)
 }
 
-fn problem(document: &Document, code: &str, at: &str, message: &str, action: &str) -> Report {
-    document.report_with([document.diagnostic_at_value(
+fn problem_diagnostic(
+    document: &Document,
+    code: &str,
+    at: &str,
+    message: &str,
+    action: &str,
+) -> Diagnostic {
+    document.diagnostic_at_value(
         Severity::Error,
         &format!("rstack.service.{code}"),
         at,
         message,
         action,
-    )])
+    )
+}
+
+fn problem(document: &Document, code: &str, at: &str, message: &str, action: &str) -> Report {
+    document.report_with([problem_diagnostic(document, code, at, message, action)])
 }

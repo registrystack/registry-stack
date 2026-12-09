@@ -551,13 +551,15 @@ alternative. BReg applies that requirement before Record I/O, checks it again fo
 continuation (`BREG-SEC-295`), and publishes each configured `minimumLength` (1 to 1,024) on
 `query.requiredFilters` in Registry Metadata. It keeps the compiled page bound and audits reads
 under the verified service identity. A profile for a public function can grant list, get and named
-lookups within the reviewed field and row reach. The composition check (`rstack service check` and
-`rstack dev`) refuses External View and projection refresh grants the service identity can reach,
-requires each selected public BReg profile to require at least one scope that no non-selected
-profile in the project requires (`rstack.service.function-public-authority`), refuses a list grant
-without `requiredFilters` unless `callers.public.browse: owner-approved` is written in
-`service.yaml` (`rstack.service.function-public-browse`), and refuses `browse: owner-approved` when
-every reached BReg list requires search criteria (`rstack.service.function-public-browse-unused`).
+lookups within the reviewed field and row reach. `rstack service check`
+(`rstack.service.function-public-authority`), `rstack dev` (`rstack.dev.invalid-role-assignment`),
+and `rstack identity generate` (`identity.deployment.public-function-authority`) refuse External
+View and projection refresh grants the service identity can reach and require each selected public
+BReg profile to require at least one scope that no non-selected profile in the project requires.
+`rstack service check` and `rstack dev` also refuse a list grant without `requiredFilters` unless
+`callers.public.browse: owner-approved` is written in `service.yaml`
+(`rstack.service.function-public-browse`), and refuse `browse: owner-approved` when the function
+reaches no BReg browse list (`rstack.service.function-public-browse-unused`).
 A browse projection is suitable only when the owner approves copying it in full. Because the
 approval covers every browse list the role reaches and a search alternative on a low-cardinality
 field still enumerates, review the list modes, fields, and minimum lengths reported by
@@ -577,6 +579,9 @@ access changed. See [Require search criteria for lists](../../configure/breg-acc
     public_breg_lists_distinguish_search_and_browse_grants_and_parse_minimum_length;
     crates/registry-rstack/tests/service_plan.rs,
     public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together;
+    crates/registry-rstack-dev/src/roles.rs,
+    public_breg_dev_parity_checks_browse_approval_unused_marker_and_dedicated_scope;
+    crates/registry-thunderid-tooling/src/identity_generate/functions.rs, check_public_authority;
     crates/registry-breg/src/api/mod.rs, read_query and verified_row_boundaries_from_sources;
     crates/registry-breg/src/api/metadata.rs, query_metadata. */}
 

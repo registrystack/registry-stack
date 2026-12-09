@@ -754,17 +754,7 @@ Session and the chart reject these keys and direct you to `sourceReads`.
     deploy/examples/business-registration/reviewed-source/{session.yaml,casework-runtime.yaml};
     deploy/helm/registry-stack/tests/test_chart_contract.py test_chart_refuses_the_sender_slot. */}
 
-## Configure access logs
-
-For an Envoy connection manager that serves a public page or function, disable request tracing and router access logs.
-Use only Session's generated `access-log.yaml` on that manager.
-Session generates this fragment when the runtime declares at least one function.
-Leave the manager's access logs empty if the runtime has no functions.
-The generated logs omit public requests.
-Session records public function counts per minute in its audit destination: served, refused at admission (`429` responses included), refused by the product, and failed.
-An abrupt stop can lose a pending minute.
-Public page requests and page `429` responses leave no Session audit record.
-Products record each read under the public service identity.
+## Configure public rate limits
 
 Configure the shared unsigned rate limit under `rateLimits.globalPublic` (`requestsPerMinute` and `burst`, each 1 to 1,000,000, default 900 requests per minute and burst 300).
 It is independent of `rateLimits.globalSignIn`, does not take part in the `session.maximumPendingSignIns` store-sizing rule, and is accepted even when no public routes are configured.
@@ -781,12 +771,26 @@ Apply these controls at your ingress:
 - a request body limit at or below `limits.bodyBytes`
 - bot, denial-of-service, and geographic controls
 
+{/* Evidence: crates/registry-session/src/config.rs RateLimitsConfig, global_public_does_not_constrain_pending_sign_ins_and_is_accepted_without_public_routes;
+    crates/registry-session/src/check.rs admit_unsigned_public, public_limiter, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
+    crates/registry-session/tests/public.rs global_public_and_global_sign_in_rate_limits_are_isolated;
+    crates/registry-platform-config/src/service_compiler.rs resolve_functions. */}
+
+## Configure access logs
+
+For an Envoy connection manager that serves a public page or function, disable request tracing and router access logs.
+Use only Session's generated `access-log.yaml` on that manager.
+Session generates this fragment when the runtime declares at least one function.
+Leave the manager's access logs empty if the runtime has no functions.
+The generated logs omit public requests.
+Session records public function counts per minute in its audit destination: served, refused at admission (`429` responses included), refused by the product, and failed.
+An abrupt stop can lose a pending minute.
+Public page requests and page `429` responses leave no Session audit record.
+Products record each read under the public service identity.
+
 {/* Evidence: crates/registry-session/src/gateway/verify.rs verify_manager;
     crates/registry-session/src/gateway.rs generate, internal, public_access_log;
-    crates/registry-session/src/config.rs RateLimitsConfig, global_public_does_not_constrain_pending_sign_ins_and_is_accepted_without_public_routes;
-    crates/registry-session/src/check.rs admit_unsigned_public, public_limiter, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts, exhausting_global_sign_in_does_not_throttle_public_routes;
-    crates/registry-session/src/public_calls.rs PublicCalls;
-    crates/registry-platform-config/src/service_compiler.rs resolve_functions. */}
+    crates/registry-session/src/public_calls.rs PublicCalls. */}
 
 For connection managers serving only signed routes, you can configure additional access logs.
 If you enable access logs, give each listener `access_log`, connection manager `access_log`, and router `upstream_log` entry an explicit inline format.
