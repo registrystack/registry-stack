@@ -1424,7 +1424,7 @@ fn sign_test_access_token(
 }
 
 #[tokio::test]
-async fn service_actor_opens_session_and_requires_sub_for_evidence_read() {
+async fn service_actor_with_sub_opens_session_and_sub_less_token_is_refused() {
     use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("an ES256 key");
@@ -1510,6 +1510,54 @@ async fn service_actor_opens_session_and_requires_sub_for_evidence_read() {
         );
     }
 
+    // A token without `sub` or with an empty `sub` is refused at open with 403 `forbidden`,
+    // creates no session, and counts under the `token-subject` check.
+    for (label, sub_less) in [
+        (
+            "missing sub",
+            make_token("intake-service", None, common::SESSION_SCOPE, None),
+        ),
+        (
+            "empty sub",
+            make_token("intake-service", Some(""), common::SESSION_SCOPE, None),
+        ),
+    ] {
+        let refused = server
+            .post("/v1/sessions")
+            .add_header("authorization", bearer(&sub_less))
+            .json(&json!({"policy": "national-id"}))
+            .await;
+        assert_eq!(
+            refused.status_code(),
+            StatusCode::FORBIDDEN,
+            "{label} must be refused with 403"
+        );
+        assert!(
+            refused.maybe_header("www-authenticate").is_none(),
+            "{label} 403 omits WWW-Authenticate"
+        );
+        let body: Value = refused.json();
+        assert_eq!(
+            body["type"],
+            json!("https://id.registrystack.org/problems/registry-evidence-oid4vp/forbidden"),
+            "{label}: {body}"
+        );
+    }
+    assert_eq!(
+        service.store().len(),
+        0,
+        "refused sub-less tokens create no session"
+    );
+    assert_eq!(
+        service
+            .metrics()
+            .refusal_recorder()
+            .counter()
+            .get(&["token-subject"]),
+        Some(2),
+        "both missing and empty sub refusals count under token-subject"
+    );
+
     // A service actor carrying `sub` opens a session, sees its own status, and Evidence reads it
     // only under that exact creating principal (a different principal gets 404).
     let service_with_sub = make_token(
@@ -1576,57 +1624,111 @@ async fn service_actor_opens_session_and_requires_sub_for_evidence_read() {
         delivered_body["context"]["createdBy"],
         json!({"issuer": issuer, "subject": "intake-fn"})
     );
+}
 
-    // A sub-less client-credentials service token is accepted on POST /v1/sessions (201),
-    // but Evidence reads fail closed with 404 because no `sub` was recorded on the session.
-    let service_without_sub = make_token("intake-service", None, common::SESSION_SCOPE, None);
-    let created_no_sub = server
-        .post("/v1/sessions")
-        .add_header("authorization", bearer(&service_without_sub))
-        .json(&json!({"policy": "national-id"}))
-        .await;
-    created_no_sub.assert_status(StatusCode::CREATED);
-    let no_sub_body: Value = created_no_sub.json();
-    let no_sub_ref = no_sub_body["reference"].as_str().unwrap().to_owned();
-    let no_sub_req_id = no_sub_body["requestUri"]
-        .as_str()
-        .unwrap()
-        .rsplit('/')
-        .next()
-        .unwrap()
-        .to_owned();
-    let (nonce, state, enc_key) = service
-        .store()
-        .with_by_reference(&no_sub_ref, |session| {
-            (
-                session.nonce.clone(),
-                session.state.clone(),
-                session.encryption_key.public_jwk(),
+#[tokio::test]
+async fn per_person_sessions_refuse_wrong_resident_status_and_read() {
+    let harness = Harness::new(&Options {
+        applicant_actor_kind: Some("human"),
+        applicant_allowed_clients: Some("[portal]"),
+        ..Options::default()
+    })
+    .await;
+    let (server, service) = harness.server().await;
+    let issuer = harness.idp.issuer();
+    let resident_a = harness.applicant_token("portal", "resident-a");
+    let resident_b = harness.applicant_token("portal", "resident-b");
+    let evidence_token = harness.evidence_token();
+
+    // Residents A and B each open their own session under their own subject.
+    let open_and_present = |token: &str| {
+        let server = &server;
+        let service = &service;
+        let token = token.to_owned();
+        async move {
+            let created = server
+                .post("/v1/sessions")
+                .add_header("authorization", bearer(&token))
+                .json(&json!({"policy": "national-id"}))
+                .await;
+            created.assert_status(StatusCode::CREATED);
+            let body: Value = created.json();
+            let reference = body["reference"].as_str().unwrap().to_owned();
+            let request_id = body["requestUri"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .to_owned();
+            let (nonce, state, key) = service
+                .store()
+                .with_by_reference(&reference, |session| {
+                    (
+                        session.nonce.clone(),
+                        session.state.clone(),
+                        session.encryption_key.public_jwk(),
+                    )
+                })
+                .expect("session is live");
+            let exchange = Exchange {
+                reference: reference.clone(),
+                request_id,
+                nonce,
+                state,
+                key,
+            };
+            post_response(
+                server,
+                &exchange.request_id,
+                &seal_to_session(&exchange, &national_id_payload(&exchange)),
             )
-        })
-        .expect("the sub-less session is live");
-    let no_sub_exchange = Exchange {
-        reference: no_sub_ref.clone(),
-        request_id: no_sub_req_id.clone(),
-        nonce,
-        state,
-        key: enc_key,
+            .await
+            .assert_status_ok();
+            reference
+        }
     };
-    post_response(
-        &server,
-        &no_sub_exchange.request_id,
-        &seal_to_session(&no_sub_exchange, &national_id_payload(&no_sub_exchange)),
-    )
-    .await
-    .assert_status_ok();
 
-    read(
-        &server,
-        &evidence_token,
-        &no_sub_ref,
-        &issuer,
-        "intake-service",
-    )
-    .await
-    .assert_status_not_found();
+    let ref_a = open_and_present(&resident_a).await;
+    let ref_b = open_and_present(&resident_b).await;
+    assert_ne!(ref_a, ref_b);
+
+    // Resident B polling resident A's session gets 404; resident B's principal reading A's session
+    // via Evidence also gets 404 and does not consume A's presentation.
+    server
+        .get(&format!("/v1/sessions/{ref_a}"))
+        .add_header("authorization", bearer(&resident_b))
+        .await
+        .assert_status_not_found();
+    read(&server, &evidence_token, &ref_a, &issuer, "resident-b")
+        .await
+        .assert_status_not_found();
+
+    // Resident A polling and reading A's own session succeeds with A as `createdBy`.
+    let status_a = server
+        .get(&format!("/v1/sessions/{ref_a}"))
+        .add_header("authorization", bearer(&resident_a))
+        .await;
+    status_a.assert_status_ok();
+    assert_eq!(status_a.json::<Value>()["status"], json!("received"));
+    let read_a = read(&server, &evidence_token, &ref_a, &issuer, "resident-a").await;
+    read_a.assert_status_ok();
+    assert_eq!(
+        read_a.json::<Value>()["context"]["createdBy"],
+        json!({"issuer": issuer, "subject": "resident-a"})
+    );
+
+    // Resident B's own session works independently for B.
+    let status_b = server
+        .get(&format!("/v1/sessions/{ref_b}"))
+        .add_header("authorization", bearer(&resident_b))
+        .await;
+    status_b.assert_status_ok();
+    assert_eq!(status_b.json::<Value>()["status"], json!("received"));
+    let read_b = read(&server, &evidence_token, &ref_b, &issuer, "resident-b").await;
+    read_b.assert_status_ok();
+    assert_eq!(
+        read_b.json::<Value>()["context"]["createdBy"],
+        json!({"issuer": issuer, "subject": "resident-b"})
+    );
 }

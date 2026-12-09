@@ -324,3 +324,82 @@ async fn a_presented_credential_becomes_a_verified_assertion() {
         .await
         .expect("a later presentation still verifies");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "exact gate: starts the real evidence-oid4vp and evidence binaries on loopback; needs EVIDENCE_BIN and EVIDENCECTL_BIN"]
+async fn wrong_resident_session_reference_is_refused_without_disclosure_or_canary_leak() {
+    const RESIDENT_A: &str = "resident-person-a";
+    const RESIDENT_B: &str = "resident-person-b";
+    const CANARY_NAME: &str = "Canary Resident A 8831";
+
+    let deployment = Deployment::start(Setup::example()).await;
+    let issuer = issuer_key();
+
+    // Resident A opens a presentation session and presents a credential carrying a canary claim.
+    let session_a = deployment
+        .create_session(RESIDENT_A, "identity-match")
+        .await;
+    deployment
+        .present(&session_a, &issuer, &[("name", CANARY_NAME)])
+        .await;
+    deployment.wait_until_received(&session_a).await;
+
+    // Resident B's Evidence request naming resident A's session reference fails closed with
+    // 503 source.unavailable, writes no disclosure-release audit entry, and leaks no canary.
+    let refusal = deployment
+        .request(IDENTITY, &session_a, RESIDENT_B, Some(CANARY_NAME))
+        .await;
+    match &refusal {
+        Err(EvidenceClientError::Unavailable {
+            status: 503, code, ..
+        }) => {
+            assert_eq!(code, "source.unavailable");
+        }
+        other => panic!("wrong resident must fail with 503 source.unavailable, got {other:?}"),
+    }
+    let error_text = format!("{refusal:?}");
+    let evidence_audit = deployment.evidence_audit_text();
+    let verifier_audit = deployment.verifier_audit_text();
+    assert_eq!(
+        evidence_audit
+            .matches("\"phase\":\"disclosure-release\"")
+            .count(),
+        0,
+        "wrong resident refusal must emit no disclosure-release audit entry: {evidence_audit}"
+    );
+    for canary in [CANARY_NAME, RESIDENT_A, RESIDENT_B] {
+        assert!(
+            !error_text.contains(canary),
+            "{canary} leaked into client error: {error_text}"
+        );
+        assert!(
+            !evidence_audit.contains(canary),
+            "{canary} leaked into Evidence audit: {evidence_audit}"
+        );
+        assert!(
+            !verifier_audit.contains(canary),
+            "{canary} leaked into verifier audit: {verifier_audit}"
+        );
+    }
+
+    // Resident B's refused read did not consume resident A's presentation: resident A's own
+    // Evidence request still verifies and releases one assertion.
+    let verified = deployment
+        .request(IDENTITY, &session_a, RESIDENT_A, Some(CANARY_NAME))
+        .await
+        .expect("resident A's own request still verifies after B's refusal");
+    assert_holder_presented(&verified, SubjectLinkMode::AttributeMatch);
+    assert!(boolean_output(&verified));
+    let evidence_audit_after = deployment.evidence_audit_text();
+    assert_eq!(
+        evidence_audit_after
+            .matches("\"phase\":\"disclosure-release\"")
+            .count(),
+        1,
+        "{evidence_audit_after}"
+    );
+    assert!(
+        !evidence_audit_after.contains(CANARY_NAME),
+        "canary leaked into Evidence audit after release"
+    );
+}

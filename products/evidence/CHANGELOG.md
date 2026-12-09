@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- BREAKING: `evidence-oid4vp` refuses `POST /v1/sessions` when the verified
+  applicant token has a missing or empty `sub` claim, answering HTTP 403
+  `forbidden` under the `token-subject` refusal check
+  (`evidence_oid4vp_request_refusals_total{check="token-subject"}`) instead of
+  opening an unreadable 201 session. Migration: ensure every applicant token
+  (per-resident via Session `asCaller` for native sign-in kinds, RFC 8693
+  delegated, or shared service actor) carries a non-empty `sub` claim.
+
 - From v0.56.1, `evidence-oid4vp` ships as a release binary (Linux amd64,
   Linux arm64, and macOS arm64) and container image
   (`ghcr.io/registrystack/evidence-oid4vp`), and the reference Helm chart

@@ -68,6 +68,7 @@ entries:
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_source_profile_batch_reaches_only_the_source_channel}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_credential_from_an_untrusted_issuer_is_a_dependency_failure}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_session_created_by_another_principal_is_a_dependency_failure}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_session_with_no_presentation_yet_is_a_dependency_failure}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_read_response_without_a_trace_context_is_a_dependency_failure}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: two_channels_that_accept_one_selector_profile_refuse_at_startup}
@@ -860,6 +861,7 @@ entries:
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_source_profile_batch_reaches_only_the_source_channel}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_credential_from_an_untrusted_issuer_is_a_dependency_failure}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_session_created_by_another_principal_is_a_dependency_failure}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_session_with_no_presentation_yet_is_a_dependency_failure}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_read_response_without_a_trace_context_is_a_dependency_failure}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: two_channels_that_accept_one_selector_profile_refuse_at_startup}
@@ -893,6 +895,9 @@ entries:
       - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: a_reserved_session_survives_the_expiry_sweep}
       - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: only_the_evidence_service_credential_reads}
       - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: a_foreign_principal_and_an_unknown_reference_read_identically}
+      - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: service_actor_with_sub_opens_session_and_sub_less_token_is_refused}
+      - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: per_person_sessions_refuse_wrong_resident_status_and_read}
+      - {file: crates/registry-evidence-oid4vp/tests/refusal_recording.rs, name: each_refusal_is_counted_and_logged_under_its_check}
       - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: a_read_returns_the_presentation_and_the_session_context}
       - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: a_read_releases_the_held_bytes_and_leaves_the_status}
       - {file: crates/registry-evidence-oid4vp/tests/responses.rs, name: a_wallet_error_is_consumed_by_its_first_read}

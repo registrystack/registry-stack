@@ -1589,7 +1589,7 @@
                 }
               }
             },
-            "description": "The caller is not authorized for this operation",
+            "description": "The caller is not authorized for this operation, or the applicant token carries no non-empty sub claim",
             "headers": {
               "Cache-Control": {
                 "schema": {

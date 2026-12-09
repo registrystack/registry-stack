@@ -35,8 +35,9 @@ decision.
 - A running Registry Evidence whose project has a definition with `acquisition.holderPresented`
   (see [Pair it with an Evidence definition](#pair-it-with-an-evidence-definition)).
 - A TLS proxy that publishes the verifier's public HTTPS origin, `publicBaseUrl`.
-- An OIDC issuer that mints two kinds of bearer token: one for the applicant who starts a session,
-  and one, distinct from it, for the Evidence service that reads the result.
+- An OIDC issuer that mints two kinds of bearer token: one for the applicant who starts a session
+  (carrying a non-empty `sub` claim), and one, distinct from it, for the Evidence service that reads
+  the result.
 - A wallet that holds a holder-bound `dc+sd-jwt` credential and can encrypt its authorization
   response. [Check wallet interoperability](#check-wallet-interoperability) says what is and is not
   established about any wallet.
@@ -201,12 +202,21 @@ acquisition:
 
 A request's lookup selects exactly one acquisition channel, with no fallback to the
 other. The lookup carries the session reference and the presenting principal, and the
-principal must be the one that created the session in `evidence-oid4vp`. The caller states both the
-presenting principal and the session reference. Evidence refuses a principal that did not create the
-session, but it cannot tell which relying party a session was meant for, so run one relying party
-per Evidence deployment that serves wallet channels. The Source's route sends
-Evidence's read to the verifier's `POST /v1/presentations/read` with the Evidence service
-credential, whose token the `evidenceCredentials` block admits.
+principal must be the one that created the session in `evidence-oid4vp`. `POST /v1/sessions`
+refuses a verified applicant token with a missing or empty `sub` claim with `403 forbidden` under
+the `token-subject` check. For native Registry Session sign-in kinds, declare a Session module with
+`product: evidence-oid4vp` on a dedicated audience and let the service function open sessions as
+the signed-in resident through Session `asCaller` (with `actorKind: human` and `allowedClients`
+naming the Session client in `applicantTokens.issuers`). Standalone portals without Session can
+supply a per-person or RFC 8693 delegated token whose `sub` is the resident. External Session
+sign-in kinds keep a shared service actor (`actorKind: service` with a non-empty `sub`, which binds
+no resident at the session level) until external product-token exchange grants enforce scopes. The
+caller states both the presenting principal and the session reference to Evidence. Evidence refuses
+a principal that did not create the session with `503 source.unavailable`, but it cannot tell which
+relying party a session was meant for, so run one relying party per Evidence deployment that serves
+wallet channels. The Source's route sends Evidence's read to the verifier's
+`POST /v1/presentations/read` with the Evidence service credential, whose token the
+`evidenceCredentials` block admits.
 
 The `wallet-presentation-v1` configuration is pinned by digest in the Adapter pack. It states the
 trusted issuers and their keys, the credential types, the claims to disclose, the maximum
@@ -225,8 +235,11 @@ relying party sees and decides. The `holderPresented` keys are in the generated
     disclosedClaims, subjectLink, maximumCredentialAgeSeconds;
     crates/registry-evidence/src/wallet_presentation.rs, StatusMode, RawConfig, READ_PATH,
     status_required_is_refused_with_a_message_that_says_why;
-    crates/registry-evidence/src/wallet_channel_tests.rs, holderPresented;
-    products/evidence/contracts/oid4vp-profile.yaml, evidence_read_contract. */}
+    crates/registry-evidence/src/wallet_channel_tests.rs, holderPresented,
+    wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak;
+    crates/registry-evidence-oid4vp/src/service.rs, create_session;
+    crates/registry-session/src/config.rs, ModuleProduct::EvidenceOid4vp;
+    products/evidence/contracts/oid4vp-profile.yaml, endpoints, evidence_read_contract. */}
 
 ## Check and serve
 

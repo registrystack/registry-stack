@@ -398,6 +398,8 @@ pub struct Deployment {
     pub client_kind: ClientKind,
     pub client: EvidenceClient,
     pub leaf: Keys,
+    evidence_audit_path: PathBuf,
+    verifier_audit_path: PathBuf,
 }
 
 impl Deployment {
@@ -478,14 +480,11 @@ impl Deployment {
             "/run/secrets/wallet-verifier",
             &verifier_secrets.display().to_string(),
         );
+        let verifier_audit_path = directory.path().join("verifier-audit.jsonl");
         let runtime = replaced(
             &runtime,
             "/var/lib/wallet-verifier/audit.jsonl",
-            &directory
-                .path()
-                .join("verifier-audit.jsonl")
-                .display()
-                .to_string(),
+            &verifier_audit_path.display().to_string(),
         );
         let runtime = replaced(
             &runtime,
@@ -672,6 +671,8 @@ impl Deployment {
         ))
         .expect("the client configuration is usable");
 
+        let evidence_audit_path = project.join(".generated/audit/evidence.jsonl");
+
         Self {
             _verifier: verifier_service,
             _evidence: evidence_service,
@@ -685,7 +686,17 @@ impl Deployment {
             http,
             client,
             leaf,
+            evidence_audit_path,
+            verifier_audit_path,
         }
+    }
+
+    pub fn evidence_audit_text(&self) -> String {
+        fs::read_to_string(&self.evidence_audit_path).unwrap_or_default()
+    }
+
+    pub fn verifier_audit_text(&self) -> String {
+        fs::read_to_string(&self.verifier_audit_path).unwrap_or_default()
     }
 
     pub fn applicant_token(&self, subject: &str) -> String {

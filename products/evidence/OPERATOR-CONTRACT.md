@@ -763,17 +763,26 @@ ingress in front of those two paths; without that, one client can exhaust the
 budget for every wallet. Follow the same secret root and owner-only file rules
 as Evidence (`secretProviders.file.root`), restrict egress to DNS and the
 configured OIDC token issuer and JWKS hosts, and route audit entries to durable
-storage. The verifier binds each session to the caller token principal
-(`issuer`, `subject`, `client`), not to a resident. A service actor configured
-under `applicantTokens.issuers` (`actorKind: service` or `clientActorKinds`)
-must present a token carrying `sub`, because a `sub`-less client-credentials
-token opens a session (`201`) that Evidence cannot read (`404`). When a shared
-service actor opens sessions for residents, resident binding comes from a
-comparison the reviewed pack performs against the expected record, which
-Evidence does not enforce itself. For a credential that carries no resident
-claim, use `subjectLink: possession` and an authority check in the calling
-application. See the holder-presented limits in the Evidence security model
-(`docs/site/src/content/docs/security/evidence.mdx`).
+storage. The verifier binds each session to the verified caller token principal
+(`issuer`, `subject`, `client`), and the resident comes from the token subject
+(`sub`), never from a request body member. `POST /v1/sessions` refuses a
+verified applicant token whose `sub` claim is missing or empty with `403`
+`forbidden` under the `token-subject` refusal check and creates no session.
+For native Registry Session sign-in kinds, a service function opens verifier
+sessions as the signed-in resident through Session `asCaller` (`product:
+evidence-oid4vp` on a dedicated verifier audience), giving per-resident session
+binding, status polling, rate limits, and audit pseudonyms. Standalone portals
+outside Session can use an RFC 8693 delegated token whose `sub` is the
+resident. External Session sign-in kinds keep a shared service actor configured
+under `applicantTokens.issuers` (`actorKind: service` or `clientActorKinds`,
+with a non-empty `sub`), which binds no resident at the session level, until
+external product-token exchange grants enforce scopes. When a shared service
+actor opens sessions for residents, or when credential-to-resident binding is
+needed beyond session ownership, resident binding comes from a comparison the
+reviewed pack performs against the expected record, which Evidence does not
+enforce itself, or from `subjectLink: possession` paired with an authority
+check in the calling application. See the holder-presented limits in the
+Evidence security model (`docs/site/src/content/docs/security/evidence.mdx`).
 
 Every source declares its acquisition posture, exactly equal to the posture in
 the digest-pinned Adapter route contract. Its requirement inherits that

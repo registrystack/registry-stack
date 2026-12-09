@@ -13,7 +13,7 @@ use axum::{
     routing::get,
     Router,
 };
-use registry_platform_authcommon::RefusalRecorder;
+use registry_platform_authcommon::{FailedCheck, RefusalRecorder};
 use registry_platform_metrics::{
     CounterVec, Exposition, LabelSpace, MetricKind, MetricsError, CONTENT_TYPE as METRICS_TYPE,
 };
@@ -129,7 +129,10 @@ impl Metrics {
                 "Presentation session, request, response, and read events by outcome.",
                 LabelSpace::closed_zero_filled(&["event"], &declared)?,
             )?,
-            refusals: Arc::new(RefusalRecorder::new("evidence_oid4vp")?),
+            refusals: Arc::new(RefusalRecorder::with_additional_checks(
+                "evidence_oid4vp",
+                &[FailedCheck::TokenSubject],
+            )?),
         })
     }
 
@@ -203,7 +206,7 @@ mod tests {
         let metrics = Metrics::new().expect("the metrics declare");
         let store = SessionStore::new(4, 1024, system_clock());
         let scrape = metrics.render(&store).expect("the scrape renders");
-        for check in FailedCheck::shared() {
+        for check in FailedCheck::shared().chain([FailedCheck::TokenSubject]) {
             let series = format!(
                 "evidence_oid4vp_request_refusals_total{{check=\"{}\"}} ",
                 check.as_str()

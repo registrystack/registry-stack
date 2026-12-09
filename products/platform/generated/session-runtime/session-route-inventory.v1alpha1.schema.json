@@ -19,6 +19,7 @@
         "coordinator",
         "documents",
         "evidence",
+        "evidence-oid4vp",
         "messaging",
         "render",
         "scheduling"
