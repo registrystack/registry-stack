@@ -62,8 +62,8 @@ use crate::store::{PostgresStore, StoreError};
 use crate::transfer::{TransferBudget, TransferDeadline};
 use crate::verification::{
     activate_verifier, dead_letters, dispatcher, job_table, replay, sweep_bindings, DeadLetter,
-    Graces, ReplayError, ReplayFailure, ReplayRefusal, Replayed, VerdictSource, VerificationStore,
-    VerificationTransport,
+    Graces, OperatorReason, ReplayError, ReplayFailure, ReplayRefusal, Replayed, VerdictSource,
+    VerificationStore, VerificationTransport,
 };
 use registry_platform_httpsec::refusal_detail::name_failed_check;
 
@@ -663,7 +663,8 @@ pub async fn dead_lettered_verifications(
 /// path `documentsctl` takes with `--runtime-config`: it runs over the
 /// runtime credential against an activated database, and the dispatcher
 /// records the replay in the operator's companion audit journal before and
-/// after it commits. The HTTP operator routes reach the same replay through
+/// after it commits, naming `reason` in both entries. The HTTP operator
+/// routes reach the same replay through
 /// the served runtime instead. `path` is the file `config` was read from: a hook
 /// destination `config` does not bind is refused at its position there, as
 /// `serve` refuses it.
@@ -672,6 +673,7 @@ pub async fn replay_verification(
     config: &RuntimeConfig,
     version_id: uuid::Uuid,
     expected_generation: i64,
+    reason: OperatorReason,
 ) -> Result<Replayed, RuntimeError> {
     let secrets = config.secret_resolver()?;
     let store = activated_store(config, &secrets).await?;
@@ -694,7 +696,8 @@ pub async fn replay_verification(
         config.peer_policy(),
     )?;
     let graces = Graces::of(&package.project);
-    let verification = VerificationStore::new(store.clone(), schema, audit, graces, hooks);
+    let verification = VerificationStore::new(store.clone(), schema, audit, graces, hooks)
+        .with_replay_reason(reason);
     replay(&store, verification, version_id, expected_generation)
         .await
         .map_err(|error| match error {
@@ -746,6 +749,7 @@ pub async fn replay_erasure(
     config: &RuntimeConfig,
     version_id: uuid::Uuid,
     expected_generation: i64,
+    reason: OperatorReason,
 ) -> Result<Replayed, RuntimeError> {
     let secrets = config.secret_resolver()?;
     let store = activated_store(config, &secrets).await?;
@@ -757,7 +761,7 @@ pub async fn replay_erasure(
             source,
         })?;
     let audit = open_audit(config, &secrets, Some(OPERATOR_PROCESS)).await?;
-    let erasure = ErasureStore::new(store.clone(), schema, audit);
+    let erasure = ErasureStore::new(store.clone(), schema, audit).with_replay_reason(reason);
     crate::erasure::replay(&store, erasure, version_id, expected_generation)
         .await
         .map_err(|error| match error {

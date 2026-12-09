@@ -10,10 +10,12 @@
 //! action is refused at any other.
 //!
 //! Every action writes its journal request entry, naming the operator's
-//! keyed reference, the action, the item, the generation, and a keyed
-//! reference to the reason, before it reads or changes anything, and is
-//! refused as unavailable when that entry cannot be written. Its response
-//! entry follows the commit. A replay runs through the dispatcher's or the
+//! keyed reference, the action, the item, the generation, the reason code,
+//! and the operator reference when one is given, before it reads or changes
+//! anything, and is refused as unavailable when that entry cannot be
+//! written. Its response entry follows the commit and names the reason code
+//! and operator reference again. Both are closed or shaped values with no
+//! room for free text, so the journal records them in clear. A replay runs through the dispatcher's or the
 //! shared hook delivery's generation-checked replay, which journals its own
 //! change, so a job is replayed under the same refusals as the
 //! `documentsctl` replay. A discard is final: a verification job is ended
@@ -27,9 +29,8 @@
 //! committed when its key could not be recorded leaves the key free, so a
 //! repeat then answers `operator.generation-mismatch`, as it does when
 //! another operator acted in between. The key records a
-//! digest of the body with the reason replaced by its keyed reference, so
-//! neither the journal nor the key keeps the reason, which may name a
-//! person, other than as that reference.
+//! digest of the generation, the reason code, and the operator reference, so
+//! another reason code or operator reference under the key is another body.
 
 use registry_documents_core::{
     Caller, ErasureJobView, HookDeliveryView, OperatorActionRequest, ProblemCode,
@@ -48,7 +49,7 @@ use super::{
 };
 use crate::audit::OPERATOR_ACTION_EVENT;
 use crate::erasure::ErasureStore;
-use crate::replay::{ReplayError, ReplayRefusal};
+use crate::replay::{OperatorReason, ReplayError, ReplayRefusal};
 use crate::verification::{Graces, VerificationStore};
 
 /// One piece of dispatched work an operator acts on.
@@ -137,13 +138,35 @@ impl OperatorAction {
     }
 }
 
-/// An action's body as its idempotency key records it: the generation and
-/// the keyed reference to the reason, never the reason text.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RecordedAction<'a> {
-    expected_generation: u64,
-    reason_reference: &'a str,
+/// What an action did, apart from what its caller is answered.
+struct Acted {
+    /// `repeated`, the action's own outcome, or `unfinished` when whether
+    /// the change committed is unknown.
+    outcome: &'static str,
+    /// The generation the item stands at after the action, when known.
+    generation: Option<u64>,
+    /// The item as it stands, or the problem the caller is answered with
+    /// although the action committed or may have.
+    answer: Result<WorkView, ServiceError>,
+}
+
+impl Acted {
+    /// The action's journal response entry: its outcome, the generation,
+    /// the reason, and the problem the caller was answered with, if any.
+    fn record(&self, reason: &OperatorReason) -> Value {
+        let mut record = json!({
+            "event": OPERATOR_ACTION_EVENT,
+            "outcome": self.outcome,
+        });
+        if let Some(generation) = self.generation {
+            record["generation"] = json!(generation);
+        }
+        reason.name_in(&mut record);
+        if let Err(problem) = &self.answer {
+            record["code"] = json!(problem.problem().code());
+        }
+        record
+    }
 }
 
 /// An item as an operator reads it after acting on it.
@@ -209,10 +232,6 @@ impl DocumentService {
         request: &OperatorActionRequest,
     ) -> Result<WorkView, ServiceError> {
         let actor = self.actor_reference(caller)?;
-        let reason = self
-            .audit
-            .reason_reference(&request.reason)
-            .map_err(|error| unavailable("audit reason reference", &error))?;
         let mut record = json!({
             "event": OPERATOR_ACTION_EVENT,
             "actor": actor,
@@ -220,30 +239,26 @@ impl DocumentService {
             "action": action.as_str(),
             "family": item.family(),
             "expectedGeneration": request.expected_generation,
-            "reasonReference": reason,
         });
         item.name_in(&mut record);
+        let reason = request.reason();
+        reason.name_in(&mut record);
         let audit = self.begin(OPERATOR_ACTION_EVENT, record).await?;
-        let recorded = RecordedAction {
-            expected_generation: request.expected_generation,
-            reason_reference: &reason,
-        };
         let result = self
-            .act_inner(caller, scope, key, item, action, &recorded)
+            .act_inner(caller, scope, key, item, action, request)
             .await;
         let success = match &result {
-            Ok((view, repeated)) => json!({
-                "event": OPERATOR_ACTION_EVENT,
-                "outcome": if *repeated { "repeated" } else { action.outcome() },
-                "generation": view.generation(),
-            }),
+            Ok(acted) => acted.record(&reason),
             Err(_) => Value::Null,
         };
         Self::finish(audit, OPERATOR_ACTION_EVENT, &result, success).await?;
-        result.map(|(view, _)| view)
+        result.and_then(|acted| acted.answer)
     }
 
-    /// The item and whether the command was a repeat under its key.
+    /// What the action did, or the refusal of an action that changed
+    /// nothing. Once the change may have committed, the answer is `Ok`
+    /// whatever the caller is told, so the journal records what committed
+    /// and never a refusal.
     async fn act_inner(
         &self,
         caller: &Caller,
@@ -251,8 +266,8 @@ impl DocumentService {
         key: &str,
         item: &WorkItem,
         action: OperatorAction,
-        request: &RecordedAction<'_>,
-    ) -> Result<(WorkView, bool), ServiceError> {
+        request: &OperatorActionRequest,
+    ) -> Result<Acted, ServiceError> {
         let view = self.work_view(scope, item).await?;
         let policy = self
             .policy(view.policy_id().as_str())
@@ -283,7 +298,12 @@ impl DocumentService {
             .await
             .map_err(|error| unavailable("operator action package admission", &error))?;
         if let Replay::Repeat(_) = replay(&transaction, &key, &digest).await? {
-            return Ok((self.work_view(scope, item).await?, true));
+            let answer = self.work_view(scope, item).await;
+            return Ok(Acted {
+                outcome: "repeated",
+                generation: answer.as_ref().ok().map(WorkView::generation),
+                answer,
+            });
         }
         if let Some(conflict) = view.conflict(expected) {
             return Err(conflict);
@@ -292,7 +312,8 @@ impl DocumentService {
             (WorkItem::Verification(version_id), OperatorAction::Replay) => {
                 let replayed = crate::verification::replay(
                     &self.store,
-                    self.verification_store(),
+                    self.verification_store()
+                        .with_replay_reason(request.reason()),
                     *version_id,
                     generation,
                 )
@@ -306,7 +327,8 @@ impl DocumentService {
                     self.store.clone(),
                     self.jobs.schema().to_owned(),
                     self.audit.clone(),
-                );
+                )
+                .with_replay_reason(request.reason());
                 let replayed =
                     crate::erasure::replay(&self.store, erasure, *version_id, generation).await;
                 if let Err(error) = replayed {
@@ -354,12 +376,65 @@ impl DocumentService {
                 }
             }
         }
-        record_key(&transaction, &key, &digest, item.resource(), days).await?;
-        transaction
-            .commit()
-            .await
-            .map_err(|error| unavailable("operator action commit", &error))?;
-        Ok((self.work_view(scope, item).await?, false))
+        // Every change but a verification discard committed on its own
+        // connection above; a verification discard commits with the key.
+        let committed_alone = !matches!(
+            (item, action),
+            (WorkItem::Verification(_), OperatorAction::Discard)
+        );
+        let done = |answer| Acted {
+            outcome: action.outcome(),
+            generation: Some(expected + 1),
+            answer,
+        };
+        let recorded = record_key(&transaction, &key, &digest, item.resource(), days).await;
+        let key_failed = recorded.is_err();
+        let committed = match recorded {
+            Ok(()) => transaction
+                .commit()
+                .await
+                .map_err(|error| unavailable("operator action commit", &error)),
+            Err(error) => Err(error),
+        };
+        match committed {
+            Ok(()) => Ok(done(self.work_view(scope, item).await)),
+            Err(error) if committed_alone => Ok(done(Err(error))),
+            // The key failed, so the discard rolled back with it.
+            Err(error) if key_failed => Err(error),
+            Err(error) => self.probe_discard(scope, item, expected, error).await,
+        }
+    }
+
+    /// What a verification discard whose commit reported an error did, read
+    /// from the job: discarded when it is expired at the next generation,
+    /// refused when it is still dead-lettered at `expected`, and unfinished
+    /// when the read cannot tell.
+    async fn probe_discard(
+        &self,
+        scope: &OperatorScope,
+        item: &WorkItem,
+        expected: u64,
+        error: ServiceError,
+    ) -> Result<Acted, ServiceError> {
+        match self.work_view(scope, item).await {
+            Ok(view) if view.state() == WorkState::Expired && view.generation() == expected + 1 => {
+                Ok(Acted {
+                    outcome: OperatorAction::Discard.outcome(),
+                    generation: Some(expected + 1),
+                    answer: Err(error),
+                })
+            }
+            Ok(view)
+                if view.state() == WorkState::DeadLettered && view.generation() == expected =>
+            {
+                Err(error)
+            }
+            _ => Ok(Acted {
+                outcome: "unfinished",
+                generation: None,
+                answer: Err(error),
+            }),
+        }
     }
 
     /// `item` as `scope` reads it, or the not-found every hidden item

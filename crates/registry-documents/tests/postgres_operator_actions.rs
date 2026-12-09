@@ -7,8 +7,9 @@
 //! Only a profile the item's policy lists in `recoveryProfiles` acts; an
 //! operator that may only read the item is refused, and every other caller
 //! is answered as for a missing item. An action names the generation it
-//! read and is refused at any other; it is written to the journal before it
-//! changes anything, and refused when that entry cannot be written. A
+//! read and is refused at any other; it is written to the journal, with its
+//! reason code and operator reference in clear, before it changes anything,
+//! and refused when that entry cannot be written. A
 //! repeated command under its idempotency key answers the first outcome and
 //! changes nothing. A discard is final: a discarded verification never
 //! releases its version, a discarded delivery is never sent again, and an
@@ -40,11 +41,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// The event every operator action's own journal entries carry.
 const OPERATOR_ACTION_EVENT: &str = "documents.operator-action";
 
-const REASON: &str = "the verifier answers again after its outage";
+const REASON_CODE: &str = "dependency-restored";
+const OPERATOR_REFERENCE: &str = "OPS-1042";
 
 /// The body of an action at `generation`.
 fn body(generation: i64) -> Value {
-    json!({"expectedGeneration": generation, "reason": REASON})
+    json!({"expectedGeneration": generation, "reasonCode": REASON_CODE, "operatorReference": OPERATOR_REFERENCE})
 }
 
 /// Send `action` on the item at `item` as `caller`, under `key`.
@@ -292,7 +294,7 @@ async fn a_replay_returns_each_family_to_pending_under_the_next_generation_and_i
     assert_eq!(erased, "erased");
 
     // Each action is journaled by the operator's reference, before and
-    // after, with a keyed reference to its reason and never the text.
+    // after, with its reason code and operator reference in clear.
     let actions = entries_of(&deployment, OPERATOR_ACTION_EVENT);
     assert_eq!(actions.len(), 6, "{actions:?}");
     for pair in actions.chunks(2) {
@@ -303,7 +305,14 @@ async fn a_replay_returns_each_family_to_pending_under_the_next_generation_and_i
         assert_eq!(request["record"]["action"], "replay");
         assert_eq!(request["record"]["expectedGeneration"], 1);
         assert!(request["record"]["actor"].is_string());
-        assert!(request["record"]["reasonReference"].is_string());
+        assert!(request["record"].get("reasonReference").is_none());
+        for entry in [request, response] {
+            assert_eq!(entry["record"]["reasonCode"], REASON_CODE, "{entry}");
+            assert_eq!(
+                entry["record"]["operatorReference"], OPERATOR_REFERENCE,
+                "{entry}"
+            );
+        }
         assert_eq!(response["record"]["outcome"], "replayed");
         assert_eq!(response["record"]["generation"], 2);
     }
@@ -321,7 +330,6 @@ async fn a_replay_returns_each_family_to_pending_under_the_next_generation_and_i
         ]
     );
     let journal = std::fs::read_to_string(deployment.audit_path()).unwrap();
-    assert!(!journal.contains(REASON));
     assert!(!journal.contains(OPERATOR.subject));
 }
 
@@ -428,19 +436,18 @@ async fn a_repeated_command_answers_its_first_outcome_and_another_body_under_its
         .collect();
     assert_eq!(outcomes, [&json!("replayed"), &json!("repeated")]);
 
-    // Another body under the key is refused and changes nothing.
-    let reused = act(
-        &api,
-        OPERATOR,
-        &item,
-        "replay",
-        key,
-        &json!({"expectedGeneration": 1, "reason": "another reason"}),
-    )
-    .await;
-    reused.assert_problem(ProblemCode::IdempotencyKeyReused);
-    let reused = act(&api, OPERATOR, &item, "replay", key, &body(2)).await;
-    reused.assert_problem(ProblemCode::IdempotencyKeyReused);
+    // Another body under the key is refused and changes nothing: another
+    // generation, another reason code, another operator reference, or none.
+    for other in [
+        body(2),
+        json!({"expectedGeneration": 1, "reasonCode": "configuration-corrected", "operatorReference": OPERATOR_REFERENCE}),
+        json!({"expectedGeneration": 1, "reasonCode": REASON_CODE, "operatorReference": "OPS-1043"}),
+        json!({"expectedGeneration": 1, "reasonCode": REASON_CODE}),
+    ] {
+        act(&api, OPERATOR, &item, "replay", key, &other)
+            .await
+            .assert_problem(ProblemCode::IdempotencyKeyReused);
+    }
     assert_eq!(
         verification_job(&deployment, &version).await,
         ("pending".to_owned(), 2)
@@ -596,25 +603,54 @@ async fn only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found() {
         )
         .await;
     missing_key.assert_problem(ProblemCode::RequestInvalid);
+    // A free-text reason is no longer a member, alone or beside a code.
+    let free_text = "the citizen Jane Doe called about her permit";
     for refused in [
         json!({"expectedGeneration": 1}),
-        json!({"expectedGeneration": 1, "reason": REASON, "force": true}),
-        json!({"expectedGeneration": "1", "reason": REASON}),
+        json!({"expectedGeneration": 1, "reason": free_text}),
+        json!({"expectedGeneration": 1, "reasonCode": REASON_CODE, "reason": free_text}),
+        json!({"expectedGeneration": 1, "reasonCode": REASON_CODE, "force": true}),
+        json!({"expectedGeneration": "1", "reasonCode": REASON_CODE}),
+        json!({"expectedGeneration": 1, "reasonCode": "because"}),
+        json!({"expectedGeneration": 1, "reasonCode": "Dependency-Restored"}),
     ] {
         act(&api, OPERATOR, &item_a, "replay", "k-shape", &refused)
             .await
             .assert_problem(ProblemCode::RequestUnprocessable);
     }
     for refused in [
-        json!({"expectedGeneration": 0, "reason": REASON}),
-        json!({"expectedGeneration": 1, "reason": ""}),
-        json!({"expectedGeneration": 1, "reason": "r".repeat(501)}),
-        json!({"expectedGeneration": 1, "reason": "two\nlines"}),
+        json!({"expectedGeneration": 0, "reasonCode": REASON_CODE}),
+        // `other` and `incident` name an operator reference.
+        json!({"expectedGeneration": 1, "reasonCode": "other"}),
+        json!({"expectedGeneration": 1, "reasonCode": "incident"}),
     ] {
         act(&api, OPERATOR, &item_a, "replay", "k-value", &refused)
             .await
             .assert_problem(ProblemCode::RequestUnprocessable);
     }
+    // An operator reference outside the grammar, such as a sentence about a
+    // person, is refused, and neither the answer nor the journal repeats it.
+    let sentence = "Jane Doe asked twice";
+    for reference in [sentence, "", "-OPS-1", "OPS-1\n", &"A".repeat(65)] {
+        let refused = act(
+            &api,
+            OPERATOR,
+            &item_a,
+            "replay",
+            "k-reference",
+            &json!({"expectedGeneration": 1, "reasonCode": "other", "operatorReference": reference}),
+        )
+        .await;
+        refused.assert_problem(ProblemCode::RequestUnprocessable);
+        assert!(
+            !String::from_utf8_lossy(&refused.body).contains("Jane"),
+            "{}",
+            String::from_utf8_lossy(&refused.body)
+        );
+    }
+    let journal = std::fs::read_to_string(deployment.audit_path()).unwrap();
+    assert!(!journal.contains("Jane"), "{journal}");
+    assert!(!journal.contains("\"reason\""), "{journal}");
     assert_eq!(
         verification_job(&deployment, &in_a).await,
         ("dead-lettered".to_owned(), 1)
@@ -1125,7 +1161,7 @@ async fn a_discard_after_a_rebinding_sweep_read_the_job_is_refused_and_ends_noth
 }
 
 #[tokio::test]
-async fn an_action_s_idempotency_record_keeps_neither_its_reason_nor_a_plain_digest_of_it() {
+async fn an_action_s_idempotency_record_binds_its_reason_code_and_operator_reference() {
     let deployment = deployment().await;
     let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
     let (prepared, api) = start(&deployment, &verifier).await;
@@ -1133,36 +1169,213 @@ async fn an_action_s_idempotency_record_keeps_neither_its_reason_nor_a_plain_dig
     dead_letter_verifications(&deployment, &prepared, &[&version]).await;
     let item = format!("{VERIFICATION_JOBS}/{version}");
     let key = "operator-discard-0001";
+    let first_body = json!({"expectedGeneration": 1, "reasonCode": "reupload-required"});
 
-    // A repeat under the key answers the first outcome; another reason
-    // under the key is another command.
-    let first = ok(&act(&api, OPERATOR, &item, "discard", key, &body(1)).await);
+    // A repeat under the key answers the first outcome; another reason code
+    // or an operator reference under the key is another command.
+    let first = ok(&act(&api, OPERATOR, &item, "discard", key, &first_body).await);
     assert_eq!(
-        ok(&act(&api, OPERATOR, &item, "discard", key, &body(1)).await),
+        ok(&act(&api, OPERATOR, &item, "discard", key, &first_body).await),
         first
     );
+    for other in [
+        json!({"expectedGeneration": 1, "reasonCode": "other", "operatorReference": OPERATOR_REFERENCE}),
+        json!({"expectedGeneration": 1, "reasonCode": "reupload-required", "operatorReference": OPERATOR_REFERENCE}),
+    ] {
+        act(&api, OPERATOR, &item, "discard", key, &other)
+            .await
+            .assert_problem(ProblemCode::IdempotencyKeyReused);
+    }
+    let actions = entries_of(&deployment, OPERATOR_ACTION_EVENT);
+    let codes: Vec<&Value> = actions
+        .iter()
+        .map(|entry| &entry["record"]["reasonCode"])
+        .collect();
+    // The two refused repeats journal their own code before they are
+    // refused; a refusal's response entry names only its problem.
+    assert!(codes.contains(&&json!("reupload-required")), "{actions:?}");
+    assert!(codes.contains(&&json!("other")), "{actions:?}");
+}
+
+/// The response entry of the one operator action journaled under `key`'s
+/// request, found by the request's correlation.
+fn response_of_last_action(deployment: &Deployment) -> Value {
+    let actions = entries_of(deployment, OPERATOR_ACTION_EVENT);
+    let request = actions
+        .iter()
+        .rev()
+        .find(|entry| entry["phase"] == "request")
+        .expect("an action request entry");
+    actions
+        .iter()
+        .find(|entry| {
+            entry["phase"] == "response" && entry["correlation"] == request["correlation"]
+        })
+        .expect("its response entry")
+        .clone()
+}
+
+/// Refuse every idempotency record insert, so an action fails after the
+/// change it made committed on its own connection, or before its own
+/// transaction commits.
+async fn refuse_idempotency_records(deployment: &Deployment) {
+    deployment
+        .execute(
+            "CREATE FUNCTION refuse_key() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'injected idempotency failure'; END $$;
+             CREATE TRIGGER refuse_key BEFORE INSERT ON documents_idempotency
+                FOR EACH ROW EXECUTE FUNCTION refuse_key();",
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_replay_that_committed_before_its_key_failed_is_journaled_as_replayed() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 17).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    refuse_idempotency_records(&deployment).await;
+
+    // The dispatcher's replay commits on its own connection; recording the
+    // key then fails, so the caller is answered unavailable.
+    act(&api, OPERATOR, &item, "replay", "replay-unkeyed", &body(1))
+        .await
+        .assert_problem(ProblemCode::ServiceUnavailable);
+    assert_eq!(
+        verification_job(&deployment, &version).await,
+        ("pending".to_owned(), 2)
+    );
+    // The journal says what committed, by whom and why, and that the
+    // caller was answered with an outage. It never says refused.
+    let response = response_of_last_action(&deployment);
+    assert_eq!(response["record"]["outcome"], "replayed", "{response}");
+    assert_eq!(response["record"]["generation"], 2, "{response}");
+    assert_eq!(
+        response["record"]["code"], "service.unavailable",
+        "{response}"
+    );
+    assert_eq!(response["record"]["reasonCode"], REASON_CODE, "{response}");
+    assert_eq!(
+        response["record"]["operatorReference"], OPERATOR_REFERENCE,
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn a_discard_whose_key_failed_changes_nothing_and_is_journaled_as_refused() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 18).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    refuse_idempotency_records(&deployment).await;
+
+    // The discard and its key share one transaction, so neither commits.
     act(
         &api,
         OPERATOR,
         &item,
         "discard",
-        key,
-        &json!({"expectedGeneration": 1, "reason": "another reason"}),
+        "discard-unkeyed",
+        &body(1),
     )
     .await
-    .assert_problem(ProblemCode::IdempotencyKeyReused);
+    .assert_problem(ProblemCode::ServiceUnavailable);
+    assert_eq!(
+        verification_job(&deployment, &version).await,
+        ("dead-lettered".to_owned(), 1)
+    );
+    let response = response_of_last_action(&deployment);
+    assert_eq!(response["record"]["outcome"], "refused", "{response}");
+    assert_eq!(
+        response["record"]["code"], "service.unavailable",
+        "{response}"
+    );
+}
 
-    // The record holds no reason text and no unkeyed digest of it, nor of
-    // the body that carried it.
-    let record: String = deployment
+#[tokio::test]
+async fn a_discard_whose_read_back_fails_after_the_commit_is_journaled_as_discarded() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 19).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    // Once the job is discarded, its document moves to a policy the
+    // operator does not read, in the same transaction, so the read after
+    // the commit fails.
+    deployment
+        .execute(
+            "CREATE FUNCTION hide_document() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               UPDATE documents_documents AS d SET policy_id = 'unoperated'
+                 FROM documents_versions AS v
+                WHERE v.version_id = NEW.version_id AND d.document_id = v.document_id;
+               RETURN NULL;
+             END $$;
+             CREATE TRIGGER hide_document AFTER UPDATE ON documents_verification_jobs
+                FOR EACH ROW WHEN (NEW.state = 'expired') EXECUTE FUNCTION hide_document();",
+        )
+        .await;
+
+    let answer = act(&api, OPERATOR, &item, "discard", "discard-unread", &body(1)).await;
+    assert_ne!(
+        answer.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    assert_eq!(
+        verification_job(&deployment, &version).await,
+        ("expired".to_owned(), 2)
+    );
+    let response = response_of_last_action(&deployment);
+    assert_eq!(response["record"]["outcome"], "discarded", "{response}");
+    assert_eq!(response["record"]["generation"], 2, "{response}");
+    assert_eq!(
+        response["record"]["code"],
+        answer.json()["code"],
+        "{response}"
+    );
+    assert_eq!(response["record"]["reasonCode"], REASON_CODE, "{response}");
+}
+
+#[tokio::test]
+async fn a_discarded_verification_job_is_never_armed_again() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 20).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    ok(&act_at(&api, OPERATOR, &item, "discard", 1).await);
+    let part: String = deployment
         .scalar(&format!(
-            "SELECT row_to_json(record)::text FROM documents_idempotency AS record
-              WHERE resource_id = '{version}'"
+            "SELECT part FROM documents_verification_jobs WHERE version_id = '{version}'"
         ))
         .await;
-    let plain = |text: &str| support::sha256(text.as_bytes())["sha256:".len()..].to_owned();
-    let canonical_body = format!(r#"{{"expectedGeneration":1,"reason":"{REASON}"}}"#);
-    assert!(!record.contains(REASON), "{record}");
-    assert!(!record.contains(&plain(REASON)), "{record}");
-    assert!(!record.contains(&plain(&canonical_body)), "{record}");
+
+    // Arming the discarded job's part, as a rebinding sweep would, leaves
+    // it expired at its generation.
+    let store = registry_documents::runtime::activated_store_for_test(&support::operator::config(
+        &deployment,
+    ))
+    .await
+    .unwrap();
+    registry_documents::verification::arm_job_for_test(
+        &store,
+        Uuid::parse_str(&version).unwrap(),
+        &part,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        verification_job(&deployment, &version).await,
+        ("expired".to_owned(), 2)
+    );
+    assert_eq!(prepared.verify_due().await, 0);
 }

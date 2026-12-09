@@ -10,13 +10,14 @@ mod support;
 use axum::http::{Method, StatusCode};
 use registry_documents_client::{
     type_uri, DocumentsClientConfig, DocumentsClientError, DocumentsProtocolFailure,
-    JobFailureClass, OperatorActionRequest, PageRequest, ProblemCode, WorkState,
+    JobFailureClass, OperatorActionRequest, OperatorReasonCode, OperatorReference, PageRequest,
+    ProblemCode, WorkState,
 };
 use support::*;
 
 const EVENT_ID: &str = "1d2e3f40-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const DELIVERY_ID: &str = "document-ready";
-const REASON: &str = "the verifier answers again after its outage";
+const OPERATOR_REFERENCE: &str = "OPS-1042";
 
 fn config(url: &url::Url) -> DocumentsClientConfig {
     DocumentsClientConfig::new_without_peer_policy(url.clone())
@@ -25,7 +26,8 @@ fn config(url: &url::Url) -> DocumentsClientConfig {
 fn action(generation: u64) -> OperatorActionRequest {
     OperatorActionRequest {
         expected_generation: generation,
-        reason: REASON.to_owned(),
+        reason_code: OperatorReasonCode::DependencyRestored,
+        operator_reference: Some(OperatorReference::parse(OPERATOR_REFERENCE).unwrap()),
     }
 }
 
@@ -101,7 +103,11 @@ fn assert_action(sent: &Captured, path: &str, generation: u64) {
     let body: serde_json::Value = serde_json::from_slice(&sent.body).expect("a JSON body");
     assert_eq!(
         body,
-        serde_json::json!({"expectedGeneration": generation, "reason": REASON})
+        serde_json::json!({
+            "expectedGeneration": generation,
+            "reasonCode": "dependency-restored",
+            "operatorReference": OPERATOR_REFERENCE,
+        })
     );
 }
 
@@ -218,7 +224,7 @@ async fn each_operator_item_read_names_its_item_in_the_path() {
 }
 
 #[tokio::test]
-async fn each_operator_action_posts_its_generation_and_reason_under_the_key() {
+async fn each_operator_action_posts_its_generation_reason_code_and_reference_under_the_key() {
     let (url, script, server) = serve(vec![
         Answer::json(StatusCode::OK, job_json("pending").to_string()),
         Answer::json(StatusCode::OK, job_json("expired").to_string()),
@@ -335,20 +341,12 @@ async fn a_malformed_item_key_or_action_is_refused_before_any_request() {
                 .map(|_| ())
         ));
     }
-    let too_long = "r".repeat(501);
     for request in [
         action(0),
         OperatorActionRequest {
             expected_generation: 1,
-            reason: String::new(),
-        },
-        OperatorActionRequest {
-            expected_generation: 1,
-            reason: too_long,
-        },
-        OperatorActionRequest {
-            expected_generation: 1,
-            reason: "line one\nline two".to_owned(),
+            reason_code: OperatorReasonCode::Other,
+            operator_reference: None,
         },
     ] {
         assert!(refused(
@@ -357,6 +355,29 @@ async fn a_malformed_item_key_or_action_is_refused_before_any_request() {
                 .await
                 .map(|_| ())
         ));
+    }
+    // The refusal names the member the caller must add.
+    for reason_code in [OperatorReasonCode::Other, OperatorReasonCode::Incident] {
+        let unreferenced = OperatorActionRequest {
+            expected_generation: 1,
+            reason_code,
+            operator_reference: None,
+        };
+        match client
+            .discard_hook_delivery(
+                &token(),
+                IDEMPOTENCY_KEY,
+                EVENT_ID,
+                DELIVERY_ID,
+                &unreferenced,
+            )
+            .await
+        {
+            Err(DocumentsClientError::InvalidRequest { reason }) => {
+                assert!(reason.contains("operatorReference"), "{reason}");
+            }
+            other => panic!("expected an invalid request, got {other:?}"),
+        }
     }
     for limit in [0, 101] {
         let page = PageRequest {

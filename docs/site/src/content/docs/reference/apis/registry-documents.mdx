@@ -228,7 +228,10 @@ A caller that operates no policy, an item under another policy, and an unknown i
 A profile the policy also lists in `recoveryProfiles` acts on one dead-lettered item with `POST`
 to the item's path followed by `/replay` or `/discard`.
 Each action needs an `Idempotency-Key` and the body `{"expectedGeneration": <generation>,
-"reason": "<text>"}`, with a reason of 1 to 500 characters.
+"reasonCode": "<code>", "operatorReference": "<reference>"}`.
+The reason code is one of `dependency-restored`, `receiver-recovered`, `configuration-corrected`,
+`destination-retired`, `reupload-required`, `incident`, and `other`.
+`operatorReference` is optional except with `incident` and `other`.
 The response is the item as it stands after the action.
 An erasure job is never discarded: its discard route answers `409 operator.erasure-discard-refused`.
 [Recover stuck work](../../../operate/documents/#recover-stuck-work) describes each action, its

@@ -887,7 +887,7 @@ impl DocumentsClient {
         require_idempotency_key(idempotency_key)?;
         request.check().map_err(|_| {
             DocumentsClientError::invalid_request(
-                "the action needs a generation of at least 1 and a reason of 1 to 500 characters without control characters",
+                "the action needs a generation of at least 1, and the reasonCode incident or other needs an operatorReference",
             )
         })?;
         let body = serde_json::to_vec(request).map_err(|_| {

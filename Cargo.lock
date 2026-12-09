@@ -7009,6 +7009,7 @@ name = "registry-documents-core"
 version = "0.57.0"
 dependencies = [
  "hex",
+ "registry-platform-audit",
  "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-hooks",

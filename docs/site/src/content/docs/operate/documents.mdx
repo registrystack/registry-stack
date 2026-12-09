@@ -694,7 +694,8 @@ once the verifier answers again, and an erasure job once the storage answers:
 ```sh test-skip="needs a dead-lettered job on a served Document Store"
 documentsctl verification replay --url https://documents.example.org \
   --token-file operator-token --version-id "<version-id>" \
-  --expected-generation "<generation>" --reason "<why you act>"
+  --expected-generation "<generation>" --reason-code dependency-restored \
+  --operator-reference OPS-1042
 ```
 
 The command prints `replayed: <version-id> is pending at generation <generation>`, then the
@@ -702,7 +703,9 @@ idempotency key it sent. Each action takes:
 
 - `--expected-generation`: the generation the list or `show` reported. Another generation is
   refused, so when two operators act on one item, only the first succeeds.
-- `--reason`: why you act, 1 to 500 characters with no control characters.
+- `--reason-code`: why you act, one of the codes below.
+- `--operator-reference`: the identifier of your change or incident record in your tracker, such
+  as `OPS-1042`. It is optional except with `--reason-code incident` and `--reason-code other`.
 - `--idempotency-key`: optional. Without it, the command generates a key and prints it.
 
 If the command reports that the outcome is unknown, run it again with the key it printed. A repeat
@@ -715,17 +718,46 @@ acted on the item since: read the item before you act again. Over HTTP, send
 ```json
 {
   "expectedGeneration": 1,
-  "reason": "<why you act>"
+  "reasonCode": "dependency-restored",
+  "operatorReference": "OPS-1042"
 }
 ```
 
 The answer is the item as it stands after the action.
 
+Pick the reason code that says why you act:
+
+- `dependency-restored`: the verifier or the storage answers again after an outage. Use it with a
+  replay.
+- `receiver-recovered`: the hook receiver answers again after an outage. Use it with a hook
+  replay.
+- `configuration-corrected`: you corrected a setting that made the work fail, such as a verifier
+  binding, a storage credential, or a receiver's acknowledgement. Use it with a replay.
+- `destination-retired`: the hook destination the delivery names is retired and its receiver no
+  longer answers. Use it with a discard, as [Move a hook](#move-a-hook)
+  describes.
+- `reupload-required`: the content will never be verified, and the owning system uploads the
+  document again. Use it with a verification discard.
+- `incident`: you act under an incident. It requires an operator reference, the incident's
+  identifier in your tracker.
+- `other`: none of the above. It requires an operator reference, so the reason is in your tracker.
+
+An operator reference is 1 to 64 ASCII letters, digits, and `.` `_` `:` `/` `#` `-`, starting with
+a letter or a digit, such as `OPS-1042` or `jira:OPS-7`. It holds no space, so it names a record
+and cannot carry a sentence about a person. Any description belongs in the record. The body takes
+no free text: a `reason` member, an unknown code, or a reference outside that shape is refused with
+`422 request.unprocessable`, and the answer does not repeat the value. The reason code and the
+operator reference are the same members BReg, Casework, and Messaging use for an operator's
+reason, and `incident`, `other`, and `receiver-recovered` mean the same in each product that offers
+them.
+
 The audit journal records each action as `documents.operator-action`, before anything changes. The
-entry names your keyed reference, the action, the item, the generation, and a keyed reference to
-the reason. It never holds the reason's text, so the journal cannot give the reason back to you.
-Keep the text in your own change record. When the journal cannot be written, the action is
-refused with `503 service.unavailable` and nothing changes.
+entry names your keyed reference, the action, the item, the generation, the reason code, and the
+operator reference when you gave one, in clear, so an auditor reads why each action was taken. When
+the journal cannot be written, the action is refused with `503 service.unavailable` and nothing
+changes. The response entry records what committed. If the change committed but the service could
+not record the idempotency key or read the item back, the entry names the action's outcome and the
+`503` you were answered with, and the item has moved: read it before you act again.
 
 Discard ends an item for good, and what it leaves depends on the kind of work:
 
@@ -749,7 +781,7 @@ for good, and the event is never delivered.
 documentsctl hook discard --url https://documents.example.org \
   --token-file operator-token --event-id "<event-id>" \
   --delivery-id document-version-ready --expected-generation "<generation>" \
-  --reason "<why you act>"
+  --reason-code destination-retired --operator-reference OPS-1042
 ```
 
 A hook replay sends the event exactly as it was captured, with the same `webhook-id`. A receiver
@@ -758,9 +790,10 @@ document's current state through the API, because it may have changed since the 
 
 {/* Evidence: crates/registry-documents/src/service/recovery.rs, module documentation, act,
     act_inner and OperatorAction;
-    crates/registry-documents-core/src/wire.rs, OperatorActionRequest and
-    MAXIMUM_OPERATOR_REASON_CHARS;
-    crates/registry-documents/src/audit.rs, OPERATOR_ACTION_EVENT and reason_reference;
+    crates/registry-documents-core/src/wire.rs, OperatorActionRequest and OperatorReasonCode;
+    crates/registry-platform-audit/src/operator_reason.rs, OperatorReference and OperatorReason;
+    crates/registry-documents/src/audit.rs, OPERATOR_ACTION_EVENT;
+    crates/registry-documents/src/replay.rs, OperatorReason;
     crates/registry-documentsctl/src/remote.rs, act and acted;
     crates/registry-documentsctl/src/lib.rs, View::Acted;
     crates/registry-documents/tests/postgres_operator_actions.rs,
@@ -768,7 +801,9 @@ document's current state through the API, because it may have changed since the 
     an_owed_erasure_is_never_discarded,
     a_discarded_hook_delivery_is_never_sent_again_and_keeps_its_attempts,
     an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing;
-    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-40 to DOCUMENTS-DEC-44. */}
+    a_replay_that_committed_before_its_key_failed_is_journaled_as_replayed;
+    products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-40 to DOCUMENTS-DEC-44
+    and DOCUMENTS-DEC-46. */}
 
 ### When an action is refused
 
@@ -815,7 +850,8 @@ again, return one job to pending:
 
 ```sh
 documentsctl verification replay --runtime-config /etc/registry-documents/runtime.yaml \
-  --version-id "<version-id>" --expected-generation "<generation>"
+  --version-id "<version-id>" --expected-generation "<generation>" \
+  --reason-code dependency-restored --operator-reference OPS-1042
 ```
 
 ```text
@@ -825,8 +861,9 @@ replayed: b5631893-0b76-4871-97e6-e0934e60b1ab is pending at generation 2
 A generation other than the current one is refused, so two operators cannot replay the same job
 twice. A second replay of the same job is refused with
 `error[documents.verification.not-dead-lettered]` and exits 1. A version whose removal was
-requested, or whose bytes are being or have been erased, is refused too. The replay is written to
-the `documentsctl` companion audit journal. `show`, `discard`, and the `hook` commands run only
+requested, or whose bytes are being or have been erased, is refused too. A replay from the host
+takes the same `--reason-code` and `--operator-reference` as one over HTTP, and is written to the
+`documentsctl` companion audit journal with both. `show`, `discard`, and the `hook` commands run only
 over HTTP. [Removal and erasure](#removal-and-erasure) shows the same list and replay for erasure
 jobs.
 
@@ -886,7 +923,8 @@ attempt, and time. Once the storage answers again, return one to pending:
 
 ```sh
 documentsctl erasure replay --runtime-config /etc/registry-documents/runtime.yaml \
-  --version-id "<version-id>" --expected-generation "<generation>"
+  --version-id "<version-id>" --expected-generation "<generation>" \
+  --reason-code dependency-restored --operator-reference OPS-1042
 ```
 
 A replay prints `replayed: <version-id> is pending at generation <generation>`. A version with no

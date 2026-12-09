@@ -47,11 +47,12 @@ use std::process::ExitCode;
 use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use registry_documents::config::check_runtime_file_with_posture;
 use registry_documents::package::{load_package, package_limits, PACKAGE_COMMAND};
+use registry_documents::replay::OperatorReason;
 use registry_documents::runtime::RuntimeError;
 use registry_documents::verification::MAXIMUM_DEAD_LETTER_LISTING;
 use registry_documents_core::{
-    DocumentsProject, WorkState, DOCUMENTS_PROJECT_KIND, DOCUMENTS_RUNTIME_KIND, MAXIMUM_PAGE_SIZE,
-    PROJECT_FILE,
+    DocumentsProject, OperatorReasonCode, OperatorReference, WorkState, DOCUMENTS_PROJECT_KIND,
+    DOCUMENTS_RUNTIME_KIND, MAXIMUM_PAGE_SIZE, PROJECT_FILE,
 };
 use registry_platform_config::{declared_with_production_alias, DeclaredPosture};
 use registry_platform_config::{plan_package, write_package, PackageErrorKind};
@@ -440,21 +441,42 @@ struct ReplayArgs {
         value_parser = clap::value_parser!(i64).range(1..),
     )]
     expected_generation: i64,
-    /// Why the operator acts, 1 to 500 characters, required with --url.
-    /// The journal keeps a keyed reference to it, never the text.
-    #[arg(
-        long,
-        value_name = "TEXT",
-        conflicts_with = "runtime_config",
-        required_unless_present = "runtime_config",
-        value_parser = remote::reason
-    )]
-    reason: Option<String>,
+    #[command(flatten)]
+    reason: ReasonArgs,
     /// The action's idempotency key, with --url. Omitted, one is generated
     /// and reported: to retry a command whose outcome is unknown, rerun it
     /// with that key, which never acts twice.
     #[arg(long, value_name = "KEY", conflicts_with = "runtime_config", value_parser = remote::idempotency_key)]
     idempotency_key: Option<String>,
+}
+
+/// Why the operator acts. The journal records both in clear, so neither
+/// takes free text.
+#[derive(Debug, Args)]
+struct ReasonArgs {
+    /// Why the operator acts, from the closed list of reason codes.
+    #[arg(long, value_name = "CODE", value_parser = remote::ReasonCodes)]
+    reason_code: OperatorReasonCode,
+    /// The identifier of the operator's change or incident record in an
+    /// external tracker, such as OPS-1042: 1 to 64 ASCII letters, digits,
+    /// and . _ : / # -, starting with a letter or a digit. Required with
+    /// --reason-code incident and --reason-code other.
+    #[arg(
+        long,
+        value_name = "REFERENCE",
+        required_if_eq_any([("reason_code", "incident"), ("reason_code", "other")]),
+        value_parser = remote::operator_reference
+    )]
+    operator_reference: Option<OperatorReference>,
+}
+
+impl ReasonArgs {
+    fn reason(&self) -> OperatorReason {
+        OperatorReason {
+            reason_code: self.reason_code,
+            operator_reference: self.operator_reference.clone(),
+        }
+    }
 }
 
 /// What a replay or discard over HTTP sends.
@@ -467,10 +489,8 @@ struct ActionArgs {
         value_parser = clap::value_parser!(u64).range(1..),
     )]
     expected_generation: u64,
-    /// Why the operator acts, 1 to 500 characters. The journal keeps a
-    /// keyed reference to it, never the text.
-    #[arg(long, value_name = "TEXT", value_parser = remote::reason)]
-    reason: String,
+    #[command(flatten)]
+    reason: ReasonArgs,
     /// The action's idempotency key. Omitted, one is generated and
     /// reported: to retry a command whose outcome is unknown, rerun it with
     /// that key, which never acts twice.
@@ -482,7 +502,8 @@ impl ActionArgs {
     fn request(&self) -> remote::ActionRequest {
         remote::ActionRequest {
             expected_generation: self.expected_generation,
-            reason: self.reason.clone(),
+            reason_code: self.reason.reason_code,
+            operator_reference: self.reason.operator_reference.clone(),
             idempotency_key: self.idempotency_key.clone(),
         }
     }
@@ -1093,6 +1114,7 @@ fn replay(job: Job, args: &ReplayArgs, declared: DeclaredPosture) -> Outcome {
             declared,
             args.version_id,
             args.expected_generation,
+            args.reason.reason(),
         ),
         Target::Service(connection) => remote::act(
             job.into(),
@@ -1103,10 +1125,8 @@ fn replay(job: Job, args: &ReplayArgs, declared: DeclaredPosture) -> Outcome {
             remote::ActionRequest {
                 expected_generation: u64::try_from(args.expected_generation)
                     .expect("clap admits a generation of 1 or more"),
-                reason: args
-                    .reason
-                    .clone()
-                    .expect("clap requires --reason with --url"),
+                reason_code: args.reason.reason_code,
+                operator_reference: args.reason.operator_reference.clone(),
                 idempotency_key: args.idempotency_key.clone(),
             },
         ),
@@ -2266,6 +2286,8 @@ mod tests {
                 "00000000-0000-4000-8000-000000000001",
                 "--expected-generation",
                 "1",
+                "--reason-code",
+                "dependency-restored",
             ],
         ] {
             let runtime = starter_runtime();
@@ -2370,6 +2392,8 @@ mod tests {
                 "replay",
                 "--runtime-config",
                 &runtime,
+                "--reason-code",
+                "dependency-restored",
                 "--expected-generation",
                 "1",
             ],
@@ -2378,6 +2402,8 @@ mod tests {
                 "replay",
                 "--runtime-config",
                 &runtime,
+                "--reason-code",
+                "dependency-restored",
                 "--version-id",
                 version,
             ],
@@ -2386,6 +2412,8 @@ mod tests {
                 "replay",
                 "--runtime-config",
                 &runtime,
+                "--reason-code",
+                "dependency-restored",
                 "--version-id",
                 "not-a-uuid",
                 "--expected-generation",
@@ -2396,6 +2424,8 @@ mod tests {
                 "replay",
                 "--runtime-config",
                 &runtime,
+                "--reason-code",
+                "dependency-restored",
                 "--version-id",
                 version,
                 "--expected-generation",

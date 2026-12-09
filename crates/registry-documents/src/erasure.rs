@@ -52,8 +52,8 @@ use crate::audit::{DocumentsAudit, ERASURE_EVENT, ORPHAN_ERASURE_EVENT, UPLOAD_E
 use crate::config::Erasure;
 use crate::content::ContentStorage;
 use crate::replay::{
-    check_replayable, job_state, unfinished, DeadLetter, ReplayError, ReplayRefusal, ReplayTrace,
-    Replayed, MAXIMUM_DEAD_LETTER_LISTING,
+    check_replayable, job_state, unfinished, DeadLetter, OperatorReason, ReplayError,
+    ReplayRefusal, ReplayTrace, Replayed, MAXIMUM_DEAD_LETTER_LISTING,
 };
 use crate::store::{PostgresStore, StoreError};
 
@@ -133,6 +133,8 @@ pub struct ErasureStore {
     audit: DocumentsAudit,
     /// The last replay audit entry this store was asked to write.
     replay_trace: ReplayTrace,
+    /// Why the operator replays, named in the replay's journal entries.
+    replay_reason: Option<OperatorReason>,
 }
 
 impl ErasureStore {
@@ -143,7 +145,16 @@ impl ErasureStore {
             schema,
             audit,
             replay_trace: ReplayTrace::default(),
+            replay_reason: None,
         }
+    }
+
+    /// This store, naming `reason` in every replay journal entry it
+    /// writes.
+    #[must_use]
+    pub fn with_replay_reason(mut self, reason: OperatorReason) -> Self {
+        self.replay_reason = Some(reason);
+        self
     }
 
     async fn append(
@@ -378,7 +389,7 @@ impl DispatchStore for ErasureStore {
         _context: &(),
     ) -> Result<(), DispatchError> {
         let correlation = format!("{}:{}:replay", audit.key.id(), audit.generation);
-        let record = json!({
+        let mut record = json!({
             "event": ERASURE_EVENT,
             "versionId": audit.key.id().to_string(),
             "generation": audit.generation,
@@ -386,6 +397,9 @@ impl DispatchStore for ErasureStore {
             "from": audit.from.as_str(),
             "outcome": format!("{:?}", audit.outcome).to_lowercase(),
         });
+        if let Some(reason) = &self.replay_reason {
+            reason.name_in(&mut record);
+        }
         let request = audit.outcome == ReplayOutcome::Requested;
         let written = self.append(request, correlation, record).await;
         self.replay_trace.record(audit.outcome, written.is_ok());

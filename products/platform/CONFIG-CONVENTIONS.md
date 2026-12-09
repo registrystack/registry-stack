@@ -456,6 +456,7 @@ here is added to the list in the same change that first uses it. See CFG-QTY.
 | A holiday set (the Casework holiday-set file, Scheduling `holidaySets`) | `id`, `revision`, `label`, `dates`; each product keeps its own placement and mirrors the shape, since the two share no crate | |
 | Trust anchors for an outbound TLS peer: a secret reference holding PEM roots | `caBundleRef` | |
 | Trust anchors for an outbound TLS peer: an absolute path to a PEM file | `caBundleFile` | |
+| The reason an operator gives for a recovery or lifecycle action: a code from the product's closed list and the identifier of the operator's change or incident record, under the grammar `registry-platform-audit` validates; the CLI flags are `--reason-code` and `--operator-reference` | `reasonCode`, `operatorReference` | |
 
 Adding a shared concept adds a row here in the same change.
 *Enforced by:* the schema convention lint (one unit per key stem across all

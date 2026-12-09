@@ -554,7 +554,7 @@
       },
       "OperatorActionRequest": {
         "additionalProperties": false,
-        "description": "The body of an operator replay or discard: the generation the operator\nread the item at, and why it acts. The action is refused unless the item\nis still at that generation.",
+        "description": "The body of an operator replay or discard: the generation the operator\nread the item at, the reason code it acts under, and, optionally, the\noperator reference. The action is refused unless the item is still at\nthat generation.",
         "properties": {
           "expectedGeneration": {
             "description": "The item's generation, as the operator read it.",
@@ -562,18 +562,67 @@
             "minimum": 1,
             "type": "integer"
           },
-          "reason": {
-            "description": "Why the operator acts: 1 to 500 characters, none of them a control\ncharacter. The journal records a keyed reference to it, never the\ntext.",
-            "maxLength": 500,
-            "minLength": 1,
-            "type": "string"
+          "operatorReference": {
+            "$ref": "#/components/schemas/OperatorReference",
+            "description": "The identifier of the operator's change or incident record in an\nexternal tracker. Required with the `incident` and `other` reason\ncodes. The journal records it in clear."
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/OperatorReasonCode",
+            "description": "Why the operator acts. The journal records it in clear."
           }
         },
         "required": [
           "expectedGeneration",
-          "reason"
+          "reasonCode"
         ],
         "type": "object"
+      },
+      "OperatorReasonCode": {
+        "description": "Why an operator replays or discards an item, from a closed list. The\njournal records the code in clear, so the list holds no free text that\ncould describe a person. A meaning other products share uses the platform\nspelling from [`reason_code`].",
+        "oneOf": [
+          {
+            "const": "dependency-restored",
+            "description": "The verifier or the storage answers again after an outage. Usually a\nreplay.",
+            "type": "string"
+          },
+          {
+            "const": "receiver-recovered",
+            "description": "The hook receiver answers again after an outage. Usually a replay.",
+            "type": "string"
+          },
+          {
+            "const": "configuration-corrected",
+            "description": "A setting that made the work fail, such as a verifier binding, a\nstorage credential, or a receiver's acknowledgement, was corrected.\nUsually a replay.",
+            "type": "string"
+          },
+          {
+            "const": "destination-retired",
+            "description": "The hook destination the delivery names is retired and its receiver\nno longer answers. Usually a discard.",
+            "type": "string"
+          },
+          {
+            "const": "reupload-required",
+            "description": "The content will never be verified, and the owning system uploads\nthe document again. Usually a discard.",
+            "type": "string"
+          },
+          {
+            "const": "incident",
+            "description": "The action is taken under an incident. It requires an operator\nreference.",
+            "type": "string"
+          },
+          {
+            "const": "other",
+            "description": "None of the others. It requires an operator reference.",
+            "type": "string"
+          }
+        ]
+      },
+      "OperatorReference": {
+        "description": "The identifier of the operator's change or incident record in an external tracker: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Recorded in the audit journal in clear.",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$",
+        "type": "string"
       },
       "PolicyBinding": {
         "additionalProperties": false,

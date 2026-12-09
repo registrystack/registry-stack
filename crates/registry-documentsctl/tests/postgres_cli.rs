@@ -312,6 +312,8 @@ async fn init_package_plan_apply_and_status_activate_a_starter_deployment() {
         &Uuid::new_v4().to_string(),
         "--expected-generation",
         "1",
+        "--reason-code",
+        "dependency-restored",
     ]);
     assert_eq!(code, 1, "{refused:#}");
     assert_eq!(refused["status"], "domain-refusal");
@@ -353,6 +355,8 @@ async fn init_package_plan_apply_and_status_activate_a_starter_deployment() {
         &Uuid::new_v4().to_string(),
         "--expected-generation",
         "1",
+        "--reason-code",
+        "dependency-restored",
     ]);
     assert_eq!(code, 1, "{refused:#}");
     assert_eq!(refused["command"], "erasure replay");
@@ -379,6 +383,8 @@ async fn the_dead_letter_verbs_refuse_a_database_that_is_not_activated() {
             "00000000-0000-4000-8000-000000000001",
             "--expected-generation",
             "1",
+            "--reason-code",
+            "dependency-restored",
         ],
         vec!["erasure", "status", "--runtime-config", &runtime],
         vec!["erasure", "list", "--runtime-config", &runtime],
@@ -391,6 +397,8 @@ async fn the_dead_letter_verbs_refuse_a_database_that_is_not_activated() {
             "00000000-0000-4000-8000-000000000001",
             "--expected-generation",
             "1",
+            "--reason-code",
+            "dependency-restored",
         ],
     ] {
         let (code, report) = ctl(&arguments);
