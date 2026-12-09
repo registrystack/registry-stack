@@ -18,8 +18,10 @@
 - BREAKING: The reference Helm chart serves an application whose checked
   manifest declares no functions with its page listener only, and refuses a
   `functions` upstream or function connections for it at render. Migration:
-  remove them, and rebuild and re-pin the reference host from this release in
-  the same upgrade. A host built from v0.56.0 exits without a functions door.
+  remove them, and pin a v0.56.1 host, preferably the published
+  `functions-host` image at the digest in the verified release manifest, or one
+  rebuilt from this release, in the same upgrade. A host built from v0.56.0
+  exits without a functions door.
   `deploy/one_host_config.py --chart-pages` prepares the chart's Session
   runtime file and gateway from the service's own Session inputs.
 - The reference chart mounts a pre-staged BReg package from a relative claim
