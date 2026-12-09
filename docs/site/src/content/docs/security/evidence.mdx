@@ -93,7 +93,8 @@ The wallet-facing services record refused requests the same way. Evidence OID4VC
 `evidence_oid4vp_request_refusals_total{check}`. Each writes one bounded `request refused` log line
 with the check name, with `decision` and `suppressed`, and for OID4VP also the answer's trace id.
 The checks cover a missing or malformed bearer credential, a token that fails verification, a
-missing scope or client, a task grant the offer cannot use, an unusable single-use code or access
+missing scope or client, a missing or empty token subject (`token-subject`) on OID4VP session
+creation, a task grant the offer cannot use, an unusable single-use code or access
 token, an Evidence refusal, a session read that belongs to another principal, an unknown or foreign
 session status, and a spent request budget. An issuer key set that cannot be reached answers `503`
 from both wallet services and counts under `key-source-unavailable`, so alert on that check rather
@@ -260,7 +261,7 @@ From v0.56.1, `evidence-oid4vp` ships as a release binary and container image (`
   - **Wallet-facing (public HTTPS origin, unauthenticated):** `GET` under `/v1/requests/` (signed request object by `requestId`) and `POST` under `/v1/responses/` (encrypted wallet response by `requestId`), plus `GET /.well-known/did.json` when a `decentralized-identifier` (`did:web`) client identifier is configured and `GET /v1/jwks` when an EdDSA client identifier (`decentralized-identifier` or `pre-registered`) is configured.
   - **Service-facing (private network, bearer-authenticated):** `POST /v1/sessions` and `GET /v1/sessions/{sessionReference}` for portal callers carrying an applicant token, and `POST /v1/presentations/read` for the Evidence service credential only.
   - **Operational (probes and private telemetry):** `GET /health` and `GET /ready` on the main listener, plus optional `GET /metrics` on the separate `metricsListener`.
-- **Session principal and resident binding.** The verifier binds each session to the caller token principal (`issuer`, `subject`, `client`), not to a resident. A service actor configured under `applicantTokens.issuers` (`actorKind: service` or `clientActorKinds`) must present a token carrying `sub`, because a `sub`-less client-credentials token opens a session (`201`) that Evidence cannot read (`404`). When a shared service actor opens sessions for residents, resident binding comes from a comparison the reviewed pack performs against the expected record, which Evidence does not enforce itself. For a credential that carries no resident claim, use `subjectLink: possession` and an authority check in the calling application. See [Limits a deployment accepts](#limits-a-deployment-accepts).
+- **Session principal and resident binding.** The verifier binds each session to the verified caller token principal (`issuer`, `subject`, `client`), and the resident comes from the token subject (`sub`), never from a request body member. A verified applicant token whose `sub` claim is missing or empty is refused at `POST /v1/sessions` with `403 forbidden` under the `token-subject` check and creates no session. For native Registry Session sign-in kinds, a service function opens verifier sessions as the signed-in resident through Session `asCaller` (declaring a module with `product: evidence-oid4vp` on a dedicated verifier audience), so each resident gets their own session binding, status polling, rate limits, and audit pseudonym, and another resident's Evidence request naming that session reference gets a verifier `404` and an Evidence `503 source.unavailable` with no `disclosure-release` audit entry. Standalone portals outside Session can use an RFC 8693 delegated token whose `sub` is the resident. External Session sign-in kinds keep a shared service actor (`actorKind: service` with a non-empty `sub`), which binds no resident at the session level, until external product-token exchange grants enforce scopes. Under every mode, the relying party still states the principal to Evidence, and cross-device relay plus credential-to-resident binding remain accepted residuals: a session-to-resident link does not prove the presenter is the resident or that the credential belongs to the resident. When a shared service actor opens sessions, or when a credential must be linked to a resident beyond session ownership, resident binding comes from a comparison the reviewed pack performs against the expected record (which Evidence does not enforce itself) or from `subjectLink: possession` paired with an authority check in the calling application. See [Limits a deployment accepts](#limits-a-deployment-accepts).
 - **Operator obligations.** Terminate TLS at the ingress and expose only the wallet-facing routes on `publicBaseUrl`. Apply per-source-IP rate limiting at the ingress in front of `/v1/requests/` and `/v1/responses/`, because the verifier's built-in wallet limiters share one key across all wallets. Run one replica because session state lives in memory only. Follow the [secret root and file rules](../hardening-checklist/#secret-files) for `secretProviders.file.root` and mounted key material (request-signing JWK, X.509 chain if used, and `audit.hashKeyRef`), and pass secrets by reference rather than in ConfigMaps or Helm values. Persist the audit log to durable storage (for example a dedicated volume mounted at `/var/lib/registry-evidence-oid4vp`, or durable collection when `audit.destination: stdout` is used). Rotate X.509 client-identifier certificates and restart before `notAfter`, because `/ready` reports `503` once any configured certificate expires. Restrict egress to DNS and the configured OIDC token issuer and JWKS hosts.
 
 {/* Evidence: release/docker/Dockerfile.evidence-oid4vp;
@@ -269,9 +270,18 @@ From v0.56.1, `evidence-oid4vp` ships as a release binary and container image (`
     crates/registry-evidence-oid4vp/src/session.rs, SessionStore;
     crates/registry-evidence-oid4vp/src/config.rs, maximum_held_presentation_bytes;
     crates/registry-evidence-oid4vp/tests/responses.rs,
-    service_actor_opens_session_and_requires_sub_for_evidence_read;
+    service_actor_with_sub_opens_session_and_sub_less_token_is_refused,
+    per_person_sessions_refuse_wrong_resident_status_and_read;
+    crates/registry-evidence-oid4vp/tests/refusal_recording.rs,
+    each_refusal_is_counted_and_logged_under_its_check;
+    crates/registry-evidence-oid4vp/tests/evidence_journey.rs,
+    wrong_resident_session_reference_is_refused_without_disclosure_or_canary_leak;
     crates/registry-evidence/src/wallet_channel_tests.rs,
-    attribute_match_refuses_a_presentation_whose_disclosed_claims_miss_the_resident;
+    attribute_match_refuses_a_presentation_whose_disclosed_claims_miss_the_resident,
+    wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak;
+    crates/registry-session/src/config.rs, ModuleProduct::EvidenceOid4vp;
+    crates/registry-session/tests/functions.rs,
+    evidence_oid4vp_as_caller_swap_delivers_resident_token_matching_caller_header_and_refuses_unadmitted_kind;
     products/evidence/contracts/oid4vp-profile.yaml, service_boundary, endpoints;
     products/evidence/contracts/security-invariant-matrix.yaml, oid4vp_verifier_service;
     products/evidence/OPERATOR-CONTRACT.md;

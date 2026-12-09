@@ -1336,7 +1336,8 @@ mod tests {
     #[test]
     fn the_refusal_counter_declares_every_check_and_publishes_it_at_zero() {
         let rendered = Metrics::default().render(None);
-        for check in FailedCheck::ALL {
+        let declared = || FailedCheck::shared().chain([FailedCheck::Membership]);
+        for check in declared() {
             assert!(
                 rendered.contains(&format!(
                     "breg_request_refusals_total{{check=\"{}\"}} 0\n",
@@ -1347,7 +1348,7 @@ mod tests {
             );
         }
         let recorder = new_refusal_recorder();
-        for check in FailedCheck::ALL {
+        for check in declared() {
             let _ = recorder.record(check);
             assert_eq!(recorder.counter().get(&[check.as_str()]), Some(1));
         }

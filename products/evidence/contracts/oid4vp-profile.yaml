@@ -42,10 +42,12 @@ service_boundary:
     - No Evidence crate depends on it at runtime. The dependency runs one way only.
 endpoints:
   - path: POST /v1/sessions
-    authorization: applicant bearer token, verified as a resource server through the shared OIDC primitive
+    authorization: applicant bearer token with a non-empty sub claim, verified as a resource server through the shared OIDC primitive
     rule: >-
       Starts one presentation exchange under a named policy for the
-      authenticated applicant. The body is one JSON object with one member,
+      authenticated applicant. A verified token whose sub claim is missing or
+      empty is refused with 403 forbidden under the token-subject check and
+      creates no session. The body is one JSON object with one member,
       policy. It returns reference, requestUri, walletInvocation and
       expiresAt. The audit entry is written before the session is released; a
       session the journal did not accept is discarded. A full store is refused

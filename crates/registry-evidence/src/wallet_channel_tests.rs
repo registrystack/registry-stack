@@ -1494,3 +1494,67 @@ async fn attribute_match_refuses_a_presentation_whose_disclosed_claims_miss_the_
     );
     wallet.verify().await;
 }
+
+/// With per-person verifier sessions, resident B naming resident A's session reference receives
+/// a verifier 404 (`session-not-found`), which Evidence maps to `503 source.unavailable` with no
+/// `disclosure-release` audit entry and no canary leaked in the problem body or audit log.
+#[tokio::test]
+async fn wrong_resident_verifier_not_found_is_source_unavailable_without_disclosure_or_canary_leak()
+{
+    const RESIDENT_A: &str = "resident-a-canary-9142";
+    const RESIDENT_B: &str = "resident-b-canary-7731";
+    const SESSION_REF_A: &str = "session-ref-resident-a-canary-5509";
+
+    let issuer = TrustedIssuer::generate();
+    let fixture = WalletRuntime::start(&issuer, &Deployment::standard()).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/presentations/read"))
+        .and(header("accept", "application/json"))
+        .and(header(
+            "authorization",
+            format!("Bearer {WALLET_TOKEN}").as_str(),
+        ))
+        .and(body_json(json!({
+            "reference": SESSION_REF_A,
+            "principal": {"issuer": APPLICANT_ISSUER, "subject": RESIDENT_B},
+        })))
+        .respond_with(
+            ResponseTemplate::new(404)
+                .insert_header("traceparent", TRACEPARENT)
+                .set_body_raw(
+                    br#"{"type":"https://id.registrystack.org/problems/registry-evidence-oid4vp/session-not-found","title":"Session not found","status":404,"detail":"no such session"}"#.to_vec(),
+                    "application/problem+json",
+                ),
+        )
+        .expect(1)
+        .mount(&fixture.wallet)
+        .await;
+
+    let response = authorized(fixture.http().post("/v1/evidence"))
+        .json(&request(
+            ADULT_REQUIREMENT,
+            ELIGIBILITY_PURPOSE,
+            vec![requested_subject(
+                "subject",
+                SESSION_PROFILE,
+                Some([
+                    ("session_reference", SESSION_REF_A),
+                    ("applicant_issuer", APPLICANT_ISSUER),
+                    ("applicant_subject", RESIDENT_B),
+                ]),
+            )],
+        ))
+        .await;
+    response.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+    let problem: Value = response.json();
+    assert_eq!(problem["code"], json!("source.unavailable"));
+    let audit = fs::read_to_string(&fixture.prepared.audit_path).expect("audit is readable");
+    assert_eq!(audit.matches("\"phase\":\"disclosure-release\"").count(), 0);
+    for canary in [RESIDENT_A, RESIDENT_B, SESSION_REF_A] {
+        assert!(
+            !format!("{problem}{audit}").contains(canary),
+            "{canary} leaked"
+        );
+    }
+    fixture.wallet.verify().await;
+}

@@ -838,6 +838,10 @@ async fn create_session(
         Ok(principal) => principal,
         Err(response) => return response,
     };
+    if principal.subject.is_none() {
+        service.metrics.record(Event::SessionRefusedAuthentication);
+        return forbidden(FailedCheck::TokenSubject);
+    }
     if let Err(response) = admit(
         &service.session_limiter,
         &principal.rate_key(),

@@ -91,6 +91,8 @@ failed_checks! {
     TokenTime => "token-time",
     /// Client not on the verifier's allow list, or the matched client is unusable.
     TokenClient => "token-client",
+    /// A required token subject (`sub`) is missing or empty.
+    TokenSubject => "token-subject",
     /// An exchanged token whose assertion issuer is not allowed or not declared.
     TokenAssertionIssuer => "token-assertion-issuer",
     /// A required identity claim is missing or malformed (principal, subject, issuer, expiry).
@@ -172,7 +174,7 @@ impl FailedCheck {
     }
 
     fn is_shared(self) -> bool {
-        self != Self::Membership
+        !matches!(self, Self::Membership | Self::TokenSubject)
     }
 
     /// The refusal class of this check. Exhaustive, so a new member cannot
@@ -201,6 +203,7 @@ impl FailedCheck {
             | Self::DeliveryBinding
             | Self::HostOrigin => RefusalClass::Credential,
             Self::TokenClient
+            | Self::TokenSubject
             | Self::ActorKind
             | Self::Scope
             | Self::AccessProfile
@@ -594,8 +597,8 @@ mod tests {
 
     #[test]
     fn the_set_is_closed_unique_and_in_declaration_order() {
-        assert_eq!(FailedCheck::ALL.len(), 46);
-        assert_eq!(FailedCheck::COUNT, 46);
+        assert_eq!(FailedCheck::ALL.len(), 47);
+        assert_eq!(FailedCheck::COUNT, 47);
         let mut seen = std::collections::HashSet::new();
         for (index, check) in FailedCheck::ALL.iter().enumerate() {
             assert_eq!(*check as usize, index);
@@ -625,6 +628,7 @@ mod tests {
             ("TokenAudience", "token-audience"),
             ("TokenTime", "token-time"),
             ("TokenClient", "token-client"),
+            ("TokenSubject", "token-subject"),
             ("TokenAssertionIssuer", "token-assertion-issuer"),
             ("TokenClaims", "token-claims"),
             ("ActorKind", "actor-kind"),
@@ -687,6 +691,7 @@ mod tests {
             (FailedCheck::TokenAudience, Credential),
             (FailedCheck::TokenTime, Credential),
             (FailedCheck::TokenClient, Admission),
+            (FailedCheck::TokenSubject, Admission),
             (FailedCheck::TokenAssertionIssuer, Credential),
             (FailedCheck::TokenClaims, Credential),
             (FailedCheck::ActorKind, Admission),
@@ -763,6 +768,7 @@ mod recorder_tests {
         let text = out.finish();
         assert!(text.contains("breg_request_refusals_total{check=\"scope\"} 0"));
         assert!(!text.contains("check=\"membership\""));
+        assert!(!text.contains("check=\"token-subject\""));
         assert_eq!(text.lines().filter(|l| l.starts_with("breg_")).count(), 45);
     }
 
@@ -786,8 +792,11 @@ mod recorder_tests {
 
     #[test]
     fn a_recorder_with_product_checks_exposes_them_at_zero() {
-        let recorder =
-            RefusalRecorder::with_additional_checks("breg", &[FailedCheck::Membership]).unwrap();
+        let recorder = RefusalRecorder::with_additional_checks(
+            "breg",
+            &[FailedCheck::Membership, FailedCheck::TokenSubject],
+        )
+        .unwrap();
         let mut out = Exposition::new();
         recorder.counter().write(&mut out).unwrap();
         let text = out.finish();
@@ -899,8 +908,11 @@ mod recorder_tests {
 
     #[test]
     fn every_member_is_counted_and_logged_under_its_own_label() {
-        let recorder =
-            RefusalRecorder::with_additional_checks("breg", &[FailedCheck::Membership]).unwrap();
+        let recorder = RefusalRecorder::with_additional_checks(
+            "breg",
+            &[FailedCheck::Membership, FailedCheck::TokenSubject],
+        )
+        .unwrap();
         for check in FailedCheck::ALL {
             let label = check.as_str();
             let output = captured(|| {

@@ -55,6 +55,7 @@ fn count(service: &VerifierService, check: FailedCheck) -> u64 {
 
 fn total(service: &VerifierService) -> u64 {
     FailedCheck::shared()
+        .chain([FailedCheck::TokenSubject])
         .map(|check| count(service, check))
         .sum()
 }
@@ -120,13 +121,14 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
 
     let harness = Harness::new(&Options::default()).await;
     let (server, service) = harness.server().await;
-    // Nothing is counted before a refusal, and every shared check is declared.
-    for check in FailedCheck::shared() {
+    // Nothing is counted before a refusal, and every declared check is registered.
+    for check in FailedCheck::shared().chain([FailedCheck::TokenSubject]) {
         assert_eq!(count(&service, check), 0);
     }
     let issuer = harness.idp.issuer().to_string();
     let creator = harness.applicant_token("portal", "user-1");
     let other = harness.applicant_token("portal", "user-2");
+    let empty_subject = harness.applicant_token("portal", "");
     let unscoped = harness.token("portal", "user-1", "something:else");
     let reader = harness.evidence_token();
     let applicant_as_reader = harness.token("portal", "user-1", "oid4vp:read-result");
@@ -134,6 +136,7 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
     let canaries = Canaries(vec![
         creator.clone(),
         other.clone(),
+        empty_subject.clone(),
         unscoped.clone(),
         reader.clone(),
         "user-1".to_owned(),
@@ -228,6 +231,15 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
         FailedCheck::Scope,
         403,
         create(Some(bearer(&unscoped))).into_future(),
+    )
+    .await;
+    expect(
+        s,
+        l,
+        c,
+        FailedCheck::TokenSubject,
+        403,
+        create(Some(bearer(&empty_subject))).into_future(),
     )
     .await;
     expect(

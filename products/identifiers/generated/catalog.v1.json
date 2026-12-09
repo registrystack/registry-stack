@@ -7546,7 +7546,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
-        "sha256": "2c3b3841865ba129335ed7d00c64a555802297e5c238deea6713c98ee6303c8d",
+        "sha256": "0911bc34f65b460180650cd09aa1454d2d4d7b85c9a3dff57effd6c605b02599",
         "mediaType": "application/schema+json"
       }
     },
@@ -7564,7 +7564,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "e7bdc7c8547f8dd2c8e44580a820f853cee9501146e537042fc55a4b972608f6",
+        "sha256": "569f1cfa747f95243324239f8b5c3f12f138a0a4044547e50efdc42b9621c466",
         "mediaType": "application/schema+json"
       }
     },

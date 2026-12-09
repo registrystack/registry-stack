@@ -338,6 +338,8 @@ pub enum ModuleProduct {
     Coordinator,
     Documents,
     Evidence,
+    #[serde(rename = "evidence-oid4vp")]
+    EvidenceOid4vp,
     Messaging,
     Render,
     Scheduling,
@@ -352,6 +354,7 @@ impl ModuleProduct {
             Self::Coordinator => "coordinator",
             Self::Documents => "documents",
             Self::Evidence => "evidence",
+            Self::EvidenceOid4vp => "evidence-oid4vp",
             Self::Messaging => "messaging",
             Self::Render => "render",
             Self::Scheduling => "scheduling",
@@ -2735,6 +2738,53 @@ audit:
             load(gateway).is_ok(),
             "same-class functions and page routes can share"
         );
+    }
+
+    #[test]
+    fn evidence_oid4vp_product_serializes_with_hyphen_and_requires_dedicated_audience() {
+        assert_eq!(ModuleProduct::EvidenceOid4vp.as_str(), "evidence-oid4vp");
+        assert_eq!(
+            serde_json::to_string(&ModuleProduct::EvidenceOid4vp).expect("serializes"),
+            "\"evidence-oid4vp\""
+        );
+        let valid = document().replace(
+            "pages:\n",
+            "  - id: verifier\n    product: evidence-oid4vp\n    prefix: /api/verifier/\n    audience: https://verifier.example/api\n    signIns: [citizen]\npages:\n",
+        );
+        let loaded = load(&valid).expect("evidence-oid4vp with dedicated audience loads");
+        let verifier = loaded
+            .modules
+            .iter()
+            .find(|module| module.id.as_str() == "verifier")
+            .expect("verifier module");
+        assert_eq!(verifier.product, Some(ModuleProduct::EvidenceOid4vp));
+
+        for (audience, code, pointer) in [
+            (
+                "person",
+                "platform.session-runtime.person-product-required",
+                "/modules/3/product",
+            ),
+            (
+                "https://api.example/person",
+                "platform.session-runtime.person-product-required",
+                "/modules/3/product",
+            ),
+            (
+                "https://casework.example/api",
+                "platform.session-runtime.dedicated-audience-shared",
+                "/modules/3/audience",
+            ),
+        ] {
+            let text = valid.replace("https://verifier.example/api", audience);
+            let findings = findings_of(&text);
+            assert!(
+                findings
+                    .iter()
+                    .any(|(found_code, found_path)| found_code == code && found_path == pointer),
+                "audience {audience}: expected {code} at {pointer}, got {findings:?}"
+            );
+        }
     }
 
     #[test]

@@ -1137,3 +1137,94 @@ async fn each_pass_ends_once_in_the_journal() {
         assert!(!sink.text().contains(secret), "the audit carries {secret}");
     }
 }
+
+#[tokio::test]
+async fn evidence_oid4vp_as_caller_swap_delivers_resident_token_matching_caller_header_and_refuses_unadmitted_kind(
+) {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    use serde_json::Value;
+
+    const VERIFIER_AUDIENCE: &str = "https://verifier.example/api";
+
+    let sink = AuditSink::default();
+    let harness = Harness::start_with(Options {
+        audit_sink: Some(sink.clone()),
+        functions: true,
+        edit: Box::new(|text| {
+            text.replace(
+                "functions:\n",
+                &format!(
+                    "  - id: verifier\n    product: evidence-oid4vp\n    prefix: /api/verifier/\n    audience: {VERIFIER_AUDIENCE}\n    signIns: [citizen]\nfunctions:\n"
+                ),
+            )
+            .replace(
+                "asCaller: [{product: permits, module: breg}, {product: casework, module: casework}]",
+                "asCaller: [{product: permits, module: breg}, {product: casework, module: casework}, {product: verifier, module: verifier}]",
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+
+    // A resident signed in under an admitted native kind calls the function, receives
+    // `registry-call-caller` and a pass, and swaps the pass as caller for their own
+    // verifier-audience token whose `sub` and `iss` match `registry-call-caller`.
+    let citizen = harness.sign_in("/apply/", "citizen-resident-a").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    assert_eq!(call.status, StatusCode::OK);
+    let pass = call.header("registry-call-pass").expect("a call pass");
+    let caller_raw = call
+        .header("registry-call-caller")
+        .expect("registry-call-caller header");
+    let caller: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(caller_raw)
+            .expect("base64url caller header"),
+    )
+    .expect("caller header JSON");
+    assert_eq!(caller["kind"], "person");
+    assert_eq!(caller["via"], "page");
+    assert_eq!(caller["person"]["subject"], "citizen-resident-a");
+    assert_eq!(caller["person"]["issuer"], harness.issuer.origin());
+
+    let swap = harness
+        .door("POST", "/pass/products/verifier/v1/sessions", Some(pass))
+        .await;
+    assert_eq!(swap.status, StatusCode::OK);
+    let token = bearer(&swap);
+    let payload = token.split('.').nth(1).expect("JWT payload");
+    let claims: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(payload)
+            .expect("base64url JWT payload"),
+    )
+    .expect("JWT claims JSON");
+    assert_eq!(claims["aud"], VERIFIER_AUDIENCE);
+    assert_eq!(
+        claims["sub"], caller["person"]["subject"],
+        "verifier token sub must equal registry-call-caller person.subject"
+    );
+    assert_eq!(
+        claims["iss"], caller["person"]["issuer"],
+        "verifier token iss must equal registry-call-caller person.issuer"
+    );
+
+    // A caller signed in under a kind the `evidence-oid4vp` module does not admit (`staff`)
+    // is refused when the function tries to swap its pass for the verifier module.
+    let staff = harness.sign_in("/staff/", "staff-reviewer-1").await;
+    let staff_call = harness.function_call(&staff.cookie).await;
+    assert_eq!(staff_call.status, StatusCode::OK);
+    let staff_pass = staff_call
+        .header("registry-call-pass")
+        .expect("a staff call pass");
+    let refused = harness
+        .door(
+            "POST",
+            "/pass/products/verifier/v1/sessions",
+            Some(staff_pass),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.header("authorization"), None);
+}

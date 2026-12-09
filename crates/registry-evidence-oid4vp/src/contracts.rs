@@ -57,7 +57,7 @@ pub fn openapi_document() -> Value {
                     "201": json_response("Session created", "CreateSessionResponse"),
                     "400": problem_response("The body is not a JSON object with one policy member"),
                     "401": bearer_problem_response("The applicant token is missing or refused"),
-                    "403": problem_response("The caller is not authorized for this operation"),
+                    "403": problem_response("The caller is not authorized for this operation, or the applicant token carries no non-empty sub claim"),
                     "408": problem_response("The configured request deadline elapsed"),
                     "413": problem_response("The request body exceeds the configured byte limit"),
                     "415": problem_response("The request is not application/json"),

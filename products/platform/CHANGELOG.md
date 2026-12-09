@@ -16,6 +16,15 @@
   public functions that act as a service. Regenerate kept `access-report.txt`
   files with `rstack service access-report --write`, and regenerate saved JSON
   baselines from earlier releases (or compare with `--since`).
+- Registry Session adds `product: evidence-oid4vp` on module declarations,
+  requiring a dedicated verifier audience (never `person` or `personAudience`).
+  Service functions can open OpenID4VP presentation sessions as the signed-in
+  resident through `asCaller` for native sign-in kinds, with
+  `registry-call-caller` `subject` and `issuer` matching the swapped verifier
+  token's `sub` and `iss`. External sign-in kinds keep a shared service actor
+  until external product-token exchange grants enforce scopes.
+- `registry-platform-authcommon` adds the product-scoped `FailedCheck::TokenSubject`
+  (`token-subject`, admission class, HTTP 403) refusal check.
 
 ## 0.56.1
 

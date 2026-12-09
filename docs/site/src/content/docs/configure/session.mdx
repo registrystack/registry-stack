@@ -601,7 +601,7 @@ Keep this profile out of hosted role grants.
 When using several identity providers, limit each client-bound profile to its provider's own set of Records.
 The ownership predicate compares `sub` with the stored owner. If two providers issue the same `sub`, it can match the same Record wherever both profiles can reach it.
 
-Casework and Document Store profiles require scopes. Keep those modules outside this scope-free 1.0.3 sign-in kind.
+Casework, Document Store, and Evidence OpenID4VP verifier (`evidence-oid4vp`) tokens require scopes. Keep those modules outside this scope-free 1.0.3 sign-in kind, and keep a shared service actor for verifier sessions under external kinds until external exchange grants enforce scopes.
 
 Set the exchange client's product token lifetime to at most 3600 seconds.
 The session ends at the earliest idle, absolute or product token deadline. The person signs in again when it ends.
@@ -652,6 +652,24 @@ Give a module declaring `product: casework` a dedicated audience and list the
 sign-in kinds allowed to reach it. Ordinary calls receive the Casework bearer.
 
 {/* Evidence: crates/registry-session/src/check.rs decide_route, module_call. */}
+
+## Configure an Evidence OpenID4VP verifier route
+
+Give a module declaring `product: evidence-oid4vp` its own dedicated audience URI
+(never `person` or `personAudience`) and list the native sign-in kinds allowed to
+open presentation sessions under `signIns`. List `{product: <alias>, module: <id>}`
+under a service function's `asCaller` so the function swaps its call pass for the
+signed-in resident's own verifier-audience token (keeping `asService` for its
+Evidence call). For native sign-in kinds, the `person.subject` and `person.issuer`
+in `registry-call-caller` match the swapped verifier token's `sub` and `iss`, so
+the function can pass the resident's principal to Evidence without holding the
+token. External sign-in kinds keep a shared service actor until external
+product-token exchange grants enforce scopes.
+
+{/* Evidence: crates/registry-session/src/config.rs ModuleProduct::EvidenceOid4vp,
+    evidence_oid4vp_product_serializes_with_hyphen_and_requires_dedicated_audience;
+    crates/registry-session/tests/functions.rs
+    evidence_oid4vp_as_caller_swap_delivers_resident_token_matching_caller_header_and_refuses_unadmitted_kind. */}
 
 ## Configure Casework source reads
 
