@@ -46,6 +46,14 @@
 {{- printf "%s-messaging-%s" (include "registry-stack.fullname" .) .Values.messaging.operation.name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
+{{- define "registry-stack.documentsName" -}}
+{{- printf "%s-documents" (include "registry-stack.fullname" . | trunc 53 | trimSuffix "-") }}
+{{- end }}
+
+{{- define "registry-stack.documentsOperationName" -}}
+{{- printf "%s-documents-%s" (include "registry-stack.fullname" .) .Values.documents.operation.name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
 {{- define "registry-stack.evidenceName" -}}
 {{- printf "%s-evidence" (include "registry-stack.fullname" . | trunc 54 | trimSuffix "-") }}
 {{- end }}

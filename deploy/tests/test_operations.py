@@ -1099,11 +1099,11 @@ class RenderJobTest(unittest.TestCase):
     def test_operation_jobs_render_with_the_other_product_jobs_off(self):
         # A values file may leave another product's operation on; the chart
         # validates the whole values document, even for one template.
-        for module in ("coordinator", "messaging", "casework", "evidence"):
+        for module in ("coordinator", "messaging", "documents", "casework", "evidence"):
             self.target[module] = {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}}
         self.args.values.write_text(json.dumps(self.target))
         _, values = self.render("status")
-        for module in ("coordinator", "messaging", "casework", "evidence"):
+        for module in ("coordinator", "messaging", "documents", "casework", "evidence"):
             with self.subTest(module=module):
                 self.assertIs(values[module]["operation"]["enabled"], False)
                 self.assertEqual(values[module]["operation"]["kind"], "apply")
@@ -1656,22 +1656,26 @@ class FrontStopStartTest(StopTest):
         self.installation().apply_release(serve=False)
         self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
 
-    def test_release_values_keep_coordinator_and_messaging_jobs_off(self):
+    def test_release_values_keep_coordinator_messaging_and_documents_jobs_off(self):
         # Their Jobs render whenever operation.enabled is set, serving or not.
         target = {
             "breg": {"enabled": True, "serve": True},
             "coordinator": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
             "messaging": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
+            "documents": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
         }
         for serve in (True, False):
             values = release_values(target, serve=serve)
             self.assertIs(values["coordinator"]["operation"]["enabled"], False)
             self.assertIs(values["messaging"]["operation"]["enabled"], False)
+            self.assertIs(values["documents"]["operation"]["enabled"], False)
+            self.assertEqual(values["documents"]["operation"]["kind"], "apply")
             self.assertEqual(values["coordinator"]["operation"]["kind"], "apply")
         # Values without them, such as a recorded release, gain no keys.
         values = release_values({"breg": {"enabled": True, "serve": True}}, serve=True)
         self.assertNotIn("coordinator", values)
         self.assertNotIn("messaging", values)
+        self.assertNotIn("documents", values)
 
     def test_a_release_without_the_front_is_unchanged(self):
         target = {"breg": {"enabled": True, "serve": True}, "session": {"enabled": False, "serve": True}}

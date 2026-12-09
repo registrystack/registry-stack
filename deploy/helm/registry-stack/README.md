@@ -15,13 +15,15 @@ reference manifest and native Session CLI. The chart-cluster CI job tests
 the chart with binaries built from the same checkout. Full deployment with
 the complete reference release image and tool set is still unverified.
 
-This chart deploys eight independently controlled workloads:
+This chart deploys nine independently controlled workloads:
 
 - Base Registry Engine (BReg) from a Registry Stack release image.
 - Registry Casework from the same Registry Stack release.
 - Registry Evidence from the same Registry Stack release.
 - Registry Coordinator from the same Registry Stack release.
 - Registry Messaging from the same Registry Stack release.
+- Registry Document Store, held out of releases, from an image built from
+  the commit that carries this chart.
 - One prebuilt Registry App Kit image supplied by the adopter.
 - Registry Session and its Envoy gateway, the one public front of a service
   project, from the same Registry Stack release.
@@ -58,7 +60,7 @@ the same chart as a separate release in its own namespace. Its reviewed
 images get their own Services, HTTPS routes and NetworkPolicies.
 
 The default full name is `<release>-registry-stack`. Serving resources append
-`-breg`, `-app-kit`, `-casework`, `-coordinator`, `-messaging`, `-evidence`, `-evidence-oid4vp`, `-session`, or `-application`. Operation resources append
+`-breg`, `-app-kit`, `-casework`, `-coordinator`, `-messaging`, `-documents`, `-evidence`, `-evidence-oid4vp`, `-session`, or `-application`. Operation resources append
 the component and explicit operation name.
 `fullnameOverride` replaces the full-name prefix. The chart emits resources
 into the Helm release namespace and never hard-codes one.
@@ -72,6 +74,8 @@ Every image is `repository@sha256:<digest>`. Tags are not accepted. Supply:
 - `casework.image.repository` and `casework.image.digest` from that manifest.
 - `coordinator.image.repository` and `.digest`, and
   `messaging.image.repository` and `.digest`, from that manifest.
+- `documents.image.repository` and `.digest` for the Document Store image
+  you build, because no release manifest names one yet.
 - `evidence.image.repository` and `evidence.image.digest` from that manifest.
 - `evidence.transitProxy.image.repository` and `.digest` for the reviewed
   workload-local Vault/OpenBao proxy image.
@@ -420,6 +424,61 @@ Coordinator's `networkPolicy.ingress` lists the callers that start runs.
 Each product's `dependencyEgress` admits PostgreSQL and the issuer, and
 Messaging's also admits the mail relay.
 
+## Document Store input contract
+
+The Document Store holds document bytes in custody for an owning system and
+releases an exact, verified version to the recipient a document grant names.
+It is held out of releases, so build its image from the commit that carries
+this chart: `documents` is the entrypoint and `documentsctl` sits beside it in
+`/usr/local/bin`, as `messagingctl` does in the Messaging image. It serves one
+replica and has its own database roles. The inputs follow the Messaging
+contract:
+
+| Value | Existing input | Pod path |
+| --- | --- | --- |
+| `documents.runtimeConfig.configMapName` and `.key` | `DocumentsRuntimeConfig` file | `/etc/registry-documents/runtime.yaml` |
+| `documents.runtimeSecrets.secretName` | Runtime database, audit key, verifier, hook and storage secret files | `/etc/registry-documents/secrets/*` |
+| `documents.migrationSecrets.secretName` | Migration database files, apply Job only | `/etc/registry-documents/secrets/*` |
+| `documents.package.existingClaim` | Preloaded immutable package PVC | `/var/lib/registry-documents/package` read-only |
+| `documents.audit.existingClaim` | Retained audit PVC | `/var/lib/registry-documents/audit` read-write |
+
+Change the starter runtime file only where the chart differs:
+
+- `listener.bind: 0.0.0.0:8116` with `networkExposure: container-private`.
+- `secretProviders.file.root: /etc/registry-documents/secrets`.
+- `package.root: /var/lib/registry-documents/package`, and
+  `package.expectedDigest` equal to `documents.package.expectedDigest`.
+- `audit.path: /var/lib/registry-documents/audit/documents.ndjson`. The apply
+  Job writes its companion journal, `documents.documentsctl.ndjson`, beside
+  it. Provision the audit PVC root as a real directory owned by UID/GID 65532
+  with mode `0700`.
+- The chart publishes no metrics port. Omit `metricsListener`, or keep it on
+  the Pod's loopback.
+
+`storage.type: database`, the default, keeps document bytes in PostgreSQL.
+`storage.type: s3` needs no chart value: put its key files in the runtime
+Secret and admit the endpoint in `dependencyEgress`. No chart workload calls
+the Document Store, so `documents.networkPolicy.ingress` lists every caller,
+such as the ingress controller and the owning system. `dependencyEgress`
+admits PostgreSQL, the issuer, the content verifier, each hook destination
+and any object storage.
+
+Provision the database before the first apply, as the database owner, with
+`documentsctl provision` and the administrator URL, or apply the script
+`--print-sql` prints. `documents.operation` then renders one Job running
+`documentsctl plan`, `apply` or `status` with `--format json`. `apply` takes
+`operatorReference` and repeatable `backupReferences`, receives the migration
+Secret, applies the schema, records the package in the activation ledger in
+PostgreSQL and grants the runtime role. Set
+`documents.serve: false` and wait until the Document Store Pod has gone
+before you run `apply`: it waits at most five seconds for a verification,
+erasure or object-storage lock an old Pod still holds, then fails without
+activating. Set `serve: true` again once the report shows the package active.
+Delete the Job and its NetworkPolicy by their labels, as for Casework.
+
+The dead-letter commands, `documentsctl verification` and `documentsctl
+erasure`, are not chart operations.
+
 ## Session, gateway and application input contract
 
 Registry Session holds a person's tokens and answers the gateway's per-call
@@ -699,8 +758,9 @@ NetworkPolicy. The core workloads' own egress is not subject to this guard.
 
 The database manifests in `deploy/postgres` admit connections only from Pods
 labelled `registrystack.org/database-client: "true"`. The chart sets that
-label on BReg, Casework, Coordinator, Messaging and App Kit serving Pods. It
-also sets it on the BReg, Casework, Coordinator and Messaging operation Pods.
+label on BReg, Casework, Coordinator, Messaging, Document Store and App Kit
+serving Pods. It also sets it on the BReg, Casework, Coordinator, Messaging
+and Document Store operation Pods.
 Evidence and extension Pods do not carry it.
 
 A bounded test environment may lack real TLS names in cluster DNS, and an

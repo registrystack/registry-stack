@@ -119,7 +119,7 @@ def successor_job_values(deployed, target):
 
 def require_supported_bundle_workloads(values, declared=(), *, coordinator=False):
     """Keep workloads that require a separate shutdown procedure out of reviewed bundles."""
-    for product in (("messaging",) if coordinator else ("coordinator", "messaging")):
+    for product in (("messaging", "documents") if coordinator else ("coordinator", "messaging", "documents")):
         settings = values.get(product)
         if product in declared or (isinstance(settings, dict) and settings.get("enabled")):
             raise OperationError(
@@ -133,7 +133,7 @@ def release_values(target, *, serve):
     for module in ("breg", "casework", "evidence"):
         values.setdefault(module, {}).setdefault("operation", {})["enabled"] = False
     # Their operation Jobs render whenever enabled. Leave values without them unchanged.
-    for module in ("coordinator", "messaging"):
+    for module in ("coordinator", "messaging", "documents"):
         if module in values:
             values[module].setdefault("operation", {})["enabled"] = False
     if not serve:

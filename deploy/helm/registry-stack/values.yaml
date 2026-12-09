@@ -367,6 +367,82 @@ messaging:
   tolerations: []
   affinity: {}
 
+# Registry Document Store. Held out of releases: build the image yourself and
+# pin it by digest. Storage is whatever the runtime file declares: PostgreSQL
+# by default, or S3-compatible storage the operator admits in dependencyEgress.
+documents:
+  enabled: false
+  # Serving remains fenced until the reviewed package is active.
+  serve: false
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  runtimeConfig:
+    configMapName: ""
+    key: runtime.yaml
+  runtimeSecrets:
+    secretName: ""
+  # Migration database files, mounted only by the apply operation Job.
+  migrationSecrets:
+    secretName: ""
+  # Optional key in runtimeSecrets holding PEM roots for native HTTPS clients.
+  caBundleKey: ""
+  package:
+    existingClaim: ""
+    expectedDigest: ""
+    mountPath: /var/lib/registry-documents/package
+  audit:
+    existingClaim: ""
+    mountPath: /var/lib/registry-documents/audit
+  service:
+    type: ClusterIP
+    port: 8116
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    path: /
+    pathType: Prefix
+    tls:
+      secretName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  # One documentsctl command as a Job: plan, apply or status.
+  operation:
+    enabled: false
+    name: ""
+    kind: plan
+    operatorReference: ""
+    backupReferences: []
+    ttlSecondsAfterFinished: 86400
+    activeDeadlineSeconds: 1800
+  # No chart workload calls the Document Store; list its callers here.
+  # dependencyEgress must admit PostgreSQL, the issuer, the content verifier,
+  # every hook destination, and S3 storage when the runtime file uses it.
+  networkPolicy:
+    enabled: true
+    ingress: []
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    dependencyEgress: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 evidence:
   enabled: false
   # Serving is fenced until the reviewed authority has been activated.

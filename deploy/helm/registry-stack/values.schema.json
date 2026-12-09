@@ -473,6 +473,63 @@
         "affinity": {"type": "object"}
       }
     },
+    "documents": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "serve": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/digestImageWithPolicy"},
+        "runtimeConfig": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "configMapName": {"$ref": "#/definitions/dnsName"},
+            "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
+          }
+        },
+        "runtimeSecrets": {"$ref": "#/definitions/secretReference"},
+        "migrationSecrets": {"$ref": "#/definitions/secretReference"},
+        "caBundleKey": {"$ref": "#/definitions/optionalSecretKey"},
+        "package": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingClaim": {"$ref": "#/definitions/dnsName"},
+            "expectedDigest": {"$ref": "#/definitions/digest"},
+            "mountPath": {"const": "/var/lib/registry-documents/package"}
+          }
+        },
+        "audit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingClaim": {"$ref": "#/definitions/dnsName"},
+            "mountPath": {"const": "/var/lib/registry-documents/audit"}
+          }
+        },
+        "service": {"allOf": [{"$ref": "#/definitions/service"}, {"properties": {"type": {"const": "ClusterIP"}}}]},
+        "ingress": {"$ref": "#/definitions/ingress"},
+        "resources": {"$ref": "#/definitions/resources"},
+        "operation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "name": {"type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 30},
+            "kind": {"enum": ["plan", "apply", "status"]},
+            "operatorReference": {"type": "string", "maxLength": 256},
+            "backupReferences": {"type": "array", "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 512}},
+            "ttlSecondsAfterFinished": {"type": "integer", "minimum": 60, "maximum": 604800},
+            "activeDeadlineSeconds": {"type": "integer", "minimum": 60, "maximum": 7200}
+          }
+        },
+        "networkPolicy": {"$ref": "#/definitions/networkPolicy"},
+        "nodeSelector": {"$ref": "#/definitions/stringMap"},
+        "tolerations": {"type": "array", "items": {"type": "object"}},
+        "affinity": {"type": "object"}
+      }
+    },
     "evidence": {
       "type": "object",
       "additionalProperties": false,
@@ -628,6 +685,26 @@
     {
       "if": {"properties": {"messaging": {"properties": {"operation": {"properties": {"enabled": {"const": true}, "kind": {"const": "apply"}}}}}}},
       "then": {"properties": {"messaging": {"properties": {"migrationSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}}}}}}
+    },
+    {
+      "if": {"properties": {"documents": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},
+      "then": {"properties": {"documents": {"properties": {"serve": {"const": false}}}}}
+    },
+    {
+      "if": {"properties": {"documents": {"properties": {"serve": {"const": true}}}}},
+      "then": {"properties": {"documents": {"properties": {"enabled": {"const": true}}}}}
+    },
+    {
+      "if": {"properties": {"documents": {"properties": {"enabled": {"const": true}}}}},
+      "then": {"properties": {"staging": {"$ref": "#/definitions/requiredStaging"}, "documents": {"$ref": "#/definitions/requiredPackagedService"}}}
+    },
+    {
+      "if": {"properties": {"documents": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},
+      "then": {"properties": {"staging": {"$ref": "#/definitions/requiredStaging"}, "documents": {"$ref": "#/definitions/requiredPackagedServiceOperation"}}}
+    },
+    {
+      "if": {"properties": {"documents": {"properties": {"operation": {"properties": {"enabled": {"const": true}, "kind": {"const": "apply"}}}}}}},
+      "then": {"properties": {"documents": {"properties": {"migrationSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}}}}}}
     },
     {
       "if": {"properties": {"evidence": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},

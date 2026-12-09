@@ -1,0 +1,217 @@
+{{- if .Values.documents.operation.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "registry-stack.documentsOperationName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: documents-operation
+    registry.stack/operation: {{ .Values.documents.operation.kind | quote }}
+    registrystack.org/operation-id: {{ .Values.documents.operation.name | quote }}
+  annotations:
+    registrystack.org/package-digest: {{ .Values.documents.package.expectedDigest | quote }}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: {{ .Values.documents.operation.ttlSecondsAfterFinished }}
+  activeDeadlineSeconds: {{ .Values.documents.operation.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "documents-operation") | nindent 8 }}
+        registrystack.org/database-client: "true"
+        registry.stack/operation: {{ .Values.documents.operation.kind | quote }}
+        registrystack.org/operation-id: {{ .Values.documents.operation.name | quote }}
+      annotations:
+        registrystack.org/package-digest: {{ .Values.documents.package.expectedDigest | quote }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "registry-stack.podSecurityContext" . | nindent 8 }}
+      {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}
+      initContainers:
+        - name: stage-operation-inputs
+          image: {{ include "registry-stack.image" .Values.staging.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              mkdir -p /work/runtime/private /work/secrets/private
+              cp /staging/runtime/runtime.yaml /work/runtime/private/runtime.yaml
+              for source in /staging/runtime-secrets/*; do
+                [ -f "$source" ] || continue
+                target="/work/secrets/private/${source##*/}"
+                [ ! -e "$target" ]
+                cp "$source" "$target"
+                chmod 0400 "$target"
+              done
+              {{- if eq .Values.documents.operation.kind "apply" }}
+              for source in /staging/migration-secrets/*; do
+                [ -f "$source" ] || continue
+                target="/work/secrets/private/${source##*/}"
+                [ ! -e "$target" ]
+                cp "$source" "$target"
+                chmod 0400 "$target"
+              done
+              {{- end }}
+              chmod 0700 /work/runtime/private /work/secrets/private
+              chmod 0400 /work/runtime/private/runtime.yaml
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.staging.resources | nindent 12 }}
+          volumeMounts:
+            - name: runtime-source
+              mountPath: /staging/runtime
+              readOnly: true
+            - name: runtime-secret-source
+              mountPath: /staging/runtime-secrets
+              readOnly: true
+            {{- if eq .Values.documents.operation.kind "apply" }}
+            - name: migration-secret-source
+              mountPath: /staging/migration-secrets
+              readOnly: true
+            {{- end }}
+            - name: runtime-private
+              mountPath: /work/runtime
+            - name: secret-private
+              mountPath: /work/secrets
+      containers:
+        - name: documentsctl
+          image: {{ include "registry-stack.image" .Values.documents.image | quote }}
+          imagePullPolicy: {{ .Values.documents.image.pullPolicy }}
+          command:
+            - /usr/local/bin/documentsctl
+          args:
+            - {{ .Values.documents.operation.kind }}
+            - --runtime-config
+            - /etc/registry-documents/runtime.yaml
+            - --format
+            - json
+            {{- if eq .Values.documents.operation.kind "apply" }}
+            {{- with .Values.documents.operation.operatorReference }}
+            - --operator-reference
+            - {{ . | quote }}
+            {{- end }}
+            {{- range .Values.documents.operation.backupReferences }}
+            - --backup
+            - {{ . | quote }}
+            {{- end }}
+            {{- end }}
+          env:
+            - name: REGISTRY_STACK_OPERATION_KIND
+              value: {{ .Values.documents.operation.kind | quote }}
+            {{- with .Values.documents.caBundleKey }}
+            - name: SSL_CERT_FILE
+              value: {{ printf "/etc/registry-documents/secrets/%s" . | quote }}
+            {{- end }}
+          securityContext:
+            {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.documents.resources | nindent 12 }}
+          volumeMounts:
+            - name: runtime-private
+              mountPath: /etc/registry-documents/runtime.yaml
+              subPath: private/runtime.yaml
+              readOnly: true
+            - name: secret-private
+              mountPath: /etc/registry-documents/secrets
+              subPath: private
+              readOnly: true
+            - name: package
+              mountPath: {{ .Values.documents.package.mountPath }}
+              readOnly: true
+            - name: audit
+              mountPath: {{ .Values.documents.audit.mountPath }}
+      volumes:
+        - name: runtime-source
+          configMap:
+            name: {{ .Values.documents.runtimeConfig.configMapName }}
+            defaultMode: 0444
+            items:
+              - key: {{ .Values.documents.runtimeConfig.key }}
+                path: runtime.yaml
+        - name: runtime-secret-source
+          secret:
+            secretName: {{ .Values.documents.runtimeSecrets.secretName }}
+            defaultMode: 0444
+        {{- if eq .Values.documents.operation.kind "apply" }}
+        - name: migration-secret-source
+          secret:
+            secretName: {{ .Values.documents.migrationSecrets.secretName }}
+            defaultMode: 0444
+        {{- end }}
+        - name: runtime-private
+          emptyDir:
+            medium: Memory
+        - name: secret-private
+          emptyDir:
+            medium: Memory
+        - name: package
+          persistentVolumeClaim:
+            claimName: {{ .Values.documents.package.existingClaim }}
+            readOnly: true
+        - name: audit
+          persistentVolumeClaim:
+            claimName: {{ .Values.documents.audit.existingClaim }}
+      {{- with .Values.documents.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.documents.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.documents.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if .Values.documents.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "registry-stack.documentsOperationName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: documents-operation
+    registry.stack/operation: {{ .Values.documents.operation.kind | quote }}
+    registrystack.org/operation-id: {{ .Values.documents.operation.name | quote }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "documents-operation") | nindent 6 }}
+      registry.stack/operation: {{ .Values.documents.operation.kind | quote }}
+      registrystack.org/operation-id: {{ .Values.documents.operation.name | quote }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  {{- if or .Values.documents.networkPolicy.dns.enabled .Values.documents.networkPolicy.dependencyEgress }}
+  egress:
+    {{- if .Values.documents.networkPolicy.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.documents.networkPolicy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.documents.networkPolicy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- range .Values.documents.networkPolicy.dependencyEgress }}
+    - to:
+        - {{- toYaml .to | nindent 10 }}
+      ports:
+        {{- toYaml .ports | nindent 8 }}
+    {{- end }}
+  {{- else }}
+  egress: []
+  {{- end }}
+{{- end }}
+{{- end }}
