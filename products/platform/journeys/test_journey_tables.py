@@ -567,11 +567,10 @@ class KeycloakRecipe(unittest.TestCase):
                     runtime = {"oidc": oidc}
                 elif product == "coordinator":
                     oidc["accessProfiles"] = {"journey-producer": {
+                        "actsAs": "requester",
                         "requesterClients": [client],
                         "subjects": ["service-account"],
                         "requiredScopes": ["coordinator:start"],
-                        "workflows": ["delayed-follow-up"],
-                        "actions": ["start", "status"],
                     }}
                     runtime = {"deployment": {"authentication": oidc}}
                 else:
@@ -1098,8 +1097,19 @@ class CoordinatorJourneyDeployment(unittest.TestCase):
             self.assertEqual(keys.count("deployment"), 1)
             actual = yaml.safe_load(document)
             self.assertEqual(actual["connections"], yaml.safe_load(original)["connections"])
-            auth = actual["deployment"]["authentication"]
+            deployment = actual["deployment"]
+            self.assertNotIn("packages", deployment)
+            self.assertEqual(deployment["operatorProfiles"], [])
+            self.assertEqual(deployment["recoveryProfiles"], [])
+            self.assertEqual(
+                deployment["workflows"]["delayed-follow-up"]["startingProfiles"],
+                ["coordinator-producer"],
+            )
+            self.assertEqual(deployment["workflows"]["delayed-follow-up"]["operatorProfiles"], [])
+            self.assertEqual(deployment["workflows"]["delayed-follow-up"]["recoveryProfiles"], [])
+            auth = deployment["authentication"]
             self.assertEqual(auth["issuers"]["main"]["allowedClients"], "from-access-profiles")
+            self.assertEqual(auth["accessProfiles"]["coordinator-producer"]["actsAs"], "requester")
             self.assertEqual(auth["accessProfiles"]["coordinator-producer"]["subjects"], ["service-account"])
 
 
@@ -1145,11 +1155,10 @@ class ThunderIdRecipe(unittest.TestCase):
                     runtime = {"oidc": oidc}
                 elif product == "coordinator":
                     oidc["accessProfiles"] = {"journey-producer": {
+                        "actsAs": "requester",
                         "requesterClients": [client],
                         "subjects": ["service-account"],
                         "requiredScopes": ["coordinator:start"],
-                        "workflows": ["delayed-follow-up"],
-                        "actions": ["start", "status"],
                     }}
                     runtime = {"deployment": {"authentication": oidc}}
                 else:

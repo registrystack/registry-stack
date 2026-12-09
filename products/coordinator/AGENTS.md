@@ -27,10 +27,14 @@ receives the call, which decides it under its own authorization.
   is not thereby allowed the effects its workflow requests: every product decides
   each call it receives under its own policy, and a wait never renews an
   approval or creates downstream authority. A run belongs to the caller that
-  started it, and status and inspection follow that ownership and operator
-  policy. Status, inspection, and every run action also check the run's own
-  workflow: a run of a workflow the caller's policy does not list reads as
-  `run.not-visible`, and `list` leaves it out.
+  started it. A `requester` profile listed in a workflow's `startingProfiles`
+  may start runs and read or list its own runs in that workflow, never inspect
+  or recover them. An `operator` profile listed in a workflow's
+  `operatorProfiles` may read, list, inspect, and check any owner's runs in that
+  workflow, and one listed in `recoveryProfiles` (a subset of `operatorProfiles`)
+  may retry, cancel, or reconcile them. Status, inspection, and every run action
+  also check the run's own workflow: a run in a workflow that does not list the
+  caller's profile reads as `run.not-visible`, and `list` leaves it out.
 - A `wait-for` observes a named completion exposed by an accepted Operation, using
   `completion: {step, name}`. Casework results and bounded external reads share
   that contract. Wake-ups only advance an eligible
@@ -39,8 +43,12 @@ receives the call, which decides it under its own authorization.
 - Keep the canonical authoring separation: contracts, types, named pure Transforms,
   local exact Operation aliases, and one Workflow graph. Transforms take one typed
   object of named inputs and gain no I/O capability. Runtime uses one tagged
-  connections map. Each exact verified client identity resolves one access profile, which
-  scopes run actions through workflows. Start requires the expected workflowRevision.
+  connections map. Each exact verified client identity resolves one access profile
+  declaring `actsAs: requester` or `actsAs: operator`. Each served workflow under
+  `deployment.workflows.<workflowId>` names its `startingProfiles`,
+  `operatorProfiles`, and `recoveryProfiles`, and the deployment names its
+  deployment-wide `operatorProfiles` and `recoveryProfiles`. Start requires the
+  expected workflowRevision.
 - BReg and its review authority decide a Proposal. Coordinator invokes immediate
   BReg Actions, reads, starts, submits and cancels Proposals of one pinned
   Proposal Action, follows a Proposal by its current Proposal Get, never

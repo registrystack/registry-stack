@@ -136,13 +136,15 @@ coordinatorctl --format json inspect \
 
 coordinatorctl --format json reconcile \
   --run <run-uuid> \
-  --reason joined-payment-response-loss \
+  --reason-code response-lost \
+  --operator-reference INC-1482 \
   --url http://127.0.0.1:8108 \
   --token-file /absolute/private/payment-operator.token
 
 coordinatorctl --format json retry-same \
   --run <run-uuid> \
-  --reason joined-receipt-response-loss \
+  --reason-code response-lost \
+  --operator-reference INC-1483 \
   --url http://127.0.0.1:8108 \
   --token-file /absolute/private/payment-operator.token
 ```

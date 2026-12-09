@@ -69,8 +69,9 @@ deployment:
           type: discovery
         allowedClients: from-access-profiles
     # Workflow profile lists grant run access to one workflow at a time.
-    # Deployment-level operatorProfiles and recoveryProfiles reach every
-    # workflow this deployment serves, including workflows added later.
+    # Deployment-level operatorProfiles and recoveryProfiles govern only
+    # deployment-wide actions (doctor, holds, recovery attestations, and
+    # retention), not per-workflow run reads or recovery.
     #
     # Each policy lists the exact token `sub` values it admits, written as the
     # issuer writes them: a backend client's own service-account subject, or

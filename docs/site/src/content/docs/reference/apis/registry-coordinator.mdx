@@ -111,11 +111,10 @@ whether a start was admitted resends it under its original key.
 
 A start is refused before admission when:
 
-- the workflow's `startingProfiles` does not list the caller's `requester` profile, with `403 operation.not-authorized`;
-- the deployment does not serve the named workflow, with `404 workflow.not-served`;
-- the expected revision differs from the active revision, with `409 workflow.revision-mismatch`;
-- the input does not satisfy the workflow's input schema and value bounds, with `400 input.invalid`;
-- the instance runs in recovery-only mode, with `409 admission.recovery-only`;
+- the named workflow is not served by this deployment or its `startingProfiles` does not list the caller's `requester` profile, with `403 operation.not-authorized`.
+- the expected revision differs from the active revision, with `409 workflow.revision-mismatch`.
+- the input does not satisfy the workflow's input schema and value bounds, with `400 input.invalid`.
+- the instance runs in recovery-only mode, with `409 admission.recovery-only`.
 - a restore left admissions held, with `409 admission.held`.
 
 ## Start a run from a product event
@@ -218,7 +217,8 @@ Every recovery and operator `POST` carries a JSON body:
 `operatorReference` matches `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`, such as `INC-1482` or
 `CHG-42`. Coordinator writes `reasonCode` and any supplied `operatorReference` in clear to the
 `registry-coordinator/audit/v2` journal (while existing `registry-coordinator/audit/v1` entries
-remain readable and verifiable). Pass only the institution's change or incident tracker identifier,
+remain readable). Tamper evidence for both schemas comes from the deployment's append-only journal
+shipping. Pass only the institution's change or incident tracker identifier,
 never personal data or free prose.
 
 The attestations are audited operator statements, not automated proof. A cancel answers the run's

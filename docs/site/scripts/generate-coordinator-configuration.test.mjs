@@ -39,7 +39,11 @@ test('Coordinator project and runtime references carry the keys authors and oper
   for (const path of [
     'connections',
     'deployment.databaseId',
-    'deployment.packages[].expectedDigest',
+    'deployment.operatorProfiles',
+    'deployment.recoveryProfiles',
+    'deployment.workflows.*.package.expectedDigest',
+    'deployment.workflows.*.startingProfiles',
+    'deployment.authentication.accessProfiles.*.actsAs',
     'deployment.authentication.accessProfiles.*.requesterClients',
     // stateKeys is a map declared through patternProperties, not additionalProperties.
     'deployment.stateKeys.*.keyRef',
