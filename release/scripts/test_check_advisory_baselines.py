@@ -31,6 +31,7 @@ LIVE_BASELINES = (
     ROOT / "release/security/registry-render-advisory-baseline.json",
     ROOT / "release/security/coordinator-advisory-baseline.json",
     ROOT / "release/security/registry-session-advisory-baseline.json",
+    ROOT / "release/security/evidence-oid4vp-advisory-baseline.json",
 )
 LIVE_REFERENCE_IMAGE_DIGESTS = {
     "functions-host": "sha256:7bc73c52753ede4883373ca5ad62a744dc8696e08e1cef1adad3cd786f22effb",
@@ -46,9 +47,12 @@ LIVE_REFERENCE_IMAGE_DIGESTS = {
     "registry-render": "sha256:02897feedd4f5df68dc07857e376a0e8310a0d2e4fb4766334c93c05dc6ec358",
     "coordinator": "sha256:455d017c88d99c9cac23955e7b879846fff6db3e2d988292b4fa62b31d4d7585",
     "registry-session": "sha256:611a5524393279aa26e410be664586aac14e10806784d8a83677db467de616f9",
+    "evidence-oid4vp": "sha256:761fbe172c6e001af840c1df82e919503e593d48766c75025dc39570ffe95589",
 }
 LIVE_REFERENCE_SOURCE_REVISION = "692e0eb997557fcfe8b37e72d8920f511982b0f4"
-LIVE_RENEWED_SOURCE_REVISIONS = {}
+LIVE_RENEWED_SOURCE_REVISIONS = {
+    "evidence-oid4vp": "8ac3b881d375a58207e85b9b8b125c8f57177b97",
+}
 # The date the live exceptions below were reviewed against, stated here rather
 # than derived from the baselines: deriving it from their own reviewed_at values
 # would make the checker's future-dated guard unreachable for the newest
@@ -68,6 +72,7 @@ LIVE_REFERENCE_PROVENANCE = {
     "registry-render": "local_reproduction",
     "coordinator": "local_reproduction",
     "registry-session": "local_reproduction",
+    "evidence-oid4vp": "local_reproduction",
 }
 LIVE_EXECUTABLES = {
     "breg": ("/usr/local/bin/breg",),
@@ -82,8 +87,9 @@ LIVE_EXECUTABLES = {
     "registry-render": ("/usr/local/bin/registry-render",),
     "coordinator": ("/usr/local/bin/coordinator", "/usr/local/bin/coordinatorctl"),
     "registry-session": ("/usr/local/bin/registry-session",),
+    "evidence-oid4vp": ("/usr/local/bin/evidence-oid4vp",),
 }
-LIVE_BASE_NOSSL_IMAGES = {"coordinator", "registry-session"}
+LIVE_BASE_NOSSL_IMAGES = {"coordinator", "registry-session", "evidence-oid4vp"}
 
 
 def load_module():
