@@ -1570,9 +1570,11 @@ impl EvidenceConfig {
         for (index, requirement) in (0_u32..).zip(&self.requirements) {
             let at = format!("/requirements/{index}");
             requirement.validate().at(&at)?;
-            requirement
-                .acquisition
-                .validate_channels(&requirement.subject_roles, &at)?;
+            requirement.acquisition.validate_channels(
+                &requirement.subject_roles,
+                &self.selector_profiles,
+                &at,
+            )?;
             if requirement.acquisition.holder_presented.is_some()
                 && requirement
                     .representations
@@ -4893,6 +4895,22 @@ pub struct HolderPresentedAcquisition {
     pub source: String,
     #[serde(rename = "lookups")]
     pub selector_profiles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compared_claim: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compared_selector: Option<ComparedSelector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalisation_profile: Option<String>,
+}
+
+/// A selector field reference for the compared value. The selector's resolved
+/// value is the expected comparison operand, read from the authorized subject.
+#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComparedSelector {
+    pub role: String,
+    pub profile: String,
+    pub field: String,
 }
 
 /// One pinned pack route supplies all acquisition work for a requirement per
@@ -5046,7 +5064,12 @@ impl AcquisitionConfig {
 
     /// The channel rules that need the definition's subject roles. Each
     /// refusal names the member to repair and carries no value.
-    fn validate_channels(&self, roles: &[SubjectRole], at: &str) -> Result<(), Violation> {
+    fn validate_channels(
+        &self,
+        roles: &[SubjectRole],
+        selector_profiles: &OrderedMap<SelectorProfile>,
+        at: &str,
+    ) -> Result<(), Violation> {
         let Some(holder_presented) = &self.holder_presented else {
             return Ok(());
         };
@@ -5090,6 +5113,7 @@ impl AcquisitionConfig {
             )
             .at(format!("{at}/acquisition"));
         }
+        validate_comparison_fields(holder_presented, roles, selector_profiles, at)?;
         Ok(())
     }
 }
@@ -6591,6 +6615,128 @@ fn validate_strings(
     validate_len(values.len(), minimum_items, maximum_items, field)?;
     for value in values {
         validate_string(value, minimum_bytes, maximum_bytes, field)?;
+    }
+    Ok(())
+}
+
+fn validate_comparison_fields(
+    holder: &HolderPresentedAcquisition,
+    roles: &[SubjectRole],
+    selector_profiles: &OrderedMap<SelectorProfile>,
+    at: &str,
+) -> Result<(), Violation> {
+    use crate::name_normalisation::NAME_MATCH_V1;
+    use crate::wallet_presentation::RESERVED_CLAIMS;
+    use registry_adapter_engine::host_protocol::MAXIMUM_ACCESS_ATTRIBUTION_BYTES;
+
+    let hp_at = format!("{at}/acquisition/holderPresented");
+    let has_claim = holder.compared_claim.is_some();
+    let has_selector = holder.compared_selector.is_some();
+    let has_profile = holder.normalisation_profile.is_some();
+
+    if has_claim != has_selector {
+        let key = if has_claim {
+            "comparedSelector"
+        } else {
+            "comparedClaim"
+        };
+        return invalid("comparedClaim and comparedSelector must both be present or both absent")
+            .at(format!("{hp_at}/{key}"));
+    }
+    if has_profile && !has_claim {
+        return invalid("normalisationProfile requires comparedClaim and comparedSelector")
+            .at(format!("{hp_at}/normalisationProfile"));
+    }
+
+    if let Some(claim) = &holder.compared_claim {
+        let bytes = claim.as_bytes();
+        if claim.trim().is_empty()
+            || bytes.len() > 128
+            || claim.chars().any(char::is_control)
+            || RESERVED_CLAIMS.contains(&claim.as_str())
+        {
+            return invalid(
+                "comparedClaim must be 1 to 128 bytes, not blank, with no control characters and must not name a reserved claim",
+            )
+            .at(format!("{hp_at}/comparedClaim"));
+        }
+    }
+
+    if let Some(profile) = &holder.normalisation_profile {
+        if profile != NAME_MATCH_V1 {
+            return invalid(
+                "normalisationProfile must name a known Evidence normalisation profile",
+            )
+            .at(format!("{hp_at}/normalisationProfile"));
+        }
+    }
+
+    if let Some(selector) = &holder.compared_selector {
+        let sel_at = format!("{hp_at}/comparedSelector");
+        if !valid_local_id(&selector.role) {
+            return invalid("comparedSelector.role identifier is invalid")
+                .at(format!("{sel_at}/role"));
+        }
+        if !valid_local_id(&selector.profile) {
+            return invalid("comparedSelector.profile identifier is invalid")
+                .at(format!("{sel_at}/profile"));
+        }
+        if !valid_local_id(&selector.field) {
+            return invalid("comparedSelector.field identifier is invalid")
+                .at(format!("{sel_at}/field"));
+        }
+        let Some(role) = roles.iter().find(|r| r.role == selector.role) else {
+            return invalid("comparedSelector.role must name a subject role on this definition")
+                .at(format!("{sel_at}/role"));
+        };
+        if !holder
+            .selector_profiles
+            .iter()
+            .any(|p| p == &selector.profile)
+        {
+            return invalid("comparedSelector.profile must be listed in holderPresented lookups")
+                .at(format!("{sel_at}/profile"));
+        }
+        if !role
+            .selector_profiles
+            .iter()
+            .any(|p| p == &selector.profile)
+        {
+            return invalid(
+                "comparedSelector.profile must be a selector profile comparedSelector.role allows",
+            )
+            .at(format!("{sel_at}/profile"));
+        }
+        // Every holder-presented request for the role must carry the compared
+        // field, so the role reaches the holder-presented channel through the
+        // compared profile alone.
+        let reachable = holder
+            .selector_profiles
+            .iter()
+            .filter(|p| role.selector_profiles.iter().any(|allowed| allowed == *p));
+        if !reachable.eq(std::iter::once(&selector.profile)) {
+            return invalid(
+                "comparedSelector.role must reach holderPresented lookups only through comparedSelector.profile",
+            )
+            .at(format!("{sel_at}/profile"));
+        }
+        let field = selector_profiles
+            .get(&selector.profile)
+            .and_then(|profile| profile.fields.get(&selector.field));
+        let comparable = match field {
+            Some(SelectorField::String { maximum_bytes, .. })
+            | Some(SelectorField::ControlledCode { maximum_bytes, .. }) => {
+                maximum_bytes.get() <= MAXIMUM_ACCESS_ATTRIBUTION_BYTES as u64
+            }
+            Some(SelectorField::Uuid {}) => true,
+            _ => false,
+        };
+        if !comparable {
+            return invalid(
+                "comparedSelector.field must name a string, uuid or controlled-code field of comparedSelector.profile with maximumBytes of at most 512",
+            )
+            .at(format!("{sel_at}/field"));
+        }
     }
     Ok(())
 }
@@ -14200,6 +14346,9 @@ outboundTls:
                 Some(HolderPresentedAcquisition {
                     source,
                     selector_profiles: vec!["person-demographics-v1".to_owned()],
+                    compared_claim: None,
+                    compared_selector: None,
+                    normalisation_profile: None,
                 });
             assert!(matches!(
                 config.requirements[0].validate_public_check(),

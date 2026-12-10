@@ -6,10 +6,7 @@
       "properties": {
         "bootstrapResource": {
           "description": "None means the issuer owner's default resource, not the Evidence resource.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "bootstrapScope": {
           "type": "string"
@@ -18,14 +15,7 @@
           "$ref": "#/$defs/ActiveClientExchangeKind"
         },
         "sourceIssuer": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Url"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/Url"
         }
       },
       "required": [
@@ -75,14 +65,7 @@
       "type": "array"
     },
     "actorKind": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ActorKind"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/ActorKind"
     },
     "apiVersion": {
       "const": "id.registrystack.org/formats/evidence/access-client/v1alpha1",
@@ -95,14 +78,7 @@
       "type": "string"
     },
     "exchange": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ActiveClientExchange"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/ActiveClientExchange"
     },
     "keys": {
       "items": true,

@@ -10,6 +10,21 @@
   (per-resident via Session `asCaller` for native sign-in kinds, RFC 8693
   delegated, or shared service actor) carries a non-empty `sub` claim.
 
+- BREAKING (attribute-match subject linking): `holderPresented` definitions
+  using `wallet-presentation-v1` with `subjectLink: attribute-match` must now
+  declare `comparedClaim` and `comparedSelector` (and optional
+  `normalisationProfile`) under `acquisition.holderPresented`. An
+  attribute-match comparison mismatch now returns 422 `evidence.unavailable`
+  (releasing no signed assertion and passing
+  `{"lookup": "no-match", "values": {}}` with no PresentedFacts to the pack
+  route) instead of passing disclosed claims to a derivation to emit a signed
+  false boolean assertion. Pack route scripts for attribute-match routes must
+  handle `exchange.body.lookup == "no-match"` (returning
+  `#{lookup: "no-match"}`). Migration: add `comparedClaim` and
+  `comparedSelector` to each attribute-match definition, update the pack route
+  script to return `no-match`, repackage the project, and update callers to
+  handle 422 `evidence.unavailable`.
+
 - From v0.56.1, `evidence-oid4vp` ships as a release binary (Linux amd64,
   Linux arm64, and macOS arm64) and container image
   (`ghcr.io/registrystack/evidence-oid4vp`), and the reference Helm chart

@@ -50,11 +50,12 @@
           "id": {"enum": ["credential-possession", "identity-match"]},
           "outcome": {"enum": ["pass", "fail"]},
           "failingStage": {
-            "description": "Null on a pass. presentation-not-received: the wallet never posted before the timeout. verifier-rejected-presentation: evidence-oid4vp marked the session failed. evidence-refused: Evidence returned a dependency failure (see the verifier and Evidence logs). assertion-verification: the relying party could not verify the assertion. assertion-false: the assertion verified and said false. assertion-shape: the assertion held no single boolean output.",
+            "description": "Null on a pass. presentation-not-received: the wallet never posted before the timeout. verifier-rejected-presentation: evidence-oid4vp marked the session failed. evidence-not-available: Evidence returned 422 evidence.unavailable, for example when an attribute-match comparison fails at the protocol boundary. evidence-refused: Evidence returned a dependency failure (see the verifier and Evidence logs). assertion-verification: the relying party could not verify the assertion. assertion-false: the assertion verified and said false. assertion-shape: the assertion held no single boolean output.",
             "enum": [
               null,
               "presentation-not-received",
               "verifier-rejected-presentation",
+              "evidence-not-available",
               "evidence-refused",
               "assertion-verification",
               "assertion-false",

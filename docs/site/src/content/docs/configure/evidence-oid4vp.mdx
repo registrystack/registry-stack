@@ -229,10 +229,33 @@ binding is always required. Status checking is not available: write `status: not
 `required` is refused. Startup refuses a holder-presented Source that does not use
 `wallet-presentation-v1`, and a source-channel Source that does.
 
-What Evidence signs is an ordinary assertion on the `holder-presented` channel; see
+What Evidence signs is an ordinary assertion on the `holder-presented` channel. See
 [how Evidence works](../../explanation/how-evidence-works/#what-may-an-answer-carry) for what a
 relying party sees and decides. The `holderPresented` keys are in the generated
 [Evidence configuration reference](../../reference/evidence-configuration/).
+
+### Attribute-match comparison
+
+When the protocol configuration sets `subjectLink: attribute-match`, the protocol verifier
+compares a credential claim against a value resolved from the authorized subject before any
+derivation runs. Declare the comparison operands under `acquisition.holderPresented`:
+
+- **`comparedClaim`**: the credential claim whose disclosed value is the left operand of the
+  comparison (for example, `family_name`).
+- **`comparedSelector`**: the selector into the authorized subject whose resolved value is
+  the right operand. It has three parts: `role` (the subject role), `profile` (the profile
+  within that role), and `field` (the field reference whose value is compared).
+- **`normalisationProfile`** (optional): a named normalisation profile applied to both
+  operands before constant-time comparison (for example, `name-match-v1`). When omitted, the
+  raw values are compared exactly, byte for byte, with no Unicode normalisation of any kind.
+
+The comparison runs at the protocol boundary inside the verifier. On a match, the disclosed
+claims are projected into the route response body (`exchange.body.values`) and the verified
+credential's `PresentedFacts` are attached separately as the opaque host attachment, which
+carries no claim value. On a mismatch, the verifier withholds
+`PresentedFacts` and the runtime returns `422 evidence.unavailable` with no signed assertion.
+The pack route receives `{"lookup": "no-match", "values": {}}` and must return
+`#{lookup: "no-match"}`.
 
 {/* Evidence: products/evidence/examples/wallet-presentation/evidence.yaml, holderPresented;
     products/evidence/examples/wallet-presentation/adapter-packs/wallet-session/protocols/identity-match.json,

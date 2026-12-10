@@ -2,16 +2,21 @@
 
 use crate::{
     bundle::{ArtifactFault, Bundle, RuntimeDocument, SourcePack},
-    config::{AssuranceProfile, SchemaFault, SourceConfig, WALLET_PRESENTATION_PROTOCOL_ID},
-    model::{ChannelKind, LookupResult},
+    config::{
+        AssuranceProfile, HolderPresentedAcquisition, SchemaFault, SourceConfig,
+        WALLET_PRESENTATION_PROTOCOL_ID,
+    },
+    model::{ChannelKind, LookupResult, SubjectLinkMode},
     observability::{DependencyOutcome, SourceLookupOutcome, SourceObserver, UndeclaredNotFound},
     presented::PresentedFacts,
     secrets::SecretResolver,
     selector::{ResolvedAuthorization, ResolvedSubject},
+    wallet_presentation::WalletPresentationConfig,
 };
 use chrono::{DateTime, Utc};
 use registry_adapter_core::{
-    walk_steps, AdapterPack, EndpointAuthentication, EvidenceConnectionPolicy, SendComponent, Step,
+    walk_steps, AdapterPack, Endpoint, EndpointAuthentication, EvidenceConnectionPolicy,
+    SendComponent, Step,
 };
 use registry_adapter_engine::component::http::uri::PinnedOrigin;
 use registry_adapter_engine::evidence::{
@@ -46,6 +51,8 @@ pub enum PackSourceError {
     Protocol,
     #[error("the source dependency is unavailable")]
     Dependency,
+    #[error("the holder-presented comparison was not satisfied")]
+    ChannelMismatch,
     #[error("the source extract is unavailable")]
     ExtractUnavailable,
     #[error("the source extract is stale")]
@@ -101,6 +108,10 @@ pub enum SourceBindingReason {
         "a requirement Source is on the wrong acquisition channel: only `acquisition.holderPresented.source` may use the wallet presentation protocol, and it must"
     )]
     AcquisitionChannel,
+    #[error(
+        "a requirement's `acquisition.holderPresented` comparison does not match the `subjectLink` and `disclosedClaims` of its wallet presentation protocol"
+    )]
+    HolderPresentedComparison,
     #[error("{0}")]
     Policy(ConnectionPolicyReason),
 }
@@ -306,6 +317,10 @@ pub struct AcquiredLookup {
     pub valid_until: Option<DateTime<Utc>>,
     pub presented: Option<Arc<PresentedFacts>>,
     pub acquisition_deadline: tokio::time::Instant,
+    /// The route claimed a holder-presented match the wallet protocol did not
+    /// back with presented facts, and `lookup` was closed to no match. The
+    /// wallet answered; the pack route broke its result contract.
+    pub channel_mismatch: bool,
 }
 
 impl std::fmt::Debug for PackSourceExecutor {
@@ -514,6 +529,9 @@ impl PackSourceExecutor {
         let diagnosed = self
             .execute_diagnosed_inner(inputs, observed_at, hooks, attribution)
             .await;
+        let channel_mismatch = diagnosed
+            .as_ref()
+            .is_ok_and(|acquired| acquired.channel_mismatch);
         if let Some(observation) = observation {
             observation.complete(match diagnosed.as_ref() {
                 Ok(_) => DependencyOutcome::Success,
@@ -537,16 +555,26 @@ impl PackSourceExecutor {
             if failure.category() == PackSourceError::Protocol
                 && failure.http_diagnostic().is_none()
             {
-                observer.shape_drift(&[format!(
-                    "pack {}@{}; route {}; artifact {}/pack.yaml; result contract violated",
-                    self.source.pack.id.as_str(),
-                    self.source.pack.version,
-                    self.source.route.as_str(),
-                    self.source.pack.artifact_prefix.as_str()
-                )]);
+                self.observe_result_contract_violation(observer);
             }
         }
+        // The wallet dependency answered, so the dependency outcome above is a
+        // success; the route turning its no-match into a match is drift in
+        // the reviewed pack, which the operator repairs.
+        if let (Some(observer), true) = (&self.observer, channel_mismatch) {
+            self.observe_result_contract_violation(observer);
+        }
         diagnosed
+    }
+
+    fn observe_result_contract_violation(&self, observer: &SourceObserver) {
+        observer.shape_drift(&[format!(
+            "pack {}@{}; route {}; artifact {}/pack.yaml; result contract violated",
+            self.source.pack.id.as_str(),
+            self.source.pack.version,
+            self.source.route.as_str(),
+            self.source.pack.artifact_prefix.as_str()
+        )]);
     }
 
     async fn execute_diagnosed_inner(
@@ -595,14 +623,27 @@ impl PackSourceExecutor {
         }
         let presented = presented_facts(acquisition.trusted_protocol_attachment().await)
             .map_err(PackSourceFailure::categorical)?;
-        require_channel_facts(self.channel, presented.as_deref())
-            .map_err(PackSourceFailure::categorical)?;
-        Ok(AcquiredLookup {
-            lookup,
-            valid_until,
-            presented,
-            acquisition_deadline: acquisition.deadline(),
-        })
+        match require_channel_facts(self.channel, presented.as_deref(), &lookup) {
+            Ok(()) => Ok(AcquiredLookup {
+                lookup,
+                valid_until,
+                presented,
+                acquisition_deadline: acquisition.deadline(),
+                channel_mismatch: false,
+            }),
+            // Fail closed to the answer the wallet protocol gave: no facts
+            // were verified, so nothing the route claimed is released, and
+            // the request ends as an ordinary no match within its real
+            // acquisition deadline rather than as a dependency failure.
+            Err(PackSourceError::ChannelMismatch) => Ok(AcquiredLookup {
+                lookup: LookupResult::NoMatch,
+                valid_until: None,
+                presented: None,
+                acquisition_deadline: acquisition.deadline(),
+                channel_mismatch: true,
+            }),
+            Err(error) => Err(PackSourceFailure::categorical(error)),
+        }
     }
 }
 
@@ -620,17 +661,26 @@ fn presented_facts(
         .transpose()
 }
 
-/// Tie the declared channel to the trusted attachment. A holder-presented
-/// Source that returns no presented facts is a dependency failure, never a
-/// `source` assertion; a source-channel Source that returns presented facts
-/// violates its protocol. Neither releases a fact.
+/// Tie the declared channel to the trusted attachment, considering the lookup
+/// result. A source-channel Source that returns presented facts violates its
+/// protocol. A holder-presented Source returning a matched lookup without
+/// presented facts is a channel mismatch (the protocol withheld facts because
+/// the attribute comparison failed, and the Rhai script overrode the result).
+/// The executor closes it to a no match flagged as a channel mismatch, so it
+/// is 422, not 503. A no-match or unresolved lookup without presented facts on
+/// a holder-presented channel is the normal attribute-match mismatch path and
+/// passes through to become 422 in the runtime.
 pub(crate) fn require_channel_facts(
     channel: ChannelKind,
     presented: Option<&PresentedFacts>,
+    lookup: &LookupResult,
 ) -> Result<(), PackSourceError> {
     match (channel, presented) {
-        (ChannelKind::HolderPresented, None) => Err(PackSourceError::Dependency),
         (ChannelKind::Source, Some(_)) => Err(PackSourceError::Protocol),
+        (ChannelKind::HolderPresented, None) => match lookup {
+            LookupResult::Match(_) => Err(PackSourceError::ChannelMismatch),
+            _ => Ok(()),
+        },
         _ => Ok(()),
     }
 }
@@ -638,8 +688,17 @@ pub(crate) fn require_channel_facts(
 /// Whether `route` can reach an endpoint that selects `protocol`, following
 /// direct routes the way the engine does when it compiles the route.
 fn route_reaches_protocol(pack: &AdapterPack, route: &str, protocol: &str) -> bool {
+    !route_protocol_endpoints(pack, route, protocol).is_empty()
+}
+
+/// Every endpoint `route` can reach that selects `protocol`.
+fn route_protocol_endpoints<'a>(
+    pack: &'a AdapterPack,
+    route: &str,
+    protocol: &str,
+) -> Vec<&'a Endpoint> {
     let Some(source) = pack.source_routes.get(route) else {
-        return false;
+        return Vec::new();
     };
     let routes: BTreeMap<_, _> = pack
         .routes
@@ -666,26 +725,35 @@ fn route_reaches_protocol(pack: &AdapterPack, route: &str, protocol: &str) -> bo
             }
         }
     }
-    pack.endpoints.iter().any(|endpoint| {
-        endpoints.contains(endpoint.id.as_str())
-            && endpoint
-                .host_protocol
-                .as_ref()
-                .is_some_and(|selected| selected.id.as_str() == protocol)
-    })
+    pack.endpoints
+        .iter()
+        .filter(|endpoint| {
+            endpoints.contains(endpoint.id.as_str())
+                && endpoint
+                    .host_protocol
+                    .as_ref()
+                    .is_some_and(|selected| selected.id.as_str() == protocol)
+        })
+        .collect()
 }
 
-/// A Source configured on the wrong acquisition channel, with the member of
-/// the definition to repair. The pointer and cause carry no value.
+/// A Source configured on the wrong acquisition channel, or a holder-presented
+/// comparison its wallet presentation protocol cannot perform, with the member
+/// of the definition to repair. The pointer and cause carry no value.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChannelSourceRefusal {
     pub pointer: String,
     pub cause: &'static str,
+    /// The compile-time reason the same refusal carries outside startup.
+    pub reason: SourceBindingReason,
 }
 
 /// Every requirement Source whose protocol does not match its channel: the
 /// holder-presented Source must reach the wallet presentation protocol, and a
-/// source-channel Source never does.
+/// source-channel Source never does. A holder-presented Source must also agree
+/// with each wallet presentation protocol configuration it reaches: an
+/// `attribute-match` protocol needs the definition's comparison on one of its
+/// disclosed claims, and a `possession` protocol takes no comparison.
 pub fn channel_source_refusals(bundle: &Bundle) -> Vec<ChannelSourceRefusal> {
     let reaches_wallet = |source_id: &str| {
         bundle.config.sources.get(source_id).is_some_and(|source| {
@@ -706,6 +774,7 @@ pub fn channel_source_refusals(bundle: &Bundle) -> Vec<ChannelSourceRefusal> {
                 refusals.push(ChannelSourceRefusal {
                     pointer: format!("/requirements/{index}/acquisition/source"),
                     cause: "a source-channel Source must not use the wallet presentation protocol",
+                    reason: SourceBindingReason::AcquisitionChannel,
                 });
             }
         }
@@ -714,11 +783,63 @@ pub fn channel_source_refusals(bundle: &Bundle) -> Vec<ChannelSourceRefusal> {
                 refusals.push(ChannelSourceRefusal {
                     pointer: format!("/requirements/{index}/acquisition/holderPresented/source"),
                     cause: "a holder-presented Source must use the wallet presentation protocol",
+                    reason: SourceBindingReason::AcquisitionChannel,
                 });
+            } else if let Some(holder_presented) = &acquisition.holder_presented {
+                refusals.extend(comparison_refusal(bundle, source_id, holder_presented).map(
+                    |cause| ChannelSourceRefusal {
+                        pointer: format!(
+                            "/requirements/{index}/acquisition/holderPresented/comparedClaim"
+                        ),
+                        cause,
+                        reason: SourceBindingReason::HolderPresentedComparison,
+                    },
+                ));
             }
         }
     }
     refusals
+}
+
+/// Why the holder-presented comparison disagrees with a wallet presentation
+/// protocol configuration `source_id` reaches, if it does. A configuration
+/// that is absent or does not parse is left to source compilation, which
+/// refuses it with its own reason.
+fn comparison_refusal(
+    bundle: &Bundle,
+    source_id: &str,
+    holder_presented: &HolderPresentedAcquisition,
+) -> Option<&'static str> {
+    let source = bundle.config.sources.get(source_id)?;
+    let pack = bundle.source_pack(source_id)?.pack();
+    let compares = holder_presented.compared_claim.is_some()
+        || holder_presented.compared_selector.is_some()
+        || holder_presented.normalisation_profile.is_some();
+    route_protocol_endpoints(&pack, source.route.as_str(), WALLET_PRESENTATION_PROTOCOL_ID)
+        .into_iter()
+        .filter_map(|endpoint| {
+            let path = &endpoint.host_protocol.as_ref()?.config.path;
+            let bytes = bundle.artifact(&format!(
+                "{}/{path}",
+                source.pack.artifact_prefix.as_str()
+            ))?;
+            WalletPresentationConfig::parse(bytes).ok()
+        })
+        .find_map(|config| match config.subject_link() {
+            SubjectLinkMode::AttributeMatch => match &holder_presented.compared_claim {
+                Some(claim) if holder_presented.compared_selector.is_some() => {
+                    (!config.disclosed_claims().contains(claim)).then_some(
+                        "comparedClaim must name one of the wallet presentation protocol's disclosedClaims",
+                    )
+                }
+                _ => Some(
+                    "an attribute-match wallet presentation protocol needs comparedClaim and comparedSelector on the holder-presented acquisition",
+                ),
+            },
+            SubjectLinkMode::Possession => compares.then_some(
+                "a possession wallet presentation protocol takes no comparison: remove comparedClaim, comparedSelector and normalisationProfile",
+            ),
+        })
 }
 
 fn dependency_outcome(failure: &PackSourceFailure) -> DependencyOutcome {
@@ -781,10 +902,8 @@ pub fn build_sources(
     document: &RuntimeDocument,
     secrets: &Arc<SecretResolver>,
 ) -> Result<BTreeMap<String, PackSourceExecutor>, SourceBindingError> {
-    if !channel_source_refusals(bundle).is_empty() {
-        return Err(SourceBindingError::new(
-            SourceBindingReason::AcquisitionChannel,
-        ));
+    if let Some(refusal) = channel_source_refusals(bundle).first() {
+        return Err(SourceBindingError::new(refusal.reason));
     }
     let limits = document
         .config
@@ -1091,6 +1210,10 @@ mod binding_refusal_tests {
             (
                 SourceBindingReason::AcquisitionChannel,
                 "`acquisition.holderPresented.source`",
+            ),
+            (
+                SourceBindingReason::HolderPresentedComparison,
+                "`acquisition.holderPresented`",
             ),
             (
                 SourceBindingReason::Policy(ConnectionPolicyReason::BaseUrlMismatch),

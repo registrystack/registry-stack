@@ -425,11 +425,178 @@ fn the_published_bundle_contract_agrees_with_the_reader() {
     }
 }
 
+/// The session profile's compared field, a bounded string.
+const RESIDENT_FIELD: &str = "      expected_resident_id:\n        type: string\n        minimumBytes: 1\n        maximumBytes: 128\n";
+
+/// A holder-presented comparison of the disclosed `resident_id` with the
+/// subject's `expected_resident_id` selector.
+const COMPARISON: &str = "        comparedClaim: resident_id\n        comparedSelector:\n          role: subject\n          profile: session-reference-v1\n          field: expected_resident_id\n";
+
+/// [`both_channels`] with `field` added to the session profile and
+/// `comparison` added to the holder-presented block.
+fn comparing(field: &str, comparison: &str) -> String {
+    let document = edited(
+        &both_channels(),
+        "    maximumAggregateBytes: 80\n",
+        "    maximumAggregateBytes: 800\n",
+    );
+    let document = edited(
+        &document,
+        "        maximumBytes: 64\n",
+        &format!("        maximumBytes: 64\n{field}"),
+    );
+    edited(
+        &document,
+        "        lookups: [session-reference-v1]\n",
+        &format!("        lookups: [session-reference-v1]\n{comparison}"),
+    )
+}
+
+const COMPARED_SELECTOR_AT: &str = "/requirements/0/acquisition/holderPresented/comparedSelector";
+
+#[test]
+fn a_comparison_on_a_bounded_string_or_uuid_field_is_accepted() {
+    let config = EvidenceConfig::parse_yaml(comparing(RESIDENT_FIELD, COMPARISON).as_bytes())
+        .expect("a comparison on a bounded string field parses");
+    let holder_presented = config.requirements[0]
+        .acquisition
+        .holder_presented
+        .as_ref()
+        .expect("the holder-presented block is read");
+    assert_eq!(
+        holder_presented.compared_claim.as_deref(),
+        Some("resident_id")
+    );
+
+    let uuid = "      expected_resident_id:\n        type: uuid\n";
+    EvidenceConfig::parse_yaml(comparing(uuid, COMPARISON).as_bytes())
+        .expect("a comparison on a uuid field parses");
+    let at_bound = edited(RESIDENT_FIELD, "maximumBytes: 128", "maximumBytes: 512");
+    EvidenceConfig::parse_yaml(comparing(&at_bound, COMPARISON).as_bytes())
+        .expect("a compared field may be as long as the attribution bound");
+}
+
+#[test]
+fn a_blank_compared_claim_is_refused() {
+    let comparison = edited(
+        COMPARISON,
+        "comparedClaim: resident_id",
+        "comparedClaim: \"   \"",
+    );
+    let (path, message) = refusal(&comparing(RESIDENT_FIELD, &comparison));
+    assert_eq!(
+        path, "/requirements/0/acquisition/holderPresented/comparedClaim",
+        "{message}"
+    );
+    assert!(message.contains("not blank"), "{message}");
+}
+
+#[test]
+fn the_compared_role_must_allow_the_compared_profile() {
+    // A second role that reads only the source channel's profile.
+    let document = edited(
+        &comparing(RESIDENT_FIELD, &edited(COMPARISON, "role: subject", "role: guardian")),
+        "    subjectRoles:\n",
+        "    subjectRoles:\n      - role: guardian\n        cardinality: one\n        lookups:\n          - person-demographics-v1\n",
+    );
+    let (path, message) = refusal(&document);
+    assert_eq!(path, format!("{COMPARED_SELECTOR_AT}/profile"), "{message}");
+    assert!(
+        message.contains("a selector profile comparedSelector.role allows"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_compared_role_reaches_the_holder_presented_channel_only_through_the_compared_profile() {
+    // A second session profile the role also presents through the wallet
+    // would carry no compared field.
+    let document = edited(
+        &comparing(RESIDENT_FIELD, COMPARISON),
+        "sources:\n",
+        "  second-session-v1:\n    maximumAggregateBytes: 80\n    fields:\n      other_reference:\n        type: string\n        minimumBytes: 1\n        maximumBytes: 64\nsources:\n",
+    );
+    let document = edited(
+        &document,
+        "          - session-reference-v1\n",
+        "          - session-reference-v1\n          - second-session-v1\n",
+    );
+    let document = edited(
+        &document,
+        "        lookups: [session-reference-v1]\n",
+        "        lookups: [session-reference-v1, second-session-v1]\n",
+    );
+    let (path, message) = refusal(&document);
+    assert_eq!(path, format!("{COMPARED_SELECTOR_AT}/profile"), "{message}");
+    assert!(
+        message.contains("only through comparedSelector.profile"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_compared_field_must_be_a_bounded_text_field_of_the_compared_profile() {
+    let date = "      expected_resident_id:\n        type: date\n";
+    let integer = "      expected_resident_id:\n        type: integer\n        minimum: 1\n        maximum: 9\n";
+    let too_long = edited(RESIDENT_FIELD, "maximumBytes: 128", "maximumBytes: 513");
+    for (field, comparison, case) in [
+        (
+            RESIDENT_FIELD,
+            edited(
+                COMPARISON,
+                "field: expected_resident_id",
+                "field: undeclared_field",
+            ),
+            "an undeclared field",
+        ),
+        (date, COMPARISON.to_owned(), "a date field"),
+        (integer, COMPARISON.to_owned(), "an integer field"),
+        (&too_long, COMPARISON.to_owned(), "a field over 512 bytes"),
+    ] {
+        let (path, message) = refusal(&comparing(field, &comparison));
+        assert_eq!(
+            path,
+            format!("{COMPARED_SELECTOR_AT}/field"),
+            "{case}: {message}"
+        );
+        assert!(
+            message.contains("maximumBytes of at most 512"),
+            "{case}: {message}"
+        );
+    }
+}
+
+/// CFG-EMPTY-1: an explicit null is not an omitted member.
+#[test]
+fn an_explicit_null_comparison_member_is_refused_by_the_reader() {
+    for member in ["comparedClaim", "comparedSelector", "normalisationProfile"] {
+        let document = edited(
+            &both_channels(),
+            "        lookups: [session-reference-v1]\n",
+            &format!("        lookups: [session-reference-v1]\n        {member}: null\n"),
+        );
+        match EvidenceConfig::parse_yaml(document.as_bytes()) {
+            Err(ConfigError::Refused(report)) => {
+                let first = report
+                    .diagnostics()
+                    .first()
+                    .expect("a refusal carries a diagnostic");
+                assert_eq!(first.code, "config.null-value", "{member}");
+                assert_eq!(
+                    first.path,
+                    format!("/requirements/0/acquisition/holderPresented/{member}")
+                );
+            }
+            other => panic!("{member}: expected a null-value refusal, got {other:?}"),
+        }
+    }
+}
+
 mod routing {
     use super::*;
     use crate::{
         config::{AuthorityKind, ValueOrigin},
-        model::{AssertionChannel, PresentedCredential, SubjectLinkMode},
+        model::{AssertionChannel, LookupResult, PresentedCredential, SubjectLinkMode},
         pack_source::{require_channel_facts, PackSourceError},
         presented::{construction_channel, PresentedFacts},
         problem::ProblemCode,
@@ -520,19 +687,53 @@ mod routing {
         }
     }
 
+    fn matched_lookup() -> LookupResult {
+        LookupResult::Match(std::collections::BTreeMap::new())
+    }
+
     #[test]
     fn the_channel_must_match_the_trusted_attachment() {
+        // A source-channel Source returning presented facts violates protocol.
         assert_eq!(
-            require_channel_facts(ChannelKind::HolderPresented, None),
-            Err(PackSourceError::Dependency)
-        );
-        assert_eq!(
-            require_channel_facts(ChannelKind::Source, Some(&facts())),
+            require_channel_facts(ChannelKind::Source, Some(&facts()), &matched_lookup()),
             Err(PackSourceError::Protocol)
         );
-        assert_eq!(require_channel_facts(ChannelKind::Source, None), Ok(()));
+        // Source channel without presented facts is fine.
         assert_eq!(
-            require_channel_facts(ChannelKind::HolderPresented, Some(&facts())),
+            require_channel_facts(ChannelKind::Source, None, &matched_lookup()),
+            Ok(())
+        );
+        // HolderPresented with presented facts is fine regardless of lookup.
+        assert_eq!(
+            require_channel_facts(
+                ChannelKind::HolderPresented,
+                Some(&facts()),
+                &matched_lookup()
+            ),
+            Ok(())
+        );
+        // HolderPresented without facts and a matched lookup is a channel
+        // mismatch: the Rhai script overrode a no-match to matched.
+        assert_eq!(
+            require_channel_facts(ChannelKind::HolderPresented, None, &matched_lookup()),
+            Err(PackSourceError::ChannelMismatch)
+        );
+        // HolderPresented without facts and a no-match is the normal path
+        // when the protocol's attribute comparison withholds PresentedFacts.
+        assert_eq!(
+            require_channel_facts(ChannelKind::HolderPresented, None, &LookupResult::NoMatch),
+            Ok(())
+        );
+        assert_eq!(
+            require_channel_facts(
+                ChannelKind::HolderPresented,
+                None,
+                &LookupResult::Unresolved
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            require_channel_facts(ChannelKind::HolderPresented, None, &LookupResult::Ambiguous),
             Ok(())
         );
     }
@@ -559,5 +760,35 @@ mod routing {
             "subjectLink": "attribute-match",
         });
         assert!(serde_json::from_value::<PresentedCredential>(without).is_err());
+    }
+}
+
+/// The authoring library cannot link the runtime, so it mirrors the bounds the
+/// runtime enforces on an attribute-match comparison. These tests hold the
+/// mirror to the runtime values, so `evidencectl` refuses what startup and the
+/// protocol refuse.
+mod authoring_comparison_bounds {
+    use std::collections::BTreeSet;
+
+    use registry_adapter_engine::host_protocol::MAXIMUM_ACCESS_ATTRIBUTION_BYTES;
+    use registry_evidence_authoring::project::{
+        MAXIMUM_COMPARED_VALUE_BYTES, RESERVED_COMPARED_CLAIMS,
+    };
+
+    use crate::wallet_presentation::RESERVED_CLAIMS;
+
+    #[test]
+    fn the_authoring_reserved_claims_match_the_protocol() {
+        let authoring: BTreeSet<&str> = RESERVED_COMPARED_CLAIMS.into_iter().collect();
+        let runtime: BTreeSet<&str> = RESERVED_CLAIMS.into_iter().collect();
+        assert_eq!(authoring, runtime);
+    }
+
+    #[test]
+    fn the_authoring_value_bound_matches_the_host_attribution() {
+        assert_eq!(
+            usize::try_from(MAXIMUM_COMPARED_VALUE_BYTES).expect("the bound fits usize"),
+            MAXIMUM_ACCESS_ATTRIBUTION_BYTES
+        );
     }
 }

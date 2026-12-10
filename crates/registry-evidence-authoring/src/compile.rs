@@ -348,6 +348,10 @@ pub fn compile_with_pack_routes(
     if !findings.is_empty() {
         return Err(findings);
     }
+    findings.extend(holder_presented_link_findings(project, pack_routes));
+    if !findings.is_empty() {
+        return Err(findings);
+    }
     for (id, profile) in &project.selector_profiles {
         for (name, field) in &profile.fields {
             if let Some((path, version)) = field.codelist() {
@@ -871,6 +875,221 @@ struct PackArtifactReference {
     digest: String,
 }
 
+/// The pack document of a checked closure, read under the current
+/// AdapterPack contract.
+fn pack_document(bytes: &[u8]) -> Option<Value> {
+    Reader::new("pack.yaml")
+        .decode::<Value>(bytes, &Expect::one(&ADAPTER_PACK_FORMAT))
+        .map(|decoded| decoded.value)
+        .ok()
+}
+
+/// The host protocol a holder-presented Source's route reaches.
+const WALLET_PRESENTATION_PROTOCOL_ID: &str = "wallet-presentation-v1";
+
+/// The subject link and disclosed claims a wallet presentation config states.
+struct WalletLink {
+    attribute_match: bool,
+    disclosed_claims: Vec<String>,
+}
+
+fn wallet_link(bytes: &[u8]) -> Option<WalletLink> {
+    let config = serde_json::from_slice::<Value>(bytes).ok()?;
+    let attribute_match = match config.get("subjectLink")?.as_str()? {
+        "attribute-match" => true,
+        "possession" => false,
+        _ => return None,
+    };
+    let disclosed_claims = config
+        .get("disclosedClaims")?
+        .as_array()?
+        .iter()
+        .map(|claim| claim.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    Some(WalletLink {
+        attribute_match,
+        disclosed_claims,
+    })
+}
+
+/// The `hostProtocol.config` paths of every `wallet-presentation-v1` endpoint
+/// that `route` can reach, following `direct:` routes the way the engine does
+/// when it compiles the route.
+fn wallet_protocol_configs<'a>(pack: &'a Value, route: &str) -> Vec<(&'a str, &'a str)> {
+    fn sends<'a>(steps: &'a Value, uris: &mut Vec<&'a str>) {
+        for step in steps.as_array().into_iter().flatten() {
+            for (kind, body) in step.as_object().into_iter().flatten() {
+                if kind == "to" || kind == "enrich" {
+                    uris.extend(body.get("uri").and_then(Value::as_str));
+                }
+                // Nested step lists: `steps` itself, and the branches that
+                // carry their own (`when`, `otherwise`, `doCatch`, ...).
+                for (member, nested) in body.as_object().into_iter().flatten() {
+                    if member == "steps" {
+                        sends(nested, uris);
+                    } else if let Some(branch) = nested.get("steps") {
+                        sends(branch, uris);
+                    } else if let Some(branches) = nested.as_array() {
+                        for branch in branches {
+                            if let Some(branch) = branch.get("steps") {
+                                sends(branch, uris);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let named = |collection: &str, id: &str| {
+        pack.get(collection)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|candidate| candidate.get("id").and_then(Value::as_str) == Some(id))
+            .and_then(|candidate| candidate.get("steps"))
+    };
+    let direct_routes = pack
+        .get("routes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|candidate| {
+            let id = candidate
+                .get("from")?
+                .get("uri")?
+                .as_str()?
+                .strip_prefix("direct:")?;
+            Some((id, candidate.get("steps")?))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut pending = named("sourceRoutes", route).into_iter().collect::<Vec<_>>();
+    let mut visited = BTreeSet::new();
+    let mut endpoints = BTreeSet::new();
+    while let Some(steps) = pending.pop() {
+        let mut uris = Vec::new();
+        sends(steps, &mut uris);
+        for uri in uris {
+            if let Some(id) = uri.strip_prefix("direct:") {
+                if visited.insert(id) {
+                    pending.extend(direct_routes.get(id).copied());
+                }
+            } else if let Some((_, id)) = uri.split_once(':') {
+                endpoints.insert(id);
+            }
+        }
+    }
+    pack.get("endpoints")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|endpoint| {
+            let id = endpoint.get("id")?.as_str()?;
+            let protocol = endpoint.get("hostProtocol")?;
+            if !endpoints.contains(id)
+                || protocol.get("id").and_then(Value::as_str)
+                    != Some(WALLET_PRESENTATION_PROTOCOL_ID)
+            {
+                return None;
+            }
+            Some((id, protocol.get("config")?.get("path")?.as_str()?))
+        })
+        .collect()
+}
+
+/// Hold each holder-presented definition's comparison fields to the subject
+/// link its wallet presentation config states: `attribute-match` needs a
+/// comparison on a disclosed claim, and `possession` takes none. A missing or
+/// mismatched pin is already refused by the closure checks, so only a config
+/// the closure delivered is read here.
+fn holder_presented_link_findings(
+    project: &EvidenceProject,
+    pack_routes: &[CheckedPackRoute],
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (id, definition) in &project.assertion_definitions {
+        let Some(block) = &definition.acquisition.holder_presented else {
+            continue;
+        };
+        let Some(source) = project.sources.get(&block.source) else {
+            continue;
+        };
+        let Some(route) = pack_routes
+            .iter()
+            .find(|route| route.pack == source.pack && route.route == source.route)
+        else {
+            continue;
+        };
+        let Some(document) = pack_document(&route.pack_bytes) else {
+            continue;
+        };
+        let block_at = FieldPath::root()
+            .key("assertionDefinitions")
+            .map_key(id.to_string())
+            .key("acquisition")
+            .key("holderPresented");
+        for (endpoint, path) in wallet_protocol_configs(&document, route.route.as_str()) {
+            let Some(bytes) = route.artifacts.get(path) else {
+                continue;
+            };
+            let named = format!(
+                "the wallet presentation config {path} of pack `{}` endpoint `{endpoint}`",
+                source.pack.id
+            );
+            let Some(link) = wallet_link(bytes) else {
+                findings.push(Finding::new(
+                    block_at.clone().key("source"),
+                    "comparison-protocol-config",
+                    format!(
+                        "{named} must be a JSON object whose subjectLink is attribute-match or possession and whose disclosedClaims is a list of claim names; correct the config and update its pinned digest"
+                    ),
+                ));
+                continue;
+            };
+            match (&block.compared_claim, link.attribute_match) {
+                (None, true) => findings.push(Finding::new(
+                    block_at.clone().key("comparedClaim"),
+                    "comparison-attribute-match-fields",
+                    format!(
+                        "{named} sets subjectLink: attribute-match, so the definition must declare comparedClaim (one of its disclosedClaims) and comparedSelector (the selector field holding the expected value)"
+                    ),
+                )),
+                (Some(claim), true) if !link.disclosed_claims.contains(claim) => {
+                    findings.push(Finding::new(
+                        block_at.clone().key("comparedClaim"),
+                        "comparison-claim-undisclosed",
+                        format!(
+                            "comparedClaim `{claim}` is not among the disclosedClaims of {named} ({}); name one of them, or add the claim to the config's disclosedClaims",
+                            if link.disclosed_claims.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                link.disclosed_claims.join(", ")
+                            }
+                        ),
+                    ));
+                }
+                (_, false) => {
+                    let declared = [
+                        ("comparedClaim", block.compared_claim.is_some()),
+                        ("comparedSelector", block.compared_selector.is_some()),
+                        ("normalisationProfile", block.normalisation_profile.is_some()),
+                    ];
+                    if let Some((member, _)) = declared.iter().find(|(_, present)| *present) {
+                        findings.push(Finding::new(
+                            block_at.clone().key(member),
+                            "comparison-possession-fields",
+                            format!(
+                                "{named} sets subjectLink: possession, which compares nothing; remove comparedClaim, comparedSelector and normalisationProfile, or set the config's subjectLink to attribute-match"
+                            ),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    findings
+}
+
 fn verify_pack_closure(route: &CheckedPackRoute, at: FieldPath) -> Vec<Finding> {
     let mut findings = Vec::new();
     if route.pack_bytes.is_empty() {
@@ -890,10 +1109,7 @@ fn verify_pack_closure(route: &CheckedPackRoute, at: FieldPath) -> Vec<Finding> 
         ));
     }
 
-    let Ok(document) = Reader::new("pack.yaml")
-        .decode::<Value>(&route.pack_bytes, &Expect::one(&ADAPTER_PACK_FORMAT))
-        .map(|decoded| decoded.value)
-    else {
+    let Some(document) = pack_document(&route.pack_bytes) else {
         findings.push(Finding::new(
             at.key("pack"),
             "source-pack-document",

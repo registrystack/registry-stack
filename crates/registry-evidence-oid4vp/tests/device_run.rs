@@ -370,6 +370,10 @@ async fn run_definition(
         // The service collapses every credential refusal into one dependency
         // failure; the verifier and Evidence logs hold the cause.
         Err(EvidenceClientError::Unavailable { .. }) => fail("evidence-refused"),
+        // The deployment could not produce evidence for this request (422):
+        // attribute mismatch, ambiguity, or a missing required fact.
+        Err(EvidenceClientError::NotAvailable { .. })
+        | Err(EvidenceClientError::NotAvailableStatus { .. }) => fail("evidence-not-available"),
         Err(_) => fail("assertion-verification"),
     }
 }
@@ -528,6 +532,35 @@ fn a_failed_run_makes_a_valid_receipt_with_its_failing_stage() {
     ] {
         assert!(!text.contains(value), "{value} reached the receipt");
     }
+}
+
+#[test]
+fn an_attribute_match_mismatch_makes_a_valid_receipt() {
+    let dir = common::canonical_tempdir();
+    let values = complete_values(dir.path());
+    let config =
+        DeviceConfig::from_lookup(lookup(&values)).unwrap_or_else(|error| panic!("{error}"));
+    // The stage `run_definition` reports when Evidence answers 422
+    // `evidence.unavailable`, as an attribute-match mismatch does.
+    let outcomes = [
+        DefinitionOutcome {
+            id: "credential-possession",
+            passed: true,
+            failing_stage: None,
+        },
+        DefinitionOutcome {
+            id: "identity-match",
+            passed: false,
+            failing_stage: Some("evidence-not-available"),
+        },
+    ];
+    let draft = receipt(&config, &outcomes);
+    assert_receipt_valid(&draft);
+    assert_eq!(draft["result"], "fail");
+    assert_eq!(
+        draft["definitions"][1]["failingStage"],
+        "evidence-not-available"
+    );
 }
 
 #[test]

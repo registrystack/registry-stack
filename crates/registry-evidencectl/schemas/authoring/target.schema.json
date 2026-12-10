@@ -80,14 +80,7 @@
       "additionalProperties": false,
       "properties": {
         "destination": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetAuditDestination"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetAuditDestination"
         },
         "hashKeyRef": {
           "$ref": "#/$defs/SecretReference"
@@ -99,28 +92,19 @@
           "type": "integer"
         },
         "path": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "retentionDays": {
           "format": "uint32",
           "maximum": 36500,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "rotateBytes": {
           "format": "uint64",
           "maximum": 4294967295,
           "minimum": 1048576,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         }
       },
       "required": [
@@ -152,24 +136,10 @@
       "additionalProperties": false,
       "properties": {
         "accessTokenType": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetAccessTokenType"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetAccessTokenType"
         },
         "actorKind": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ActorKind"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/ActorKind"
         },
         "algorithms": {
           "items": {
@@ -179,20 +149,10 @@
           "uniqueItems": true
         },
         "allowInsecureHttp": {
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         },
         "allowedClients": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetAdmissionGate"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetAdmissionGate"
         },
         "assertionIssuers": {
           "additionalProperties": {
@@ -225,10 +185,7 @@
           "propertyNames": {
             "$ref": "#/$defs/ExternalId"
           },
-          "type": [
-            "object",
-            "null"
-          ]
+          "type": "object"
         },
         "issuer": {
           "$ref": "#/$defs/Url"
@@ -250,20 +207,10 @@
           "uniqueItems": true
         },
         "scopeClaim": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ExternalId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/ExternalId"
         },
         "tlsTrustProfile": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "required": [
@@ -286,94 +233,31 @@
       "additionalProperties": false,
       "properties": {
         "actorKind": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetClaimName"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetClaimName"
         },
         "approver": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetClaimName"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetClaimName"
         },
         "grantBounds": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetClaimName"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetClaimName"
         },
         "grantClient": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetClaimName"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetClaimName"
         },
         "grantExp": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetClaimName"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetClaimName"
         },
         "grantId": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetClaimName"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetClaimName"
         },
         "grantResource": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetClaimName"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetClaimName"
         },
         "grantSourceIssuer": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetClaimName"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetClaimName"
         },
         "purpose": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetClaimName"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetClaimName"
         }
       },
       "type": "object"
@@ -442,10 +326,7 @@
           "additionalProperties": false,
           "properties": {
             "scheme": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "tokenRef": {
               "$ref": "#/$defs/SecretReference"
@@ -465,10 +346,7 @@
           "additionalProperties": false,
           "properties": {
             "scheme": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "tokenRef": {
               "$ref": "#/$defs/SecretReference"
@@ -512,16 +390,10 @@
               "format": "uint64",
               "maximum": 86400,
               "minimum": 1,
-              "type": [
-                "integer",
-                "null"
-              ]
+              "type": "integer"
             },
             "audience": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "clientIdRef": {
               "$ref": "#/$defs/SecretReference"
@@ -539,16 +411,10 @@
               "type": "integer"
             },
             "resource": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "scope": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "tokenEndpoint": {
               "type": "string"
@@ -575,16 +441,10 @@
               "format": "uint64",
               "maximum": 86400,
               "minimum": 1,
-              "type": [
-                "integer",
-                "null"
-              ]
+              "type": "integer"
             },
             "audience": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "clientAssertionAudience": {
               "description": "The authorization server's issuer identifier, the client\nassertion's sole audience (RFC 10070 section 4). It has no default.",
@@ -603,16 +463,10 @@
               "type": "integer"
             },
             "resource": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "scope": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "tokenEndpoint": {
               "type": "string"
@@ -648,10 +502,7 @@
           "format": "uint64",
           "maximum": 18446744073709551615,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "authentication": {
           "$ref": "#/$defs/TargetConnectionAuthentication"
@@ -660,29 +511,16 @@
           "format": "uint64",
           "maximum": 1048576,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "mtlsIdentity": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetMtlsIdentity"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetMtlsIdentity"
         },
         "origin": {
           "$ref": "#/$defs/Url"
         },
         "tlsTrustProfile": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "required": [
@@ -758,57 +596,31 @@
           "format": "uint32",
           "maximum": 4096,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "maximumRequestBytes": {
           "format": "uint64",
           "maximum": 1048576,
           "minimum": 1024,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "networkExposure": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetNetworkExposure"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetNetworkExposure"
         },
         "requestTimeoutMilliseconds": {
           "format": "uint64",
           "maximum": 30000,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "shutdownGraceMilliseconds": {
           "format": "uint64",
           "maximum": 120000,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "tlsTermination": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetTlsTermination"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetTlsTermination"
         },
         "trustProxyIdentityHeaders": {
           "type": "boolean"
@@ -847,20 +659,10 @@
       "additionalProperties": false,
       "properties": {
         "actorClaim": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "claims": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetClaimNames"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetClaimNames"
         },
         "evidenceAudienceClaim": {
           "type": "string"
@@ -920,14 +722,7 @@
       "additionalProperties": false,
       "properties": {
         "expectedDigest": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Digest"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/Digest"
         },
         "root": {
           "type": "string"
@@ -954,16 +749,10 @@
           "type": "array"
         },
         "operatorId": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "publisherId": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "serviceId": {
           "type": "string"
@@ -988,10 +777,7 @@
           "format": "uint32",
           "maximum": 100000,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "failedSelectorAttemptsPerPrincipalAuthorityPerMinute": {
           "format": "uint32",
@@ -1025,24 +811,10 @@
       "additionalProperties": false,
       "properties": {
         "environment": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetEnvironmentSecretProvider"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetEnvironmentSecretProvider"
         },
         "file": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TargetFileSecretProvider"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/TargetFileSecretProvider"
         }
       },
       "type": "object"
@@ -1253,14 +1025,7 @@
       "type": "string"
     },
     "assuranceProfile": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/TargetAssuranceProfile"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/TargetAssuranceProfile"
     },
     "audit": {
       "$ref": "#/$defs/TargetAudit"
@@ -1288,10 +1053,7 @@
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
-      "type": [
-        "object",
-        "null"
-      ]
+      "type": "object"
     },
     "id": {
       "$ref": "#/$defs/LocalId"
@@ -1304,14 +1066,7 @@
       "$ref": "#/$defs/TargetListener"
     },
     "outboundTls": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/TargetOutboundTls"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/TargetOutboundTls"
     },
     "package": {
       "$ref": "#/$defs/TargetPackage"
@@ -1320,14 +1075,7 @@
       "$ref": "#/$defs/LocalId"
     },
     "publication": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/TargetPublication"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/TargetPublication"
     },
     "rateLimits": {
       "$ref": "#/$defs/TargetRateLimits"
@@ -1336,10 +1084,7 @@
       "items": {
         "$ref": "#/$defs/TargetResponseFormat"
       },
-      "type": [
-        "array",
-        "null"
-      ],
+      "type": "array",
       "uniqueItems": true
     },
     "secretProviders": {
@@ -1352,24 +1097,10 @@
       "$ref": "#/$defs/TargetSigner"
     },
     "signing": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/TargetSigning"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/TargetSigning"
     },
     "sourceAcquisition": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/TargetSourceAcquisition"
-        },
-        {
-          "type": "null"
-        }
-      ],
+      "$ref": "#/$defs/TargetSourceAcquisition",
       "description": "Optional operational acquisition budget projected only into runtime\nconfiguration. Omission uses the Evidence engine defaults."
     },
     "subjectBinding": {

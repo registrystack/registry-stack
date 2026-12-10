@@ -86,6 +86,101 @@ fn assert_retired_wire_refused(value: Value, member: &str) {
     );
 }
 
+fn holder_presented_project() -> Value {
+    json!({
+        "project": {"id": "hp-validation", "version": "1"},
+        "lookups": {
+            "person-by-id": {
+                "maximumAggregateBytes": 1408,
+                "fields": {
+                    "person-id": {"type": "string", "minimumBytes": 1, "maximumBytes": 64},
+                    "expected-name": {"type": "string", "minimumBytes": 1, "maximumBytes": 200}
+                }
+            },
+            "person-source": {
+                "maximumAggregateBytes": 128,
+                "fields": {
+                    "person-id": {"type": "string", "minimumBytes": 1, "maximumBytes": 64}
+                }
+            }
+        },
+        "derivations": {
+            "derive": {"interface": "assertion-derive/v1", "source": "functions/derive.rhai"}
+        },
+        "sources": {
+            "registry-source": {
+                "pack": {"id": "fixture-source", "version": "1"},
+                "route": "lookup",
+                "connection": "provider",
+                "inputs": {"person-id": {"selector": {"role": "person", "profile": "person-source", "field": "person-id"}}},
+                "acquisitionPosture": "record-transformed"
+            },
+            "presented": {
+                "pack": {"id": "fixture-wallet", "version": "1"},
+                "route": "exchange",
+                "connection": "wallet",
+                "inputs": {"person-id": {"selector": {"role": "person", "profile": "person-by-id", "field": "person-id"}}},
+                "acquisitionPosture": "record-transformed"
+            }
+        },
+        "assertionDefinitions": {
+            "match": {
+                "question": "Does the name match?",
+                "semantics": {"requirement": "urn:example:requirement:match", "kind": "criterion", "evidenceType": "urn:example:evidence:match", "referenceFrameworks": ["urn:example:framework"]},
+                "purpose": "identity-match",
+                "grantCeiling": {"authorities": ["organizational"], "actorKinds": ["service"], "valueOrigins": ["request"], "audiences": ["urn:example:audience"]},
+                "subjects": [{"role": "person", "selectors": ["person-by-id", "person-source"]}],
+                "acquisition": {
+                    "source": "registry-source",
+                    "holderPresented": {
+                        "source": "presented",
+                        "lookups": ["person-by-id"],
+                        "comparedClaim": "family_name",
+                        "comparedSelector": {"role": "person", "profile": "person-by-id", "field": "expected-name"},
+                        "normalisationProfile": "name-match-v1"
+                    }
+                },
+                "derive": {"derivation": "derive"},
+                "outputs": {"name-matches": {"concept": "urn:example:matches", "type": "boolean"}},
+                "validitySeconds": 300,
+                "subjectBinding": "audience-scoped",
+                "representations": ["signed-jws"]
+            }
+        }
+    })
+}
+
+fn assert_finding(value: Value, code: &str) {
+    let project: EvidenceProject = serde_json::from_value(value).expect("the project parses");
+    let findings = registry_evidence_authoring::project::validate_project(&project);
+    assert!(
+        findings.iter().any(|f| f.code == code),
+        "expected finding {code}, got: {findings:?}"
+    );
+}
+
+fn finding_codes(value: Value) -> Vec<&'static str> {
+    let project: EvidenceProject = serde_json::from_value(value).expect("the project parses");
+    registry_evidence_authoring::project::validate_project(&project)
+        .into_iter()
+        .map(|finding| finding.code)
+        .collect()
+}
+
+fn compared_selector(value: &mut Value) -> &mut Value {
+    &mut value["assertionDefinitions"]["match"]["acquisition"]["holderPresented"]
+        ["comparedSelector"]
+}
+
+fn assert_no_findings(value: Value) {
+    let project: EvidenceProject = serde_json::from_value(value).expect("the project parses");
+    let findings = registry_evidence_authoring::project::validate_project(&project);
+    assert!(
+        findings.is_empty(),
+        "expected no findings, got: {findings:?}"
+    );
+}
+
 #[test]
 fn former_valid_two_member_fetch_set_is_refused_by_the_pack_binding_shape() {
     let mut value = project_value();
@@ -261,4 +356,204 @@ fn retired_single_and_search_then_fetch_variants_are_refused() {
     classic["assertionDefinitions"]["status"]["acquisition"] =
         json!({"type": "search-then-fetch", "search": "search", "fetch": "member-a"});
     assert_retired_wire_refused(classic, "fetch");
+}
+
+#[test]
+fn complete_holder_presented_comparison_is_accepted() {
+    assert_no_findings(holder_presented_project());
+}
+
+#[test]
+fn compared_claim_without_selector_is_refused() {
+    let mut value = holder_presented_project();
+    value["assertionDefinitions"]["match"]["acquisition"]["holderPresented"]
+        .as_object_mut()
+        .unwrap()
+        .remove("comparedSelector");
+    assert_finding(value, "comparison-paired");
+}
+
+#[test]
+fn compared_selector_without_claim_is_refused() {
+    let mut value = holder_presented_project();
+    value["assertionDefinitions"]["match"]["acquisition"]["holderPresented"]
+        .as_object_mut()
+        .unwrap()
+        .remove("comparedClaim");
+    assert_finding(value, "comparison-paired");
+}
+
+#[test]
+fn normalisation_profile_without_claim_is_refused() {
+    let mut value = holder_presented_project();
+    value["assertionDefinitions"]["match"]["acquisition"]["holderPresented"]
+        .as_object_mut()
+        .unwrap()
+        .remove("comparedClaim");
+    value["assertionDefinitions"]["match"]["acquisition"]["holderPresented"]
+        .as_object_mut()
+        .unwrap()
+        .remove("comparedSelector");
+    assert_finding(value, "comparison-paired");
+}
+
+#[test]
+fn unknown_normalisation_profile_is_refused() {
+    let mut value = holder_presented_project();
+    value["assertionDefinitions"]["match"]["acquisition"]["holderPresented"]
+        ["normalisationProfile"] = json!("unknown-profile");
+    assert_finding(value, "comparison-normalisation-profile");
+}
+
+#[test]
+fn compared_selector_role_must_exist() {
+    let mut value = holder_presented_project();
+    value["assertionDefinitions"]["match"]["acquisition"]["holderPresented"]["comparedSelector"]
+        ["role"] = json!("nonexistent");
+    assert_finding(value, "comparison-selector-role");
+}
+
+#[test]
+fn compared_selector_profile_must_be_in_lookups() {
+    // `person-source` is allowed by the role and declares the field, but it
+    // is read on the source channel, so only the channel finding applies.
+    let mut value = holder_presented_project();
+    compared_selector(&mut value)["profile"] = json!("person-source");
+    compared_selector(&mut value)["field"] = json!("person-id");
+    assert_eq!(finding_codes(value), vec!["comparison-selector-channel"]);
+}
+
+#[test]
+fn compared_selector_profile_must_be_allowed_by_the_role() {
+    // An undeclared profile is neither allowed by the role nor listed among
+    // the holder-presented lookups, so both findings name it.
+    let mut value = holder_presented_project();
+    compared_selector(&mut value)["profile"] = json!("other-profile");
+    assert_eq!(
+        finding_codes(value),
+        vec!["comparison-selector-profile", "comparison-selector-channel"]
+    );
+}
+
+#[test]
+fn whitespace_only_compared_claim_is_refused() {
+    for claim in [" ", "\t", "   "] {
+        let mut value = holder_presented_project();
+        value["assertionDefinitions"]["match"]["acquisition"]["holderPresented"]["comparedClaim"] =
+            json!(claim);
+        assert_eq!(
+            finding_codes(value),
+            vec!["comparison-claim-name"],
+            "{claim:?}"
+        );
+    }
+}
+
+#[test]
+fn reserved_compared_claims_are_refused() {
+    assert_eq!(
+        registry_evidence_authoring::project::RESERVED_COMPARED_CLAIMS.len(),
+        11
+    );
+    for claim in registry_evidence_authoring::project::RESERVED_COMPARED_CLAIMS {
+        let mut value = holder_presented_project();
+        value["assertionDefinitions"]["match"]["acquisition"]["holderPresented"]["comparedClaim"] =
+            json!(claim);
+        assert_eq!(
+            finding_codes(value),
+            vec!["comparison-claim-reserved"],
+            "{claim}"
+        );
+    }
+}
+
+#[test]
+fn compared_selector_field_must_exist_in_the_profile() {
+    let mut value = holder_presented_project();
+    compared_selector(&mut value)["field"] = json!("no-such-field");
+    assert_eq!(finding_codes(value), vec!["comparison-selector-field"]);
+}
+
+#[test]
+fn compared_selector_field_must_carry_text() {
+    for field in [
+        json!({"type": "date"}),
+        json!({"type": "integer", "minimum": 0, "maximum": 10}),
+        json!({"type": "boolean"}),
+    ] {
+        let mut value = holder_presented_project();
+        value["lookups"]["person-by-id"]["fields"]["expected-name"] = field.clone();
+        assert_eq!(
+            finding_codes(value),
+            vec!["comparison-selector-field-type"],
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn text_compared_selector_fields_within_the_bound_are_accepted() {
+    for field in [
+        json!({"type": "uuid"}),
+        json!({"type": "string", "minimumBytes": 1, "maximumBytes": 512}),
+        json!({"type": "controlled-code", "codelist": "codelists/names.yaml", "codelistVersion": "1", "maximumBytes": 512}),
+    ] {
+        let mut value = holder_presented_project();
+        value["lookups"]["person-by-id"]["fields"]["expected-name"] = field;
+        assert_no_findings(value);
+    }
+}
+
+#[test]
+fn compared_selector_field_longer_than_the_comparison_bound_is_refused() {
+    let maximum = registry_evidence_authoring::project::MAXIMUM_COMPARED_VALUE_BYTES;
+    assert_eq!(maximum, 512);
+    for field in [
+        json!({"type": "string", "minimumBytes": 1, "maximumBytes": maximum + 1}),
+        json!({"type": "controlled-code", "codelist": "codelists/names.yaml", "codelistVersion": "1", "maximumBytes": maximum + 1}),
+    ] {
+        let mut value = holder_presented_project();
+        value["lookups"]["person-by-id"]["fields"]["expected-name"] = field.clone();
+        assert_eq!(
+            finding_codes(value),
+            vec!["comparison-selector-field-bytes"],
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn every_holder_presented_lookup_of_the_compared_role_must_be_the_compared_profile() {
+    let mut value = holder_presented_project();
+    value["lookups"]["person-by-number"] = json!({
+        "maximumAggregateBytes": 1408,
+        "fields": {
+            "person-id": {"type": "string", "minimumBytes": 1, "maximumBytes": 64},
+            "expected-name": {"type": "string", "minimumBytes": 1, "maximumBytes": 200}
+        }
+    });
+    let definition = &mut value["assertionDefinitions"]["match"];
+    definition["subjects"][0]["selectors"] =
+        json!(["person-by-id", "person-by-number", "person-source"]);
+    definition["acquisition"]["holderPresented"]["lookups"] =
+        json!(["person-by-id", "person-by-number"]);
+    let project: EvidenceProject = serde_json::from_value(value).expect("the project parses");
+    let findings = registry_evidence_authoring::project::validate_project(&project);
+    let coverage = findings
+        .iter()
+        .find(|finding| finding.code == "comparison-selector-coverage")
+        .unwrap_or_else(|| panic!("expected comparison-selector-coverage, got: {findings:?}"));
+    assert_eq!(
+        coverage.field.to_json_pointer(),
+        "/assertionDefinitions/match/acquisition/holderPresented/comparedSelector/profile"
+    );
+    assert!(coverage.message.contains("person-by-number"));
+}
+
+#[test]
+fn empty_compared_claim_is_refused() {
+    let mut value = holder_presented_project();
+    value["assertionDefinitions"]["match"]["acquisition"]["holderPresented"]["comparedClaim"] =
+        json!("");
+    assert_finding(value, "comparison-claim-name");
 }

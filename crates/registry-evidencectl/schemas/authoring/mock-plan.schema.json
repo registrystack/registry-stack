@@ -84,10 +84,7 @@
           "type": "string"
         },
         "operationId": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "path": {
           "type": "string"
@@ -164,14 +161,7 @@
       "type": "string"
     },
     "generation": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/GenerationSettings"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/GenerationSettings"
     },
     "kind": {
       "const": "EvidenceMockPlan",
@@ -181,14 +171,7 @@
       "type": "string"
     },
     "openapiDigest": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Digest"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/Digest"
     },
     "operations": {
       "items": {

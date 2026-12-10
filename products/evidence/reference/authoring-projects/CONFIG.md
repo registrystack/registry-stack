@@ -204,6 +204,37 @@ omitted only when `holderPresented.lookups` lists every selector
 profile the subject roles allow. Omitting `holderPresented` leaves the
 definition, its compiled configuration and its revision unchanged.
 
+#### Attribute-match comparison
+
+When the holder-presented channel uses `subjectLink: attribute-match`, the
+definition must declare two fields under `acquisition.holderPresented`, and may
+declare a third:
+
+- `comparedClaim` (required): the credential claim compared against the
+  selector value during attribute-match subject linking. It must be one of the
+  protocol configuration's `disclosedClaims` and not a reserved claim.
+- `comparedSelector` (required): the selector field whose resolved value is
+  the expected comparison operand, with sub-keys `role`, `profile`, and
+  `field`. The field must be a `string`, `uuid`, or `controlled-code` field of
+  at most 512 bytes, and `profile` must be the only `holderPresented.lookups`
+  profile that `role` allows.
+- `normalisationProfile` (optional): a named profile applied to both operands
+  before constant-time comparison (for example `name-match-v1`). When it is
+  omitted, the values are compared exactly, byte for byte.
+
+A definition whose pack route uses `subjectLink: possession` declares none of
+these fields. `evidencectl check`, `evidencectl package`, and Evidence startup
+refuse a definition that breaks any of these rules, at the named member.
+
+At run time the protocol verifier compares the declared credential claim
+against the resolved selector value at the host boundary, before any
+derivation runs. On mismatch the runtime returns 422 `evidence.unavailable`
+with no signed assertion, passing `{"lookup": "no-match", "values": {}}` and
+no `PresentedFacts` to the pack route. On match the disclosed claims are
+projected into the route response body (`exchange.body.values`), and the
+verified credential's `PresentedFacts` are attached separately as the opaque
+host attachment, which carries no claim value.
+
 Startup refuses, at the named member and without echoing a value:
 
 1. `holderPresented.source` naming a Source whose pack route does not reach the
@@ -219,9 +250,11 @@ Startup refuses, at the named member and without echoing a value:
    channels (`subjects`), and a definition with neither `source` nor
    `holderPresented` (`acquisition`).
 
-At run time a holder-presented channel whose Source returns no verified
-presented facts is a dependency failure, and a source channel whose Source
-returns them is a protocol refusal; neither releases a fact.
+At run time a holder-presented Match lookup without trusted presented facts
+is a channel mismatch (422 `evidence.unavailable`), not a dependency failure.
+A no-match, unresolved, or ambiguous lookup without presented facts passes
+through as 422 `evidence.unavailable`. A source channel whose Source returns
+presented facts is a protocol refusal. Neither releases a fact.
 
 ### Migrate a retired Source project
 
@@ -601,8 +634,14 @@ assertionDefinitions
 assertionDefinitions.*
 assertionDefinitions.*.acquisition
 assertionDefinitions.*.acquisition.holderPresented
+assertionDefinitions.*.acquisition.holderPresented.comparedClaim
+assertionDefinitions.*.acquisition.holderPresented.comparedSelector
+assertionDefinitions.*.acquisition.holderPresented.comparedSelector.field
+assertionDefinitions.*.acquisition.holderPresented.comparedSelector.profile
+assertionDefinitions.*.acquisition.holderPresented.comparedSelector.role
 assertionDefinitions.*.acquisition.holderPresented.lookups
 assertionDefinitions.*.acquisition.holderPresented.lookups[]
+assertionDefinitions.*.acquisition.holderPresented.normalisationProfile
 assertionDefinitions.*.acquisition.holderPresented.source
 assertionDefinitions.*.acquisition.source
 assertionDefinitions.*.derive

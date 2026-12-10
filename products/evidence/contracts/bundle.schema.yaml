@@ -1397,6 +1397,32 @@ $defs:
             maxItems: 16
             uniqueItems: true
             items: {$ref: '#/$defs/local-id'}
+          comparedClaim:
+            description: >-
+              The credential claim compared against the selector value during
+              attribute-match subject linking. Must name one of the protocol's
+              disclosedClaims and must not name a reserved claim.
+            type: string
+            minLength: 1
+            maxLength: 128
+          comparedSelector:
+            description: >-
+              The selector field whose resolved value is compared against the
+              credential claim.
+            type: object
+            additionalProperties: false
+            required: [role, profile, field]
+            properties:
+              role: {$ref: '#/$defs/local-id'}
+              profile: {$ref: '#/$defs/local-id'}
+              field: {$ref: '#/$defs/local-id'}
+          normalisationProfile:
+            description: >-
+              The name normalisation profile applied to both comparison operands
+              before constant-time comparison.
+            type: string
+            minLength: 1
+            maxLength: 64
   requirement:
     type: object
     additionalProperties: false

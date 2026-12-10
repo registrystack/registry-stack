@@ -415,6 +415,36 @@ must offer only the signed JWS representation (`signed-jws`; unsigned JSON and S
 member. Each refusal names its member, for example
 `/requirements/0/acquisition/holderPresented/source`.
 
+When the `wallet-presentation-v1` route uses `subjectLink: attribute-match`,
+three additional keys appear under `holderPresented`:
+
+- `comparedClaim`: the credential claim compared against the selector value
+  during attribute-match subject linking. Required for attribute-match routes.
+- `comparedSelector`: an object with `role`, `profile`, and `field` that
+  identifies the selector field whose resolved value is the expected
+  comparison operand. Required for attribute-match routes.
+- `normalisationProfile`: optional profile applied to both operands before
+  constant-time comparison (for example `name-match-v1`).
+
+The protocol verifier compares the declared credential claim against the
+resolved selector value at the host boundary before any derivation runs. On
+mismatch, the runtime returns 422 `evidence.unavailable` with no signed
+assertion released, passing `{"lookup": "no-match", "values": {}}` with no
+`PresentedFacts` to the pack route. Pack route scripts for attribute-match
+routes must handle `exchange.body.lookup == "no-match"` (returning
+`#{lookup: "no-match"}`).
+
+Startup refuses, at `/requirements/<index>/acquisition/holderPresented/comparedClaim`,
+a requirement whose comparison does not fit the reached `wallet-presentation-v1`
+configuration: `attribute-match` without `comparedClaim` and `comparedSelector`,
+a `comparedClaim` that is not in `disclosedClaims`, or any comparison key on a
+`possession` link. `comparedSelector.role` must allow `comparedSelector.profile`,
+that profile must be the only `holderPresented.lookups` profile the role
+allows, and `comparedSelector.field` must be a `string`, `uuid`, or
+`controlled-code` field of at most 512 bytes. A request whose compared
+selector value is blank, holds a control character, or exceeds 512 bytes is
+refused as an invalid selector (400) before any Source request.
+
 Supported concept forms, written as the concept's `type`, are `boolean`, `controlled-code`,
 `controlled-category`, `bounded-identifier`, `bounded-integer`, `bounded-decimal`, `date-bucket`,
 `time-bucket`, `audience-scoped-entity-reference`, `controlled-code-list`,
@@ -1320,8 +1350,14 @@ requirements
 requirements[]
 requirements[].acquisition
 requirements[].acquisition.holderPresented
+requirements[].acquisition.holderPresented.comparedClaim
+requirements[].acquisition.holderPresented.comparedSelector
+requirements[].acquisition.holderPresented.comparedSelector.field
+requirements[].acquisition.holderPresented.comparedSelector.profile
+requirements[].acquisition.holderPresented.comparedSelector.role
 requirements[].acquisition.holderPresented.lookups
 requirements[].acquisition.holderPresented.lookups[]
+requirements[].acquisition.holderPresented.normalisationProfile
 requirements[].acquisition.holderPresented.source
 requirements[].acquisition.source
 requirements[].concepts

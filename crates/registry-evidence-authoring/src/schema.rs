@@ -109,8 +109,57 @@ pub fn publish(
     schema_id: &str,
     envelope: (&str, &str),
 ) -> Result<String, serde_json::Error> {
-    let enveloped = with_envelope(type_map_keys(derived)?, envelope);
+    let enveloped = with_envelope(type_map_keys(strip_null_alternatives(derived))?, envelope);
     render(published(enveloped, title, schema_id))
+}
+
+/// An `Option<T>` field generates either `{"anyOf": [<T-schema>, {"type":
+/// "null"}]}` or, for a scalar or array `T`, `{"type": [<T-type>, "null"]}`.
+/// The reader refuses `null` in every member (CFG-EMPTY-1: the key is absent,
+/// not null), so stripping both null spellings keeps an editor from offering a
+/// value the reader turns away.
+fn strip_null_alternatives(mut schema: Value) -> Value {
+    walk_strip_null(&mut schema);
+    schema
+}
+
+fn walk_strip_null(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if let Some(Value::Array(any_of)) = object.get_mut("anyOf") {
+                any_of.retain(|branch| {
+                    !matches!(branch, Value::Object(o) if o.get("type") == Some(&Value::String("null".to_owned())))
+                });
+                if any_of.len() == 1 {
+                    let single = any_of.remove(0);
+                    object.remove("anyOf");
+                    // The outer member keeps its own annotations, such as the
+                    // field's `description`, over the branch's.
+                    if let Value::Object(inner) = single {
+                        for (k, v) in inner {
+                            object.entry(k).or_insert(v);
+                        }
+                    }
+                }
+            }
+            if let Some(Value::Array(types)) = object.get_mut("type") {
+                types.retain(|member| member.as_str() != Some("null"));
+                if types.len() == 1 {
+                    let single = types.remove(0);
+                    object.insert("type".to_owned(), single);
+                }
+            }
+            for member in object.values_mut() {
+                walk_strip_null(member);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                walk_strip_null(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Schemars writes a map keyed by `LocalId` or `ExternalId` as
@@ -249,8 +298,8 @@ fn render(value: Value) -> Result<String, serde_json::Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        documents, type_map_keys, PROJECT_SCHEMA_FILE, TARGET_AUTHORITY_SCHEMA_FILE,
-        TARGET_SCHEMA_FILE,
+        documents, strip_null_alternatives, type_map_keys, PROJECT_SCHEMA_FILE,
+        TARGET_AUTHORITY_SCHEMA_FILE, TARGET_SCHEMA_FILE,
     };
 
     #[test]
@@ -309,6 +358,73 @@ mod tests {
             documents[PROJECT_SCHEMA_FILE].contains("Optional presentation label"),
             "the model's own prose must reach the editor, or the schema explains nothing",
         );
+    }
+
+    #[test]
+    fn both_null_spellings_of_an_optional_member_are_stripped() {
+        let derived = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "scalar": {"type": ["string", "null"], "maxLength": 8},
+                "list": {"type": ["array", "null"], "items": {"type": "string"}},
+                "union": {"type": ["string", "integer", "null"]},
+                "reference": {
+                    "description": "the outer field description",
+                    "anyOf": [
+                        {"$ref": "#/$defs/Inner", "description": "the type description"},
+                        {"type": "null"}
+                    ]
+                },
+            },
+        });
+        let stripped = strip_null_alternatives(derived);
+        assert_eq!(stripped["properties"]["scalar"]["type"], "string");
+        assert_eq!(stripped["properties"]["list"]["type"], "array");
+        assert_eq!(
+            stripped["properties"]["union"]["type"],
+            serde_json::json!(["string", "integer"])
+        );
+        assert_eq!(
+            stripped["properties"]["reference"],
+            serde_json::json!({
+                "description": "the outer field description",
+                "$ref": "#/$defs/Inner"
+            })
+        );
+    }
+
+    #[test]
+    fn no_generated_document_accepts_null() {
+        fn accepts_null(value: &serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::Object(object) => {
+                    let typed_null = match object.get("type") {
+                        Some(serde_json::Value::String(name)) => name == "null",
+                        Some(serde_json::Value::Array(names)) => {
+                            names.iter().any(|name| name == "null")
+                        }
+                        _ => false,
+                    };
+                    typed_null
+                        || object.get("const").is_some_and(serde_json::Value::is_null)
+                        || object
+                            .get("enum")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|values| values.iter().any(serde_json::Value::is_null))
+                        || object.values().any(accepts_null)
+                }
+                serde_json::Value::Array(items) => items.iter().any(accepts_null),
+                _ => false,
+            }
+        }
+        for (file, document) in documents().expect("the authoring schemas generate") {
+            let document: serde_json::Value =
+                serde_json::from_str(&document).expect("the schema is JSON");
+            assert!(
+                !accepts_null(&document),
+                "{file} accepts null, which the reader refuses (CFG-EMPTY-1)"
+            );
+        }
     }
 
     #[test]

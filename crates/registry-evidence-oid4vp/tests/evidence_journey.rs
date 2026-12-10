@@ -198,6 +198,14 @@ fn assert_dependency_failure(result: Result<VerifiedEvidence, EvidenceClientErro
     }
 }
 
+/// The refusal is an evidence-unavailable (422) that released no assertion.
+fn assert_evidence_unavailable(result: Result<VerifiedEvidence, EvidenceClientError>, what: &str) {
+    match result {
+        Err(EvidenceClientError::NotAvailable { .. }) => {}
+        other => panic!("{what}: expected evidence-unavailable (422), got {other:?}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "exact gate: starts the real evidence-oid4vp and evidence binaries on loopback; needs EVIDENCE_BIN and EVIDENCECTL_BIN"]
 async fn a_presented_credential_becomes_a_verified_assertion() {
@@ -256,19 +264,19 @@ async fn a_presented_credential_becomes_a_verified_assertion() {
         .request(IDENTITY, &session, APPLICANT, Some(OTHER_EXPECTED_NAME))
         .await
         .is_err());
-    // A second presentation answers a request whose expected name does not
-    // match with a verified assertion that says false.
+    // A second presentation whose disclosed name does not match the expected
+    // value is refused at the protocol boundary (422, not a signed assertion).
     let session = deployment.create_session(APPLICANT, "identity-match").await;
     deployment
         .present(&session, &issuer, &[("name", PRESENTED_NAME)])
         .await;
     deployment.wait_until_received(&session).await;
-    let mismatch = deployment
-        .request(IDENTITY, &session, APPLICANT, Some(OTHER_EXPECTED_NAME))
-        .await
-        .expect("the mismatching identity assertion verifies");
-    assert_holder_presented(&mismatch, SubjectLinkMode::AttributeMatch);
-    assert!(!boolean_output(&mismatch));
+    assert_evidence_unavailable(
+        deployment
+            .request(IDENTITY, &session, APPLICANT, Some(OTHER_EXPECTED_NAME))
+            .await,
+        "a name mismatch",
+    );
 
     // A credential from an issuer the example does not trust.
     let session = deployment
