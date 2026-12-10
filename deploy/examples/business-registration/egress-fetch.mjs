@@ -1,4 +1,4 @@
-import { setGlobalProxyFromEnv } from 'node:http'
+import * as http from 'node:http'
 import { isIPv4 } from 'node:net'
 import { EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
 
@@ -60,6 +60,9 @@ export function configureEgressProxy(relays = [], {
     throw new Error('REGISTRY_FUNCTIONS_PRODUCTS_URL: use a name or an IPv4 address for the products door.')
   }
   if (!proxy) return
+  if (typeof http.setGlobalProxyFromEnv !== 'function') {
+    throw new Error('Configuring the function egress proxy requires a Node 24 release with http.setGlobalProxyFromEnv.')
+  }
   const url = URL.canParse(proxy) ? new URL(proxy) : null
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.origin !== proxy) {
     throw new Error('Give the function egress proxy as an HTTP or HTTPS origin.')
@@ -80,7 +83,7 @@ export function configureEgressProxy(relays = [], {
   process.env.HTTPS_PROXY = proxy
   process.env.NO_PROXY = noProxy
   restoreHttpProxy?.()
-  restoreHttpProxy = setGlobalProxyFromEnv(process.env)
+  restoreHttpProxy = http.setGlobalProxyFromEnv(process.env)
 
   // Forward HTTP in the clear through the proxy. Reserve CONNECT for HTTPS.
   setGlobalDispatcher(new EnvHttpProxyAgent({
