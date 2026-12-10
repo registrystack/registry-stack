@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import hashlib
 import io
 import itertools
 import json
@@ -1018,6 +1019,7 @@ class JobLifecycleTest(unittest.TestCase):
         self.assertEqual(json.loads(deletes[0].kwargs["data"])["preconditions"], {"uid": "lease-uid-1", "resourceVersion": "1"})
 
     def test_failed_job_whose_logs_cannot_be_read_holds_the_lease(self):
+        self.args.operator_reference = "CHANGE-1"
         self.conditions = [{"type": "Failed", "status": "True"}]
         installation = self.installation()
         original = installation.kubectl.side_effect
@@ -1031,7 +1033,7 @@ class JobLifecycleTest(unittest.TestCase):
         stderr = io.StringIO()
         with redirect_stderr(stderr), self.assertRaisesRegex(OperationError, "kubectl logs failed"):
             with installation.lock():
-                installation.job("status", DIGEST)
+                installation.job("apply-successor", DIGEST)
         lease = self.store.lease
         self.assertIsNotNone(lease)
         self.assertNotIn("leaseDurationSeconds", lease["spec"])
@@ -1046,8 +1048,45 @@ class JobLifecycleTest(unittest.TestCase):
         )
         with redirect_stderr(io.StringIO()), self.assertRaises(OperationError):
             with installation.lock():
-                installation.job("status", DIGEST)
+                installation.job("apply-successor", DIGEST)
         self.assertEqual(self.store.lease["metadata"]["annotations"]["registrystack.org/held-for-job"], "status-test")
+
+    def test_read_only_job_whose_logs_cannot_be_read_releases_the_lease(self):
+        for kind in ("status", "plan", "doctor", "claim-status"):
+            with self.subTest(kind=kind):
+                self.conditions = [{"type": "Failed", "status": "True"}]
+                installation = self.installation()
+                original = installation.kubectl.side_effect
+
+                def unreadable_logs(command, *args, original=original, **kwargs):
+                    if command == "logs":
+                        raise OperationError("kubectl logs failed: container not found")
+                    return original(command, *args, **kwargs)
+
+                installation.kubectl.side_effect = unreadable_logs
+                with redirect_stderr(io.StringIO()), self.assertRaisesRegex(OperationError, "kubectl logs failed"):
+                    with installation.lock():
+                        installation.job(kind, DIGEST)
+                self.assertIsNone(self.store.lease)
+
+    def test_job_with_a_terminating_pod_is_not_finished(self):
+        self.conditions = [{"type": "Failed", "status": "True"}]
+        installation = self.installation()
+        polls = iter([
+            {"status": {"conditions": self.conditions, "terminating": 1}},
+            {"status": {"conditions": self.conditions, "active": 1}},
+            {"status": {"conditions": [{"type": "Complete", "status": "True"}]}},
+        ])
+        original = installation.kubectl.side_effect
+
+        def polled(command, *args, **kwargs):
+            if command == "get" and args[:3] == ("job", "status-test", "-o"):
+                return json.dumps(next(polls))
+            return original(command, *args, **kwargs)
+
+        installation.kubectl.side_effect = polled
+        with patch("stack_operator.time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda seconds: None)):
+            self.assertEqual(installation.job("status", DIGEST), (self.report, DIGEST))
 
     def test_a_held_lease_that_cannot_be_written_warns_that_it_will_expire(self):
         self.conditions = []
@@ -1806,6 +1845,8 @@ class UpgradeRetryTest(unittest.TestCase):
         self.record_helm_before_failure = False
         self.helm_labels = ("Apply Helm release",)
         self.serving_renders = []
+        self.release_status = "deployed"
+        self.manifest = None
         helm = patch("stack_operator.command_output", side_effect=self.helm)
         helm.start()
         self.addCleanup(helm.stop)
@@ -1820,7 +1861,7 @@ class UpgradeRetryTest(unittest.TestCase):
     def installation(self, values=None, action="upgrade"):
         self.args.values.write_text(json.dumps(self.target if values is None else values))
         installation = Installation(SimpleNamespace(**{**vars(self.args), "action": action}))
-        installation.releases = Mock(return_value=[{"revision": "1"}])
+        installation.releases = Mock(side_effect=lambda: [{"revision": "1", "status": self.release_status}])
         installation.values = Mock(side_effect=lambda **kwargs: self.deployed)
         installation.stop = Mock()
         installation.job = Mock(side_effect=self.job)
@@ -1864,6 +1905,12 @@ class UpgradeRetryTest(unittest.TestCase):
             self.assertEqual(kind, "doctor")
         return {"ok": True}, digest
 
+    @staticmethod
+    def rendered(chart, values):
+        """What Helm renders: a function of the chart bytes and the values."""
+        chart_file = chart / "Chart.yaml" if chart.is_dir() else chart
+        return f"# {hashlib.sha256(chart_file.read_bytes()).hexdigest()}\n{json.dumps(values, sort_keys=True)}\n"
+
     def helm(self, args, label, data=None, timeout=60):
         if label == "Render the serving release":
             self.assertEqual(args[5], "template")
@@ -1871,7 +1918,10 @@ class UpgradeRetryTest(unittest.TestCase):
             values = json.loads(data)
             self.assertEqual(values, release_values(values, serve=True))
             self.serving_renders.append(Path(args[7]))
-            return ""
+            return self.rendered(Path(args[7]), values)
+        if label == "Read the deployed Helm manifest":
+            self.assertEqual(args[5:7], ["get", "manifest"])
+            return self.manifest or ""
         self.assertIn(label, self.helm_labels)
         values = json.loads(data)
         chart = Path(args[args.index("--install") + 2])
@@ -1883,6 +1933,7 @@ class UpgradeRetryTest(unittest.TestCase):
                 self.deployed = values
             raise OperationError("Interrupted before Helm completed")
         self.deployed = values
+        self.manifest = self.rendered(chart, values)
         return ""
 
     def interrupt(self):
@@ -1940,9 +1991,24 @@ class UpgradeRetryTest(unittest.TestCase):
             self.assertIsNone(retry.apply())
         self.assertEqual(stdout.getvalue(), f"BReg already serves {DIGEST}. Nothing to do.\n")
         retry.stop.assert_not_called()
-        self.assertEqual([call.args[0] for call in retry.job.call_args_list], ["status"])
+        self.assertEqual([call.args[0] for call in retry.job.call_args_list], ["status", "doctor"])
         self.assertEqual(len(self.helm_inputs), applied)
         self.assertIsNone(self.record)
+
+    def test_failed_final_helm_apply_is_not_reported_as_finished(self):
+        self.fail_helm = False
+        self.installation().apply()
+        # The last Helm apply stored the target values but timed out.
+        self.release_status = "failed"
+        with self.assertRaisesRegex(OperationError, "current installation and activation"):
+            self.installation().apply()
+
+    def test_changed_chart_with_the_same_values_is_not_reported_as_finished(self):
+        self.fail_helm = False
+        self.installation().apply()
+        self.chart.write_bytes(b"reviewed chart with a template fix")
+        with self.assertRaisesRegex(OperationError, "current installation and activation"):
+            self.installation().apply()
 
     def test_ledger_target_without_helm_serving_it_keeps_the_receipt_check(self):
         self.fail_helm = False
@@ -2591,8 +2657,11 @@ class LeaseTest(unittest.TestCase):
             for name in self.jobs:
                 states = self.job_states.get(name, ["Complete"])
                 state = states.pop(0) if len(states) > 1 else states[0]
-                conditions = [] if state == "Active" else [{"type": state, "status": "True"}]
-                items.append({"metadata": {"name": name}, "status": {"conditions": conditions}})
+                if state == "Terminating":
+                    status = {"conditions": [{"type": "Failed", "status": "True"}], "terminating": 1}
+                else:
+                    status = {"conditions": [] if state == "Active" else [{"type": state, "status": "True"}]}
+                items.append({"metadata": {"name": name}, "status": status})
             return json.dumps({"items": items})
         if command == "get" and args[0] == "networkpolicies":
             return json.dumps({"items": [{"metadata": {"name": name}} for name in self.policies]})
@@ -2651,7 +2720,9 @@ class LeaseTest(unittest.TestCase):
         installation.lease_seconds = 0.3
         with installation.lock():
             import time as real_time
-            real_time.sleep(0.45)
+            deadline = real_time.monotonic() + 10
+            while [verb for verb, _ in self.store.calls].count("replace") < 2 and real_time.monotonic() < deadline:
+                real_time.sleep(0.05)
             renewals = [verb for verb, _ in self.store.calls].count("replace")
         self.assertGreaterEqual(renewals, 2)
         self.assertIsNone(self.store.lease)
@@ -2685,6 +2756,123 @@ class LeaseTest(unittest.TestCase):
                 with second.lock():
                     self.fail("Both contenders took the Lease.")
         self.assertEqual(self.store.holder(), "first-contender")
+
+    def test_contender_that_loses_the_replace_refuses(self):
+        self.stale_lease()
+        second = self.installation()
+
+        def winner_replaces_first(command, *args, data=None, **kwargs):
+            if command == "replace" and json.loads(data)["spec"]["holderIdentity"] == second.holder:
+                # Another contender observed the same version and replaced it first.
+                lease = copy.deepcopy(self.store.lease)
+                lease["spec"].update(holderIdentity="first-contender", leaseTransitions=1)
+                self.store.store(lease)
+            return self.kubectl(command, *args, data=data, **kwargs)
+
+        second.kubectl.side_effect = winner_replaces_first
+        clock, _ = clock_with()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "^Cannot acquire Lease"):
+                with second.lock():
+                    self.fail("Both contenders took the Lease.")
+        self.assertEqual(self.store.holder(), "first-contender")
+        self.assertIn("replace", [verb for verb, _ in self.store.calls])
+
+    def test_fence_reads_once_without_waiting_out_an_outage(self):
+        installation = self.installation()
+        clock, slept = clock_with()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaises(OperationError):
+                with installation.lock():
+                    self.store.fail("get", CommandFailed("kubectl get failed", TRANSIENT))
+                    installation.fence()
+        self.assertEqual(slept, [])
+
+    def test_fence_names_the_last_renewal_error(self):
+        installation = self.installation()
+        clock, _ = clock_with()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "not renewed.*leases.coordination.k8s.io is forbidden"):
+                with installation.lock():
+                    self.store.fail("get", CommandFailed(
+                        "kubectl get failed", "Error from server (Forbidden): leases.coordination.k8s.io is forbidden"))
+                    with self.assertRaises(OperationError):
+                        installation.renew_lease(once=True)
+                    installation.renewal_error = "kubectl get failed: leases.coordination.k8s.io is forbidden"
+                    clock.sleep(50)
+                    installation.fence()
+
+    def test_renewal_survives_an_unexpected_error(self):
+        installation = self.installation()
+        installation.lease_seconds = 0.3
+        calls = []
+
+        def broken_once(once=False):
+            calls.append(once)
+            if len(calls) == 1:
+                raise KeyError("spec")
+            return True
+
+        installation.renew_lease = broken_once
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), installation.lock():
+            import time as real_time
+            deadline = real_time.monotonic() + 10
+            while len(calls) < 2 and real_time.monotonic() < deadline:
+                real_time.sleep(0.05)
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertIn("was not renewed", stderr.getvalue())
+
+    def test_held_lease_taken_by_another_run_is_reported_as_such(self):
+        installation = self.installation()
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(OperationError):
+            with installation.lock():
+                installation.active_job = "directory-breg-apply-succ-1"
+
+                def taken_first(body):
+                    lease = copy.deepcopy(self.store.lease)
+                    lease["spec"]["holderIdentity"] = "later-run"
+                    self.store.store(lease)
+                    return CommandFailed("kubectl replace failed", "Error from server (Conflict): modified")
+
+                self.store.fail("replace", taken_first)
+                raise OperationError("Job outcome unknown")
+        self.assertIn("no longer held by this operation", stderr.getvalue())
+        self.assertNotIn("expires", stderr.getvalue())
+
+    def test_refused_acquisition_names_the_connection_error_without_waiting(self):
+        # command_output puts kubectl's last error lines in the message.
+        self.store.fail("create", CommandFailed(f"kubectl create failed with exit 1.\nLast error output:\n{TRANSIENT}", TRANSIENT))
+        self.store.fail("get", CommandFailed("kubectl get failed", TRANSIENT))
+        installation = self.installation()
+        clock, slept = clock_with()
+        with patch("stack_operator.time", clock), self.assertRaisesRegex(OperationError, "connection refused"):
+            with installation.lock():
+                self.fail("Acquired without an answer from the API server.")
+        self.assertEqual(slept, [])
+
+    def test_stop_listings_keep_their_own_deadline(self):
+        installation = Installation(self.args)
+        runner = Mock(side_effect=CommandFailed("kubectl get failed", TRANSIENT))
+        clock, slept = clock_with()
+        with patch("stack_operator.time", clock), patch("stack_operator.command_output", runner):
+            with self.assertRaises(OperationError):
+                installation.list_within("pods", "app=x", 5, "Pods did not terminate.")
+        self.assertEqual(runner.call_count, 1)
+        self.assertEqual(slept, [])
+
+    def test_takeover_waits_for_a_job_whose_pod_still_terminates(self):
+        self.stale_lease()
+        self.jobs = ["directory-breg-apply-succ-1"]
+        self.job_states = {"directory-breg-apply-succ-1": ["Terminating", "Complete"]}
+        installation = self.installation()
+        clock, slept = clock_with()
+        stderr = io.StringIO()
+        with patch("stack_operator.time", clock), redirect_stderr(stderr):
+            with installation.lock():
+                pass
+        self.assertIn("Waiting for operation Job directory-breg-apply-succ-1", stderr.getvalue())
 
     def test_takeover_of_a_dead_holder_waits_for_its_job_and_removes_finished_policies(self):
         self.stale_lease(leaseTransitions=2)
