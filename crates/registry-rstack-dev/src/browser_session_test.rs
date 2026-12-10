@@ -821,7 +821,7 @@ async fn public_gateway_journey(
         .unwrap();
     assert_eq!(start.status(), StatusCode::FOUND);
     secure(&start);
-    let state = cookie(&start, &format!("registry-signin-{RUN_ID}"));
+    let state = cookie(&start, &format!("__Host-registry-signin-{RUN_ID}"));
     let authorize = path_on_public_origin(&start);
     let picker = browser(Method::GET, &authorize).send().await.unwrap();
     assert_eq!(picker.status(), StatusCode::OK);
@@ -857,7 +857,7 @@ async fn public_gateway_journey(
         .unwrap();
     assert_eq!(callback.status(), StatusCode::OK);
     secure(&callback);
-    let session = cookie(&callback, &format!("registry-session-{RUN_ID}"));
+    let session = cookie(&callback, &format!("__Host-registry-session-{RUN_ID}"));
     let records = format!("/registry/registry{RECORDS}");
     for method in [Method::GET, Method::POST] {
         let answer = browser(method, &records)

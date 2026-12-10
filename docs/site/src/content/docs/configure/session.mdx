@@ -143,8 +143,8 @@ The local browser preview that `rstack dev` starts uses separate HTTP cookies fo
 For a manual configuration with the default cookies, use the HTTPS example above if your browser requires TLS.
 
 For a development preview behind a TLS proxy, you can configure an HTTPS `publicOrigin` with `cookieNamespace` under `development-loopback`.
-The namespaced Session and sign-in cookies use per-run names without the `__Host-` prefix.
-They are host-only, `Secure`, `HttpOnly` and `SameSite=Lax` on HTTPS.
+On HTTP loopback, the namespaced Session and sign-in cookies use per-run names without the `__Host-` prefix.
+On HTTPS, they carry the `__Host-` prefix and are host-only, `Secure`, `HttpOnly` and `SameSite=Lax`.
 Use a dedicated development host for the preview.
 
 {/* Evidence: crates/registry-session/src/config.rs loopback_origin, DEVELOPMENT_LOOPBACK;

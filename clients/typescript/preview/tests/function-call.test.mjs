@@ -861,7 +861,10 @@ test('a function answer keeps its own headers and cookies, but cannot set a sess
         for (const cookie of ['__Host-registry-session=forged; Path=/; Secure; HttpOnly', 'registry-session=forged',
           '__Host-registry-signin=forged; Path=/; Secure', 'registry-signin=forged', '__HOST-Registry-Session=forged; Path=/; Secure',
           'registry-session-00000000000040008000000000000123=forged; Path=/',
+          '__host-registry-session-00000000000040008000000000000123=forged; Path=/',
+          '__host-registry-signin-00000000000040008000000000000123=forged; Path=/',
           'rstack_dev_session_00000000000040008000000000000123=forged; Path=/',
+          '__secure-rstack_dev_session_00000000000040008000000000000123=forged; Path=/',
           'rstack_dev_session_preference=harmless; Path=/', 'theme=dark; Path=/']) headers.append('set-cookie', cookie)
         return new Response('plain', { status: 200, headers })
       },

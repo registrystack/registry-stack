@@ -76,6 +76,30 @@ test('validIssuerSetCookie skips validation on loopback but still checks the nam
   assert.equal(validIssuerSetCookie(value, prefix, false), false)
 })
 
+test('validIssuerSetCookie rejects Domain with whitespace around equals', () => {
+  const prefix = '__Secure-rstack_dev_session_abc123='
+  const value = prefix + 'opaque; Path=/_rstack/issuer; Secure; HttpOnly; Domain = example.test'
+  assert.equal(validIssuerSetCookie(value, prefix, true), false)
+})
+
+test('validIssuerSetCookie rejects duplicate Path attributes', () => {
+  const prefix = '__Secure-rstack_dev_session_abc123='
+  const value = prefix + 'opaque; Path=/_rstack/issuer; Path=/; Secure; HttpOnly'
+  assert.equal(validIssuerSetCookie(value, prefix, true), false)
+})
+
+test('validIssuerSetCookie rejects case-different Path value', () => {
+  const prefix = '__Secure-rstack_dev_session_abc123='
+  const value = prefix + 'opaque; Path=/_RSTACK/ISSUER; Secure; HttpOnly'
+  assert.equal(validIssuerSetCookie(value, prefix, true), false)
+})
+
+test('validIssuerSetCookie rejects Path=/ even after correct Path', () => {
+  const prefix = '__Secure-rstack_dev_session_abc123='
+  const value = prefix + 'opaque; Path=/_rstack/issuer; Secure; HttpOnly; Path=/'
+  assert.equal(validIssuerSetCookie(value, prefix, true), false)
+})
+
 // --- Unit tests for isLoopbackHost ---
 
 test('isLoopbackHost detects 127.0.0.1 addresses', () => {
@@ -97,6 +121,22 @@ test('isLoopbackHost detects localhost', () => {
 test('isLoopbackHost rejects public hosts', () => {
   assert.equal(isLoopbackHost('preview.example.test'), false)
   assert.equal(isLoopbackHost('preview.example.test:8443'), false)
+})
+
+test('isLoopbackHost rejects domains that start with a loopback name', () => {
+  assert.equal(isLoopbackHost('localhost.example.test'), false)
+  assert.equal(isLoopbackHost('127.0.0.1.nip.io'), false)
+  assert.equal(isLoopbackHost('localhost-preview.example.test'), false)
+})
+
+test('isLoopbackHost detects other 127.0.0.0/8 addresses', () => {
+  assert.equal(isLoopbackHost('127.0.0.2:4000'), true)
+  assert.equal(isLoopbackHost('127.255.255.254'), true)
+})
+
+test('isLoopbackHost detects localhost with trailing dot', () => {
+  assert.equal(isLoopbackHost('localhost.'), true)
+  assert.equal(isLoopbackHost('localhost.:8443'), true)
 })
 
 test('isLoopbackHost returns false for undefined and empty', () => {
@@ -146,7 +186,7 @@ async function publicGateway(t, options = {}) {
   const root = await mkdtemp(join(tmpdir(), 'registry-public-origin-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
-  const publicOrigin = 'https://preview.example.test'
+  const publicOrigin = options.publicOriginOverride ?? 'https://preview.example.test'
   const issuer = await listen(t, (_request, response) => {
     response.writeHead(200, {
       'set-cookie': [
@@ -259,6 +299,16 @@ test('public Host with browser signals passes through normally', async t => {
   // The public host is accepted; the session check decides the status (401 from our mock).
   const response = await send(gateway.origin, 'GET', '/some-page', {
     host: 'preview.example.test', origin: 'https://preview.example.test', 'registry-client': 'page',
+  })
+  assert.equal(response.status, 401)
+})
+
+test('publicOrigin on localhost still accepts the configured loopback Host', async t => {
+  const { gateway } = await publicGateway(t, { publicOriginOverride: 'https://localhost:8443' })
+  // The configured public Host is localhost:8443, which is loopback, but it
+  // is the configured Host so the gateway must not refuse it.
+  const response = await send(gateway.origin, 'GET', '/some-page', {
+    host: 'localhost:8443', origin: 'https://localhost:8443', 'registry-client': 'page',
   })
   assert.equal(response.status, 401)
 })

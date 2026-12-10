@@ -31,6 +31,20 @@ impl Config {
         }
     }
 
+    fn gateway_host(&self) -> Option<String> {
+        self.gateway_upstream.as_ref()?;
+        let url = Url::parse(&self.public_origin).ok()?;
+        let host = url.host_str()?;
+        Some(match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        })
+    }
+
+    fn https(&self) -> bool {
+        self.public_origin.starts_with("https://")
+    }
+
     fn issuer_location(&self, response: &Response, path: &str) -> Result<String> {
         if self.gateway_upstream.is_some() {
             let path = format!("{}{path}", super::session_run::ISSUER_PREFIX);
@@ -116,18 +130,25 @@ impl JourneySessions {
 
     async fn sign_in(&self, actor: &str) -> Result<SignedIn> {
         let config = self.config.as_ref().context("missing journey Session")?;
-        let state_name = format!("registry-signin-{}", config.run_id);
-        let session_name = format!("registry-session-{}", config.run_id);
-        let issuer_name = format!("rstack_dev_session_{}", config.run_id);
+        let https = config.https();
+        let host_prefix = if https { "__Host-" } else { "" };
+        let state_name = format!("{host_prefix}registry-signin-{}", config.run_id);
+        let session_name = format!("{host_prefix}registry-session-{}", config.run_id);
+        let issuer_name = if https {
+            format!("__Secure-rstack_dev_session_{}", config.run_id)
+        } else {
+            format!("rstack_dev_session_{}", config.run_id)
+        };
+        let gateway_host = config.gateway_host();
         let mut sign_in = Url::parse(&format!("{}/session/sign-in", config.public_origin))?;
         sign_in
             .query_pairs_mut()
             .append_pair("return", &config.sign_in_return);
-        let start = self
-            .http
-            .get(config.gateway_url(sign_in.as_str()))
-            .send()
-            .await?;
+        let mut request = self.http.get(config.gateway_url(sign_in.as_str()));
+        if let Some(host) = &gateway_host {
+            request = request.header(header::HOST, host);
+        }
+        let start = request.send().await?;
         ensure!(
             start.status() == StatusCode::FOUND,
             "Registry Session refused journey sign-in"
@@ -139,6 +160,9 @@ impl JourneySessions {
 
         for _ in 0..MAXIMUM_AUDIENCE_HOPS {
             let mut request = self.http.get(&authorization);
+            if let Some(host) = &gateway_host {
+                request = request.header(header::HOST, host);
+            }
             if let Some(cookie) = &issuer_cookie {
                 request = request.header(header::COOKIE, &**cookie);
             }
@@ -149,6 +173,9 @@ impl JourneySessions {
                 let mut target = Url::parse(&authorization)?;
                 target.set_query(None);
                 let mut request = self.http.post(target);
+                if let Some(host) = &gateway_host {
+                    request = request.header(header::HOST, host);
+                }
                 if config.gateway_upstream.is_some() {
                     request = request.header(header::ORIGIN, &config.public_origin);
                 }
@@ -173,12 +200,14 @@ impl JourneySessions {
                 }
             }
             let callback = location(&selected, &config.public_origin, "/session/callback")?;
-            let answer = self
+            let mut request = self
                 .http
                 .get(config.gateway_url(&callback))
-                .header(header::COOKIE, &*state)
-                .send()
-                .await?;
+                .header(header::COOKIE, &*state);
+            if let Some(host) = &gateway_host {
+                request = request.header(header::HOST, host);
+            }
+            let answer = request.send().await?;
             if let Some(cookie) = cookie(&answer, &state_name) {
                 state = cookie;
             }
@@ -271,14 +300,16 @@ impl JourneySessions {
     }
 
     async fn sign_out(&self, config: &Config, session: SignedIn) -> Result<()> {
-        let answer = self
+        let mut request = self
             .http
             .post(config.gateway_url(&format!("{}/session/sign-out", config.public_origin)))
             .header(header::COOKIE, &*session.session_cookie)
             .header(header::ORIGIN, &config.public_origin)
-            .header("sec-fetch-site", "same-origin")
-            .send()
-            .await?;
+            .header("sec-fetch-site", "same-origin");
+        if let Some(host) = config.gateway_host() {
+            request = request.header(header::HOST, host);
+        }
+        let answer = request.send().await?;
         ensure!(
             answer.status() == StatusCode::SEE_OTHER,
             "Registry Session did not sign out a journey person"
@@ -302,7 +333,8 @@ impl JourneySessions {
             .http
             .get(logout)
             .header(header::COOKIE, &*issuer_cookie);
-        if config.gateway_upstream.is_some() {
+        if let Some(host) = config.gateway_host() {
+            request = request.header(header::HOST, host);
             request = request.header("sec-fetch-site", "same-origin");
         }
         let issuer = request.send().await?;

@@ -635,8 +635,8 @@ function connectionNames(headers: Headers): string[] {
 }
 
 const sessionCookieNames = ["__host-registry-session", "registry-session", "__host-registry-signin", "registry-signin"]
-const namespacedSessionCookieName = /^registry-(?:session|signin)-[0-9a-f]{32}$/u
-const browserIssuerCookieName = /^rstack_dev_session_[0-9a-f]{32}$/u
+const namespacedSessionCookieName = /^(?:__host-)?registry-(?:session|signin)-[0-9a-f]{32}$/u
+const browserIssuerCookieName = /^(?:__secure-)?rstack_dev_session_[0-9a-f]{32}$/u
 
 function isPrivateBrowserCookieName(name: string): boolean {
   const canonical = name.trim().toLowerCase()
