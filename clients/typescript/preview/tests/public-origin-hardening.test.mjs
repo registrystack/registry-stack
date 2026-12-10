@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert'
+import { randomBytes } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -427,7 +428,7 @@ test('WebSocket upgrade on devUi refuses a loopback Host with 421 and allows the
         + `Origin: ${publicOrigin}\r\n`
         + 'Upgrade: websocket\r\n'
         + 'Connection: Upgrade\r\n'
-        + 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+        + `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n`
         + 'Sec-WebSocket-Version: 13\r\n'
         + 'Sec-Fetch-Site: same-origin\r\n'
         + '\r\n',
