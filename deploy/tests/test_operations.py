@@ -632,6 +632,73 @@ class CoordinatorLifecycleTest(unittest.TestCase):
                       installation.wait_for_pods.call_args_list[-2].args[0])
 
 
+POLICY_PATH = "/apis/networking.k8s.io/v1/namespaces/pilot/networkpolicies/"
+
+
+class FencingStructureTest(unittest.TestCase):
+    """No handler can swallow a fencing refusal on its way to the command's error."""
+
+    SWALLOWING = {"OperationError", "CommandFailed", "CommandTimedOut", "Exception", "BaseException"}
+
+    def test_every_handler_around_a_fenced_path_raises_again(self):
+        import ast
+
+        source = Path(__file__).resolve().parents[1] / "stack_operator.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+
+        def called(node):
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    function = sub.func
+                    yield function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", None)
+
+        fencing, grew = {"fence"}, True
+        while grew:
+            grew = False
+            for name, node in functions.items():
+                if name not in fencing and fencing & set(called(node)):
+                    fencing.add(name)
+                    grew = True
+        self.assertIn("job", fencing)
+        self.assertIn("stage_bundle_configmaps", fencing)
+
+        def caught(handler):
+            if handler.type is None:
+                return {"BaseException"}
+            types = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+            return {ast.unparse(item) for item in types}
+
+        swallowing = []
+        for name, function in functions.items():
+            if name == "main":
+                continue  # The command's own error report.
+            for node in ast.walk(function):
+                if not isinstance(node, ast.Try):
+                    continue
+                if not fencing & {call for stmt in node.body for call in called(stmt)}:
+                    continue
+                for handler in node.handlers:
+                    if caught(handler) & self.SWALLOWING and not (
+                        handler.body and isinstance(handler.body[-1], ast.Raise) and handler.body[-1].exc is None
+                    ):
+                        swallowing.append(f"{name} line {handler.lineno}")
+        self.assertEqual(swallowing, [])
+
+
+def deleted_policy(command, args, data):
+    """The (name, precondition uid) of a NetworkPolicy deletion, by name or by raw path with preconditions."""
+    if command != "delete":
+        return None
+    if args and args[0] == "networkpolicy":
+        return args[1], None
+    raw = re.fullmatch(r"/apis/networking\.k8s\.io/v1/namespaces/[a-z0-9-]+/networkpolicies/([a-z0-9-]+)",
+                       args[1]) if len(args) > 1 and args[0] == "--raw" else None
+    if raw:
+        return raw.group(1), json.loads(data)["preconditions"]["uid"]
+    return None
+
+
 class BundleConfigMapTest(unittest.TestCase):
     """Reviewed ConfigMaps are create-only inputs staged after operation preflights."""
 
@@ -690,6 +757,21 @@ class BundleConfigMapTest(unittest.TestCase):
         self.assertNotIn("private-live-value", message)
         self.assertNotIn("reviewed-function-value", message)
         self.assertFalse(any(call.args[0] == "create" for call in self.installation.kubectl.call_args_list))
+
+    def test_lease_loss_before_a_create_stops_even_when_another_run_created_the_map(self):
+        lost = "Lease directory-operator-lock was lost: another operation holds it."
+        for later in ("created by the other run", "absent"):
+            with self.subTest(map=later):
+                existing = [json.dumps(self.live(0)), json.dumps(self.live(1))] if later != "absent" else ["", ""]
+                self.installation.fence = Mock(side_effect=OperationError(lost))
+                self.installation.kubectl = Mock(side_effect=["", "", *existing])
+
+                with self.assertRaisesRegex(OperationError, f"^{re.escape(lost)}$"):
+                    self.installation.stage_bundle_configmaps()
+
+                self.assertEqual([call.args[:2] for call in self.installation.kubectl.call_args_list], [
+                    ("get", "configmap"), ("get", "configmap"),
+                ])
 
     def test_creates_only_missing_maps_after_reading_all_targets_and_verifies_each_response(self):
         self.installation.kubectl = Mock(side_effect=[
@@ -840,20 +922,41 @@ class JobLifecycleTest(unittest.TestCase):
         self.lookup_error = None
         self.calls = []
         self.store = FakeLease()
+        self.created_kinds = []
+        self.policy_uid = "policy-uid"  # The uid of the live policy named status-test.
+        self.deleted_policies = []
+        self.on_policy_create = None
+        self.on_job_create = None
 
     def kubectl(self, command, *args, data=None, **kwargs):
         self.calls.append((command, *args))
         body = json.loads(data) if data else {}
-        if command == "delete" and self.delete_error and args[0] == self.delete_error[0]:
+        policy = deleted_policy(command, args, data)
+        target = "networkpolicy" if policy else (args[0] if args else None)
+        if command == "delete" and self.delete_error and target == self.delete_error[0]:
             raise OperationError(self.delete_error[1])
+        if policy:
+            name, uid = policy
+            if uid is not None and uid != self.policy_uid:
+                raise CommandFailed("kubectl delete failed", "Error from server (Conflict): Precondition failed: UID in precondition")
+            self.deleted_policies.append(policy)
+            return ""
         result = self.store(command, *args, data=data)
         if result is not FakeLease.NOT_MINE:
             return result
+        if command == "create":
+            self.created_kinds.append(body.get("kind"))
         if command == "get" and args[0] in ("jobs", "networkpolicies"):
             return json.dumps({"items": []})
         if command == "create" and body.get("kind") == "NetworkPolicy":
+            if self.on_policy_create:
+                self.on_policy_create()
+            if "-o" in args and args[args.index("-o") + 1] == "json":
+                return json.dumps({**body, "metadata": {**body["metadata"], "uid": self.policy_uid}})
             return "networkpolicy.networking.k8s.io/status-test"
         if command == "create" and body.get("kind") == "Job":
+            if self.on_job_create:
+                self.on_job_create()
             if self.job_failure:
                 # Raise the error command_output gives for this kubectl outcome.
                 outcome = {"side_effect": self.job_failure} if isinstance(self.job_failure, Exception) else {"return_value": self.job_failure}
@@ -887,6 +990,7 @@ class JobLifecycleTest(unittest.TestCase):
         for terminal in ("Complete", "Failed"):
             with self.subTest(terminal=terminal):
                 self.calls.clear()
+                self.deleted_policies.clear()
                 self.conditions = [{"type": terminal, "status": "True"}]
                 installation = self.installation()
                 if terminal == "Complete":
@@ -894,8 +998,9 @@ class JobLifecycleTest(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(OperationError, "BReg status failed"):
                         installation.job("status", DIGEST)
-                removal = ("delete", "networkpolicy", "status-test", "--ignore-not-found")
+                removal = ("delete", "--raw", POLICY_PATH + "status-test", "-f", "-")
                 self.assertIn(removal, self.calls)
+                self.assertEqual(self.deleted_policies, [("status-test", "policy-uid")])
                 self.assertLess(self.calls.index(("get", "job", "status-test", "-o", "json")), self.calls.index(removal))
 
     def test_policy_removal_failure_is_reported_without_hiding_the_outcome(self):
@@ -950,11 +1055,50 @@ class JobLifecycleTest(unittest.TestCase):
                     with installation.lock():
                         installation.job("status", DIGEST)
                 self.assertEqual(stderr.getvalue(), "")
-                removal = ("delete", "networkpolicy", "status-test", "--ignore-not-found")
+                removal = ("delete", "--raw", POLICY_PATH + "status-test", "-f", "-")
                 lookup = ("get", "job", "status-test", "--ignore-not-found", "-o", "name")
                 self.assertLess(self.calls.index(lookup), self.calls.index(removal))
+                self.assertEqual(self.deleted_policies[-1], ("status-test", "policy-uid"))
                 self.assertEqual(self.calls[-1][:2], ("delete", "--raw"))
                 self.assertFalse([entry for entry in self.calls if entry[0] == "patch"])
+
+    def test_a_lease_lost_while_its_policy_was_created_stops_before_the_job(self):
+        def taken_over():
+            lease = copy.deepcopy(self.store.lease)
+            lease["spec"]["holderIdentity"] = "later-run"
+            self.store.store(lease)
+
+        self.on_policy_create = taken_over
+        installation = self.installation()
+        with (
+            redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(OperationError, "Lease directory-operator-lock .*another operation"),
+        ):
+            with installation.lock():
+                installation.job("status", DIGEST)
+        self.assertNotIn("Job", self.created_kinds)
+        self.assertIsNone(installation.active_job)
+        # Its own policy is removed by uid, which needs no Lease.
+        self.assertEqual(self.deleted_policies, [("status-test", "policy-uid")])
+        self.assertEqual(self.store.holder(), "later-run")
+
+    def test_a_refused_job_leaves_a_same_named_policy_another_run_created(self):
+        # Between this run's policy create and its refused Job, another run
+        # replaced the policy with its own of the same name.
+        def replaced():
+            self.policy_uid = "later-run-policy-uid"
+
+        self.on_job_create = replaced
+        self.job_failure = subprocess.CompletedProcess(
+            ["kubectl"], 1, "", 'Error from server (Forbidden): error when creating "STDIN": exceeded quota',
+        )
+        installation = self.installation()
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaisesRegex(OperationError, "kubectl create failed"):
+            with installation.lock():
+                installation.job("status", DIGEST)
+        self.assertEqual(self.deleted_policies, [])
+        self.assertIn("NetworkPolicy status-test", stderr.getvalue())
 
     def test_uncertain_job_creation_keeps_its_network_policy_and_lease(self):
         lost = subprocess.CompletedProcess(["kubectl"], 1, "", "unexpected EOF")
@@ -2314,8 +2458,11 @@ class CommandLineTest(unittest.TestCase):
         if verb == "get" and args[0] in ("jobs", "networkpolicies"):
             return json.dumps({"items": []})
         if verb == "create" and body["kind"] == "NetworkPolicy":
-            self.policies[body["metadata"]["name"]] = None
-            return f"networkpolicy.networking.k8s.io/{body['metadata']['name']}"
+            name = body["metadata"]["name"]
+            self.policies[name] = None
+            if "-o" in args and args[args.index("-o") + 1] == "json":
+                return json.dumps({**body, "metadata": {**body["metadata"], "uid": f"{name}-policy-uid"}})
+            return f"networkpolicy.networking.k8s.io/{name}"
         if verb == "create":
             name = body["metadata"]["name"]
             self.assertIn(name, self.policies)
@@ -2332,8 +2479,11 @@ class CommandLineTest(unittest.TestCase):
             return json.dumps({"status": {"conditions": [{"type": "Complete", "status": "True"}]}})
         if verb == "logs":
             return json.dumps(self.report(self.operations[args[0].removeprefix("job/")]))
-        self.assertEqual((verb, args[0]), ("delete", "networkpolicy"))
-        self.assertEqual(self.policies.pop(args[1]), f"{args[1]}-uid")
+        policy = deleted_policy(verb, args, data)
+        self.assertIsNotNone(policy, f"Unexpected Kubernetes command {verb} {args}")
+        name, uid = policy
+        self.assertIn(uid, (None, f"{name}-policy-uid"))
+        self.assertEqual(self.policies.pop(name), f"{name}-uid")
         return ""
 
     def report(self, kind):
@@ -2664,10 +2814,12 @@ class LeaseTest(unittest.TestCase):
                 items.append({"metadata": {"name": name}, "status": status})
             return json.dumps({"items": items})
         if command == "get" and args[0] == "networkpolicies":
-            return json.dumps({"items": [{"metadata": {"name": name}} for name in self.policies]})
-        if command == "delete" and args[0] == "networkpolicy":
-            self.deleted.append(args[1])
-            self.policies.remove(args[1])
+            return json.dumps({"items": [{"metadata": {"name": name, "uid": f"{name}-uid"}} for name in self.policies]})
+        if policy := deleted_policy(command, args, data):
+            name, uid = policy
+            self.assertIn(uid, (None, f"{name}-uid"))
+            self.deleted.append(name)
+            self.policies.remove(name)
             return ""
         if command == "create":
             self.created.append(json.loads(data)["kind"])
