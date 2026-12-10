@@ -13,6 +13,18 @@
   - The protected state schema bumps from version 7 to version 8, dropping the unread `restore_evidence_hash` and `admission_recovery_hash` columns from `control`.
   - Migration: settle in-flight runs on the previous release before upgrading, because there is no in-place migration from schema version 7 to 8. Rewrite each `runtime.yaml` to replace `deployment.packages` with `deployment.workflows.<workflowId>.package`, add `actsAs: requester` or `actsAs: operator` on each access profile (removing `workflows`, `actions`, and `operator`), and populate `deployment.operatorProfiles`, `deployment.recoveryProfiles`, and each workflow's `startingProfiles`, `operatorProfiles`, and `recoveryProfiles`. Separate any backend client that both starts and recovers runs into two clients and two profiles. Note that recovery lists grant their actions together: a workflow's `recoveryProfiles` grants `retry-same`, `cancel`, and `reconcile` together, and `deployment.recoveryProfiles` grants `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, and `retain` together. A scheduled retention client placed in `deployment.recoveryProfiles` therefore also holds hold-release and recovery-attestation authority, so keep automation credentials out of recovery lists where possible and assign named human operators instead. Update `coordinatorctl` scripts and client callers to pass `reasonCode` and `operatorReference` (or `--reason-code` and `--operator-reference`), then run `coordinatorctl check --runtime-config FILE` and apply to a fresh namespace and database identity.
 
+- `coordinatorctl plan` reports `appliesUnattended` and `unattendedReasons`.
+  The answer is true only when a deployment is active, every workflow is
+  unchanged, no schema version is pending and no live run keeps a
+  definition this version refuses. Otherwise it names
+  `coordinator.unattended.initial-activation`, `workflow-installed`,
+  `workflow-replaced`, `workflow-removed`, `schema-migration-pending`,
+  `runtime-role-change`, `runs-held`, or `deployment-unverified` when the
+  check `deployment-status` runs does not complete. With every workflow
+  unchanged and the schema current, `plan` looks for held runs as
+  `deployment-status` does, holding the admission lock while it scans live
+  runs.
+
 - `coordinatorctl apply --initial-only` refuses a database that already has
   an activation, including one committed after planning, inside the same
   activation transaction as ordinary apply. It cannot be combined with
