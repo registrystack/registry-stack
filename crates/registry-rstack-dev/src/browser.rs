@@ -4871,23 +4871,25 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let now = clock().unwrap();
+            let resident_nonce = random_id().unwrap();
             let resident_id_token = provider_a
                 .sign_id_token(
                     "http://127.0.0.1:42001",
                     "resident-login",
                     &provider_a.pairwise_subject("resident-login", "resident-subject"),
-                    "r1-nonce",
+                    &resident_nonce,
                     "r1-access",
                     now + 1800,
                 )
                 .await
                 .unwrap();
+            let registrar_nonce = random_id().unwrap();
             let registrar_id_token = provider_b
                 .sign_id_token(
                     "http://127.0.0.1:42002",
                     "registrar-login",
                     &provider_b.pairwise_subject("registrar-login", "registrar-subject"),
-                    "r2-nonce",
+                    &registrar_nonce,
                     "r2-access",
                     now + 1800,
                 )
