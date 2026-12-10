@@ -9,6 +9,20 @@
   The Helm chart and Compose reference READMEs also clarify that the egress
   proxy is the default HTTP client route rather than a same-namespace loopback
   boundary.
+- The `--public-origin` refusal message now names the real condition: services
+  with an authored Session file (public pages, public functions or an external
+  sign-in) are unsupported. Previously it mentioned only standalone applications
+  and external sign-ins.
+- On an HTTPS public origin the per-run Session cookies carry the `__Host-`
+  prefix and the development issuer cookie carries the `__Secure-` prefix. HTTP
+  loopback names are unchanged.
+- The preview gateway validates relayed issuer `Set-Cookie` attributes on HTTPS
+  (requires `Path=/_rstack/issuer`, `Secure`, `HttpOnly`, and no `Domain`) and
+  refuses a loopback `Host` on requests with browser signals or on issuer and
+  session paths.
+- The docs now state that the preview host is inside the trust boundary, that
+  the gateway port is not stable across runs, and correct the proxy cookie
+  wording.
 - BREAKING: `rstack service access-report` now includes each reached product's
   `accessProfiles` for the selected service role on both `identities[]` and
   `functions[].asService`, reports added or removed profiles in `--since` and

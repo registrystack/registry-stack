@@ -273,6 +273,8 @@ Before making the preview reachable, configure an access gate at the proxy for y
 Apply it to every route, including the unauthenticated person picker.
 Use synthetic data because any admitted visitor can select any enabled synthetic person.
 
+The host running the preview is inside the trust boundary. Use a host you trust as a whole, because any local process or account can reach the loopback gateway without passing the proxy access gate.
+
 The Caddy example covers TLS and routing. Add your access gate before using it.
 Substitute the loopback gateway port from your run and preserve the browser's canonical public `Host`, including any non-default port.
 
@@ -285,6 +287,7 @@ preview.example.test {
 
 Use a name that resolves to your proxy and a certificate that your collaborators' browsers trust.
 For this example, clients need to trust the proxy's internal CA.
+The gateway port is assigned by the operating system at startup and is not stable across runs. Update your proxy configuration when the port changes.
 Open the **Application** address from the run output and select a test person to sign in.
 
 The gateway serves browser-facing issuer pages under `/_rstack/issuer/`.
@@ -293,15 +296,15 @@ The issuer identifier, token endpoint, key set and revocation endpoint remain on
 The public origin is configured at startup. The gateway accepts one `Host` header for the configured public address or the numeric loopback gateway address used by the runner.
 The gateway checks browser `Origin` against the configured HTTPS origin. Forwarded headers do not set that origin.
 In this mode, `rstack function call` uses the numeric loopback address in `previewUpstream`.
-The option supports the shared Session preview with the run's built-in development issuer. Standalone applications and eSignet stand-in sign-in are unsupported.
+The option supports the shared Session preview with the run's built-in development issuer. Services with an authored Session file (public pages, public functions or an external sign-in) are unsupported.
 Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header.
 If the browser omits the header after you click **Sign out**, your Session has already ended.
 The browser shows a 403 error at the issuer step.
 The issuer's cookie stays in place until it expires or you complete sign-out in a browser that sends the header.
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs check_public_preview_mode, parse_public_origin;
-    crates/registry-rstack-dev/src/session_run.rs SessionRuntime;
-    clients/typescript/preview/gateway.mjs startPreviewGateway. */}
+    crates/registry-rstack-dev/src/session_run.rs SessionRuntime, reserve_listener;
+    clients/typescript/preview/gateway.mjs startPreviewGateway, validIssuerSetCookie, isLoopbackHost. */}
 
 ### Choose a service function or a Coordinator flow
 

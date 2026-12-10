@@ -3503,10 +3503,22 @@ fn public_preview_requires_a_shared_session_with_the_development_issuer() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn public_preview_authored_session_names_the_file() {
+    let message = check_public_preview_mode(Some(true))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("authored Session file"),
+        "message should mention the authored Session file: {message}"
+    );
+}
+
 fn check_public_preview_mode(authored_session: Option<bool>) -> Result<()> {
     if authored_session != Some(false) {
         return Err(Usage(
-            "--public-origin requires a shared Session preview using the development issuer. Standalone applications and external sign-ins, including the eSignet stand-in, are unsupported.".into(),
+            "--public-origin requires a shared Session preview using the built-in development issuer. Services with an authored Session file (public pages, public functions or an external sign-in) are unsupported.".into(),
         ).into());
     }
     Ok(())

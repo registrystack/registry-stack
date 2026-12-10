@@ -35,7 +35,7 @@ test('a configured HTTPS preview accepts only its public browser origin and the 
       return
     }
     response.writeHead(200, {
-      'set-cookie': ['rstack_dev_session_' + runId + '=opaque; Secure', 'unrelated=opaque'],
+      'set-cookie': ['__Secure-rstack_dev_session_' + runId + '=opaque; Path=/_rstack/issuer; Secure; HttpOnly', 'unrelated=opaque'],
       'x-private-fixture': 'value',
     }).end(request.url)
   })
@@ -59,7 +59,8 @@ test('a configured HTTPS preview accepts only its public browser origin and the 
     forwarded: 'host=preview.example.test;proto=https', 'x-forwarded-host': 'preview.example.test',
   })
   assert.equal(await read('preview.example.test', publicOrigin), 401)
-  assert.equal(await read(new URL(gateway.origin).host, publicOrigin), 401)
+  // A loopback Host with a browser Origin is a proxy misconfiguration: 421.
+  assert.equal(await read(new URL(gateway.origin).host, publicOrigin), 421)
   assert.equal(await read('foreign.example.test', publicOrigin), 403)
   assert.equal(await read('preview.example.test', 'http://preview.example.test'), 403)
   assert.equal(await read('preview.example.test', gateway.origin), 403)
@@ -81,13 +82,30 @@ test('a configured HTTPS preview accepts only its public browser origin and the 
 
   assert.equal(await write({ origin: gateway.origin }), 403)
   assert.equal(await send('POST', '/_rstack/issuer/authorize', { host: 'preview.example.test' }), 403)
-  const issuerRequest = path => fetch(gateway.origin + '/_rstack/issuer' + path, {
-    headers: { host: 'preview.example.test' }, redirect: 'manual',
+  // Use httpRequest (not fetch) so the Host header is reliably set to the
+  // public host. Node.js fetch ignores an explicit host override.
+  const issuerRequest = path => new Promise((resolve, reject) => {
+    const req = httpRequest(gateway.origin + '/_rstack/issuer' + path, {
+      method: 'GET', headers: { host: 'preview.example.test' },
+    }, response => {
+      const chunks = []
+      response.on('data', chunk => chunks.push(chunk))
+      response.on('end', () => {
+        const body = Buffer.concat(chunks).toString()
+        resolve({
+          status: response.statusCode,
+          headers: response.headers,
+          text: () => body,
+          getSetCookie() { return response.headers['set-cookie'] ?? [] },
+        })
+      })
+    })
+    req.on('error', reject).end()
   })
   const picker = await issuerRequest('/authorize?state=fixture')
-  assert.equal(await picker.text(), '/authorize?state=fixture')
-  assert.equal(picker.headers.get('x-private-fixture'), null)
-  assert.deepEqual(picker.headers.getSetCookie(), ['rstack_dev_session_' + runId + '=opaque; Secure'])
+  assert.equal(picker.text(), '/authorize?state=fixture')
+  assert.equal(picker.headers['x-private-fixture'] ?? null, null)
+  assert.deepEqual(picker.getSetCookie(), ['__Secure-rstack_dev_session_' + runId + '=opaque; Path=/_rstack/issuer; Secure; HttpOnly'])
   for (const destination of ['http://127.0.0.1/session/callback', publicOrigin + '/other']) {
     assert.equal((await issuerRequest('/authorize?redirect=' + encodeURIComponent(destination))).status, 502)
   }
