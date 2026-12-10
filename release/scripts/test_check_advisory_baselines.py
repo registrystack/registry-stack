@@ -32,6 +32,7 @@ LIVE_BASELINES = (
     ROOT / "release/security/coordinator-advisory-baseline.json",
     ROOT / "release/security/registry-session-advisory-baseline.json",
     ROOT / "release/security/evidence-oid4vp-advisory-baseline.json",
+    ROOT / "release/security/documents-advisory-baseline.json",
 )
 LIVE_REFERENCE_IMAGE_DIGESTS = {
     "functions-host": "sha256:aac5ea3d6fbac5f6e138a4e25b3f53cfb7229023959bb3260487b0a87112b007",
@@ -48,9 +49,12 @@ LIVE_REFERENCE_IMAGE_DIGESTS = {
     "coordinator": "sha256:22b2d6c8b386f0d23e1973065fd4264ce33522e7f06ec53ce8141885e54d47be",
     "registry-session": "sha256:d6548355b23a7c00dd6bd4363978656a58ed1f5bdee5864f4da3ffc50cf1127d",
     "evidence-oid4vp": "sha256:6069d94b9a59651dcea67968c1ba362aceef8fc2866ce42d75cfbc80262cd347",
+    "documents": "sha256:6006b418a75782bb4f1889902c8dfc0f9c9d94e50e5faf3a5fee5f79bf6edc5a",
 }
 LIVE_REFERENCE_SOURCE_REVISION = "dc6d71bef4c961238534a6eb3d428d2d1323645e"
-LIVE_RENEWED_SOURCE_REVISIONS = {}
+LIVE_RENEWED_SOURCE_REVISIONS = {
+    "documents": "d34beffb6f85906ebfef165d0ffaf957a99a1733",
+}
 # The date the live exceptions below were reviewed against, stated here rather
 # than derived from the baselines: deriving it from their own reviewed_at values
 # would make the checker's future-dated guard unreachable for the newest
@@ -71,6 +75,7 @@ LIVE_REFERENCE_PROVENANCE = {
     "coordinator": "local_reproduction",
     "registry-session": "local_reproduction",
     "evidence-oid4vp": "local_reproduction",
+    "documents": "local_reproduction",
 }
 LIVE_EXECUTABLES = {
     "breg": ("/usr/local/bin/breg",),
@@ -86,8 +91,9 @@ LIVE_EXECUTABLES = {
     "coordinator": ("/usr/local/bin/coordinator", "/usr/local/bin/coordinatorctl"),
     "registry-session": ("/usr/local/bin/registry-session",),
     "evidence-oid4vp": ("/usr/local/bin/evidence-oid4vp",),
+    "documents": ("/usr/local/bin/documents", "/usr/local/bin/documentsctl"),
 }
-LIVE_BASE_NOSSL_IMAGES = {"coordinator", "registry-session", "evidence-oid4vp"}
+LIVE_BASE_NOSSL_IMAGES = {"coordinator", "registry-session", "evidence-oid4vp", "documents"}
 
 
 def load_module():
