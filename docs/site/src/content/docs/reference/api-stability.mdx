@@ -343,6 +343,17 @@ release, it is the previous release of its own line; a patch release promises no
 release before its line. Upgrade one release at a time, and complete each release's upgrade steps
 before you start the next.
 
+A BReg package is the running release's own package when that release rebuilds the package's
+sealed sources to the same bytes, whatever release sealed it. Serving checks this at every start,
+and `bregctl plan` and `bregctl apply` then read the active package as they read one this release
+sealed. A release step that changes nothing BReg compiles or owns is a new image: the package,
+its digest and the approvals that name it stay as they are. A package the release does not
+rebuild to the same bytes is read only when the immediate predecessor sealed it, and a package
+sealed by a later release is refused. A release that changes the tables BReg's engine owns, or
+that no longer rebuilds the active package to the same bytes, still needs a successor rebuilt
+against the active package and an apply. The target release's `bregctl plan` and
+`bregctl doctor` with the active package name both cases while the current release still serves.
+
 BReg v0.55.0 accepts sealed v0.54.0 packages as predecessors and accepts sealed v0.53.0 packages
 as a one-time exception. If a v0.53.0 deployment retains BReg state, use one maintenance window
 and move BReg directly to v0.55.0. Apply the other products' v0.54.0 and v0.55.0 steps in that

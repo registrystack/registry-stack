@@ -20615,7 +20615,7 @@ fn field_encryption_preflight_keeps_sealed_predecessor_recovery_guidance() {
                 minor: 98,
                 patch: 3,
             },
-            "v0.98.3, outside this release's supported upgrade path",
+            "v0.98.3, a later release than this one",
             SuggestedAction::VerifyPackageIntegrity,
         ),
         (

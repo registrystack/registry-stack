@@ -10847,7 +10847,7 @@ fn field_encryption_preflight_reports_the_release_that_sealed_the_active_package
     assert!(diagnostic["message"]
         .as_str()
         .unwrap()
-        .contains("v999.0.0, outside this release's supported upgrade path"));
+        .contains("v999.0.0, a later release than this one"));
     assert_tool_diagnostic(diagnostic, "verified-package", "verify-package-integrity");
 }
 

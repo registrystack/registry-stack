@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `bregctl plan`, `bregctl apply` and `--baseline-package` read a package
+  sealed by an earlier release as this release's own package when this
+  release rebuilds its sealed sources to the same bytes, as serving already
+  requires. A quiet release step is then a new image with the package and
+  its digest unchanged. A package that does not reproduce is still read only
+  from the immediate predecessor, and a package sealed by a later release is
+  still refused. The refusal for a package outside that window now names the
+  fix: with the release that follows the sealing release, rebuild against
+  the package and apply, then repeat one release at a time.
+
 - BREAKING: BReg refuses an access token that carries `cnf` with HTTP 401
   under the `sender-constraint` check, because it checks no proof of
   possession. A token carrying `may_act`, a nested `act`, or an `act` that is

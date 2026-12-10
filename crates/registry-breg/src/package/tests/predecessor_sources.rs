@@ -514,6 +514,154 @@ fn marked_predecessors_follow_the_forward_release_policy() {
     }
 }
 
+/// The minimal example as `release` would have sealed it. `edit` changes the
+/// prepared package before it is published.
+fn package_sealed_by(
+    parent: &Path,
+    release: &str,
+    edit: impl FnOnce(&mut PreparedPackage),
+) -> PathBuf {
+    let mut prepared = prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "local-directory-0.1.0".to_owned(),
+        schema_fingerprint:
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+        project: PackageSourceFile {
+            path: "source/project.yaml".to_owned(),
+            bytes: include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../products/breg/examples/minimal/registry.yaml"
+            ))
+            .to_vec(),
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: FIXTURE_JOURNEYS_PATH.to_owned(),
+            bytes: b"journeys: []".to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .unwrap();
+    prepared.manifest.compiler.release = Some(release.to_owned());
+    edit(&mut prepared);
+    let root = parent.join(format!("sealed-by-{release}"));
+    prepared.publish_to_directory(&root).unwrap();
+    root
+}
+
+/// A release this one reads only when it reproduces the package: two minor
+/// lines back, or the previous major line.
+fn release_outside_the_window() -> String {
+    let major: u64 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+    let minor: u64 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap();
+    let release = if minor >= 2 {
+        format!("{major}.{}.0", minor - 2)
+    } else {
+        format!("{}.0.0", major - 1)
+    };
+    let compiler = CompilerIdentity {
+        id: COMPILER_ID.to_owned(),
+        source_revision: "local-directory-0.1.0".to_owned(),
+        profile: PackageCompileProfile::Production,
+        release: Some(release.clone()),
+    };
+    assert!(matches!(
+        validate_predecessor_compiler_release(&compiler, env!("CARGO_PKG_VERSION")),
+        Err(PackageError::PredecessorReleaseUnsupported { .. })
+    ));
+    release
+}
+
+/// A package this release rebuilds to the same bytes is its own package,
+/// whatever release sealed it: planning and `--baseline-package` read it.
+#[test]
+fn a_reproduced_package_from_outside_the_release_window_is_read_as_this_releases_own() {
+    let parent = tempfile::tempdir().unwrap();
+    let release = release_outside_the_window();
+    let root = package_sealed_by(parent.path(), &release, |_| {});
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let predecessor = load_predecessor_package(&root, &context)
+        .expect("a reproduced package is read whatever release sealed it");
+    assert_eq!(
+        predecessor.manifest.compiler.release.as_deref(),
+        Some(release.as_str())
+    );
+    let (baseline, _) = load_predecessor_rehearsal_baseline(&root, &context)
+        .expect("a reproduced package is a baseline whatever release sealed it");
+    assert_eq!(baseline.package_digest(), predecessor.package_digest());
+    // Serving reads the same package through the strict reader.
+    load_package(&root, &context).expect("this release serves the package");
+}
+
+/// A package this release does not rebuild to the same bytes still goes
+/// through the release window, and the refusal names the fix.
+#[test]
+fn an_unreproduced_package_from_outside_the_release_window_keeps_the_window_refusal() {
+    let parent = tempfile::tempdir().unwrap();
+    let release = release_outside_the_window();
+    let root = package_sealed_by(parent.path(), &release, |prepared| {
+        let entry = prepared
+            .manifest
+            .files
+            .iter_mut()
+            .find(|entry| entry.role == PackageFileRole::GeneratedDdl)
+            .unwrap();
+        let mut bytes = prepared.files[&entry.path].clone();
+        bytes.extend_from_slice(b"-- written by another compiler\n");
+        *entry = file_entry(&entry.path.clone(), PackageFileRole::GeneratedDdl, &bytes).unwrap();
+        prepared.files.insert(entry.path.clone(), bytes);
+    });
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let refusal = load_predecessor_package(&root, &context)
+        .err()
+        .expect("an unreproduced package outside the window is refused");
+    assert!(
+        matches!(refusal, PackageError::PredecessorReleaseUnsupported { .. }),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        load_predecessor_rehearsal_baseline(&root, &context).err(),
+        Some(refusal.clone())
+    );
+    let message = refusal.to_string();
+    assert!(message.contains(&format!("v{release}")), "{message}");
+    assert!(
+        message.contains("bregctl package --baseline-package"),
+        "{message}"
+    );
+    assert!(message.contains("bregctl apply"), "{message}");
+    assert!(message.contains("one release at a time"), "{message}");
+}
+
+/// A package sealed by a later release is refused even when this release
+/// would rebuild it to the same bytes: packages apply forward only.
+#[test]
+fn a_package_sealed_by_a_later_release_is_refused_even_when_it_reproduces() {
+    let parent = tempfile::tempdir().unwrap();
+    let major: u64 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+    let minor: u64 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap();
+    let release = format!("{major}.{}.0", minor + 1);
+    let root = package_sealed_by(parent.path(), &release, |_| {});
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let refusal = load_predecessor_package(&root, &context)
+        .err()
+        .expect("a later release's package is refused");
+    assert!(
+        matches!(refusal, PackageError::PredecessorReleaseUnsupported { .. }),
+        "{refusal:?}"
+    );
+    let message = refusal.to_string();
+    assert!(message.contains(&format!("v{release}")), "{message}");
+    assert!(message.contains("later release"), "{message}");
+    assert!(!message.contains("--baseline-package"), "{message}");
+}
+
 #[test]
 fn predecessor_refuses_the_v052_authoring_envelope_with_release_guidance() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))

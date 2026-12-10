@@ -21,6 +21,8 @@ use registry_breg::package::{
     load_package, load_predecessor_package, prepare_package, PackageBuildRequest,
     PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile,
 };
+use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::package::{write_sum_file, PackageLimits};
 use registry_platform_config::Posture;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_provision::test_support::{connect_verified, provision_test_env};
@@ -546,6 +548,134 @@ async fn active_proposal_store_only_package_plans_and_applies_role_changes() {
     assert_eq!(applied["packageDigest"], initial["packageDigest"]);
     assert_eq!(applied["schemaFingerprint"], initial["schemaFingerprint"]);
     assert_ne!(applied["activationId"], initial["activationId"]);
+}
+
+/// Rewrites the compiler release a published package records, as an earlier
+/// release would have sealed the same bytes, and closes the package again.
+fn seal_as(package: &Path, release: &str) {
+    let manifest_path = package.join("package.json");
+    let mut envelope: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    envelope["manifest"]["compiler"]["release"] = json!(release);
+    std::fs::write(&manifest_path, canonicalize_json(&envelope).unwrap()).unwrap();
+    std::fs::remove_file(package.join("SHA256SUMS")).unwrap();
+    write_sum_file(
+        package,
+        None,
+        &PackageLimits {
+            max_files: 4096,
+            max_file_bytes: 64 * 1024 * 1024,
+            max_total_bytes: 256 * 1024 * 1024,
+            max_depth: 16,
+            max_path_bytes: 512,
+        },
+        "test package",
+    )
+    .unwrap();
+}
+
+/// A release outside this release's predecessor window: two minor lines
+/// back, or the previous major line.
+fn release_outside_the_window() -> String {
+    let major: u64 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+    let minor: u64 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap();
+    if minor >= 2 {
+        format!("{major}.{}.0", minor - 2)
+    } else {
+        format!("{}.0.0", major - 1)
+    }
+}
+
+/// An active package sealed by a release outside the predecessor window, which
+/// this release rebuilds to the same bytes, is this release's own package:
+/// `plan` with that package reports nothing pending. When the database lacks
+/// an object this release's engine expects, serving refuses it and `doctor`
+/// says so before anything stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_releases_own() {
+    let mut deployment = Deployment::new().await;
+    let project_root = deployment.path("project");
+    project(&project_root, false);
+    let database = format!("breg_reproduced_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let empty_package = deployment.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+    let rehearsal = deployment.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
+    let (code, provisioned) = deployment.provision(&rehearsal, None);
+    assert_eq!(code, 0, "{provisioned:#}");
+    let measured = ctl_ok(&[
+        "test".as_ref(),
+        project_root.as_os_str(),
+        "--runtime-config".as_ref(),
+        rehearsal.as_ref(),
+        "--fingerprint-only".as_ref(),
+    ]);
+    let fingerprint = measured["schemaFingerprint"].as_str().unwrap();
+
+    let package = deployment.path("package");
+    prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "provision-proof".into(),
+        schema_fingerprint: fingerprint.into(),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".into(),
+            bytes: std::fs::read(project_root.join("registry.yaml")).unwrap(),
+        },
+        modules: vec![],
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".into(),
+            bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .unwrap()
+    .publish_to_directory(&package)
+    .unwrap();
+    let release = release_outside_the_window();
+    seal_as(&package, &release);
+
+    let runtime = deployment.write_runtime("activation", &database, &package, "127.0.0.1:0");
+    let activation_args = |command: &'static str| -> [&std::ffi::OsStr; 5] {
+        [
+            command.as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--package".as_ref(),
+            package.as_os_str(),
+        ]
+    };
+    let mut initial_args = activation_args("apply").to_vec();
+    initial_args.push("--initial".as_ref());
+    assert_eq!(ctl_ok(&initial_args)["activation"], "initial");
+
+    let unchanged = ctl_ok(&activation_args("plan"));
+    assert_eq!(unchanged["activation"], "none", "{unchanged:#}");
+    assert_eq!(unchanged["pending"], false);
+
+    // The database lacks an index this release's engine owns, as it would
+    // after an image swap to a release that adds one. Serving refuses it,
+    // and `doctor` says so while the old release still serves.
+    let admin = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    admin
+        .batch_execute("DROP INDEX registry_internal.registry_record_timer_generations_due_idx")
+        .await
+        .unwrap();
+    let (code, doctor) = ctl(&[
+        "doctor".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+    ]);
+    assert_eq!(code, 1, "{doctor:#}");
+    assert!(
+        doctor.to_string().contains("startup.database.catalog-drift"),
+        "{doctor:#}"
+    );
+    assert!(
+        doctor
+            .to_string()
+            .contains("registry_record_timer_generations_due_idx"),
+        "{doctor:#}"
+    );
 }
 
 /// `provision` over the rehearsal and the serving database, `test` and
