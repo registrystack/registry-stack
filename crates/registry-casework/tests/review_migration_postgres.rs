@@ -347,6 +347,20 @@ async fn plan_against_an_empty_database_writes_nothing() {
     assert_eq!(plan.schema_version, None);
     assert_eq!(plan.pending_schema_versions, vec![200, 201, 202, 203]);
     assert!(plan.changes_pending, "{:?}", plan.refusals);
+    assert!(!plan.applies_unattended);
+    assert_eq!(
+        plan.unattended_reasons
+            .iter()
+            .map(|reason| (reason.code.as_str(), reason.path.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("casework.unattended.initial-activation", "active"),
+            (
+                "casework.unattended.schema-migration-pending",
+                "pendingSchemaVersions"
+            ),
+        ]
+    );
     assert_eq!(
         fixture.relation_count().await,
         0,
@@ -479,6 +493,25 @@ async fn reapplying_the_active_package_is_refused_and_writes_nothing() {
         .await
         .expect("plan");
     assert!(!plan.changes_pending);
+    assert!(plan.applies_unattended, "{:?}", plan.unattended_reasons);
+    assert!(plan.unattended_reasons.is_empty());
+
+    // Another package over the same database needs a person.
+    let second = digest('b');
+    let plan = fixture
+        .migration
+        .plan_activation(&candidate(&project, &second, &[]))
+        .await
+        .expect("plan");
+    assert!(plan.changes_pending);
+    assert!(!plan.applies_unattended);
+    assert_eq!(
+        plan.unattended_reasons
+            .iter()
+            .map(|reason| reason.code.as_str())
+            .collect::<Vec<_>>(),
+        ["casework.unattended.package-changed"]
+    );
 }
 
 #[tokio::test]
@@ -503,6 +536,12 @@ async fn a_database_id_mismatch_is_refused_before_any_change() {
         .expect("plan");
     assert_eq!(plan.database_id_check, DatabaseIdCheck::Differs);
     assert!(!plan.changes_pending);
+    assert!(!plan.applies_unattended);
+    assert!(plan
+        .unattended_reasons
+        .iter()
+        .any(|reason| reason.code == "casework.unattended.apply-refused"
+            && reason.path == "refusals"));
     let error = fixture
         .apply(&other)
         .await

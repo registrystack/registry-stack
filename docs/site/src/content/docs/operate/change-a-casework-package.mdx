@@ -106,10 +106,12 @@ caseworkctl plan --runtime-config "$next" --posture development
 ```
 
 ```json test-excerpt
-{"changesPending": true, "planKind": "successor", "refusals": []}
+{"changesPending": true, "planKind": "successor", "refusals": [], "appliesUnattended": false}
 ```
 
-A successor with no refusals strands no open review. A candidate that removed the `decisions`
+A successor with no refusals strands no open review. It still needs a person:
+`unattendedReasons` names `casework.unattended.package-changed`, because Casework does not
+classify a change inside a package. A candidate that removed the `decisions`
 queue while a request still waited in it would be refused here with
 `casework.activation.stranded-work`.
 

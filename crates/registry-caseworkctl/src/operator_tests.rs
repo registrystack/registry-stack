@@ -182,6 +182,11 @@ fn apply_reports_a_schema_newer_than_this_binary_with_its_own_refusal() {
     let (exit, plan) = invoke("plan", "development", &[]);
     assert_eq!(exit, ExitCode::SUCCESS, "{plan:?}");
     assert_eq!(plan["plan"]["planKind"], "initial");
+    assert_eq!(plan["plan"]["appliesUnattended"], false);
+    assert_eq!(
+        plan["plan"]["unattendedReasons"][0]["code"],
+        "casework.unattended.initial-activation"
+    );
     let (exit, applied) = invoke(
         "apply",
         "development",
@@ -203,6 +208,8 @@ fn apply_reports_a_schema_newer_than_this_binary_with_its_own_refusal() {
     let (exit, replan) = invoke("plan", "development", &[]);
     assert_eq!(exit, ExitCode::SUCCESS, "{replan:?}");
     assert_eq!(replan["plan"]["changesPending"], false);
+    assert_eq!(replan["plan"]["appliesUnattended"], true);
+    assert_eq!(replan["plan"]["unattendedReasons"], json!([]));
     assert_eq!(
         status["posture"],
         json!({"value": "development", "source": "flag"})
