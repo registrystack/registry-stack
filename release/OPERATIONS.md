@@ -401,10 +401,11 @@ joins the numbered roster from `v0.57.0` under `DOCUMENTS_IMAGE_FIRST_RELEASE`
 and follows the same five steps. `documents-candidate` is in
 `CANDIDATE_PACKAGES`, the image and its operator tool are in `IMAGE_NAMES` and
 `OPERATOR_TOOLS` in `release/scripts/collect-rehearsal-advisory-evidence.py`,
-and the image is in the allowlist in `release/VERIFY.md`. Strict onboarding
-refuses a candidate until `release/security/documents-advisory-baseline.json`
-is authored from the evidence-only rehearsal. The image never joins ahead of
-the binaries, and nightlies never carry it.
+and the image is in the allowlist in `release/VERIFY.md`. Its reviewed
+advisory baseline, `release/security/documents-advisory-baseline.json`, is
+authored from the v0.57.0 evidence-only rehearsal, and strict onboarding
+refuses a candidate without it. The image never joins ahead of the binaries,
+and nightlies never carry it.
 
 ### Mirror the pinned BuildKit image
 
