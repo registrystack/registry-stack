@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+use crate::package::{
+    load_package, load_predecessor_package, prepare_package, PackageBuildRequest,
+    PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile, FIXTURE_JOURNEYS_PATH,
+};
+use std::path::Path;
+
+const MINIMAL: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../products/breg/examples/minimal/registry.yaml"
+));
+const FINGERPRINT: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+const OTHER_FINGERPRINT: &str =
+    "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+const LAST_CONTACT_FIELD: &str =
+    "        maximumLength: 40\n        classification: internal\n\nactions:";
+
+fn context() -> PackageLoadContext {
+    PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    }
+}
+
+fn request(
+    source: &str,
+    fingerprint: &str,
+    from_package_digest: Option<String>,
+    migration_plan: PackageMigrationPlanInput,
+) -> PackageBuildRequest {
+    PackageBuildRequest {
+        from_package_digest,
+        compiler_source_revision: "local-directory-0.1.0".to_owned(),
+        schema_fingerprint: fingerprint.to_owned(),
+        project: PackageSourceFile {
+            path: "source/project.yaml".to_owned(),
+            bytes: source.as_bytes().to_vec(),
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: FIXTURE_JOURNEYS_PATH.to_owned(),
+            bytes: b"journeys: []".to_vec(),
+        },
+        migration_plan,
+    }
+}
+
+/// The active package and the candidate a plan compares, published under
+/// `parent`. `successor` edits the minimal example; `release` reseals the
+/// active package as another compiler release would have.
+fn active_and_candidate(
+    parent: &Path,
+    successor: &str,
+    fingerprint: &str,
+    active_release: Option<&str>,
+) -> (VerifiedPredecessorPackage, VerifiedPackage) {
+    let active_root = parent.join("active");
+    prepare_package(request(
+        MINIMAL,
+        FINGERPRINT,
+        None,
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    ))
+    .unwrap()
+    .publish_to_directory(&active_root)
+    .unwrap();
+    if let Some(release) = active_release {
+        seal_as(&active_root, release);
+    }
+    let active = load_predecessor_package(&active_root, &context()).unwrap();
+    let candidate_root = parent.join("candidate");
+    prepare_package(request(
+        successor,
+        fingerprint,
+        Some(active.package_digest().to_owned()),
+        PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(active.migration_baseline().clone()),
+        },
+    ))
+    .unwrap()
+    .publish_to_directory(&candidate_root)
+    .unwrap();
+    let candidate = load_package(&candidate_root, &context()).unwrap();
+    (active, candidate)
+}
+
+/// Records another compiler release in a published package, as that release
+/// would have sealed the same bytes, and closes the package again.
+fn seal_as(root: &Path, release: &str) {
+    let manifest_path = root.join("package.json");
+    let mut envelope: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    envelope["manifest"]["compiler"]["release"] = serde_json::json!(release);
+    std::fs::write(
+        &manifest_path,
+        registry_platform_canonical_json::canonicalize_json(&envelope).unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_file(root.join("SHA256SUMS")).unwrap();
+    registry_platform_config::package::write_sum_file(
+        root,
+        None,
+        &crate::package::shared_package_limits(),
+        "test package",
+    )
+    .unwrap();
+}
+
+fn plan(activation: PlannedActivation) -> ActivationPlan {
+    ActivationPlan {
+        activation,
+        role_mode: "split",
+        resumes_activation_id: None,
+        required_backups: Vec::new(),
+        timer_previews: Vec::new(),
+        statistical_release_impacts: Vec::new(),
+        active_catalog_finding: None,
+        checks: &[],
+    }
+}
+
+fn codes(reasons: &[UnattendedReason]) -> Vec<&'static str> {
+    reasons.iter().map(|reason| reason.code).collect()
+}
+
+fn with_optional_field(source: &str) -> String {
+    assert_eq!(source.matches(LAST_CONTACT_FIELD).count(), 1);
+    source.replace(
+        LAST_CONTACT_FIELD,
+        "        maximumLength: 40\n        classification: internal\n      - id: phone\n        type: string\n        maximumLength: 40\n        classification: internal\n\nactions:",
+    )
+}
+
+#[test]
+fn an_optional_field_applies_unattended() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = active_and_candidate(
+        parent.path(),
+        &with_optional_field(MINIMAL),
+        OTHER_FINGERPRINT,
+        None,
+    );
+    assert_eq!(
+        candidate.manifest().migration_plan.changes[0].code,
+        CompiledRegistryChangeCode::FieldAddedOptional
+    );
+    // The fingerprint differs because the change adds a column, which the
+    // listed change explains within one compiler release.
+    let reasons = unattended_reasons(
+        &plan(PlannedActivation::Successor),
+        &candidate,
+        Some(&active),
+    );
+    assert_eq!(reasons, Vec::new());
+}
+
+#[test]
+fn an_added_index_locks_a_table_and_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let successor = MINIMAL.replace(
+        LAST_CONTACT_FIELD,
+        "        maximumLength: 40\n        classification: internal\n    indexes:\n      - id: by-jurisdiction\n        fields: [jurisdiction]\n\nactions:",
+    );
+    let (active, candidate) =
+        active_and_candidate(parent.path(), &successor, OTHER_FINGERPRINT, None);
+    let reasons = unattended_reasons(
+        &plan(PlannedActivation::Successor),
+        &candidate,
+        Some(&active),
+    );
+    assert_eq!(codes(&reasons), [LOCK_OR_REWRITE_RISK]);
+    assert_eq!(reasons[0].path, "migration.changeCounts.compatibleAdditive");
+    assert!(reasons[0].message.contains("`index-added`"), "{reasons:?}");
+}
+
+#[test]
+fn a_new_record_type_counts_as_an_access_change() {
+    let parent = tempfile::tempdir().unwrap();
+    let successor = MINIMAL.replace(
+        "\nactions:",
+        "\n  office:\n    route: offices\n    primaryDataset: directory\n    mutationMode: mutable\n    label: Office\n    description: An office.\n    fields:\n      - id: code\n        type: string\n        required: true\n        maximumLength: 20\n        classification: internal\n\nactions:",
+    );
+    let (active, candidate) =
+        active_and_candidate(parent.path(), &successor, OTHER_FINGERPRINT, None);
+    assert!(candidate
+        .manifest()
+        .migration_plan
+        .changes
+        .iter()
+        .any(
+            |change| change.code == CompiledRegistryChangeCode::EntityAdded
+                && change.class == CompiledRegistryChangeClass::CompatibleAdditive
+        ));
+    let reasons = unattended_reasons(
+        &plan(PlannedActivation::Successor),
+        &candidate,
+        Some(&active),
+    );
+    assert!(codes(&reasons).contains(&RECORD_TYPE_ADDED), "{reasons:?}");
+}
+
+#[test]
+fn an_access_change_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let successor = MINIMAL.replacen(
+        "operations: [create, get, list, patch]",
+        "operations: [get, list, patch]",
+        1,
+    );
+    assert_ne!(successor, MINIMAL);
+    let (active, candidate) = active_and_candidate(parent.path(), &successor, FINGERPRINT, None);
+    let reasons = unattended_reasons(
+        &plan(PlannedActivation::Successor),
+        &candidate,
+        Some(&active),
+    );
+    let mut found = codes(&reasons);
+    found.dedup();
+    assert_eq!(found, [ACCESS_OR_DISCLOSURE_CHANGE], "{reasons:?}");
+    assert!(reasons
+        .iter()
+        .all(|reason| reason.path == "migration.changeCounts.accessOrDisclosureChange"));
+}
+
+/// A rebuild with no change, zero changes and zero generated statements,
+/// applies unattended when the fingerprints agree, and needs a person when
+/// they do not: the difference can only be the engine's own schema.
+#[test]
+fn a_rebuild_with_no_change_applies_unattended_unless_the_fingerprints_differ() {
+    let current = env!("CARGO_PKG_VERSION");
+    let previous_minor = format!(
+        "{}.{}.0",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap() - 1
+    );
+    for (release, fingerprint, expected) in [
+        (None, FINGERPRINT, Vec::new()),
+        (Some(previous_minor.as_str()), FINGERPRINT, Vec::new()),
+        (None, OTHER_FINGERPRINT, vec![ENGINE_SCHEMA_CHANGE]),
+        (
+            Some(previous_minor.as_str()),
+            OTHER_FINGERPRINT,
+            vec![ENGINE_SCHEMA_CHANGE],
+        ),
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        let (active, candidate) =
+            active_and_candidate(parent.path(), MINIMAL, fingerprint, release);
+        let plan_content = &candidate.manifest().migration_plan;
+        assert!(plan_content.changes.is_empty() && plan_content.statements.is_empty());
+        assert_eq!(
+            candidate.manifest().compiler.release.as_deref(),
+            Some(current)
+        );
+        let reasons = unattended_reasons(
+            &plan(PlannedActivation::Successor),
+            &candidate,
+            Some(&active),
+        );
+        assert_eq!(codes(&reasons), expected, "{release:?} {fingerprint}");
+        if let Some(reason) = reasons.first() {
+            assert_eq!(reason.path, "schemaFingerprint");
+        }
+    }
+}
+
+/// Across compiler releases a different fingerprint cannot be told apart
+/// from an engine schema change, even beside a change that also explains it.
+#[test]
+fn a_change_across_compiler_releases_with_another_fingerprint_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let previous_minor = format!(
+        "{}.{}.0",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap() - 1
+    );
+    let (active, candidate) = active_and_candidate(
+        parent.path(),
+        &with_optional_field(MINIMAL),
+        OTHER_FINGERPRINT,
+        Some(&previous_minor),
+    );
+    let reasons = unattended_reasons(
+        &plan(PlannedActivation::Successor),
+        &candidate,
+        Some(&active),
+    );
+    assert_eq!(codes(&reasons), [ENGINE_SCHEMA_CHANGE]);
+}
+
+#[test]
+fn activations_other_than_a_plain_successor_name_their_reason() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, None);
+    assert_eq!(
+        codes(&unattended_reasons(
+            &plan(PlannedActivation::Initial),
+            &candidate,
+            None
+        )),
+        [INITIAL_ACTIVATION]
+    );
+    assert_eq!(
+        codes(&unattended_reasons(
+            &plan(PlannedActivation::RoleChange),
+            &candidate,
+            Some(&active)
+        )),
+        [ROLE_MODE_CHANGE]
+    );
+    assert_eq!(
+        unattended_reasons(
+            &plan(PlannedActivation::AlreadyActive),
+            &candidate,
+            Some(&active)
+        ),
+        Vec::new()
+    );
+    let mut drifted = plan(PlannedActivation::AlreadyActive);
+    drifted.active_catalog_finding = Some("catalog-index-mismatch");
+    let reasons = unattended_reasons(&drifted, &candidate, Some(&active));
+    assert_eq!(codes(&reasons), [PACKAGE_NOT_SERVABLE]);
+    assert_eq!(reasons[0].path, "activePackageDigest");
+    assert!(reasons[0].message.contains("bregctl doctor"));
+
+    let mut resumed = plan(PlannedActivation::Successor);
+    resumed.resumes_activation_id = Some("00000000-0000-4000-8000-000000000000".to_owned());
+    resumed.required_backups = vec!["backup".to_owned()];
+    assert_eq!(
+        codes(&unattended_reasons(&resumed, &candidate, Some(&active))),
+        [INTERRUPTED_ACTIVATION, REVIEWED_MIGRATION]
+    );
+    // Without the active package nothing is compared, so nothing is "yes".
+    assert_eq!(
+        codes(&unattended_reasons(
+            &plan(PlannedActivation::Successor),
+            &candidate,
+            None
+        )),
+        [UNCLASSIFIED_CHANGE]
+    );
+}
+
+/// The shared lock-or-rewrite decision is the one `diff` reports, so the
+/// two answers cannot disagree.
+#[test]
+fn lock_or_rewrite_risk_agrees_with_the_diff_classification() {
+    let parent = tempfile::tempdir().unwrap();
+    for successor in [
+        MINIMAL.replace(
+            LAST_CONTACT_FIELD,
+            "        maximumLength: 40\n        classification: internal\n    indexes:\n      - id: by-jurisdiction\n        fields: [jurisdiction]\n\nactions:",
+        ),
+        with_optional_field(MINIMAL),
+    ] {
+        let root = parent.path().join(format!("{}", successor.len()));
+        std::fs::create_dir(&root).unwrap();
+        let (active, candidate) = active_and_candidate(&root, &successor, FINGERPRINT, None);
+        let baseline_root = root.join("active");
+        let baseline = load_package(&baseline_root, &context()).unwrap();
+        let diff = crate::tooling::classify_registry_diff(
+            baseline.registry(),
+            candidate.registry(),
+            active.package_digest(),
+        );
+        let reasons = unattended_reasons(
+            &plan(PlannedActivation::Successor),
+            &candidate,
+            Some(&active),
+        );
+        let diff_locks = diff.changes.iter().any(|change| {
+            change.classification == crate::tooling::DiffClassification::LockOrRewriteRisk
+        });
+        assert_eq!(
+            codes(&reasons).contains(&LOCK_OR_REWRITE_RISK),
+            diff_locks,
+            "{diff:?} {reasons:?}"
+        );
+    }
+}

@@ -2592,11 +2592,21 @@ struct PlanSuccessReport {
     command: &'static str,
     /// Whether `bregctl apply` would record an activation.
     pending: bool,
+    /// Whether the planned activation, or the absence of one, needs no
+    /// person: true exactly when `unattended_reasons` is empty. It is
+    /// computed against this database and never taken from the caller.
+    applies_unattended: bool,
+    unattended_reasons: Vec<registry_breg::unattended::UnattendedReason>,
     activation: PlanActivation,
     package_digest: String,
     database_id: String,
     registry_revision: String,
     active_package_digest: Option<String>,
+    /// The candidate package's sealed schema fingerprint.
+    schema_fingerprint: String,
+    /// The active package's sealed schema fingerprint, absent before the
+    /// first activation.
+    active_schema_fingerprint: Option<String>,
     role_mode: &'static str,
     resumes_activation_id: Option<String>,
     required_backups: Vec<String>,
@@ -7304,6 +7314,8 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         ok: true,
         command: "plan",
         pending: outcome.plan.activation.is_pending(),
+        applies_unattended: outcome.unattended_reasons.is_empty(),
+        unattended_reasons: outcome.unattended_reasons,
         activation: match outcome.plan.activation {
             registry_breg::migration::PlannedActivation::Initial => PlanActivation::Initial,
             registry_breg::migration::PlannedActivation::Successor => PlanActivation::Successor,
@@ -7314,6 +7326,8 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         database_id: outcome.database_id,
         registry_revision: outcome.registry_revision,
         active_package_digest: outcome.active_package_digest,
+        schema_fingerprint: outcome.schema_fingerprint,
+        active_schema_fingerprint: outcome.active_schema_fingerprint,
         role_mode: outcome.plan.role_mode,
         resumes_activation_id: outcome.plan.resumes_activation_id,
         required_backups: outcome.plan.required_backups,
@@ -14990,6 +15004,19 @@ fn write_plan_success(
         if let Some(active) = &report.active_package_digest {
             pairs.push(("active package digest", active.clone()));
         }
+        pairs.push(("schema fingerprint", report.schema_fingerprint.clone()));
+        if let Some(active) = &report.active_schema_fingerprint {
+            pairs.push(("active schema fingerprint", active.clone()));
+        }
+        pairs.push((
+            "applies unattended",
+            if report.applies_unattended {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_owned(),
+        ));
         pairs.push(("role mode", report.role_mode.to_owned()));
         if let Some(resumed) = &report.resumes_activation_id {
             pairs.push(("resumes activation", resumed.clone()));
@@ -15026,6 +15053,16 @@ fn write_plan_success(
             lines.item("apply requires --backup for");
             for binding in &report.required_backups {
                 lines.item_at(1, binding);
+            }
+        }
+        if !report.unattended_reasons.is_empty() {
+            lines.blank();
+            lines.item("needs a person because");
+            for reason in &report.unattended_reasons {
+                lines.item_at(
+                    1,
+                    &format!("{} ({}): {}", reason.code, reason.path, reason.message),
+                );
             }
         }
         lines.findings(&report_findings(&report.diagnostics));

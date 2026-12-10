@@ -97,23 +97,14 @@ fn classify_change(
     use CompiledRegistryChangeCode as Code;
 
     match change.code {
-        Code::ConstraintAdded | Code::IndexAdded => DiffClassification::LockOrRewriteRisk,
-        // The migration stays additive, but it replaces the column check under
-        // an exclusive table lock and validates every row against it. An
-        // encrypted column stores envelopes and carries no check to replace.
-        Code::FieldVocabularyCodesAdded | Code::FieldLengthWidened => {
-            let encrypted = change
-                .target
-                .record_type_id
-                .as_deref()
-                .and_then(|entity| candidate.entities().get(entity))
-                .zip(change.target.member_id.as_deref())
-                .and_then(|(entity, field)| entity.fields.get(field))
-                .is_some_and(|field| field.encryption.is_some());
-            if encrypted {
-                DiffClassification::CompatibleAdditive
-            } else {
+        Code::ConstraintAdded
+        | Code::IndexAdded
+        | Code::FieldVocabularyCodesAdded
+        | Code::FieldLengthWidened => {
+            if locks_or_rewrites_a_table(candidate, change) {
                 DiffClassification::LockOrRewriteRisk
+            } else {
+                DiffClassification::CompatibleAdditive
             }
         }
         Code::DerivedRelationChanged if change.class == BaseClass::CompatibleAdditive => {
@@ -171,6 +162,32 @@ fn classify_change(
             // inheriting an access/disclosure guess.
             BaseClass::AccessOrDisclosureChange => DiffClassification::Unsupported,
         },
+    }
+}
+
+/// Whether a change the compiler applies without reviewed SQL still takes a
+/// table lock that blocks writes while it checks or rewrites every row. `diff`
+/// and the plan's unattended answer both read it, so they cannot disagree.
+pub(crate) fn locks_or_rewrites_a_table(
+    candidate: &CompiledRegistry,
+    change: &CompiledRegistryChange,
+) -> bool {
+    use CompiledRegistryChangeCode as Code;
+
+    match change.code {
+        Code::ConstraintAdded | Code::IndexAdded => true,
+        // The migration stays additive, but it replaces the column check under
+        // an exclusive table lock and validates every row against it. An
+        // encrypted column stores envelopes and carries no check to replace.
+        Code::FieldVocabularyCodesAdded | Code::FieldLengthWidened => change
+            .target
+            .record_type_id
+            .as_deref()
+            .and_then(|entity| candidate.entities().get(entity))
+            .zip(change.target.member_id.as_deref())
+            .and_then(|(entity, field)| entity.fields.get(field))
+            .is_none_or(|field| field.encryption.is_none()),
+        _ => false,
     }
 }
 
