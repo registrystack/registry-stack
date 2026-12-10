@@ -409,8 +409,8 @@ The reason code is one of `dependency-restored`, `receiver-recovered`,
 reference, the identifier of the change or incident record in your tracker.
 An operator reference is 1 to 64 ASCII letters, digits, and
 `.` `_` `:` `/` `#` `-`, starting with a letter or a digit, and is optional
-otherwise. The reason is the shared Registry Stack operator reason, which
-the Document Store is the first product to use. The body has no free-text field. Replay returns it to
+otherwise. The reason uses the shared Registry Stack operator reason alongside
+other products that adopt it. The body has no free-text field. Replay returns it to
 pending under the next generation, with the same refusals as the
 `documentsctl` replay. Discard ends it for good, keeping its row and
 attempt count: a discarded verification job never releases its version,

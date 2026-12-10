@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.57.0
+
+- Use the Registry Manifest 0.57.0 binaries and installers from the Registry Stack beta-71 release.
+
 ## 0.56.1
 
 - Use the Registry Manifest 0.56.1 binaries and installers from the Registry Stack beta-70 release.

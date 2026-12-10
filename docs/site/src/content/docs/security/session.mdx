@@ -96,7 +96,7 @@ If the browser omits the header after you click **Sign out**, your Session has a
 The browser shows a 403 error at the issuer step.
 The issuer's cookie stays in place until it expires or you complete sign-out in a browser that sends the header.
 In a live `ui.dev` preview with more than one sign-in kind, anyone signed in under any kind in the Session file can read unrouted files that the development server serves, including `/@fs/` paths inside Vite's `server.fs.allow` (and anonymous visitors can read them when the Session file declares a public page).
-Keep `server.fs.allow` restricted to the UI project directory when exposing a live preview with `--public-origin`.
+Keep `server.fs.allow` restricted to the UI project directory. (`--public-origin` refuses services with an authored Session file.)
 
 {/* Evidence: crates/registry-session/src/config.rs endpoint_findings;
     crates/registry-session/src/cookies.rs BrowserCookie;
@@ -121,7 +121,7 @@ If profiles reach the same Record, the same subject string can match its owner u
 
 #### Scoped product token grants
 
-A scoped product token is issued for an external sign-in kind only under a `sessionExchangeClients` grant in `identity-deployment.yaml`. No claim from the external provider selects or widens that grant.
+Under `rstack identity generate`, a scoped product token grant for an external sign-in kind is emitted only from a `sessionExchangeClients` grant in `identity-deployment.yaml`, and no claim from the external provider selects or widens that grant. Session itself relies on the generated runtime configuration and refuses any returned scope outside what it requested.
 The grant applies to every person the external provider authenticates through that sign-in kind. Grant only access profiles whose row boundaries bind records to the person's own `sub`.
 Session refuses the whole sign-in if any exchange fails or returns a response `scope` parameter or JWT `scope` or `scp` claim carrying a scope Session did not request for that audience.
 On ThunderID 1.0.3, the identity generator refuses any grant that resolves to non-empty scopes (`identity.session.exchange-grant-unenforced`), and the sign-in kind stays scope-free.

@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-First release of the Registry Document Store, in Beta.
+## 0.57.0
+
+First release of the Registry Document Store, in Beta. (Historical `BREAKING:` items below reflect pre-release development changes before this first Beta release.)
 
 - v0.57.0 ships the `documents` and `documentsctl` binaries for Linux amd64,
   Linux arm64 and macOS arm64, their installer, the `documents` component of
