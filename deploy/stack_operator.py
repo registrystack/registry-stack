@@ -684,6 +684,16 @@ class Installation:
                 self.lease = self.take_over(existing, refusal)
                 sent = self.taken_at
         self.renewed_at = sent
+        if time.monotonic() - sent >= self.lease_seconds / 3:
+            # A slow write or a re-read after a lost response left the Lease
+            # older than a renewal interval. Renew it now, so fencing and the
+            # renewal thread start from a Lease this run just confirmed.
+            try:
+                renewed = self.renew_lease(once=True)
+            except OperationError as error:
+                raise OperationError(f"{refusal} {error}") from error
+            if not renewed:
+                raise OperationError(f"{refusal} Lease {name} {self.lease_lost}.")
 
     def take_over(self, lease, refusal):
         """Take a Lease over only after its holder left it unchanged for a full duration."""
@@ -853,6 +863,10 @@ class Installation:
         policies = decode_json(self.kubectl("get", "networkpolicies", "-l", selector, "-o", "json"), "Operation NetworkPolicies")
         for policy in policies.get("items") or []:
             name = policy["metadata"]["name"]
+            # The list holds every operation policy of the release. Only the
+            # Lease holder may remove one, or a run that lost the Lease while
+            # it waited could cut the database egress of the new holder's Job.
+            self.fence()
             self.remove_policy(name, name)
 
     def hold_lease(self):

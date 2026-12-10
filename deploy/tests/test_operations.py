@@ -2896,6 +2896,29 @@ class LeaseTest(unittest.TestCase):
         self.assertIn("directory-breg-apply-succ-1", stderr.getvalue())
         self.assertIsNone(self.store.lease)
 
+    def test_a_run_that_lost_the_lease_while_waiting_removes_no_policy(self):
+        # While this run waits for an earlier Job, another run takes the Lease
+        # over and creates the NetworkPolicy for its own Job.
+        self.jobs = ["directory-breg-apply-succ-1"]
+        self.job_states = {"directory-breg-apply-succ-1": ["Active", "Complete"]}
+        self.policies = ["directory-breg-apply-succ-1"]
+
+        def taken_over(seconds):
+            if self.store.holder() != "later-run":
+                lease = copy.deepcopy(self.store.lease)
+                lease["spec"]["holderIdentity"] = "later-run"
+                self.store.store(lease)
+                self.policies.append("directory-breg-apply-succ-9")
+
+        installation = self.installation()
+        clock, _ = clock_with(taken_over)
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "Lease directory-operator-lock .*another operation"):
+                with installation.lock():
+                    pass
+        self.assertEqual(self.deleted, [])
+        self.assertEqual(self.store.holder(), "later-run")
+
     def test_takeover_keeps_the_lease_when_the_earlier_job_does_not_finish(self):
         self.stale_lease()
         self.jobs = ["directory-breg-apply-succ-1"]
@@ -2962,6 +2985,62 @@ class LeaseTest(unittest.TestCase):
         with installation.lock():
             self.assertEqual(self.store.holder(), installation.holder)
         self.assertEqual([verb for verb, _ in self.store.calls].count("create"), 1)
+        self.assertIsNone(self.store.lease)
+
+    def test_a_create_that_timed_out_still_leaves_a_fresh_lease(self):
+        clock, _ = clock_with()
+
+        def stored_then_timed_out(body):
+            # The API server stored the Lease, then kubectl gave up after its timeout.
+            body = copy.deepcopy(body)
+            body["metadata"]["uid"] = "lease-uid-1"
+            self.store.store(body)
+            clock.sleep(60)
+            return CommandTimedOut("kubectl create timed out")
+
+        self.store.fail("create", stored_then_timed_out)
+        installation = self.installation()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with installation.lock():
+                installation.fence()
+                self.assertEqual(self.store.holder(), installation.holder)
+        self.assertEqual([verb for verb, _ in self.store.calls].count("create"), 1)
+        self.assertIsNone(self.store.lease)
+
+    def test_a_slow_acquisition_whose_renewal_fails_refuses_before_any_change(self):
+        clock, _ = clock_with()
+
+        def stored_then_timed_out(body):
+            body = copy.deepcopy(body)
+            body["metadata"]["uid"] = "lease-uid-1"
+            self.store.store(body)
+            clock.sleep(60)
+            return CommandTimedOut("kubectl create timed out")
+
+        self.store.fail("create", stored_then_timed_out)
+        self.store.fail("replace", CommandFailed("kubectl replace failed", TRANSIENT))
+        installation = self.installation()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "Cannot acquire Lease directory-operator-lock"):
+                with installation.lock():
+                    self.fail("the command ran without a confirmed Lease")
+        self.assertEqual(self.deleted, [])
+
+    def test_a_takeover_that_timed_out_still_leaves_a_fresh_lease(self):
+        self.stale_lease()
+        clock, _ = clock_with()
+
+        def stored_then_timed_out(body):
+            self.store.store(body)
+            clock.sleep(60)
+            return CommandTimedOut("kubectl replace timed out")
+
+        self.store.fail("replace", stored_then_timed_out)
+        installation = self.installation()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with installation.lock():
+                installation.fence()
+                self.assertEqual(self.store.holder(), installation.holder)
         self.assertIsNone(self.store.lease)
 
     def test_fencing_stops_before_a_change_once_the_lease_names_another_holder(self):
