@@ -10,7 +10,7 @@
     "serve": true,
     "image": {
       "repository": "ghcr.io/registrystack/breg",
-      "digest": "sha256:0de704494026abb90ebe1fe2700aa8ad3c0a3901e743b390ac7aad9ac1066de8"
+      "digest": "sha256:565808d24a0049b695f33c191fcf5017927242f0b140239c6c85503055ca45e5"
     },
     "nodeSelector": {"kubernetes.io/arch": "amd64"},
     "runtimeConfig": {"configMapName": "directory-runtime-v1"},

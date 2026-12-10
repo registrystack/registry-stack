@@ -1,5 +1,5 @@
 current: latest
-released: v0.56.1
+released: v0.57.0
 published_archive_limit: 3
 docsets:
   - id: latest
@@ -51,48 +51,48 @@ docsets:
     label: v0.57.0
     path: /v/0.57.0/
     status: archived
-    availability: candidate
+    availability: released
     source: registry-stack-v0.57.0
     repo_docs_source: monorepo
     published_at: 2026-12-10
-    description: Registry Stack v0.57.0 beta-71 candidate documentation set.
+    description: Released Registry Stack v0.57.0 beta-71 documentation set.
     products:
       registry-stack:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-discovery:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-manifest:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-evidence:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-casework:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-scheduling:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-render:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-messaging:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-breg-services:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-coordinator:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-documents:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
       registry-adapter:
         version: v0.57.0
-        ref: v0.57.0
+        ref: b7901dcf172ca0bc4b7edb624b0b0a6814a67e3a
   - id: v0.56.1
     label: v0.56.1
     path: /v/0.56.1/
