@@ -749,7 +749,7 @@ audit:
         let parsed = Url::parse(&issuer_logout).unwrap();
         assert_eq!(parsed.origin().ascii_serialization(), origin);
         assert_eq!(parsed.path(), "/logout");
-        let issuer_cookie = cookie(&selected, &cookie_name(RUN_ID));
+        let issuer_cookie = cookie(&selected, &cookie_name(RUN_ID, false));
         let issuer_return = http
             .get(issuer_logout)
             .header(header::COOKIE, &**issuer_cookie)
@@ -849,7 +849,7 @@ async fn public_gateway_journey(
         .to_str()
         .unwrap()
         .ends_with(&issuer_path));
-    let issuer_cookie = cookie(&selected, &cookie_name(RUN_ID));
+    let issuer_cookie = cookie(&selected, &cookie_name(RUN_ID, true));
     let callback = browser(Method::GET, &path_on_public_origin(&selected))
         .header(header::COOKIE, &**state)
         .send()

@@ -653,7 +653,7 @@ impl BrowserServer {
         }
         let expires = Arc::new(AtomicU64::new(0));
         let state = Arc::new(BrowserState {
-            cookie_name: cookie_name(&input.run_id),
+            cookie_name: cookie_name(&input.run_id, input.public_origin.is_some()),
             input,
             issuer: Arc::downgrade(&issuer),
             origin: origin.clone(),
@@ -2508,8 +2508,12 @@ fn is_form(headers: &HeaderMap) -> bool {
         })
 }
 
-fn cookie_name(run_id: &str) -> String {
-    format!("rstack_dev_session_{run_id}")
+fn cookie_name(run_id: &str, https: bool) -> String {
+    if https {
+        format!("__Secure-rstack_dev_session_{run_id}")
+    } else {
+        format!("rstack_dev_session_{run_id}")
+    }
 }
 
 fn session_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -3546,8 +3550,21 @@ mod tests {
     #[test]
     fn concurrent_runs_have_distinct_browser_cookie_names() {
         assert_ne!(
-            cookie_name("0123456789abcdef0123456789abcdef"),
-            cookie_name("fedcba9876543210fedcba9876543210")
+            cookie_name("0123456789abcdef0123456789abcdef", false),
+            cookie_name("fedcba9876543210fedcba9876543210", false)
+        );
+    }
+
+    #[test]
+    fn cookie_name_plain_http_has_no_prefix() {
+        assert_eq!(cookie_name("abcd", false), "rstack_dev_session_abcd");
+    }
+
+    #[test]
+    fn cookie_name_https_gets_secure_prefix() {
+        assert_eq!(
+            cookie_name("abcd", true),
+            "__Secure-rstack_dev_session_abcd"
         );
     }
 
@@ -3619,7 +3636,7 @@ mod tests {
                 }
                 let cookie = format!(
                     "{}=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/",
-                    cookie_name(run_id)
+                    cookie_name(run_id, false)
                 );
                 for response in [&bare_origin, &landing] {
                     if response.status() == StatusCode::SEE_OTHER {

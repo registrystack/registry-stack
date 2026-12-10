@@ -421,12 +421,42 @@ const visitorHeaders = new Set(['authorization', 'cookie', 'forwarded', 'referer
   'x-request-id', 'x-forwarded-for', 'x-real-ip', 'b3', 'grpc-trace-bin'])
 const isVisitorHeader = name => visitorHeaders.has(name) || name.startsWith('x-b3-') || name.startsWith('x-envoy-')
 const sessionCookies = new Set(['__host-registry-session', 'registry-session', '__host-registry-signin', 'registry-signin'])
-const namespacedSessionCookie = /^registry-(?:session|signin)-[0-9a-f]{32}$/u
-const browserIssuerCookie = /^rstack_dev_session_[0-9a-f]{32}$/u
+const namespacedSessionCookie = /^(?:__host-)?registry-(?:session|signin)-[0-9a-f]{32}$/u
+const browserIssuerCookie = /^(?:__secure-)?rstack_dev_session_[0-9a-f]{32}$/u
 const cookieName = cookie => (cookie.includes('=') ? cookie.slice(0, cookie.indexOf('=')) : cookie).trim().toLowerCase()
 const privateBrowserCookie = cookie => {
   const name = cookieName(cookie)
   return sessionCookies.has(name) || namespacedSessionCookie.test(name) || browserIssuerCookie.test(name)
+}
+
+// Validate a Set-Cookie value from the issuer before relaying it to the browser.
+// When publicOrigin is set (HTTPS): require Path=/_rstack/issuer, Secure, HttpOnly, and no Domain.
+// When publicOrigin is not set (loopback only): prefix check only (the issuer is trusted on loopback).
+export function validIssuerSetCookie(value, issuerCookiePrefix, isPublic) {
+  if (!value.startsWith(issuerCookiePrefix)) return false
+  if (!isPublic) return true
+  const parts = value.split(';').map(part => part.trim())
+  let hasPath = false, hasSecure = false, hasHttpOnly = false
+  for (let i = 1; i < parts.length; i++) {
+    const lower = parts[i].toLowerCase()
+    if (lower.startsWith('domain=') || lower === 'domain') return false
+    if (lower === 'path=/_rstack/issuer') hasPath = true
+    else if (lower === 'secure') hasSecure = true
+    else if (lower === 'httponly') hasHttpOnly = true
+  }
+  return hasPath && hasSecure && hasHttpOnly
+}
+
+export function isLoopbackHost(host) {
+  if (!host) return false
+  const lower = host.toLowerCase()
+  return lower.startsWith('127.0.0.1') || lower.startsWith('[::1]') || lower.startsWith('localhost')
+}
+
+export function hasBrowserSignals(headers) {
+  return headers.origin !== undefined
+    || Object.keys(headers).some(h => h.startsWith('sec-fetch-'))
+    || headers.cookie !== undefined
 }
 
 function functionAnswerHeaders(headers, callId) {
@@ -721,7 +751,7 @@ export async function startPreviewGateway({
   const publicHost = publicOrigin === undefined ? undefined : new URL(publicOrigin).host
   const issuer = issuerUpstream === undefined ? undefined : loopbackOrigin(issuerUpstream)
   const issuerPrefix = '/_rstack/issuer'
-  const issuerCookie = 'rstack_dev_session_' + runId + '='
+  const issuerCookie = (publicOrigin !== undefined ? '__Secure-' : '') + 'rstack_dev_session_' + runId + '='
   // The gateway owns the passes it mints, and holds a bounded number at once.
   const passOwner = Symbol('gateway')
 
@@ -1053,6 +1083,16 @@ export async function startPreviewGateway({
       response.writeHead(204, responseSecurity).end()
       return
     }
+    // When publicOrigin is set, refuse a loopback Host on requests that carry
+    // browser signals or target browser-facing paths. Runner probes (health
+    // checks above, function calls) use the loopback Host without browser
+    // headers and reach non-sensitive paths, so they still work.
+    if (publicOrigin !== undefined && isLoopbackHost(headers.host)) {
+      const browserPath = rawPath.startsWith(issuerPrefix) || rawPath === '/session' || rawPath.startsWith('/session/')
+      if (browserPath || hasBrowserSignals(headers)) {
+        throw new RequestError(421, 'Misdirected request')
+      }
+    }
     if (publicOrigin !== undefined && headers.origin !== undefined
       && (request.headersDistinct.origin?.length !== 1 || headers.origin !== publicOrigin)) {
       throw new RequestError(403, 'Invalid origin')
@@ -1093,7 +1133,7 @@ export async function startPreviewGateway({
         }
         browserHeaders.location = destination.href
       }
-      const cookies = answer.headers.getSetCookie().filter(value => value.startsWith(issuerCookie))
+      const cookies = answer.headers.getSetCookie().filter(value => validIssuerSetCookie(value, issuerCookie, publicOrigin !== undefined))
       if (cookies.length === 1) browserHeaders['set-cookie'] = cookies
       let bytes
       try {
