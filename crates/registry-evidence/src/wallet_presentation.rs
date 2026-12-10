@@ -31,7 +31,7 @@ use registry_platform_crypto::parse_json_strict;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use thiserror::Error;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     config::WALLET_PRESENTATION_PROTOCOL_ID as WALLET_PRESENTATION_PROTOCOL,
@@ -57,7 +57,7 @@ const MAXIMUM_RESULT_WINDOW_SECONDS: i64 = 3_600;
 
 /// Claims whose values the protocol never projects: protocol-reserved members
 /// and the members the closed `verification` object already states.
-const RESERVED_CLAIMS: [&str; 11] = [
+pub(crate) const RESERVED_CLAIMS: [&str; 11] = [
     "iss",
     "vct",
     "iat",
@@ -91,7 +91,7 @@ pub(crate) enum WalletConfigError {
     MaximumCredentialAge,
     #[error("disclosedClaims is too long, repeats a name or names a reserved claim")]
     DisclosedClaims,
-    #[error("subjectLink attribute-match needs at least one disclosed claim to compare")]
+    #[error("attribute-match requires at least one disclosed claim")]
     AttributeMatchWithoutClaims,
     #[error("a trust entry id is not a local identifier")]
     TrustEntryId,
@@ -156,8 +156,6 @@ impl WalletPresentationConfig {
             return Err(WalletConfigError::MaximumCredentialAge);
         }
         validate_disclosed_claims(&raw.disclosed_claims)?;
-        // A link labelled attribute-match states that disclosed claims were
-        // compared with the expected record; with none disclosed, nothing was.
         if raw.subject_link == SubjectLinkMode::AttributeMatch && raw.disclosed_claims.is_empty() {
             return Err(WalletConfigError::AttributeMatchWithoutClaims);
         }
@@ -187,6 +185,16 @@ impl WalletPresentationConfig {
             maximum_credential_age_seconds: raw.maximum_credential_age_seconds,
             subject_link: raw.subject_link,
         })
+    }
+
+    /// How a presented credential is linked to the request's subject.
+    pub(crate) fn subject_link(&self) -> SubjectLinkMode {
+        self.subject_link
+    }
+
+    /// The claims the protocol projects from a verified presentation.
+    pub(crate) fn disclosed_claims(&self) -> &[String] {
+        &self.disclosed_claims
     }
 }
 
@@ -256,7 +264,8 @@ struct WalletPresentationProtocol {
     peer_policy: registry_platform_httputil::PeerPolicy,
 }
 
-/// The only body the protocol sends, forwarded unchanged.
+/// The body the route sends to the protocol: a session reference and the
+/// principal that created the session.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadRequest {
@@ -294,6 +303,10 @@ impl CompiledHostProtocol for WalletPresentationProtocol {
         &crate::host_protocol::VERIFIED_RESPONSE_HEADERS
     }
 
+    fn requires_access_attribution(&self) -> bool {
+        true
+    }
+
     fn allows_credential_refresh_retry(&self) -> bool {
         true
     }
@@ -301,7 +314,7 @@ impl CompiledHostProtocol for WalletPresentationProtocol {
     fn prepare_attempt(
         &self,
         request: HostProtocolRequestContext<'_>,
-        _attribution: Option<&HostAccessAttribution>,
+        attribution: Option<&HostAccessAttribution>,
         _maximum_request_bytes: usize,
     ) -> Result<PreparedHostProtocolRequest, HostProtocolError> {
         if request.method() != HostProtocolMethod::Post
@@ -314,11 +327,45 @@ impl CompiledHostProtocol for WalletPresentationProtocol {
             .body()
             .and_then(ReadRequest::from_body)
             .ok_or(HostProtocolError)?;
-        Ok(PreparedHostProtocolRequest::verified_passthrough(
+        let (compared_claim, compared_value, normalisation_profile) = match self.config.subject_link
+        {
+            SubjectLinkMode::AttributeMatch => {
+                let attr = attribution.ok_or(HostProtocolError)?;
+                let claim = attr.compared_claim().ok_or(HostProtocolError)?.to_owned();
+                if RESERVED_CLAIMS.contains(&claim.as_str())
+                    || !self.config.disclosed_claims.iter().any(|c| c == &claim)
+                {
+                    return Err(HostProtocolError);
+                }
+                let value =
+                    Zeroizing::new(attr.compared_value().ok_or(HostProtocolError)?.to_owned());
+                let profile = attr.normalisation_profile().map(str::to_owned);
+                (Some(claim), Some(value), profile)
+            }
+            SubjectLinkMode::Possession => {
+                if attribution.is_some_and(|a| a.compared_claim().is_some()) {
+                    return Err(HostProtocolError);
+                }
+                (None, None, None)
+            }
+        };
+        let sealed_body = serde_json::to_vec(&json!({
+            "reference": read.reference,
+            "principal": {
+                "issuer": read.principal.issuer,
+                "subject": read.principal.subject
+            }
+        }))
+        .map_err(|_| HostProtocolError)?;
+        Ok(PreparedHostProtocolRequest::new(
+            Zeroizing::new(sealed_body),
             vec![(header::ACCEPT, HeaderValue::from_static(JSON_MEDIA_TYPE))],
             Box::new(WalletPresentationVerifier {
                 config: Arc::clone(&self.config),
                 principal: read.principal,
+                compared_claim,
+                compared_value,
+                normalisation_profile,
                 peer_policy: self.peer_policy,
             }),
         ))
@@ -361,6 +408,9 @@ struct WalletPresentationVerifier {
     config: Arc<WalletPresentationConfig>,
     peer_policy: registry_platform_httputil::PeerPolicy,
     principal: Principal,
+    compared_claim: Option<String>,
+    compared_value: Option<Zeroizing<String>>,
+    normalisation_profile: Option<String>,
 }
 
 impl HostProtocolResponseVerifier for WalletPresentationVerifier {
@@ -474,6 +524,58 @@ impl WalletPresentationVerifier {
         )
         .map_err(|_| HostProtocolResponseRefusal::Verification)?;
 
+        // Attribute-match comparison runs BEFORE cloning any disclosed claims
+        // so other claim values are never materialized on a mismatch.
+        if config.subject_link == SubjectLinkMode::AttributeMatch {
+            let claim_name = self
+                .compared_claim
+                .as_deref()
+                .ok_or(HostProtocolResponseRefusal::Verification)?;
+            if RESERVED_CLAIMS.contains(&claim_name)
+                || !config.disclosed_claims.iter().any(|c| c == claim_name)
+            {
+                return Err(HostProtocolResponseRefusal::Verification);
+            }
+            let expected = self
+                .compared_value
+                .as_deref()
+                .ok_or(HostProtocolResponseRefusal::Verification)?;
+            let actual = credential
+                .claims
+                .get(claim_name)
+                .and_then(Value::as_str)
+                .ok_or(HostProtocolResponseRefusal::Verification)?;
+            if actual.is_empty() {
+                return Err(HostProtocolResponseRefusal::Verification);
+            }
+            let matches = match &self.normalisation_profile {
+                Some(profile) => {
+                    let normalised_actual = Zeroizing::new(
+                        crate::name_normalisation::normalise_name(profile, actual)
+                            .map_err(|_| HostProtocolResponseRefusal::Verification)?,
+                    );
+                    let normalised_expected = Zeroizing::new(
+                        crate::name_normalisation::normalise_name(profile, expected)
+                            .map_err(|_| HostProtocolResponseRefusal::Verification)?,
+                    );
+                    if normalised_actual.is_empty() || normalised_expected.is_empty() {
+                        return Err(HostProtocolResponseRefusal::Verification);
+                    }
+                    registry_platform_crypto::constant_time_eq(
+                        normalised_actual.as_bytes(),
+                        normalised_expected.as_bytes(),
+                    )
+                }
+                None => registry_platform_crypto::constant_time_eq(
+                    actual.as_bytes(),
+                    expected.as_bytes(),
+                ),
+            };
+            if !matches {
+                let body = json!({"lookup": "no-match", "values": {}});
+                return Ok(VerifiedHostProtocolResponse::new(body, None).without_response_headers());
+            }
+        }
         let mut values = Map::new();
         for name in &config.disclosed_claims {
             if let Some(value) = credential.claims.get(name) {
@@ -655,15 +757,29 @@ mod tests {
     }
 
     #[test]
-    fn attribute_match_with_no_disclosed_claim_is_refused() {
+    fn attribute_match_requires_non_empty_disclosed_claims() {
         let mut value = config();
         value["subjectLink"] = json!("attribute-match");
         value["disclosedClaims"] = json!([]);
-        let error = parse(&value).err().unwrap();
-        assert_eq!(error, WalletConfigError::AttributeMatchWithoutClaims);
-        assert!(error.to_string().contains("attribute-match"));
+        assert_eq!(
+            parse(&value).err(),
+            Some(WalletConfigError::AttributeMatchWithoutClaims)
+        );
+    }
+
+    #[test]
+    fn attribute_match_is_accepted_without_compared_claim_in_protocol_config() {
+        let mut value = config();
+        value["subjectLink"] = json!("attribute-match");
         value["disclosedClaims"] = json!(["family_name"]);
         assert!(parse(&value).is_ok());
+    }
+
+    #[test]
+    fn protocol_config_refuses_unknown_compared_claim_field() {
+        let mut value = config();
+        value["comparedClaim"] = json!("family_name");
+        assert_eq!(parse(&value).err(), Some(WalletConfigError::Malformed));
     }
 
     #[test]

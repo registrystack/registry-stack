@@ -21,7 +21,8 @@ mod problem;
 
 pub use problem::ExactProblemClassifier;
 
-const MAXIMUM_ACCESS_ATTRIBUTION_BYTES: usize = 512;
+/// The largest UTF-8 byte length of one [`HostAccessAttribution`] member.
+pub const MAXIMUM_ACCESS_ATTRIBUTION_BYTES: usize = 512;
 
 /// Verified caller context that an explicitly opted-in host protocol may add
 /// to its own request. The values are never placed in an Exchange or exposed
@@ -29,6 +30,9 @@ const MAXIMUM_ACCESS_ATTRIBUTION_BYTES: usize = 512;
 pub struct HostAccessAttribution {
     requester: Zeroizing<String>,
     purpose: Zeroizing<String>,
+    compared_claim: Option<String>,
+    compared_value: Option<Zeroizing<String>>,
+    normalisation_profile: Option<String>,
 }
 
 impl HostAccessAttribution {
@@ -40,7 +44,37 @@ impl HostAccessAttribution {
         Ok(Self {
             requester: Zeroizing::new(requester.to_owned()),
             purpose: Zeroizing::new(purpose.to_owned()),
+            compared_claim: None,
+            compared_value: None,
+            normalisation_profile: None,
         })
+    }
+
+    /// Add a host-owned attribute-match comparison context. The claim name
+    /// identifies the disclosed credential claim; the value is the expected
+    /// selector value read from the authorized subject. Both stay inside the
+    /// host boundary and never enter an Exchange or Rhai scope.
+    pub fn with_comparison(
+        mut self,
+        claim: &str,
+        value: &str,
+        normalisation_profile: Option<&str>,
+    ) -> Result<Self, HostProtocolError> {
+        if !valid_attribution_member(claim) || !valid_attribution_member(value) {
+            return Err(HostProtocolError);
+        }
+        self.normalisation_profile = match normalisation_profile {
+            Some(profile) => {
+                if !valid_attribution_member(profile) {
+                    return Err(HostProtocolError);
+                }
+                Some(profile.to_owned())
+            }
+            None => None,
+        };
+        self.compared_claim = Some(claim.to_owned());
+        self.compared_value = Some(Zeroizing::new(value.to_owned()));
+        Ok(self)
     }
 
     /// The authorized requester identity.
@@ -54,6 +88,33 @@ impl HostAccessAttribution {
     pub fn purpose(&self) -> &str {
         self.purpose.as_str()
     }
+
+    /// The credential claim name the host declared for comparison.
+    #[must_use]
+    pub fn compared_claim(&self) -> Option<&str> {
+        self.compared_claim.as_deref()
+    }
+
+    /// The expected comparison value from the authorized subject selector.
+    #[must_use]
+    pub fn compared_value(&self) -> Option<&str> {
+        self.compared_value.as_deref().map(|s| s.as_str())
+    }
+
+    /// The reviewed normalisation profile for the comparison.
+    #[must_use]
+    pub fn normalisation_profile(&self) -> Option<&str> {
+        self.normalisation_profile.as_deref()
+    }
+}
+
+/// Whether [`HostAccessAttribution`] accepts `value` as one member: not blank,
+/// within [`MAXIMUM_ACCESS_ATTRIBUTION_BYTES`] and free of control characters.
+/// A host checks a caller-derived value with this before it reaches a source,
+/// so the refusal belongs to the caller's input and not to the acquisition.
+#[must_use]
+pub fn acceptable_attribution_value(value: &str) -> bool {
+    valid_attribution_member(value)
 }
 
 fn valid_attribution_member(value: &str) -> bool {
@@ -481,6 +542,33 @@ mod tests {
             assert!(HostAccessAttribution::try_new(value, "purpose").is_err());
             assert!(HostAccessAttribution::try_new("requester", value).is_err());
         }
+    }
+
+    #[test]
+    fn acceptable_attribution_value_matches_the_comparison_rule() {
+        let exact = "x".repeat(MAXIMUM_ACCESS_ATTRIBUTION_BYTES);
+        let above = "x".repeat(MAXIMUM_ACCESS_ATTRIBUTION_BYTES + 1);
+        for value in [
+            "Alice",
+            exact.as_str(),
+            "",
+            "   ",
+            "Alice\n",
+            "nul\0byte",
+            above.as_str(),
+        ] {
+            let comparison = HostAccessAttribution::try_new("requester", "purpose")
+                .unwrap()
+                .with_comparison("claim", value, None);
+            assert_eq!(
+                acceptable_attribution_value(value),
+                comparison.is_ok(),
+                "{value:?}"
+            );
+        }
+        assert!(acceptable_attribution_value("Alice"));
+        assert!(!acceptable_attribution_value("   "));
+        assert!(!acceptable_attribution_value("Alice\n"));
     }
 
     #[test]

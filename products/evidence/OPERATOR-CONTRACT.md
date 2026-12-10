@@ -778,11 +778,21 @@ under `applicantTokens.issuers` (`actorKind: service` or `clientActorKinds`,
 with a non-empty `sub`), which binds no resident at the session level, until
 external product-token exchange grants enforce scopes. When a shared service
 actor opens sessions for residents, or when credential-to-resident binding is
-needed beyond session ownership, resident binding comes from a comparison the
-reviewed pack performs against the expected record, which Evidence does not
-enforce itself, or from `subjectLink: possession` paired with an authority
-check in the calling application. See the holder-presented limits in the
-Evidence security model (`docs/site/src/content/docs/security/evidence.mdx`).
+needed beyond session ownership, resident binding depends on `subjectLink`. With
+`attribute-match`, the requirement's `holderPresented` block declares
+`comparedClaim`, `comparedSelector` (pointing to the selector field that
+carries the expected value), and an optional `normalisationProfile`. The
+runtime resolves the expected value from the authorized subject's selector and
+passes both operands to the protocol verifier through host access attribution.
+The protocol verifier performs a constant-time comparison (with optional
+normalisation) after the credential is verified. A mismatch returns
+`evidence.unavailable` with no disclosed claim content and no PresentedFacts
+attachment. The Rhai script never decides the comparison. No comparison value
+enters the request body or the sealed body that reaches the wallet protocol
+service. For a credential that carries no resident claim, use
+`subjectLink: possession` paired with an authority check in the calling
+application. See the holder-presented limits in the Evidence security model
+(`docs/site/src/content/docs/security/evidence.mdx`).
 
 Every source declares its acquisition posture, exactly equal to the posture in
 the digest-pinned Adapter route contract. Its requirement inherits that

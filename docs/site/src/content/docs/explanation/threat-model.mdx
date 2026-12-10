@@ -195,8 +195,9 @@ does not claim certification of itself.
 - A cross-device wallet flow lets a holder present into a session someone else started, by relay
   or by cooperation. Holder binding proves the presenter controls the wallet key, not that the
   presenter is the applicant. `possession` proves a credential from a trusted issuer was presented
-  into the session; with `attribute-match`, the requirement's derivation compares the disclosed
-  claims with the one expected record, so another person's credential yields a mismatch. Evidence
+  into the session. With `attribute-match`, the protocol verifier compares the declared credential
+  claim against the authorized selector value at the host boundary before any derivation runs, so
+  another person's credential yields a protocol-level mismatch that releases no disclosed claims. Evidence
   also refuses a read whose stated receipt time falls outside the verifier's largest result window
   plus clock skew, so a verifier that kept a presentation cannot replay it beyond that window.
   {/* Evidence: crates/registry-evidence/src/wallet_presentation.rs, received_within_window,

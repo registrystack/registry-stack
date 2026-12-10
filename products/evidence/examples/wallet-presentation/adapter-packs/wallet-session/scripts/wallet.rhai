@@ -18,8 +18,13 @@ fn possession(exchange) {
     #{lookup: "matched", facts: #{presented: true}}
 }
 
-// An identity route keeps the one disclosed name for the derivation to compare.
+// An identity route keeps the one disclosed name for the derivation. The
+// runtime has already compared the disclosed claim against the expected value
+// from the authorized subject, in constant time inside the protocol verifier.
+// The script passes the lookup result through without extracting values on
+// mismatch.
 fn identity(exchange) {
+    if exchange.body.lookup == "no-match" { return #{lookup: "no-match"}; }
     if exchange.body.lookup != "matched" { throw "wallet-lookup-contract"; }
     let name = exchange.body.values.name;
     if name.type_of() != "string" { throw "wallet-name-contract"; }

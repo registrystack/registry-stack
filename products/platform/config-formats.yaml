@@ -2853,6 +2853,12 @@ formats:
         whenOmitted: refused
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
         whenOmitted: open
+      - pointer: /requirements/*/acquisition/holderPresented/comparedClaim
+        whenOmitted: closed
+      - pointer: /requirements/*/acquisition/holderPresented/comparedSelector
+        whenOmitted: closed
+      - pointer: /requirements/*/acquisition/holderPresented/normalisationProfile
+        whenOmitted: closed
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/requiredScopes, /authentication/oidc/issuers/*/assertionIssuers]
   - id: evidence/runtime
     product: evidence
@@ -3064,6 +3070,12 @@ formats:
         whenOmitted: refused
       - pointer: /assertionDefinitions/*/outputs
         whenOmitted: refused
+      - pointer: /assertionDefinitions/*/acquisition/holderPresented/comparedClaim
+        whenOmitted: closed
+      - pointer: /assertionDefinitions/*/acquisition/holderPresented/comparedSelector
+        whenOmitted: closed
+      - pointer: /assertionDefinitions/*/acquisition/holderPresented/normalisationProfile
+        whenOmitted: closed
     restrictingMembers: [/assertionDefinitions/*/grantCeiling/authorities, /assertionDefinitions/*/grantCeiling/actorKinds, /assertionDefinitions/*/grantCeiling/valueOrigins, /assertionDefinitions/*/grantCeiling/audiences, /assertionDefinitions/*/representations, /assertionDefinitions/*/outputs]
   - id: evidence/target
     product: evidence

@@ -1516,6 +1516,32 @@ fn a_wallet_only_acquisition_is_accepted() {
 }
 
 #[test]
+fn a_null_comparison_member_is_refused_by_schema_and_reader() {
+    for member in ["comparedClaim", "comparedSelector", "normalisationProfile"] {
+        let mut block = serde_json::json!({
+            "source": "person-record", "lookups": ["record-by-id"]});
+        block[member] = Value::Null;
+        let bytes = with_adult_status_acquisition(serde_json::json!({"holderPresented": block}));
+        assert!(
+            !schema(PROJECT_SCHEMA_FILE).is_valid(&serde_json::from_slice(&bytes).unwrap()),
+            "the project schema must refuse {member}: null"
+        );
+        let report = project::read_project("evidence.json", &bytes)
+            .expect_err("the reader must refuse a null member");
+        let path =
+            format!("/assertionDefinitions/adult-status/acquisition/holderPresented/{member}");
+        assert!(
+            report
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.code == "config.null-value" && diagnostic.path == path),
+            "{member}: {}",
+            report.render_human()
+        );
+    }
+}
+
+#[test]
 fn holder_presented_acquisition_reports_the_startup_refusals_at_their_members() {
     let base = "/assertionDefinitions/adult-status";
     let block = |source: &str, profiles: Value| serde_json::json!({"holderPresented": {"source": source, "lookups": profiles}});

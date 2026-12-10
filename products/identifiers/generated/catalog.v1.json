@@ -6912,11 +6912,11 @@
       "description": "Evidence authoring project marker and question JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-authoring/src/schema.rs",
-        "sha256": "62464b27cb80552652f785f820ed3655cc9d48aa65dba30dcaea5696c5e79f70"
+        "sha256": "9d80ff62bbdebe3131fdf308984095523be4322a66f887583244c31d96d48af0"
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/access-client.schema.json",
-        "sha256": "5fd729f00c7942e6422b726a75b02d931218c416a1caffdfb7b129fd8ff22c4c",
+        "sha256": "de6a0d170f7eff947779bdf092a6344e34b6304298d79cdf8080c54ce680d651",
         "mediaType": "application/schema+json"
       }
     },
@@ -6930,11 +6930,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "f744e642ffc013fd740a0cf29758fb55cdbc7a32e643171a5e27ebdc8d1ea87b"
+        "sha256": "097825ac30eed711b4a011028b0f4dfb0a620e6d48c6139240b9cebec0fe667f"
       },
       "artifact": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "f744e642ffc013fd740a0cf29758fb55cdbc7a32e643171a5e27ebdc8d1ea87b",
+        "sha256": "097825ac30eed711b4a011028b0f4dfb0a620e6d48c6139240b9cebec0fe667f",
         "mediaType": "application/yaml"
       }
     },
@@ -7038,11 +7038,11 @@
       "description": "Evidence authoring project marker and question JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-authoring/src/schema.rs",
-        "sha256": "62464b27cb80552652f785f820ed3655cc9d48aa65dba30dcaea5696c5e79f70"
+        "sha256": "9d80ff62bbdebe3131fdf308984095523be4322a66f887583244c31d96d48af0"
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/mock-plan.schema.json",
-        "sha256": "761a6a1300c328344666ebacdb7c811deefd80ed293e9bc4c0adea3cd435b9c5",
+        "sha256": "4286a067b34e43300ed08984ddf621d9b0c7484f37f2b84ca9b7f024ec594903",
         "mediaType": "application/schema+json"
       }
     },
@@ -7092,11 +7092,11 @@
       "description": "Evidence authoring project marker and question JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-authoring/src/schema.rs",
-        "sha256": "62464b27cb80552652f785f820ed3655cc9d48aa65dba30dcaea5696c5e79f70"
+        "sha256": "9d80ff62bbdebe3131fdf308984095523be4322a66f887583244c31d96d48af0"
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/project.schema.json",
-        "sha256": "da730f25e370c6d9cbf4dd5755f6a32c5c65c60d07d9af4a04bf10f8ff155266",
+        "sha256": "adae1d40746570e876c4411057814995bdcaf62bfce87b8c72e1267a26982175",
         "mediaType": "application/schema+json"
       }
     },
@@ -7128,7 +7128,7 @@
       "description": "Evidence authoring project marker and question JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-authoring/src/schema.rs",
-        "sha256": "62464b27cb80552652f785f820ed3655cc9d48aa65dba30dcaea5696c5e79f70"
+        "sha256": "9d80ff62bbdebe3131fdf308984095523be4322a66f887583244c31d96d48af0"
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/source-resolution.schema.json",
@@ -7146,7 +7146,7 @@
       "description": "Evidence authoring project marker and question JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-authoring/src/schema.rs",
-        "sha256": "62464b27cb80552652f785f820ed3655cc9d48aa65dba30dcaea5696c5e79f70"
+        "sha256": "9d80ff62bbdebe3131fdf308984095523be4322a66f887583244c31d96d48af0"
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/store-provision.schema.json",
@@ -7164,11 +7164,11 @@
       "description": "Evidence authoring project marker and question JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-authoring/src/schema.rs",
-        "sha256": "62464b27cb80552652f785f820ed3655cc9d48aa65dba30dcaea5696c5e79f70"
+        "sha256": "9d80ff62bbdebe3131fdf308984095523be4322a66f887583244c31d96d48af0"
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/target-authority.schema.json",
-        "sha256": "68f5b04941f700dd39922cdbe2c547713b4d22a1cb882c9d50303f38a3ec4e9f",
+        "sha256": "5fd575c2ff308256186fe5e8843f62cffb4fb9190ac2916d373d361d4cb7480d",
         "mediaType": "application/schema+json"
       }
     },
@@ -7182,11 +7182,11 @@
       "description": "Evidence authoring project marker and question JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-authoring/src/schema.rs",
-        "sha256": "62464b27cb80552652f785f820ed3655cc9d48aa65dba30dcaea5696c5e79f70"
+        "sha256": "9d80ff62bbdebe3131fdf308984095523be4322a66f887583244c31d96d48af0"
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/target.schema.json",
-        "sha256": "d5f019890eabf12061f2700df8925743f71ee7bf6d8127d5c2ed121fb14e0583",
+        "sha256": "66dfc1c0694c1104d09e329ecedf4f228c16e742be2e20eebfe96078c93c10b8",
         "mediaType": "application/schema+json"
       }
     },

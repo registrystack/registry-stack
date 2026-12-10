@@ -10,7 +10,7 @@ signs an assertion on the `holder-presented` channel.
 | Definition | Purpose | Output |
 | --- | --- | --- |
 | `credential-possession` | `credential-check` | Boolean: the holder presented a credential of the configured type from a trusted issuer. Nothing else is disclosed. |
-| `identity-match` | `identity-check` | Boolean: the presented name equals the expected name from the Evidence request, after `normalise_name("name-match-v1", ...)` and one exact comparison. The profile folds Latin, Greek and Cyrillic accents and drops Arabic vowel signs and Hebrew points, but keeps the marks that are part of a spelling in other scripts (Devanagari virama, nukta and anusvara, Thai tone marks). |
+| `identity-match` | `identity-check` | The protocol verifier compares the declared credential claim against the authorized selector value at the host boundary, after normalisation (e.g. `name-match-v1`). On match, the assertion confirms the comparison. On mismatch, the runtime returns 422 `evidence.unavailable` with no signed assertion released. The normalisation profile folds Latin, Greek and Cyrillic accents and drops Arabic vowel signs and Hebrew points, but keeps the marks that are part of a spelling in other scripts (Devanagari virama, nukta and anusvara, Thai tone marks). |
 
 The Evidence caller states the session reference and the applicant principal
 in its request. The principal must equal the one that created the session in
@@ -148,6 +148,8 @@ reference, request URI, issuer or origin.
 
 Failing stages: `presentation-not-received` (the wallet never posted),
 `verifier-rejected-presentation` (the session failed in `evidence-oid4vp`),
+`evidence-not-available` (Evidence returned 422 `evidence.unavailable`, for
+example when an attribute-match comparison fails at the protocol boundary),
 `evidence-refused` (Evidence returned a dependency failure, which collapses
 every credential refusal, so read the verifier and Evidence logs for the cause),
 `assertion-verification`, `assertion-false`, `assertion-shape`.

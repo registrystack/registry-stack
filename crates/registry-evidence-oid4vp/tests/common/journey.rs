@@ -333,6 +333,17 @@ fn retarget_pack(project: &Path, trust: &Trust, client_id: &str) {
         serde_json::to_vec_pretty(&pack).expect("the pack encodes"),
     )
     .expect("the pack is written");
+
+    // Rewrite comparedClaim in the Evidence project so the attribute-match
+    // comparison uses the deployment's name claim, not the example's default.
+    let evidence_path = project.join("evidence.yaml");
+    let evidence = fs::read_to_string(&evidence_path).expect("the evidence project is readable");
+    let evidence = replaced(
+        &evidence,
+        &format!("comparedClaim: {EXAMPLE_NAME_CLAIM}"),
+        &format!("comparedClaim: {}", trust.name_claim),
+    );
+    fs::write(&evidence_path, evidence).expect("the evidence project is written");
 }
 
 // ---------------------------------------------------------------------------

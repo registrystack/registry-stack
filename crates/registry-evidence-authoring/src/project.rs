@@ -398,6 +398,12 @@ pub struct Acquisition {
     pub holder_presented: Option<HolderPresented>,
 }
 
+/// The holder-presented acquisition beside a definition's source.
+///
+/// When `comparedClaim` is present, the protocol verifier compares the named
+/// credential claim against the selector value at the host boundary. Omitting
+/// it means the definition uses `possession` subject linking and no comparison
+/// runs.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -406,6 +412,34 @@ pub struct HolderPresented {
     #[serde(rename = "lookups")]
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 16)))]
     pub selector_profiles: UniqueList<LocalId>,
+    /// The credential claim compared against the selector value during
+    /// attribute-match subject linking. Must name one of the wallet
+    /// presentation protocol's `disclosedClaims` and must not name a
+    /// reserved claim. Accepted as an external identifier (1 to 128 bytes,
+    /// no control characters). Omit for `possession` subject linking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
+    pub compared_claim: Option<String>,
+    /// The selector field whose resolved value is the expected comparison
+    /// operand, read from the authorized subject. Required when
+    /// `comparedClaim` is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compared_selector: Option<ComparedSelectorRef>,
+    /// The name normalisation profile applied to both comparison operands
+    /// before constant-time comparison (e.g. `name-match-v1`). Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 64)))]
+    pub normalisation_profile: Option<String>,
+}
+
+/// A selector field reference for the compared value.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComparedSelectorRef {
+    pub role: LocalId,
+    pub profile: LocalId,
+    pub field: LocalId,
 }
 
 impl Acquisition {
@@ -1035,457 +1069,469 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
             })
             .collect::<Vec<_>>(),
     );
-    let mut push = |path, code, message| findings.push(Finding::new(path, code, message));
-    let functions = &project.functions;
-    if project.assertion_definitions.is_empty() || project.assertion_definitions.len() > 128 {
-        push(
-            FieldPath::root().key("assertionDefinitions"),
-            "definition-count",
-            "declare between one and 128 assertion definitions",
-        );
-    }
-    for (id, function) in &project.functions {
-        if !valid_asset(&function.source, "rhai") {
+    let mut comparison_findings = Vec::new();
+    {
+        let mut push = |path, code, message| findings.push(Finding::new(path, code, message));
+        let functions = &project.functions;
+        if project.assertion_definitions.is_empty() || project.assertion_definitions.len() > 128 {
             push(
-                FieldPath::root()
-                    .key("derivations")
-                    .map_key(id.to_string())
-                    .key("source"),
-                "derivation-source",
-                "name one project-relative .rhai Derivation asset without traversal",
+                FieldPath::root().key("assertionDefinitions"),
+                "definition-count",
+                "declare between one and 128 assertion definitions",
             );
         }
-    }
-    let mut requirements = BTreeSet::new();
-    for (id, definition) in &project.assertion_definitions {
-        let at = FieldPath::root()
-            .key("assertionDefinitions")
-            .map_key(id.to_string());
-        let purpose = definition.purpose.as_bytes();
-        if purpose.is_empty()
-            || purpose.len() > 128
-            || !purpose[0].is_ascii_lowercase()
-            || !purpose.iter().skip(1).all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._:-".contains(byte)
-            })
-        {
-            push(
-                at.clone().key("purpose"),
-                "definition-purpose",
-                "declare a bounded lowercase purpose code",
-            );
+        for (id, function) in &project.functions {
+            if !valid_asset(&function.source, "rhai") {
+                push(
+                    FieldPath::root()
+                        .key("derivations")
+                        .map_key(id.to_string())
+                        .key("source"),
+                    "derivation-source",
+                    "name one project-relative .rhai Derivation asset without traversal",
+                );
+            }
         }
-        if definition.question.trim().is_empty()
-            || definition.question.len() > 1024
-            || DisplayText::new(definition.question.as_str()).is_err()
-        {
-            push(
-                at.clone().key("question"),
-                "definition-question",
-                "write one bounded human-readable question",
-            );
-        }
-        if !requirements.insert(&definition.semantics.requirement) {
-            push(
-                at.clone().key("semantics").key("requirement"),
-                "requirement-unique",
-                "each definition must have a distinct Requirement URI",
-            );
-        }
-        if !absolute_uri(&definition.semantics.requirement)
-            || !absolute_uri(&definition.semantics.evidence_type)
-            || definition.semantics.reference_frameworks.is_empty()
-            || definition
-                .semantics
-                .reference_frameworks
-                .iter()
-                .any(|uri| !absolute_uri(uri))
-        {
-            push(
-                at.clone().key("semantics"),
-                "semantic-uri",
-                "declare absolute Requirement, Evidence Type and reference-framework URIs",
-            );
-        }
-        if !matches!(
-            definition.semantics.kind.as_str(),
-            "criterion" | "information-requirement" | "constraint"
-        ) {
-            push(
-                at.clone().key("semantics").key("kind"),
-                "requirement-kind",
-                "kind must be criterion, information-requirement or constraint",
-            );
-        }
-        if definition.grant_ceiling.authorities.is_empty()
-            || definition.grant_ceiling.actor_kinds.is_empty()
-            || definition.grant_ceiling.value_origins.is_empty()
-            || definition.grant_ceiling.audiences.is_empty()
-            || definition.representations.is_empty()
-        {
-            push(at.clone().key("grantCeiling"), "grant-ceiling-empty", "declare complete, nonempty authority, actor, value-origin, audience and representation ceilings");
-        }
-        if definition.grant_ceiling.authorities.len() > 5
-            || definition.grant_ceiling.actor_kinds.len() > 3
-            || definition.grant_ceiling.value_origins.len() > 3
-            || definition.grant_ceiling.audiences.len() > 32
-        {
-            push(at.clone().key("grantCeiling"),"grant-ceiling-bounds","keep each complete ceiling within the retained authority, actor, value-origin and audience bounds");
-        }
-        for (index, audience) in definition.grant_ceiling.audiences.iter().enumerate() {
-            if audience.is_empty()
-                || audience.len() > 2048
-                || audience
-                    .chars()
-                    .any(|c| c.is_control() || c.is_whitespace())
-                || !absolute_uri(audience)
+        let mut requirements = BTreeSet::new();
+        for (id, definition) in &project.assertion_definitions {
+            let at = FieldPath::root()
+                .key("assertionDefinitions")
+                .map_key(id.to_string());
+            let purpose = definition.purpose.as_bytes();
+            if purpose.is_empty()
+                || purpose.len() > 128
+                || !purpose[0].is_ascii_lowercase()
+                || !purpose.iter().skip(1).all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._:-".contains(byte)
+                })
             {
                 push(
-                    at.clone().key("grantCeiling").key("audiences").index(index),
-                    "grant-ceiling-audience",
-                    "declare a bounded absolute audience URI without whitespace",
+                    at.clone().key("purpose"),
+                    "definition-purpose",
+                    "declare a bounded lowercase purpose code",
                 );
             }
-        }
-        if definition.subjects.is_empty() || definition.subjects.len() > 8 {
-            push(
-                at.clone().key("subjects"),
-                "subject-count",
-                "declare between one and eight subject roles",
-            );
-        }
-        let mut roles = BTreeSet::new();
-        for (index, subject) in definition.subjects.iter().enumerate() {
-            if !roles.insert(&subject.role) || subject.selectors.is_empty() {
+            if definition.question.trim().is_empty()
+                || definition.question.len() > 1024
+                || DisplayText::new(definition.question.as_str()).is_err()
+            {
                 push(
-                    at.clone().key("subjects").index(index),
-                    "subject-selectors",
-                    "declare distinct roles and existing selector profiles",
+                    at.clone().key("question"),
+                    "definition-question",
+                    "write one bounded human-readable question",
                 );
             }
-            for (profile_index, profile) in subject.selectors.iter().enumerate() {
-                if !project.selector_profiles.contains_key(profile) {
-                    push(
-                        at.clone()
-                            .key("subjects")
-                            .index(index)
-                            .key("selectors")
-                            .index(profile_index),
-                        "subject-selectors",
-                        "name an existing selector profile",
-                    );
-                }
-            }
-        }
-        let acquisition_at = at.clone().key("acquisition");
-        if definition.acquisition.source.is_none()
-            && definition.acquisition.holder_presented.is_none()
-        {
-            push(
-                acquisition_at.clone(),
-                "acquisition-source",
-                "acquisition must name a source or a holderPresented block",
-            );
-        }
-        if let Some(source) = &definition.acquisition.source {
-            if !project.sources.contains_key(source) {
+            if !requirements.insert(&definition.semantics.requirement) {
                 push(
-                    acquisition_at.clone().key("source"),
-                    "acquisition-source",
-                    "acquisition must name an existing pack Source",
+                    at.clone().key("semantics").key("requirement"),
+                    "requirement-unique",
+                    "each definition must have a distinct Requirement URI",
                 );
             }
-        }
-        if let Some(block) = &definition.acquisition.holder_presented {
-            let block_at = acquisition_at.clone().key("holderPresented");
-            if !project.sources.contains_key(&block.source) {
-                push(
-                    block_at.clone().key("source"),
-                    "acquisition-source",
-                    "acquisition must name an existing pack Source",
-                );
-            }
-            if definition.acquisition.source.as_ref() == Some(&block.source) {
-                push(
-                    block_at.clone().key("source"),
-                    "acquisition-channel-source",
-                    "the holder-presented Source must differ from acquisition.source",
-                );
-            }
-            let allowed: BTreeSet<&LocalId> = definition
-                .subjects
-                .iter()
-                .flat_map(|subject| subject.selectors.iter())
-                .collect();
-            for (index, profile) in block.selector_profiles.iter().enumerate() {
-                if !allowed.contains(profile) {
-                    push(
-                        block_at.clone().key("lookups").index(index),
-                        "acquisition-channel-profile",
-                        "list only a selector profile the subject roles allow",
-                    );
-                }
-            }
-            if definition.acquisition.source.is_none()
-                && allowed
+            if !absolute_uri(&definition.semantics.requirement)
+                || !absolute_uri(&definition.semantics.evidence_type)
+                || definition.semantics.reference_frameworks.is_empty()
+                || definition
+                    .semantics
+                    .reference_frameworks
                     .iter()
-                    .any(|profile| !block.selector_profiles.iter().any(|p| p == *profile))
+                    .any(|uri| !absolute_uri(uri))
             {
                 push(
+                    at.clone().key("semantics"),
+                    "semantic-uri",
+                    "declare absolute Requirement, Evidence Type and reference-framework URIs",
+                );
+            }
+            if !matches!(
+                definition.semantics.kind.as_str(),
+                "criterion" | "information-requirement" | "constraint"
+            ) {
+                push(
+                    at.clone().key("semantics").key("kind"),
+                    "requirement-kind",
+                    "kind must be criterion, information-requirement or constraint",
+                );
+            }
+            if definition.grant_ceiling.authorities.is_empty()
+                || definition.grant_ceiling.actor_kinds.is_empty()
+                || definition.grant_ceiling.value_origins.is_empty()
+                || definition.grant_ceiling.audiences.is_empty()
+                || definition.representations.is_empty()
+            {
+                push(at.clone().key("grantCeiling"), "grant-ceiling-empty", "declare complete, nonempty authority, actor, value-origin, audience and representation ceilings");
+            }
+            if definition.grant_ceiling.authorities.len() > 5
+                || definition.grant_ceiling.actor_kinds.len() > 3
+                || definition.grant_ceiling.value_origins.len() > 3
+                || definition.grant_ceiling.audiences.len() > 32
+            {
+                push(at.clone().key("grantCeiling"),"grant-ceiling-bounds","keep each complete ceiling within the retained authority, actor, value-origin and audience bounds");
+            }
+            for (index, audience) in definition.grant_ceiling.audiences.iter().enumerate() {
+                if audience.is_empty()
+                    || audience.len() > 2048
+                    || audience
+                        .chars()
+                        .any(|c| c.is_control() || c.is_whitespace())
+                    || !absolute_uri(audience)
+                {
+                    push(
+                        at.clone().key("grantCeiling").key("audiences").index(index),
+                        "grant-ceiling-audience",
+                        "declare a bounded absolute audience URI without whitespace",
+                    );
+                }
+            }
+            if definition.subjects.is_empty() || definition.subjects.len() > 8 {
+                push(
+                    at.clone().key("subjects"),
+                    "subject-count",
+                    "declare between one and eight subject roles",
+                );
+            }
+            let mut roles = BTreeSet::new();
+            for (index, subject) in definition.subjects.iter().enumerate() {
+                if !roles.insert(&subject.role) || subject.selectors.is_empty() {
+                    push(
+                        at.clone().key("subjects").index(index),
+                        "subject-selectors",
+                        "declare distinct roles and existing selector profiles",
+                    );
+                }
+                for (profile_index, profile) in subject.selectors.iter().enumerate() {
+                    if !project.selector_profiles.contains_key(profile) {
+                        push(
+                            at.clone()
+                                .key("subjects")
+                                .index(index)
+                                .key("selectors")
+                                .index(profile_index),
+                            "subject-selectors",
+                            "name an existing selector profile",
+                        );
+                    }
+                }
+            }
+            let acquisition_at = at.clone().key("acquisition");
+            if definition.acquisition.source.is_none()
+                && definition.acquisition.holder_presented.is_none()
+            {
+                push(
+                    acquisition_at.clone(),
+                    "acquisition-source",
+                    "acquisition must name a source or a holderPresented block",
+                );
+            }
+            if let Some(source) = &definition.acquisition.source {
+                if !project.sources.contains_key(source) {
+                    push(
+                        acquisition_at.clone().key("source"),
+                        "acquisition-source",
+                        "acquisition must name an existing pack Source",
+                    );
+                }
+            }
+            if let Some(block) = &definition.acquisition.holder_presented {
+                let block_at = acquisition_at.clone().key("holderPresented");
+                if !project.sources.contains_key(&block.source) {
+                    push(
+                        block_at.clone().key("source"),
+                        "acquisition-source",
+                        "acquisition must name an existing pack Source",
+                    );
+                }
+                if definition.acquisition.source.as_ref() == Some(&block.source) {
+                    push(
+                        block_at.clone().key("source"),
+                        "acquisition-channel-source",
+                        "the holder-presented Source must differ from acquisition.source",
+                    );
+                }
+                let allowed: BTreeSet<&LocalId> = definition
+                    .subjects
+                    .iter()
+                    .flat_map(|subject| subject.selectors.iter())
+                    .collect();
+                for (index, profile) in block.selector_profiles.iter().enumerate() {
+                    if !allowed.contains(profile) {
+                        push(
+                            block_at.clone().key("lookups").index(index),
+                            "acquisition-channel-profile",
+                            "list only a selector profile the subject roles allow",
+                        );
+                    }
+                }
+                if definition.acquisition.source.is_none()
+                    && allowed
+                        .iter()
+                        .any(|profile| !block.selector_profiles.iter().any(|p| p == *profile))
+                {
+                    push(
                     block_at.clone().key("lookups"),
                     "acquisition-channel-profile",
                     "without acquisition.source, list every selector profile the subject roles allow",
                 );
-            }
-            if definition
-                .representations
-                .iter()
-                .any(|representation| !matches!(representation, Representation::SignedJws))
-            {
-                push(
+                }
+                if definition
+                    .representations
+                    .iter()
+                    .any(|representation| !matches!(representation, Representation::SignedJws))
+                {
+                    push(
                     at.clone().key("representations"),
                     "acquisition-channel-representation",
                     "a definition with holder-presented acquisition must offer only the signed JWS representation (signed-jws)",
                 );
+                }
+                comparison_findings.extend(validate_comparison_fields(
+                    project,
+                    block,
+                    &definition.subjects,
+                    &block_at,
+                ));
             }
-        }
-        // A selector profile selects one channel, so a Source reads only the
-        // profiles of its own channel.
-        for source_id in definition.acquisition.source_ids() {
-            let Some(source) = project.sources.get(source_id) else {
-                continue;
-            };
-            if source.inputs.values().any(|input| {
-                !definition
-                    .acquisition
-                    .serves(source_id, &input.selector.profile)
-            }) {
-                push(
+            // A selector profile selects one channel, so a Source reads only the
+            // profiles of its own channel.
+            for source_id in definition.acquisition.source_ids() {
+                let Some(source) = project.sources.get(source_id) else {
+                    continue;
+                };
+                if source.inputs.values().any(|input| {
+                    !definition
+                        .acquisition
+                        .serves(source_id, &input.selector.profile)
+                }) {
+                    push(
                     acquisition_at.clone(),
                     "acquisition-channel-profile",
                     "a Source must read only selector profiles that select its own acquisition channel",
                 );
+                }
             }
-        }
-        if functions
-            .get(&definition.derive.function)
-            .is_none_or(|f| f.interface != FunctionInterface::AssertionDerive)
-        {
-            push(
-                at.clone().key("derive").key("derivation"),
-                "derivation-interface",
-                "derive must name an assertion-derive/v1 Derivation",
-            );
-        }
-        if definition.outputs.is_empty() || definition.outputs.len() > MAX_OUTPUTS_PER_ASSERTION {
-            push(
-                at.clone().key("outputs"),
-                "output-count",
-                "declare between one and 16 public Outputs",
-            );
-        }
-        let mut selector_roles = BTreeSet::new();
-        if definition.derive.selector_inputs.len() > 8 {
-            push(
-                at.clone().key("derive").key("selectorInputs"),
-                "derive-selectors",
-                "declare at most eight typed selector inputs",
-            );
-        }
-        for (index, input) in definition.derive.selector_inputs.iter().enumerate() {
-            let input_at = at.clone().key("derive").key("selectorInputs").index(index);
-            if !selector_roles.insert(&input.role)
-                || !definition
-                    .subjects
-                    .iter()
-                    .any(|subject| subject.role == input.role)
-                || input.alternatives.is_empty()
-                || input.alternatives.len() > 8
+            if functions
+                .get(&definition.derive.function)
+                .is_none_or(|f| f.interface != FunctionInterface::AssertionDerive)
             {
                 push(
+                    at.clone().key("derive").key("derivation"),
+                    "derivation-interface",
+                    "derive must name an assertion-derive/v1 Derivation",
+                );
+            }
+            if definition.outputs.is_empty() || definition.outputs.len() > MAX_OUTPUTS_PER_ASSERTION
+            {
+                push(
+                    at.clone().key("outputs"),
+                    "output-count",
+                    "declare between one and 16 public Outputs",
+                );
+            }
+            let mut selector_roles = BTreeSet::new();
+            if definition.derive.selector_inputs.len() > 8 {
+                push(
+                    at.clone().key("derive").key("selectorInputs"),
+                    "derive-selectors",
+                    "declare at most eight typed selector inputs",
+                );
+            }
+            for (index, input) in definition.derive.selector_inputs.iter().enumerate() {
+                let input_at = at.clone().key("derive").key("selectorInputs").index(index);
+                if !selector_roles.insert(&input.role)
+                    || !definition
+                        .subjects
+                        .iter()
+                        .any(|subject| subject.role == input.role)
+                    || input.alternatives.is_empty()
+                    || input.alternatives.len() > 8
+                {
+                    push(
                     input_at.clone(),
                     "derive-selectors",
                     "declare distinct subject roles with one to eight allowed profile alternatives",
                 );
+                }
+                let mut alternatives = BTreeSet::new();
+                for (alt_index, alternative) in input.alternatives.iter().enumerate() {
+                    if !alternatives.insert(&alternative.profile)
+                        || alternative.fields.is_empty()
+                        || alternative.fields.len() > 16
+                        || !definition.subjects.iter().any(|subject| {
+                            subject.role == input.role
+                                && subject.selectors.contains(&alternative.profile)
+                        })
+                        || project
+                            .selector_profiles
+                            .get(&alternative.profile)
+                            .is_none_or(|profile| {
+                                alternative
+                                    .fields
+                                    .iter()
+                                    .any(|name| !profile.fields.contains_key(name))
+                            })
+                    {
+                        push(
+                            input_at.clone().key("alternatives").index(alt_index),
+                            "derive-selector-profile",
+                            "name an allowed profile and one to 16 distinct declared fields",
+                        );
+                    }
+                }
             }
-            let mut alternatives = BTreeSet::new();
-            for (alt_index, alternative) in input.alternatives.iter().enumerate() {
-                if !alternatives.insert(&alternative.profile)
-                    || alternative.fields.is_empty()
-                    || alternative.fields.len() > 16
-                    || !definition.subjects.iter().any(|subject| {
-                        subject.role == input.role
-                            && subject.selectors.contains(&alternative.profile)
-                    })
-                    || project
-                        .selector_profiles
-                        .get(&alternative.profile)
-                        .is_none_or(|profile| {
-                            alternative
-                                .fields
-                                .iter()
-                                .any(|name| !profile.fields.contains_key(name))
+            let mut projected_claims = BTreeSet::new();
+            for (name, output) in &definition.outputs {
+                if let Some(projection) = &output.sd_jwt_vc {
+                    if output.value_type != "reviewed-structured-value" {
+                        push(
+                            at.clone()
+                                .key("outputs")
+                                .map_key(name.to_string())
+                                .key("sdJwtVc"),
+                            "output-projection-type",
+                            "SD-JWT VC field projection requires a reviewed structured value",
+                        );
+                    }
+                    if !crate::validate::validate_sd_jwt_claim_name(&projection.claim).is_empty()
+                        || !projected_claims.insert(&projection.claim)
+                    {
+                        push(
+                            at.clone()
+                                .key("outputs")
+                                .map_key(name.to_string())
+                                .key("sdJwtVc")
+                                .key("claim"),
+                            "output-projection-claim",
+                            "declare a distinct bounded SD-JWT VC claim name",
+                        );
+                    }
+                }
+
+                if !crate::output::valid(output) {
+                    push(
+                        at.clone().key("outputs").map_key(name.to_string()),
+                        "output-bounds",
+                        "declare exactly the finite bounds required by this Output type",
+                    );
+                }
+                if !absolute_uri(&output.concept) {
+                    push(
+                        at.clone()
+                            .key("outputs")
+                            .map_key(name.to_string())
+                            .key("concept"),
+                        "output-concept",
+                        "an Output concept must be an absolute URI",
+                    );
+                }
+                if !crate::output::TYPES.contains(&output.value_type.as_str()) {
+                    push(
+                        at.clone()
+                            .key("outputs")
+                            .map_key(name.to_string())
+                            .key("type"),
+                        "output-type",
+                        "declare a bounded Evidence output type",
+                    );
+                }
+            }
+        }
+        for (id, source) in &project.sources {
+            let at = FieldPath::root().key("sources").map_key(id.to_string());
+            if let Some(projection) = &source.projection {
+                if source.acquisition_posture != AcquisitionPosture::RecordTransformed {
+                    push(
+                        at.clone().key("acquisitionPosture"),
+                        "source-projection-posture",
+                        "a project-owned facts projection requires record-transformed posture",
+                    );
+                }
+                if !valid_asset(&projection.source, "rhai")
+                    || !valid_asset(&projection.schema, "json")
+                {
+                    push(
+                        at.clone().key("projection"),
+                        "source-projection-asset",
+                        "name project-relative Rhai and JSON Schema assets without traversal",
+                    );
+                }
+                if projection.entrypoint.is_empty()
+                    || projection.entrypoint.len() > 128
+                    || !projection
+                        .entrypoint
+                        .bytes()
+                        .enumerate()
+                        .all(|(index, byte)| {
+                            byte == b'_'
+                                || byte.is_ascii_alphabetic()
+                                || (index > 0 && byte.is_ascii_digit())
                         })
                 {
                     push(
-                        input_at.clone().key("alternatives").index(alt_index),
-                        "derive-selector-profile",
-                        "name an allowed profile and one to 16 distinct declared fields",
+                        at.clone().key("projection").key("entrypoint"),
+                        "source-projection-entrypoint",
+                        "name one bounded Rhai function identifier",
                     );
                 }
             }
-        }
-        let mut projected_claims = BTreeSet::new();
-        for (name, output) in &definition.outputs {
-            if let Some(projection) = &output.sd_jwt_vc {
-                if output.value_type != "reviewed-structured-value" {
-                    push(
-                        at.clone()
-                            .key("outputs")
-                            .map_key(name.to_string())
-                            .key("sdJwtVc"),
-                        "output-projection-type",
-                        "SD-JWT VC field projection requires a reviewed structured value",
-                    );
-                }
-                if !crate::validate::validate_sd_jwt_claim_name(&projection.claim).is_empty()
-                    || !projected_claims.insert(&projection.claim)
+            if source.pack.version.trim().is_empty()
+                || source.pack.version.len() > 128
+                || source.pack.version.chars().any(char::is_whitespace)
+            {
+                push(
+                    at.clone().key("pack").key("version"),
+                    "source-pack-version",
+                    "name one bounded pack version without whitespace",
+                );
+            }
+            for (input_name, input) in &source.inputs {
+                let input_at = at.clone().key("inputs").map_key(input_name.to_string());
+                if input_name.is_empty()
+                    || input_name.len() > 128
+                    || !input_name
+                        .bytes()
+                        .next()
+                        .is_some_and(|byte| byte.is_ascii_alphabetic())
+                    || !input_name
+                        .bytes()
+                        .skip(1)
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
                 {
                     push(
-                        at.clone()
-                            .key("outputs")
-                            .map_key(name.to_string())
-                            .key("sdJwtVc")
-                            .key("claim"),
-                        "output-projection-claim",
-                        "declare a distinct bounded SD-JWT VC claim name",
+                        input_at.clone(),
+                        "source-input-name",
+                        "name one bounded route input using letters, digits, underscore or hyphen",
                     );
                 }
-            }
-
-            if !crate::output::valid(output) {
-                push(
-                    at.clone().key("outputs").map_key(name.to_string()),
-                    "output-bounds",
-                    "declare exactly the finite bounds required by this Output type",
-                );
-            }
-            if !absolute_uri(&output.concept) {
-                push(
-                    at.clone()
-                        .key("outputs")
-                        .map_key(name.to_string())
-                        .key("concept"),
-                    "output-concept",
-                    "an Output concept must be an absolute URI",
-                );
-            }
-            if !crate::output::TYPES.contains(&output.value_type.as_str()) {
-                push(
-                    at.clone()
-                        .key("outputs")
-                        .map_key(name.to_string())
-                        .key("type"),
-                    "output-type",
-                    "declare a bounded Evidence output type",
-                );
-            }
-        }
-    }
-    for (id, source) in &project.sources {
-        let at = FieldPath::root().key("sources").map_key(id.to_string());
-        if let Some(projection) = &source.projection {
-            if source.acquisition_posture != AcquisitionPosture::RecordTransformed {
-                push(
-                    at.clone().key("acquisitionPosture"),
-                    "source-projection-posture",
-                    "a project-owned facts projection requires record-transformed posture",
-                );
-            }
-            if !valid_asset(&projection.source, "rhai") || !valid_asset(&projection.schema, "json")
-            {
-                push(
-                    at.clone().key("projection"),
-                    "source-projection-asset",
-                    "name project-relative Rhai and JSON Schema assets without traversal",
-                );
-            }
-            if projection.entrypoint.is_empty()
-                || projection.entrypoint.len() > 128
-                || !projection
-                    .entrypoint
-                    .bytes()
-                    .enumerate()
-                    .all(|(index, byte)| {
-                        byte == b'_'
-                            || byte.is_ascii_alphabetic()
-                            || (index > 0 && byte.is_ascii_digit())
-                    })
-            {
-                push(
-                    at.clone().key("projection").key("entrypoint"),
-                    "source-projection-entrypoint",
-                    "name one bounded Rhai function identifier",
-                );
-            }
-        }
-        if source.pack.version.trim().is_empty()
-            || source.pack.version.len() > 128
-            || source.pack.version.chars().any(char::is_whitespace)
-        {
-            push(
-                at.clone().key("pack").key("version"),
-                "source-pack-version",
-                "name one bounded pack version without whitespace",
-            );
-        }
-        for (input_name, input) in &source.inputs {
-            let input_at = at.clone().key("inputs").map_key(input_name.to_string());
-            if input_name.is_empty()
-                || input_name.len() > 128
-                || !input_name
-                    .bytes()
-                    .next()
-                    .is_some_and(|byte| byte.is_ascii_alphabetic())
-                || !input_name
-                    .bytes()
-                    .skip(1)
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-            {
-                push(
-                    input_at.clone(),
-                    "source-input-name",
-                    "name one bounded route input using letters, digits, underscore or hyphen",
-                );
-            }
-            let selector = &input.selector;
-            if project
-                .selector_profiles
-                .get(&selector.profile)
-                .is_none_or(|profile| !profile.fields.contains_key(&selector.field))
-            {
-                push(
-                    input_at.clone().key("selector"),
-                    "source-input-selector",
-                    "name an existing selector profile and field",
-                );
-            }
-            for definition in project.assertion_definitions.values() {
-                if definition.acquisition.source_ids().contains(&id)
-                    && !definition.subjects.iter().any(|subject| {
-                        subject.role == selector.role
-                            && subject.selectors.contains(&selector.profile)
-                    })
+                let selector = &input.selector;
+                if project
+                    .selector_profiles
+                    .get(&selector.profile)
+                    .is_none_or(|profile| !profile.fields.contains_key(&selector.field))
                 {
                     push(
+                        input_at.clone().key("selector"),
+                        "source-input-selector",
+                        "name an existing selector profile and field",
+                    );
+                }
+                for definition in project.assertion_definitions.values() {
+                    if definition.acquisition.source_ids().contains(&id)
+                        && !definition.subjects.iter().any(|subject| {
+                            subject.role == selector.role
+                                && subject.selectors.contains(&selector.profile)
+                        })
+                    {
+                        push(
                         input_at.clone().key("selector"),
                         "source-input-authorization",
                         "every definition using this Source must authorize the selector role and profile",
                     );
+                    }
                 }
             }
         }
     }
+    findings.extend(comparison_findings);
     for (id, definition) in &project.assertion_definitions {
         if let Some(public_check) = &definition.public_check {
             let at = FieldPath::root()
@@ -1501,6 +1547,204 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
         }
     }
     findings
+}
+
+/// The maximum byte length of a credential claim name in the wallet
+/// presentation protocol. Matches `MAXIMUM_CLAIM_NAME_BYTES` in the runtime.
+const MAXIMUM_COMPARED_CLAIM_BYTES: usize = 128;
+
+/// Claim names `comparedClaim` may not name. Mirrors the wallet presentation
+/// protocol's reserved claims (protocol members and the members of the closed
+/// `verification` object), which the runtime refuses too; a cross-crate test
+/// holds the two lists equal.
+pub const RESERVED_COMPARED_CLAIMS: [&str; 11] = [
+    "iss",
+    "vct",
+    "iat",
+    "nbf",
+    "exp",
+    "cnf",
+    "status",
+    "_sd",
+    "_sd_alg",
+    "verification",
+    "values",
+];
+
+/// The largest selector value, in bytes, the comparison can carry. Mirrors the
+/// host access attribution bound the runtime hands the expected value through,
+/// so a selector field that admits a longer value would fail at run time.
+pub const MAXIMUM_COMPARED_VALUE_BYTES: u64 = 512;
+
+/// The only accepted normalisation profile names, matching the runtime's
+/// closed profile set.
+const KNOWN_NORMALISATION_PROFILES: [&str; 1] = ["name-match-v1"];
+
+fn validate_comparison_fields(
+    project: &EvidenceProject,
+    block: &HolderPresented,
+    subjects: &[Subject],
+    block_at: &FieldPath,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let has_claim = block.compared_claim.is_some();
+    let has_selector = block.compared_selector.is_some();
+    let has_profile = block.normalisation_profile.is_some();
+
+    if has_claim != has_selector {
+        let key = if has_claim {
+            "comparedSelector"
+        } else {
+            "comparedClaim"
+        };
+        findings.push(Finding::new(
+            block_at.clone().key(key),
+            "comparison-paired",
+            "comparedClaim and comparedSelector must both be present or both absent",
+        ));
+    }
+    if has_profile && !has_claim {
+        findings.push(Finding::new(
+            block_at.clone().key("normalisationProfile"),
+            "comparison-paired",
+            "normalisationProfile requires comparedClaim and comparedSelector",
+        ));
+    }
+
+    if let Some(claim) = &block.compared_claim {
+        if claim.trim().is_empty()
+            || claim.len() > MAXIMUM_COMPARED_CLAIM_BYTES
+            || claim.chars().any(char::is_control)
+        {
+            findings.push(Finding::new(
+                block_at.clone().key("comparedClaim"),
+                "comparison-claim-name",
+                "comparedClaim must be 1 to 128 bytes, not only whitespace, with no control characters",
+            ));
+        } else if RESERVED_COMPARED_CLAIMS.contains(&claim.as_str()) {
+            findings.push(Finding::new(
+                block_at.clone().key("comparedClaim"),
+                "comparison-claim-reserved",
+                format!(
+                    "comparedClaim names the reserved claim `{claim}`, which the wallet presentation protocol never discloses; name a subject claim the credential discloses instead (reserved: {})",
+                    RESERVED_COMPARED_CLAIMS.join(", ")
+                ),
+            ));
+        }
+    }
+
+    if let Some(profile) = &block.normalisation_profile {
+        if !KNOWN_NORMALISATION_PROFILES.contains(&profile.as_str()) {
+            findings.push(Finding::new(
+                block_at.clone().key("normalisationProfile"),
+                "comparison-normalisation-profile",
+                "normalisationProfile must be a known Evidence normalisation profile (name-match-v1)",
+            ));
+        }
+    }
+
+    if let Some(selector) = &block.compared_selector {
+        let selector_at = block_at.clone().key("comparedSelector");
+        let matching_subject = subjects.iter().find(|s| s.role == selector.role);
+        if matching_subject.is_none() {
+            findings.push(Finding::new(
+                selector_at.clone().key("role"),
+                "comparison-selector-role",
+                "comparedSelector.role must name a subject role on this definition",
+            ));
+        }
+        if let Some(subject) = matching_subject {
+            if !subject.selectors.iter().any(|p| p == &selector.profile) {
+                findings.push(Finding::new(
+                    selector_at.clone().key("profile"),
+                    "comparison-selector-profile",
+                    "comparedSelector.profile must be a selector profile allowed by the named role",
+                ));
+            }
+            let listed = block
+                .selector_profiles
+                .iter()
+                .any(|p| p == &selector.profile);
+            if !listed {
+                findings.push(Finding::new(
+                    selector_at.clone().key("profile"),
+                    "comparison-selector-channel",
+                    "comparedSelector.profile must be listed in holderPresented.lookups",
+                ));
+            }
+            // Every holder-presented request on this role compares, and only
+            // the compared profile supplies the expected value, so it must be
+            // the role's only holder-presented lookup.
+            let others = block
+                .selector_profiles
+                .iter()
+                .filter(|p| *p != &selector.profile && subject.selectors.contains(*p))
+                .map(LocalId::as_str)
+                .collect::<Vec<_>>();
+            if listed && !others.is_empty() {
+                findings.push(Finding::new(
+                    selector_at.clone().key("profile"),
+                    "comparison-selector-coverage",
+                    format!(
+                        "holderPresented.lookups also lists {others} for role `{role}`, but only `{profile}` supplies the compared value, so a request on another lookup fails at run time; list only `{profile}` for this role, or move the other lookups to a separate definition",
+                        others = others.join(", "),
+                        role = selector.role,
+                        profile = selector.profile,
+                    ),
+                ));
+            }
+        }
+        if let Some(field) = project
+            .selector_profiles
+            .get(&selector.profile)
+            .map(|profile| profile.fields.get(&selector.field))
+        {
+            match field {
+                None => findings.push(Finding::new(
+                    selector_at.clone().key("field"),
+                    "comparison-selector-field",
+                    format!(
+                        "comparedSelector.field must name a field of the selector profile `{}`",
+                        selector.profile
+                    ),
+                )),
+                Some(field) => {
+                    findings.extend(compared_field_findings(field, &selector_at.key("field")));
+                }
+            }
+        }
+    }
+    findings
+}
+
+/// The refusals of a selector field used as the comparison operand: the
+/// runtime carries only a text value of at most
+/// [`MAXIMUM_COMPARED_VALUE_BYTES`] bytes.
+fn compared_field_findings(field: &crate::selector::Field, at: &FieldPath) -> Vec<Finding> {
+    use crate::selector::Field;
+    let maximum_bytes = match field {
+        Field::String { maximum_bytes, .. } | Field::ControlledCode { maximum_bytes, .. } => {
+            maximum_bytes.get()
+        }
+        Field::Uuid { .. } => return Vec::new(),
+        Field::Date { .. } | Field::Integer { .. } | Field::Boolean { .. } => {
+            return vec![Finding::new(
+                at.clone(),
+                "comparison-selector-field-type",
+                "comparedSelector.field must be a string, uuid, or controlled-code selector field; the comparison carries only a text value",
+            )];
+        }
+    };
+    if maximum_bytes > MAXIMUM_COMPARED_VALUE_BYTES {
+        return vec![Finding::new(
+            at.clone(),
+            "comparison-selector-field-bytes",
+            format!(
+                "comparedSelector.field admits values up to {maximum_bytes} bytes, but the comparison carries at most {MAXIMUM_COMPARED_VALUE_BYTES}; lower the field's maximumBytes to {MAXIMUM_COMPARED_VALUE_BYTES} or less"
+            ),
+        )];
+    }
+    Vec::new()
 }
 
 /// The offline refusals of a `publicCheck` declaration that need no Source

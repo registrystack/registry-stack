@@ -40,7 +40,7 @@ endpoints:
         digest: sha256:8b1d02f30a9f1ecf37060a837b7974d763f27e00644dfc1d9521dbcb918de00c
 scripts:
   - path: scripts/wallet.rhai
-    digest: sha256:707d0dc31f56c6e77d8297996c82cc8dac4b8ae7daf898f11df1a966e73927d4
+    digest: sha256:7dc8a7a575829cf09445f78b771ed3acd0da4a7cee4704041566c6ac861a1e1c
 sourceRoutes:
   - id: possession
     evidence:

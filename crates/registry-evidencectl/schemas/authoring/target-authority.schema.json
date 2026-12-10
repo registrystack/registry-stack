@@ -47,38 +47,17 @@
       "additionalProperties": false,
       "properties": {
         "actorKind": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ActorKind"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/ActorKind"
         },
         "authority": {
           "$ref": "#/$defs/AuthorityKind"
         },
         "description": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "What the profile is for, accepted for authoring and tooling; never matched against a caller."
         },
         "grantSourceIssuer": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Url"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/Url"
         },
         "grants": {
           "items": {
@@ -89,14 +68,7 @@
           "type": "array"
         },
         "label": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "A name for the profile, accepted for authoring and tooling; never matched against a caller."
         },
         "requesterClients": {
@@ -105,10 +77,7 @@
           },
           "maxItems": 32,
           "minItems": 1,
-          "type": [
-            "array",
-            "null"
-          ],
+          "type": "array",
           "uniqueItems": true
         },
         "requesterTags": {
@@ -182,10 +151,7 @@
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
           },
-          "type": [
-            "object",
-            "null"
-          ]
+          "type": "object"
         },
         "valueOrigin": {
           "$ref": "#/$defs/ValueOrigin"
@@ -266,14 +232,7 @@
       "$ref": "#/$defs/LocalId"
     },
     "publicCheck": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/PublicCheckActivation"
-        },
-        {
-          "type": "null"
-        }
-      ],
+      "$ref": "#/$defs/PublicCheckActivation",
       "description": "Experimental (`v1alpha1`). Activates the unauthenticated public\ncertificate check for one definition that declares `publicCheck`. A\ncheck-only instance leaves `accessProfiles` empty."
     },
     "target": {

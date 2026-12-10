@@ -157,6 +157,12 @@ assertionDefinitions:
         source: presented-identity
         lookups:
         - wallet-session-with-name
+        comparedClaim: name
+        comparedSelector:
+          role: subject
+          profile: wallet-session-with-name
+          field: expected-name
+        normalisationProfile: name-match-v1
     derive:
       derivation: derive-name-match
       selectorInputs:

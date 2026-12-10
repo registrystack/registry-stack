@@ -11,6 +11,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{SubsecRound as _, Utc};
+use registry_adapter_engine::host_protocol::acceptable_attribution_value;
 use registry_adapter_engine::route::EvidenceHttpDiagnostic;
 use registry_platform_audit::{AuditDestination, AuditError, AuditProfile};
 use registry_platform_authcommon::{DeclaredScope, FailedCheck, RefusalNote};
@@ -63,7 +64,8 @@ use crate::{
     selector::{
         match_entitlement, resolve_public_check_subject, resolve_selectors,
         validate_entitlement_context, validate_subject_binding_key, AuthorizationError,
-        MatchedEntitlement, ResolvedAuthorization, ResolvedSubject, ResolvedSubjectScope,
+        MatchedEntitlement, ResolvedAuthorization, ResolvedSelectorValue, ResolvedSubject,
+        ResolvedSubjectScope,
     },
     signing::{EvidenceSigner, EvidenceSigningError},
     EVIDENCE_DEFINITIONS_SCHEMA_V1, EVIDENCE_JWS_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_MEDIA_TYPE,
@@ -2182,6 +2184,12 @@ impl EvidenceRuntime {
             LookupResult::Match(facts) => facts,
             LookupResult::NoMatch | LookupResult::Ambiguous | LookupResult::Unresolved => {
                 let (decision, category) = match stage.lookup {
+                    // The wallet withheld presented facts and the route
+                    // claimed a match anyway: a denial, named apart from an
+                    // ordinary no match so the audit shows the route drift.
+                    LookupResult::NoMatch if stage.channel_mismatch => {
+                        (AuditDecision::NoMatch, "channel-mismatch")
+                    }
                     LookupResult::NoMatch => (AuditDecision::NoMatch, "no-match"),
                     LookupResult::Unresolved => (AuditDecision::Unresolved, "unresolved"),
                     _ => (AuditDecision::Ambiguous, "ambiguous"),
@@ -3096,6 +3104,7 @@ impl EvidenceRuntime {
                 item_index,
                 operation,
                 source_id,
+                &requirement.acquisition,
                 resolved,
                 requester,
                 started,
@@ -3124,6 +3133,7 @@ impl EvidenceRuntime {
         item_index: u8,
         operation: &str,
         source_id: &str,
+        acquisition: &AcquisitionConfig,
         resolved: &ResolvedAuthorization,
         requester: &str,
         started: Instant,
@@ -3137,7 +3147,8 @@ impl EvidenceRuntime {
         // Selector resolution already refused every item whose values the
         // inputs schema refuses, so a failure here is not the caller's.
         let inputs = executor.inputs(resolved).map_err(pack_source_failure)?;
-        let attribution = source_attribution(executor, requester, &resolved.purpose)?;
+        let comparison = comparison_operand(executor, acquisition, &resolved.subjects)?;
+        let attribution = source_attribution(executor, requester, &resolved.purpose, comparison)?;
         let mut access = audit_material.event(
             operation,
             EvidenceRequestBatchAuditPhase::AccessAttempt,
@@ -3165,6 +3176,7 @@ impl EvidenceRuntime {
             valid_until: lookup.valid_until,
             presented: lookup.presented,
             acquisition_deadline: lookup.acquisition_deadline,
+            channel_mismatch: lookup.channel_mismatch,
         })
     }
 
@@ -3221,7 +3233,10 @@ impl EvidenceRuntime {
                     SubjectInputsError::Schema => failure(PlainCode::InvalidSelector, "selector"),
                     error => pack_source_failure(error.into()),
                 })?;
-        let attribution = source_attribution(executor, request.requester, request.purpose)?;
+        let comparison =
+            comparison_operand(executor, &request.requirement.acquisition, request.subjects)?;
+        let attribution =
+            source_attribution(executor, request.requester, request.purpose, comparison)?;
         let access = match audit {
             SourceStageAudit::Relying(material) => {
                 let mut access = material.event(
@@ -3299,35 +3314,49 @@ impl EvidenceRuntime {
             valid_until: lookup.valid_until,
             presented: lookup.presented,
             acquisition_deadline: lookup.acquisition_deadline,
+            channel_mismatch: lookup.channel_mismatch,
         })
     }
 
     /// Refuse, during selector resolution, a selector value that passes its
-    /// profile but that the inputs schema of the acquiring Source refuses.
-    /// Such a value can never be sent, so it is the caller's malformed
-    /// selector: it answers as a profile refusal does, is charged to the
-    /// selector-failure budget, and leaves no audit entry or source effect. A
-    /// batch item refused here refuses the whole batch before any item reaches
-    /// a Source. Any other failure to place the subjects (no acquisition
-    /// channel, no executor, a projection failure) is not a selector fault and
-    /// is left to the source stage, which meets it again and refuses it there.
+    /// profile but that the inputs schema of the acquiring Source refuses, or
+    /// that is the holder-presented comparison operand and the host access
+    /// attribution refuses. Such a value can never be sent, so it is the
+    /// caller's malformed selector: it answers as a profile refusal does, is
+    /// charged to the selector-failure budget, and leaves no audit entry or
+    /// source effect. A batch item refused here refuses the whole batch before
+    /// any item reaches a Source. Any other failure to place the subjects (no
+    /// acquisition channel, no executor, a projection failure, a comparison
+    /// operand that cannot be read) is not a selector fault and is left to the
+    /// source stage, which meets it again and refuses it there.
     async fn refuse_selector_the_source_inputs_reject(
         &self,
         resolved: &ResolvedAuthorization,
         selector_limit_key: &str,
     ) -> Result<(), RuntimeFailure> {
-        let Some(executor) = self
+        let Some((acquisition, executor)) = self
             .kernel
             .requirement(&resolved.requirement)
-            .and_then(|requirement| acquisition_source(&requirement.acquisition, resolved).ok())
-            .and_then(|source_id| self.sources.get(source_id))
+            .and_then(|requirement| {
+                let source_id = acquisition_source(&requirement.acquisition, resolved).ok()?;
+                Some((&requirement.acquisition, self.sources.get(source_id)?))
+            })
         else {
             return Ok(());
         };
-        if !matches!(
+        let schema_refused = matches!(
             executor.inputs_for_subjects(&resolved.subjects),
             Err(SubjectInputsError::Schema)
-        ) {
+        );
+        // The comparison operand is the caller's selector value too. One the
+        // host access attribution refuses (blank, a control character, over
+        // its byte bound) can never be compared, so it is refused here like a
+        // schema-refused value rather than failing the acquisition later.
+        let comparison_refused = matches!(
+            comparison_operand(executor, acquisition, &resolved.subjects),
+            Ok(Some(operand)) if !acceptable_attribution_value(operand.value)
+        );
+        if !schema_refused && !comparison_refused {
             return Ok(());
         }
         self.rate_limiter
@@ -3571,10 +3600,62 @@ impl EvidenceRuntime {
     }
 }
 
+/// The host-owned attribute-match comparison one acquisition sends: the
+/// reviewed claim and normalisation profile, and the expected value read from
+/// the authorized subject selector.
+struct ComparisonOperand<'a> {
+    claim: &'a str,
+    value: &'a str,
+    normalisation_profile: Option<&'a str>,
+}
+
+/// The comparison operand for `subjects`, when `executor` acquires through
+/// the holder-presented channel and the requirement declares a comparison.
+/// The channel is the executor's, so a request a dual-channel requirement
+/// routes to its source channel has none.
+fn comparison_operand<'a>(
+    executor: &PackSourceExecutor,
+    acquisition: &'a AcquisitionConfig,
+    subjects: &'a [ResolvedSubject],
+) -> Result<Option<ComparisonOperand<'a>>, RuntimeFailure> {
+    if executor.channel() != ChannelKind::HolderPresented {
+        return Ok(None);
+    }
+    let Some(holder_presented) = acquisition.holder_presented.as_ref() else {
+        return Ok(None);
+    };
+    let (Some(claim), Some(selector)) = (
+        &holder_presented.compared_claim,
+        &holder_presented.compared_selector,
+    ) else {
+        return Ok(None);
+    };
+    let value = subjects
+        .iter()
+        .find(|s| s.role == selector.role && s.selector_profile == selector.profile)
+        .and_then(|s| s.value(&selector.field))
+        .ok_or_else(|| failure(PlainCode::ServiceUnavailable, "source-attribution-selector"))?;
+    let value = match value {
+        ResolvedSelectorValue::String(v) | ResolvedSelectorValue::ControlledCode(v) => v.as_str(),
+        _ => {
+            return Err(failure(
+                PlainCode::ServiceUnavailable,
+                "source-attribution-selector-type",
+            ))
+        }
+    };
+    Ok(Some(ComparisonOperand {
+        claim,
+        value,
+        normalisation_profile: holder_presented.normalisation_profile.as_deref(),
+    }))
+}
+
 fn source_attribution(
     executor: &PackSourceExecutor,
     requester: &str,
     purpose: &str,
+    comparison: Option<ComparisonOperand<'_>>,
 ) -> Result<
     Option<Arc<registry_adapter_engine::host_protocol::HostAccessAttribution>>,
     RuntimeFailure,
@@ -3582,9 +3663,19 @@ fn source_attribution(
     if !executor.requires_access_attribution() {
         return Ok(None);
     }
-    registry_adapter_engine::host_protocol::HostAccessAttribution::try_new(requester, purpose)
-        .map(|context| Some(Arc::new(context)))
-        .map_err(|_| failure(PlainCode::ServiceUnavailable, "source-attribution"))
+    let mut attr =
+        registry_adapter_engine::host_protocol::HostAccessAttribution::try_new(requester, purpose)
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "source-attribution"))?;
+    if let Some(comparison) = comparison {
+        attr = attr
+            .with_comparison(
+                comparison.claim,
+                comparison.value,
+                comparison.normalisation_profile,
+            )
+            .map_err(|_| failure(PlainCode::ServiceUnavailable, "source-attribution"))?;
+    }
+    Ok(Some(Arc::new(attr)))
 }
 
 struct AuthorizedRequestBatchItem {
@@ -3900,6 +3991,11 @@ pub fn pack_source_failure(error: PackSourceError) -> RuntimeFailure {
         PackSourceError::Budget => (PlainCode::DependencyUnavailable, "acquisition-budget"),
         PackSourceError::Protocol => (PlainCode::DependencyUnavailable, "source-protocol"),
         PackSourceError::Dependency => (PlainCode::DependencyUnavailable, "source-unavailable"),
+        // The executor closes a channel mismatch to a flagged no match, so a
+        // served acquisition never fails with it; it stays a 422 if it does.
+        PackSourceError::ChannelMismatch => {
+            (PlainCode::EvidenceNotAvailable, "evidence-unavailable")
+        }
         PackSourceError::ExtractUnavailable => (
             PlainCode::DependencyUnavailable,
             "source-extract-unavailable",
@@ -3972,6 +4068,9 @@ struct SourceStageOutcome {
     valid_until: Option<chrono::DateTime<Utc>>,
     presented: Option<Arc<PresentedFacts>>,
     acquisition_deadline: tokio::time::Instant,
+    /// `lookup` is a no match closed from a holder-presented match the wallet
+    /// protocol did not back with presented facts.
+    channel_mismatch: bool,
 }
 
 struct AcquiredFacts {

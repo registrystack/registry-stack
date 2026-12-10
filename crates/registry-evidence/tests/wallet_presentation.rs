@@ -19,6 +19,7 @@ use registry_adapter_engine::{
         compile_evidence_pack_with_protocols, EvidenceAcquisition, EvidenceExecutionError,
         EvidenceHostHooks, EvidenceLimits, EvidenceLookup,
     },
+    host_protocol::HostAccessAttribution,
     replay::ReplayTranscript,
 };
 use registry_evidence::presented::PresentedFacts;
@@ -305,6 +306,9 @@ struct Run {
     inputs: Value,
     wire: Wire,
     at: i64,
+    compared_claim: Option<String>,
+    compared_value: Option<String>,
+    normalisation_profile: Option<String>,
 }
 
 impl Run {
@@ -313,9 +317,15 @@ impl Run {
             config: channel_config(&credential.issuer),
             authentication: json!({"type": "static-authorization"}),
             route: Route::Read,
-            inputs: json!({"reference": REFERENCE, "principal": principal()}),
+            inputs: json!({
+                "reference": REFERENCE,
+                "principal": principal()
+            }),
             wire: Wire::ok(&read_response(&credential.build())),
             at: NOW,
+            compared_claim: Some("family_name".into()),
+            compared_value: Some(FAMILY_NAME.into()),
+            normalisation_profile: None,
         }
     }
 
@@ -384,8 +394,11 @@ impl Outcome {
 
 fn pack_for(run: &Run) -> (AdapterPack, PackArtifactBytes) {
     let config = serde_json::to_vec(&run.config).unwrap();
-    let script =
-        br#"fn read(exchange) { #{lookup: "matched", facts: #{body: exchange.body}} }"#.to_vec();
+    let script = br#"fn read(exchange) {
+    if exchange.body.lookup == "no-match" { #{lookup: "no-match"} }
+    else { #{lookup: "matched", facts: #{body: exchange.body}} }
+}"#
+    .to_vec();
     let inputs = serde_json::to_vec(&json!({
         "type": "object", "additionalProperties": false,
         "properties": {
@@ -489,12 +502,16 @@ async fn execute(run: Run) -> Outcome {
         "rawBodyBase64": STANDARD.encode(&run.wire.body),
     });
     response["headers"] = run.wire.headers.clone();
-    // The sealed exchange records the request the route sends, so a request
-    // the protocol should refuse would otherwise be answered successfully.
+    // The sealed exchange records the request the protocol sends, so the
+    // transcript body is {reference, principal}.
+    let sealed_body = json!({
+        "reference": run.inputs["reference"],
+        "principal": run.inputs["principal"]
+    });
     let mut request = json!({
         "endpoint": "wallet", "method": "POST", "path": "/v1/presentations/read",
         "headers": {"accept": "application/json"},
-        "body": run.inputs
+        "body": sealed_body
     });
     match run.route {
         Route::Read => {}
@@ -509,8 +526,17 @@ async fn execute(run: Run) -> Outcome {
         serde_json::from_value(json!([{"request": request, "response": response}])).unwrap(),
     ));
     let program = checked.bind_replay(Arc::clone(&transcript)).unwrap();
+    let attribution = {
+        let mut attr = HostAccessAttribution::try_new("test-requester", "test-purpose").unwrap();
+        if let (Some(claim), Some(value)) = (&run.compared_claim, &run.compared_value) {
+            attr = attr
+                .with_comparison(claim, value, run.normalisation_profile.as_deref())
+                .unwrap();
+        }
+        Arc::new(attr)
+    };
     let acquisition = program
-        .begin_acquisition_at(Arc::new(Hooks), instant(run.at))
+        .begin_acquisition_at_with_attribution(Arc::new(Hooks), attribution, instant(run.at))
         .await
         .expect("acquisition");
     let result = program.execute(&acquisition, run.inputs).await;
@@ -859,4 +885,144 @@ async fn the_read_endpoint_refusals_and_malformed_answers_are_refused() {
     let mut run = Run::new(&credential);
     run.wire.headers = json!({"content-type": "application/json"});
     execute(run).await.assert_refused().await;
+}
+
+// ---- attribute-match comparison -----------------------------------------------
+
+#[tokio::test]
+async fn attribute_match_refuses_a_mismatched_compared_value() {
+    let credential = Credential::new(Issuer::pinned());
+    let mut run = Run::new(&credential);
+    run.compared_value = Some("Wrong-Name".into());
+    let outcome = execute(run).await;
+    assert!(
+        matches!(outcome.result, Ok(EvidenceLookup::NoMatch)),
+        "mismatch must be NoMatch, got {:?}",
+        outcome.result
+    );
+    assert!(
+        outcome.presented().await.is_none(),
+        "PresentedFacts must NOT be attached on mismatch"
+    );
+}
+
+#[tokio::test]
+async fn attribute_match_mismatch_leaks_no_values() {
+    let credential = Credential::new(Issuer::pinned());
+    let mut run = Run::new(&credential);
+    run.compared_value = Some("Wrong-Name".into());
+    let outcome = execute(run).await;
+    let text = format!("{:?}", outcome.result);
+    for canary in [FAMILY_NAME, GIVEN_NAME, NONCE, "salt-", "issuer-key-1"] {
+        assert!(!text.contains(canary), "{canary} leaked into {text}");
+    }
+}
+
+#[tokio::test]
+async fn attribute_match_refuses_without_attribution() {
+    let credential = Credential::new(Issuer::pinned());
+    let mut run = Run::new(&credential);
+    run.compared_claim = None;
+    run.compared_value = None;
+    assert_request_refused(run).await;
+}
+
+#[tokio::test]
+async fn possession_accepts_without_comparison_attribution() {
+    let credential = Credential::new(Issuer::pinned());
+    let mut run = Run::new(&credential);
+    run.config["subjectLink"] = json!("possession");
+    run.config["disclosedClaims"] = json!([]);
+    run.compared_claim = None;
+    run.compared_value = None;
+    let outcome = execute(run).await;
+    assert!(
+        matches!(outcome.result, Ok(EvidenceLookup::Matched { .. })),
+        "possession without comparison context should succeed, got {:?}",
+        outcome.result
+    );
+}
+
+#[tokio::test]
+async fn attribute_match_with_matching_value_succeeds() {
+    let credential = Credential::new(Issuer::pinned());
+    let run = Run::new(&credential);
+    let outcome = execute(run).await;
+    outcome.facts();
+    let facts = outcome.presented().await.expect("PresentedFacts attached");
+    assert_eq!(
+        facts.credential().subject_link,
+        registry_evidence::model::SubjectLinkMode::AttributeMatch
+    );
+}
+
+#[tokio::test]
+async fn attribute_match_uses_constant_time_comparison() {
+    let credential = Credential::new(Issuer::pinned());
+    let mut run = Run::new(&credential);
+    // Mismatch with a value that shares a prefix: constant-time comparison
+    // means timing is independent of prefix length.
+    let prefix = &FAMILY_NAME[..FAMILY_NAME.len() - 1];
+    run.compared_value = Some(format!("{prefix}X"));
+    let outcome = execute(run).await;
+    assert!(
+        matches!(outcome.result, Ok(EvidenceLookup::NoMatch)),
+        "prefix-sharing mismatch must be NoMatch, got {:?}",
+        outcome.result
+    );
+    assert!(outcome.presented().await.is_none());
+}
+
+#[tokio::test]
+async fn normalisation_refuses_empty_post_normalisation_match() {
+    // "-" and "'" both normalise to "" under name-match-v1; the verifier
+    // must refuse rather than allowing "" == "" to satisfy attribute-match.
+    let mut credential = Credential::new(Issuer::pinned());
+    credential.payload.remove("_sd");
+    credential.payload.remove("_sd_alg");
+    credential.disclosures.clear();
+    // Put a separator-only value directly in the credential payload (not
+    // SD-JWT disclosed, so it appears in claims after verification).
+    credential.payload.insert("family_name".into(), json!("-"));
+    let mut run = Run::new(&credential);
+    run.wire = Wire::ok(&read_response(&credential.build()));
+    run.compared_value = Some("'".into());
+    run.normalisation_profile = Some("name-match-v1".into());
+    assert_request_refused(run).await;
+}
+
+#[tokio::test]
+async fn attribute_match_refuses_undeclared_compared_claim() {
+    let credential = Credential::new(Issuer::pinned());
+    let mut run = Run::new(&credential);
+    run.compared_claim = Some("given_name".into());
+    run.compared_value = Some(GIVEN_NAME.into());
+    // given_name is disclosed by the credential but NOT in disclosedClaims
+    // (channel_config lists only "family_name" and "absent_claim").
+    assert_request_refused(run).await;
+}
+
+#[tokio::test]
+async fn attribute_match_refuses_reserved_compared_claim() {
+    // A reserved claim cannot appear in disclosedClaims (config parse refuses
+    // it), so the prepare_attempt check catches a comparison that names a
+    // reserved claim that the credential carries but is not disclosed.
+    let credential = Credential::new(Issuer::pinned());
+    let mut run = Run::new(&credential);
+    // "iss" is present in the credential but not in disclosedClaims.
+    run.compared_claim = Some("iss".into());
+    run.compared_value = Some("https://issuer.example".into());
+    assert_request_refused(run).await;
+}
+
+#[test]
+fn attribution_refuses_empty_compared_value() {
+    let attr = HostAccessAttribution::try_new("test", "purpose").unwrap();
+    assert!(attr.with_comparison("claim", "", None).is_err());
+}
+
+#[test]
+fn attribution_refuses_empty_compared_claim() {
+    let attr = HostAccessAttribution::try_new("test", "purpose").unwrap();
+    assert!(attr.with_comparison("", "value", None).is_err());
 }

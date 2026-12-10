@@ -102,7 +102,21 @@ entries:
       - {file: crates/registry-evidence/src/wallet_presentation.rs, name: holder_binding_is_always_required}
       - {file: crates/registry-evidence/src/wallet_presentation.rs, name: every_member_is_required_and_unknown_members_are_refused}
       - {file: crates/registry-evidence/src/wallet_presentation.rs, name: the_request_body_is_exactly_a_reference_and_a_principal}
-      - {file: crates/registry-evidence/src/wallet_presentation.rs, name: attribute_match_with_no_disclosed_claim_is_refused}
+      - {file: crates/registry-evidence/tests/wallet_presentation.rs, name: attribute_match_refuses_a_mismatched_compared_value}
+      - {file: crates/registry-evidence/tests/wallet_presentation.rs, name: attribute_match_mismatch_leaks_no_values}
+      - {file: crates/registry-evidence/tests/wallet_presentation.rs, name: attribute_match_with_matching_value_succeeds}
+      - {file: crates/registry-evidence/tests/wallet_presentation.rs, name: attribute_match_refuses_without_attribution}
+      - {file: crates/registry-evidence/tests/wallet_presentation.rs, name: possession_accepts_without_comparison_attribution}
+      - {file: crates/registry-evidence/tests/wallet_presentation.rs, name: attribute_match_uses_constant_time_comparison}
+      - {file: crates/registry-evidence/tests/wallet_presentation.rs, name: attribution_refuses_empty_compared_value}
+      - {file: crates/registry-evidence/tests/wallet_presentation.rs, name: attribution_refuses_empty_compared_claim}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: attribute_match_refuses_a_presentation_whose_disclosed_claims_miss_the_resident}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: an_attribute_match_batch_answers_each_miss_per_item_without_aborting}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_comparison_value_the_attribution_refuses_is_an_invalid_selector}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: an_attribute_match_protocol_without_a_comparison_is_refused_at_startup}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_compared_claim_the_protocol_does_not_disclose_is_refused_at_startup}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_comparison_on_a_possession_protocol_is_refused_at_startup}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_comparison_on_a_disclosed_claim_of_an_attribute_match_protocol_is_accepted}
       - {file: crates/registry-evidence/src/wallet_presentation.rs, name: the_receipt_time_window_has_exact_edges}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_presentation_received_beyond_the_result_window_is_a_dependency_failure}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_presentation_received_in_the_future_is_a_dependency_failure}
@@ -865,6 +879,8 @@ entries:
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_session_with_no_presentation_yet_is_a_dependency_failure}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_read_response_without_a_trace_context_is_a_dependency_failure}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: two_channels_that_accept_one_selector_profile_refuse_at_startup}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: attribute_match_refuses_a_presentation_whose_disclosed_claims_miss_the_resident}
+      - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: an_attribute_match_batch_answers_each_miss_per_item_without_aborting}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_holder_presented_source_that_does_not_use_the_wallet_protocol_is_refused}
       - {file: crates/registry-evidence/src/wallet_channel_tests.rs, name: a_source_channel_source_that_uses_the_wallet_protocol_is_refused}
       - {file: crates/registry-evidence/src/holder_presented_tests.rs, name: a_profile_cannot_select_both_channels}

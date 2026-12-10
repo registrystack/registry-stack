@@ -4,25 +4,11 @@
       "additionalProperties": false,
       "properties": {
         "holderPresented": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HolderPresented"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/HolderPresented",
           "description": "A wallet presentation Source for the selector profiles it lists. A\nrequest on one of those profiles acquires only through this Source."
         },
         "source": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalId"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/LocalId",
           "description": "One reviewed route owns the complete bounded provider interaction for\nthe selector profiles that `holderPresented` does not claim. Optional\nonly when `holderPresented` lists every profile the subject roles allow."
         }
       },
@@ -54,14 +40,7 @@
           "$ref": "#/$defs/DerivationCall"
         },
         "description": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "Human explanation for authors and reviewers; excluded from behavior revisions."
         },
         "disclosureGuard": true,
@@ -70,23 +49,13 @@
           "type": "string"
         },
         "fixtures": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "grantCeiling": {
           "$ref": "#/$defs/GrantCeiling"
         },
         "label": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "Optional presentation label. Stable references use the identifier."
         },
         "observationTimezone": {
@@ -105,14 +74,7 @@
           "type": "object"
         },
         "publicCheck": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PublicCheck"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/PublicCheck",
           "description": "Experimental (`v1alpha1`). Declares that this definition may answer the\nunauthenticated public certificate check once a target authority\nactivates it. Declaring it grants nothing by itself."
         },
         "purpose": {
@@ -180,32 +142,39 @@
       ],
       "type": "string"
     },
+    "ComparedSelectorRef": {
+      "additionalProperties": false,
+      "description": "A selector field reference for the compared value.",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "profile": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "role",
+        "profile",
+        "field"
+      ],
+      "type": "object"
+    },
     "Derivation": {
       "additionalProperties": false,
       "properties": {
         "description": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "Human explanation for authors and reviewers; excluded from behavior revisions."
         },
         "interface": {
           "$ref": "#/$defs/DerivationInterface"
         },
         "label": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "Optional presentation label. Stable references use the identifier."
         },
         "source": {
@@ -288,24 +257,10 @@
           "additionalProperties": false,
           "properties": {
             "description": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "label": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "maximumBytes": {
               "format": "uint64",
@@ -335,24 +290,10 @@
           "additionalProperties": false,
           "properties": {
             "description": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "label": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "type": {
               "const": "date",
@@ -368,24 +309,10 @@
           "additionalProperties": false,
           "properties": {
             "description": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "label": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "type": {
               "const": "uuid",
@@ -401,24 +328,10 @@
           "additionalProperties": false,
           "properties": {
             "description": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "label": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "maximum": {
               "format": "int64",
@@ -448,24 +361,10 @@
           "additionalProperties": false,
           "properties": {
             "description": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "label": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "type": {
               "const": "boolean",
@@ -487,24 +386,10 @@
               "type": "string"
             },
             "description": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "label": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/DisplayText"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/DisplayText"
             },
             "maximumBytes": {
               "format": "uint64",
@@ -573,7 +458,18 @@
     },
     "HolderPresented": {
       "additionalProperties": false,
+      "description": "The holder-presented acquisition beside a definition's source.\n\nWhen `comparedClaim` is present, the protocol verifier compares the named\ncredential claim against the selector value at the host boundary. Omitting\nit means the definition uses `possession` subject linking and no comparison\nruns.",
       "properties": {
+        "comparedClaim": {
+          "description": "The credential claim compared against the selector value during\nattribute-match subject linking. Must name one of the wallet\npresentation protocol's `disclosedClaims` and must not name a\nreserved claim. Accepted as an external identifier (1 to 128 bytes,\nno control characters). Omit for `possession` subject linking.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "comparedSelector": {
+          "$ref": "#/$defs/ComparedSelectorRef",
+          "description": "The selector field whose resolved value is the expected comparison\noperand, read from the authorized subject. Required when\n`comparedClaim` is present."
+        },
         "lookups": {
           "items": {
             "$ref": "#/$defs/LocalId"
@@ -582,6 +478,12 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "normalisationProfile": {
+          "description": "The name normalisation profile applied to both comparison operands\nbefore constant-time comparison (e.g. `name-match-v1`). Optional.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
         },
         "source": {
           "$ref": "#/$defs/LocalId"
@@ -602,155 +504,81 @@
       "additionalProperties": false,
       "properties": {
         "bucketScheme": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "categoryScheme": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "codelist": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "codelistVersion": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "concept": {
           "type": "string"
         },
         "description": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "Human explanation for authors and reviewers; excluded from behavior revisions."
         },
         "label": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "Optional presentation label. Stable references use the identifier."
         },
         "maximum": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/OutputNumericBound"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/OutputNumericBound"
         },
         "maximumBytes": {
           "format": "uint64",
           "maximum": 8192,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "maximumItems": {
           "format": "uint64",
           "maximum": 64,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "maximumScale": {
           "format": "uint64",
           "maximum": 9,
           "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "maximumSerializedBytes": {
           "format": "uint64",
           "maximum": 65536,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "minimum": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/OutputNumericBound"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/OutputNumericBound"
         },
         "minimumBytes": {
           "format": "uint64",
           "maximum": 1024,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "minimumItems": {
           "format": "uint64",
           "maximum": 64,
           "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "type": "integer"
         },
         "prefix": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "schema": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "schemeVersion": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "sdJwtVc": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/OutputProjection"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/OutputProjection"
         },
         "type": {
           "enum": [
@@ -770,10 +598,7 @@
           "type": "string"
         },
         "unique": {
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         },
         "values": {
           "items": {
@@ -843,14 +668,7 @@
       "description": "The members that name a project (CFG-ENV-6): a project's `project` block\nholds these, and may add project-wide members of the product's own.\n`id` and `version` are required. `label` and `description` are optional\ndisplay text for people. Neither changes a product's behavior or stable\nidentity. A product whose digest covers the whole authored document, such\nas Scheduling, still sees them, so a relabel changes that digest. An absent\nmember is omitted when the block is serialized, so a project that sets\nneither compiles to the same bytes.\nSchema name `ProjectIdentity`.",
       "properties": {
         "description": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "An optional explanation of the project for readers."
         },
         "id": {
@@ -858,14 +676,7 @@
           "description": "The project identifier."
         },
         "label": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "An optional human label for the project."
         },
         "version": {
@@ -946,14 +757,7 @@
       "additionalProperties": false,
       "properties": {
         "description": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "Human explanation for authors and reviewers; excluded from behavior revisions."
         },
         "fields": {
@@ -966,14 +770,7 @@
           "type": "object"
         },
         "label": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "Optional presentation label. Stable references use the identifier."
         },
         "maximumAggregateBytes": {
@@ -1027,14 +824,7 @@
           "$ref": "#/$defs/LocalId"
         },
         "description": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "Human explanation for authors and reviewers; excluded from behavior revisions."
         },
         "inputs": {
@@ -1047,28 +837,14 @@
           "type": "object"
         },
         "label": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/DisplayText",
           "description": "Optional presentation label. Stable references use the identifier."
         },
         "pack": {
           "$ref": "#/$defs/PackReference"
         },
         "projection": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SourceProjection"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/SourceProjection",
           "description": "Optional project-owned projection of matched native facts. Acquisition\nand lookup classification remain in the reusable pack."
         },
         "route": {
@@ -1209,10 +985,7 @@
       "format": "uint64",
       "maximum": 16,
       "minimum": 1,
-      "type": [
-        "integer",
-        "null"
-      ]
+      "type": "integer"
     },
     "project": {
       "$ref": "#/$defs/ProjectIdentity",
