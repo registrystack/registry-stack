@@ -571,7 +571,10 @@ const LUA_NAMESPACED_COOKIES: &str = r#"setmetatable(own_cookies, {
   __index = function(_, name)
     local namespace = string.match(name, "^registry%-session%-(%x+)$")
       or string.match(name, "^registry%-signin%-(%x+)$")
+      or string.match(name, "^__host%-registry%-session%-(%x+)$")
+      or string.match(name, "^__host%-registry%-signin%-(%x+)$")
       or string.match(name, "^rstack_dev_session_(%x+)$")
+      or string.match(name, "^__secure%-rstack_dev_session_(%x+)$")
     return namespace ~= nil and #namespace == 32
   end,
 })
@@ -4836,9 +4839,18 @@ run("response", {
     #[test]
     fn only_a_development_gateway_filters_the_run_issuer_cookie_name() {
         let issuer_cookie = "^rstack_dev_session_(%x+)$";
+        let host_session = "^__host%-registry%-session%-(%x+)$";
+        let host_signin = "^__host%-registry%-signin%-(%x+)$";
+        let secure_issuer = "^__secure%-rstack_dev_session_(%x+)$";
         for functions in [false, true] {
-            assert!(lua_source(functions, true).contains(issuer_cookie));
-            assert!(!lua_source(functions, false).contains(issuer_cookie));
+            let with = lua_source(functions, true);
+            assert!(with.contains(issuer_cookie));
+            assert!(with.contains(host_session));
+            assert!(with.contains(host_signin));
+            assert!(with.contains(secure_issuer));
+            let without = lua_source(functions, false);
+            assert!(!without.contains(issuer_cookie));
+            assert!(!without.contains(host_session));
         }
     }
 
@@ -4872,6 +4884,14 @@ run("response", {
              run('request', {{'cookie', 'RSTACK_DEV_SESSION_00000000000040008000000000000123=opaque; \
              rstack_dev_session_theme=kept'}})\n\
              run('response', {{'set-cookie', 'rstack_dev_session_00000000000040008000000000000456=opaque'}, \
+             {'set-cookie', 'rstack_dev_session_theme=kept'}})\n\
+             run('request', {{'cookie', '__host-registry-session-00000000000040008000000000000123=opaque; \
+             __HOST-REGISTRY-SIGNIN-00000000000040008000000000000456=opaque; app-pref=kept'}})\n\
+             run('response', {{'set-cookie', '__host-registry-session-00000000000040008000000000000456=opaque'}, \
+             {'set-cookie', 'app-pref=kept'}})\n\
+             run('request', {{'cookie', '__SECURE-RSTACK_DEV_SESSION_00000000000040008000000000000123=opaque; \
+             rstack_dev_session_theme=kept'}})\n\
+             run('response', {{'set-cookie', '__secure-rstack_dev_session_00000000000040008000000000000456=opaque'}, \
              {'set-cookie', 'rstack_dev_session_theme=kept'}})\n",
         );
         assert_eq!(
@@ -4879,6 +4899,10 @@ run("response", {
             [
                 "request cookie=registry-session-preference=kept",
                 "response set-cookie=registry-session-preference=kept",
+                "request cookie=rstack_dev_session_theme=kept",
+                "response set-cookie=rstack_dev_session_theme=kept",
+                "request cookie=app-pref=kept",
+                "response set-cookie=app-pref=kept",
                 "request cookie=rstack_dev_session_theme=kept",
                 "response set-cookie=rstack_dev_session_theme=kept",
             ],

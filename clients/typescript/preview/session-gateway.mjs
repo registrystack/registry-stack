@@ -33,8 +33,8 @@ const hopByHopHeaders = new Set([
 const legacySessionCookies = new Set([
   '__host-registry-session', 'registry-session', '__host-registry-signin', 'registry-signin',
 ])
-const namespacedSessionCookie = /^registry-(?:session|signin)-[0-9a-f]{32}$/u
-const browserIssuerCookie = /^rstack_dev_session_[0-9a-f]{32}$/u
+const namespacedSessionCookie = /^(?:__host-)?registry-(?:session|signin)-[0-9a-f]{32}$/u
+const browserIssuerCookie = /^(?:__secure-)?rstack_dev_session_[0-9a-f]{32}$/u
 const callPass = /^rsp1_[a-z2-7]{8}_[A-Za-z0-9_-]{43}$/u
 const callPassHeader = 'registry-call-pass'
 const callTimeoutHeader = 'registry-call-timeout'

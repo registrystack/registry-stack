@@ -1313,10 +1313,16 @@ const cookies = [
   '__Host-Registry-SignIn=opaque',
   'registry-session-' + runNamespace + '=opaque',
   'registry-signin-' + runNamespace + '=opaque',
+  '__host-registry-session-' + runNamespace + '=opaque',
+  '__host-registry-signin-' + runNamespace + '=opaque',
   'registry-session-' + otherRunNamespace + '=opaque',
   'registry-signin-' + otherRunNamespace + '=opaque',
+  '__host-registry-session-' + otherRunNamespace + '=opaque',
+  '__host-registry-signin-' + otherRunNamespace + '=opaque',
   'rstack_dev_session_' + runNamespace + '=opaque',
   'rstack_dev_session_' + otherRunNamespace + '=opaque',
+  '__secure-rstack_dev_session_' + runNamespace + '=opaque',
+  '__secure-rstack_dev_session_' + otherRunNamespace + '=opaque',
   ...ordinaryCookies,
 ].join('; ')
 assert.deepEqual(await (await call(person, cookies)).json(), { cookie: ordinaryCookies.join('; ') })

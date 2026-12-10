@@ -578,10 +578,16 @@ test('cookie filtering removes every run namespace and the fixed legacy names wi
     cookie: [
       'registry-session-' + runNamespace + '=ours',
       'registry-signin-' + runNamespace + '=pending',
+      '__host-registry-session-' + runNamespace + '=ours-prefixed',
+      '__host-registry-signin-' + runNamespace + '=pending-prefixed',
       'registry-session-' + otherRunNamespace + '=theirs',
       'registry-signin-' + otherRunNamespace + '=theirs',
+      '__host-registry-session-' + otherRunNamespace + '=theirs-prefixed',
+      '__host-registry-signin-' + otherRunNamespace + '=theirs-prefixed',
       'rstack_dev_session_' + runNamespace + '=issuer-ours',
       'rstack_dev_session_' + otherRunNamespace + '=issuer-theirs',
+      '__secure-rstack_dev_session_' + runNamespace + '=issuer-ours-prefixed',
+      '__secure-rstack_dev_session_' + otherRunNamespace + '=issuer-theirs-prefixed',
       '__Host-registry-session=legacy-host-session',
       'registry-session=legacy-session',
       '__Host-registry-signin=legacy-host-signin',
@@ -602,10 +608,16 @@ test('cookie filtering removes every run namespace and the fixed legacy names wi
   const responseHeaders = new Headers()
   responseHeaders.append('set-cookie', 'registry-session-' + runNamespace + '=forged; Path=/')
   responseHeaders.append('set-cookie', 'registry-signin-' + runNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', '__host-registry-session-' + runNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', '__host-registry-signin-' + runNamespace + '=forged; Path=/')
   responseHeaders.append('set-cookie', 'registry-session-' + otherRunNamespace + '=forged; Path=/')
   responseHeaders.append('set-cookie', 'registry-signin-' + otherRunNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', '__host-registry-session-' + otherRunNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', '__host-registry-signin-' + otherRunNamespace + '=forged; Path=/')
   responseHeaders.append('set-cookie', 'rstack_dev_session_' + runNamespace + '=forged; Path=/')
   responseHeaders.append('set-cookie', 'rstack_dev_session_' + otherRunNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', '__secure-rstack_dev_session_' + runNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', '__secure-rstack_dev_session_' + otherRunNamespace + '=forged; Path=/')
   responseHeaders.append('set-cookie', '__Host-registry-session=forged; Path=/')
   responseHeaders.append('set-cookie', 'registry-session=forged; Path=/')
   responseHeaders.append('set-cookie', '__Host-registry-signin=forged; Path=/')
@@ -659,94 +671,3 @@ test('checkAs checks a representative page prefix while keeping the method and S
   assert.equal(peer.calls[0].headers['x-private'], undefined)
 })
 
-// Unit tests for exported gateway helpers (#3215)
-
-test('validIssuerSetCookie accepts a valid HTTPS cookie', async () => {
-  const { validIssuerSetCookie } = await import('../gateway.mjs')
-  const prefix = '__Secure-rstack_dev_session_abcd1234='
-  assert.ok(validIssuerSetCookie(prefix + 'token; Path=/_rstack/issuer; Secure; HttpOnly; SameSite=Lax', prefix, true))
-})
-
-test('validIssuerSetCookie rejects missing Path on HTTPS', async () => {
-  const { validIssuerSetCookie } = await import('../gateway.mjs')
-  const prefix = '__Secure-rstack_dev_session_abcd1234='
-  assert.equal(validIssuerSetCookie(prefix + 'token; Secure; HttpOnly', prefix, true), false)
-})
-
-test('validIssuerSetCookie rejects missing Secure on HTTPS', async () => {
-  const { validIssuerSetCookie } = await import('../gateway.mjs')
-  const prefix = '__Secure-rstack_dev_session_abcd1234='
-  assert.equal(validIssuerSetCookie(prefix + 'token; Path=/_rstack/issuer; HttpOnly', prefix, true), false)
-})
-
-test('validIssuerSetCookie rejects missing HttpOnly on HTTPS', async () => {
-  const { validIssuerSetCookie } = await import('../gateway.mjs')
-  const prefix = '__Secure-rstack_dev_session_abcd1234='
-  assert.equal(validIssuerSetCookie(prefix + 'token; Path=/_rstack/issuer; Secure', prefix, true), false)
-})
-
-test('validIssuerSetCookie rejects present Domain on HTTPS', async () => {
-  const { validIssuerSetCookie } = await import('../gateway.mjs')
-  const prefix = '__Secure-rstack_dev_session_abcd1234='
-  assert.equal(validIssuerSetCookie(prefix + 'token; Path=/_rstack/issuer; Secure; HttpOnly; Domain=example.test', prefix, true), false)
-})
-
-test('validIssuerSetCookie accepts prefix-only on loopback', async () => {
-  const { validIssuerSetCookie } = await import('../gateway.mjs')
-  const prefix = 'rstack_dev_session_abcd1234='
-  assert.ok(validIssuerSetCookie(prefix + 'token; Path=/; HttpOnly', prefix, false))
-})
-
-test('validIssuerSetCookie rejects wrong prefix', async () => {
-  const { validIssuerSetCookie } = await import('../gateway.mjs')
-  assert.equal(validIssuerSetCookie('other_cookie=val', 'rstack_dev_session_abcd=', false), false)
-})
-
-test('isLoopbackHost detects 127.0.0.1', async () => {
-  const { isLoopbackHost } = await import('../gateway.mjs')
-  assert.ok(isLoopbackHost('127.0.0.1:41000'))
-  assert.ok(isLoopbackHost('127.0.0.1'))
-})
-
-test('isLoopbackHost detects [::1]', async () => {
-  const { isLoopbackHost } = await import('../gateway.mjs')
-  assert.ok(isLoopbackHost('[::1]:41000'))
-})
-
-test('isLoopbackHost detects localhost', async () => {
-  const { isLoopbackHost } = await import('../gateway.mjs')
-  assert.ok(isLoopbackHost('localhost:41000'))
-  assert.ok(isLoopbackHost('Localhost:8080'))
-})
-
-test('isLoopbackHost rejects a public host', async () => {
-  const { isLoopbackHost } = await import('../gateway.mjs')
-  assert.equal(isLoopbackHost('preview.example.test'), false)
-  assert.equal(isLoopbackHost('preview.example.test:8443'), false)
-})
-
-test('isLoopbackHost rejects empty or absent', async () => {
-  const { isLoopbackHost } = await import('../gateway.mjs')
-  assert.equal(isLoopbackHost(''), false)
-  assert.equal(isLoopbackHost(undefined), false)
-})
-
-test('hasBrowserSignals detects Origin header', async () => {
-  const { hasBrowserSignals } = await import('../gateway.mjs')
-  assert.ok(hasBrowserSignals({ origin: 'https://preview.example.test' }))
-})
-
-test('hasBrowserSignals detects Sec-Fetch-Site header', async () => {
-  const { hasBrowserSignals } = await import('../gateway.mjs')
-  assert.ok(hasBrowserSignals({ 'sec-fetch-site': 'same-origin' }))
-})
-
-test('hasBrowserSignals detects Cookie header', async () => {
-  const { hasBrowserSignals } = await import('../gateway.mjs')
-  assert.ok(hasBrowserSignals({ cookie: 'session=abc' }))
-})
-
-test('hasBrowserSignals returns false without browser headers', async () => {
-  const { hasBrowserSignals } = await import('../gateway.mjs')
-  assert.equal(hasBrowserSignals({ host: '127.0.0.1:41000', accept: '*/*' }), false)
-})

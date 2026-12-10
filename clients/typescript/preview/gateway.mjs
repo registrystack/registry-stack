@@ -435,14 +435,19 @@ const privateBrowserCookie = cookie => {
 export function validIssuerSetCookie(value, issuerCookiePrefix, isPublic) {
   if (!value.startsWith(issuerCookiePrefix)) return false
   if (!isPublic) return true
-  const parts = value.split(';').map(part => part.trim())
+  const parts = value.split(';')
   let hasPath = false, hasSecure = false, hasHttpOnly = false
   for (let i = 1; i < parts.length; i++) {
-    const lower = parts[i].toLowerCase()
-    if (lower.startsWith('domain=') || lower === 'domain') return false
-    if (lower === 'path=/_rstack/issuer') hasPath = true
-    else if (lower === 'secure') hasSecure = true
-    else if (lower === 'httponly') hasHttpOnly = true
+    const raw = parts[i]
+    const eqIndex = raw.indexOf('=')
+    const attrName = (eqIndex === -1 ? raw : raw.slice(0, eqIndex)).trim().toLowerCase()
+    const attrValue = eqIndex === -1 ? '' : raw.slice(eqIndex + 1).trim()
+    if (attrName === 'domain') return false
+    if (attrName === 'path') {
+      if (hasPath || attrValue !== '/_rstack/issuer') return false
+      hasPath = true
+    } else if (attrName === 'secure') hasSecure = true
+    else if (attrName === 'httponly') hasHttpOnly = true
   }
   return hasPath && hasSecure && hasHttpOnly
 }
@@ -450,7 +455,17 @@ export function validIssuerSetCookie(value, issuerCookiePrefix, isPublic) {
 export function isLoopbackHost(host) {
   if (!host) return false
   const lower = host.toLowerCase()
-  return lower.startsWith('127.0.0.1') || lower.startsWith('[::1]') || lower.startsWith('localhost')
+  let hostname
+  if (lower.startsWith('[')) {
+    const bracket = lower.indexOf(']')
+    if (bracket === -1) return false
+    hostname = lower.slice(0, bracket + 1)
+  } else {
+    const colon = lower.indexOf(':')
+    hostname = colon === -1 ? lower : lower.slice(0, colon)
+  }
+  if (hostname === '[::1]' || hostname === 'localhost' || hostname === 'localhost.') return true
+  return /^127(?:\.\d{1,3}){3}$/.test(hostname)
 }
 
 export function hasBrowserSignals(headers) {
@@ -1087,7 +1102,7 @@ export async function startPreviewGateway({
     // browser signals or target browser-facing paths. Runner probes (health
     // checks above, function calls) use the loopback Host without browser
     // headers and reach non-sensitive paths, so they still work.
-    if (publicOrigin !== undefined && isLoopbackHost(headers.host)) {
+    if (publicOrigin !== undefined && isLoopbackHost(headers.host) && headers.host.toLowerCase() !== publicHost) {
       const browserPath = rawPath.startsWith(issuerPrefix) || rawPath === '/session' || rawPath.startsWith('/session/')
       if (browserPath || hasBrowserSignals(headers)) {
         throw new RequestError(421, 'Misdirected request')
