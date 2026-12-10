@@ -109,6 +109,15 @@ async fn plan_apply_and_status_are_one_operator_journey() {
     assert_eq!(plan["activeDigest"], Value::Null);
     assert_eq!(plan["change"], "activate");
     assert_eq!(plan["databaseId"], "not-recorded");
+    assert_eq!(plan["appliesUnattended"], false);
+    assert_eq!(
+        plan["unattendedReasons"],
+        serde_json::json!([{
+            "code": "messaging.unattended.initial-activation",
+            "path": "activeDigest",
+            "message": "the database has no active package; its first activation is a person's decision"
+        }])
+    );
 
     let (code, status) = json(&runtime, &["status"]);
     assert_eq!(code, 0, "{status}");
@@ -145,6 +154,8 @@ async fn plan_apply_and_status_are_one_operator_journey() {
     assert_eq!(code, 0, "{plan}");
     assert_eq!(plan["activeDigest"], digest);
     assert_eq!(plan["change"], "none");
+    assert_eq!(plan["appliesUnattended"], true);
+    assert_eq!(plan["unattendedReasons"], serde_json::json!([]));
 
     let (code, unchanged) = json(&runtime, &["apply"]);
     assert_eq!(code, 0, "{unchanged}");

@@ -9,6 +9,11 @@
 - Update `lettre` to `0.11.26` to address `RUSTSEC-2026-0665` through
   `RUSTSEC-2026-0669`.
 
+- `messagingctl plan` reports `appliesUnattended` and `unattendedReasons`.
+  The answer is true exactly when `change` is `none`. Any other plan names
+  `messaging.unattended.initial-activation`, `package-changed`,
+  `schema-migration-pending`, `apply-refused` or `grants-stale`.
+
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
   See the Platform changelog for the replacement transport and the

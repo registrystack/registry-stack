@@ -1121,6 +1121,15 @@ async fn reapplying_the_active_package_over_stale_grants_records_the_repair() {
         .await
         .expect("a plan over stale grants");
     assert_eq!(preview.change, ActivationChange::Activate);
+    assert!(!preview.applies_unattended);
+    assert_eq!(
+        preview
+            .unattended_reasons
+            .iter()
+            .map(|reason| (reason.code, reason.path))
+            .collect::<Vec<_>>(),
+        [("messaging.unattended.grants-stale", "grantsCurrent")]
+    );
     assert_eq!(preview.grants_current, Some(false));
 
     let repaired = apply_activation(&config, &ApplyRequest::default())
@@ -1172,6 +1181,8 @@ async fn reapplying_the_active_package_over_stale_grants_records_the_repair() {
     .expect("the repaired runtime boundary");
     let settled = activation_plan(&config).await.expect("a settled plan");
     assert_eq!(settled.change, ActivationChange::None);
+    assert!(settled.applies_unattended);
+    assert!(settled.unattended_reasons.is_empty());
 }
 
 #[tokio::test]

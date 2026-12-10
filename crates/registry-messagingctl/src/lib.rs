@@ -1686,6 +1686,8 @@ fn plan(path: &Path, declared: DeclaredPosture) -> Outcome {
                 "runtimeRoleMode": plan.runtime_role_mode,
                 "grantsCurrent": plan.grants_current,
                 "refusals": plan.refusals,
+                "appliesUnattended": plan.applies_unattended,
+                "unattendedReasons": plan.unattended_reasons,
                 "diagnostics": diagnostics,
             });
             if refused {
@@ -2516,6 +2518,22 @@ fn render_activation(report: &Value, stdout: &mut dyn io::Write) -> io::Result<(
     }
     if let Some(change) = report.get("change").and_then(Value::as_str) {
         writeln!(stdout, "change: {change}")?;
+    }
+    if let Some(unattended) = report.get("appliesUnattended").and_then(Value::as_bool) {
+        writeln!(
+            stdout,
+            "applies unattended: {}",
+            if unattended { "yes" } else { "no" }
+        )?;
+    }
+    for reason in report["unattendedReasons"].as_array().into_iter().flatten() {
+        writeln!(
+            stdout,
+            "  needs a person: {} ({}): {}",
+            text(&reason["code"]),
+            text(&reason["path"]),
+            text(&reason["message"])
+        )?;
     }
     if let Some(active) = report.get("active") {
         writeln!(

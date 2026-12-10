@@ -485,6 +485,19 @@ records the verified package as active, and grants the runtime role its access. 
 active package again changes nothing and reports `change: none`. `messagingctl status` shows the
 active package and the activation history.
 
+`plan` reports `appliesUnattended: true` exactly when `change` is `none`. Messaging does not
+classify a change inside a package, and templates and access profiles decide what is sent and who
+may send it, so any other plan needs a person. `unattendedReasons` names why:
+`messaging.unattended.initial-activation`, `package-changed`, `schema-migration-pending`,
+`apply-refused`, or `grants-stale`, each with the plan member that shows it as its `path`. A deploy
+job that applies without a person applies only when `appliesUnattended` is `true`, which after an
+image upgrade means there is nothing to apply. The answer covers the package and the database, not
+the runtime file.
+
+{/* Evidence: crates/registry-messaging/src/activation.rs, plan() and unattended_reasons();
+    crates/registry-messagingctl/tests/postgres_messages_cli.rs,
+    plan_apply_and_status_are_one_operator_journey. */}
+
 Start the runtime:
 
 ```sh

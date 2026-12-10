@@ -93,6 +93,82 @@ pub struct ActivationPlan {
     pub runtime_role_mode: Option<RoleMode>,
     pub grants_current: Option<bool>,
     pub refusals: Vec<ActivationRefusal>,
+    /// Whether nothing here needs a person: true exactly when `change` is
+    /// `none`. It is computed against this database and never taken from
+    /// the caller.
+    pub applies_unattended: bool,
+    /// Why the plan needs a person; empty exactly when `applies_unattended`.
+    pub unattended_reasons: Vec<UnattendedReason>,
+}
+
+/// One reason a plan needs a person. The path names the plan member that
+/// shows the cause.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnattendedReason {
+    pub code: &'static str,
+    pub path: &'static str,
+    pub message: &'static str,
+}
+
+/// Messaging classifies no change inside a package, so a plan applies
+/// unattended only when there is nothing to apply. `change` is `none`
+/// exactly when this list is empty.
+fn unattended_reasons(
+    active_digest: Option<&str>,
+    package_digest: &str,
+    pending_schema_versions: &[i64],
+    refusals: &[ActivationRefusal],
+    grants_current: Option<bool>,
+) -> Vec<UnattendedReason> {
+    let mut reasons = Vec::new();
+    let mut reason = |code, path, message| {
+        reasons.push(UnattendedReason {
+            code,
+            path,
+            message,
+        });
+    };
+    match active_digest {
+        None => reason(
+            "messaging.unattended.initial-activation",
+            "activeDigest",
+            "the database has no active package; its first activation is a person's decision",
+        ),
+        Some(active) if active != package_digest => reason(
+            "messaging.unattended.package-changed",
+            "packageDigest",
+            "the package is not the active package; a changed template or access profile changes what is sent and who may send it",
+        ),
+        Some(_) => {}
+    }
+    if !pending_schema_versions.is_empty() {
+        reason(
+            "messaging.unattended.schema-migration-pending",
+            "pendingSchemaVersions",
+            "apply would run schema migrations, whose locks the plan does not assess",
+        );
+    }
+    // Stale grants are listed as a refusal, but apply repairs them; they
+    // have their own reason below.
+    if refusals
+        .iter()
+        .any(|refusal| refusal.code != "messagingctl.activation.grants-stale")
+    {
+        reason(
+            "messaging.unattended.apply-refused",
+            "refusals",
+            "apply would refuse this package; read refusals",
+        );
+    }
+    if grants_current == Some(false) {
+        reason(
+            "messaging.unattended.grants-stale",
+            "grantsCurrent",
+            "apply would reissue the runtime role's grants",
+        );
+    }
+    reasons
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -256,11 +332,15 @@ pub async fn plan(
         }
     }
     let active_digest = active.as_ref().map(|row| row.package_digest.clone());
-    let change = if active_digest.as_deref() == Some(package_digest)
-        && schema.pending.is_empty()
-        && refusals.is_empty()
-        && observation.is_none_or(|role| role.grants_current)
-    {
+    let grants_current = observation.map(|role| role.grants_current);
+    let unattended_reasons = unattended_reasons(
+        active_digest.as_deref(),
+        package_digest,
+        &schema.pending,
+        &refusals,
+        grants_current,
+    );
+    let change = if unattended_reasons.is_empty() {
         ActivationChange::None
     } else {
         ActivationChange::Activate
@@ -277,8 +357,10 @@ pub async fn plan(
         },
         pending_schema_versions: schema.pending,
         runtime_role_mode: observation.map(|role| role.mode),
-        grants_current: observation.map(|role| role.grants_current),
+        grants_current,
         refusals,
+        applies_unattended: unattended_reasons.is_empty(),
+        unattended_reasons,
     };
     tx.commit().await?;
     Ok(result)
@@ -652,5 +734,52 @@ mod tests {
         let newer = schema_history_refusal(&schema(&[100, 199])).expect("a newer version");
         assert_eq!(newer.code, "messagingctl.activation.schema-newer");
         assert!(newer.message.contains("version 199"));
+    }
+
+    /// Nothing to apply is the only plan that needs no person, and every
+    /// other plan names each of its causes.
+    #[test]
+    fn a_plan_applies_unattended_only_when_nothing_is_pending() {
+        use super::{unattended_reasons, ActivationRefusal};
+        let codes = |active, pending: &[i64], refusals: &[ActivationRefusal], grants| {
+            unattended_reasons(active, "sha256:a", pending, refusals, grants)
+                .into_iter()
+                .map(|reason| reason.code)
+                .collect::<Vec<_>>()
+        };
+        assert!(codes(Some("sha256:a"), &[], &[], Some(true)).is_empty());
+        assert!(codes(Some("sha256:a"), &[], &[], None).is_empty());
+        assert_eq!(
+            codes(None, &[100], &[], None),
+            [
+                "messaging.unattended.initial-activation",
+                "messaging.unattended.schema-migration-pending"
+            ]
+        );
+        assert_eq!(
+            codes(Some("sha256:b"), &[], &[], Some(true)),
+            ["messaging.unattended.package-changed"]
+        );
+        let refusal = ActivationRefusal::new(
+            "messagingctl.activation.database-id-mismatch",
+            "identity.databaseId",
+            "another deployment",
+        );
+        assert_eq!(
+            codes(Some("sha256:a"), &[], &[refusal], Some(false)),
+            [
+                "messaging.unattended.apply-refused",
+                "messaging.unattended.grants-stale"
+            ]
+        );
+        let stale = ActivationRefusal::new(
+            "messagingctl.activation.grants-stale",
+            "database.runtimeUrlRef",
+            "apply the package again",
+        );
+        assert_eq!(
+            codes(Some("sha256:a"), &[], &[stale], Some(false)),
+            ["messaging.unattended.grants-stale"]
+        );
     }
 }
