@@ -88,8 +88,9 @@
   `rstack service access-report --write`, and regenerate saved JSON baselines
   from earlier releases (or compare with `--since`).
 - `rstack dev` supports mixed Session sign-in kinds in live local previews.
-- Hardened the preview pointer write path against races and expanded GitHub
-  Actions CodeQL coverage.
+- Read the local preview function pointer through a single `O_NOFOLLOW` file
+  handle to remove check-then-read races, and expand GitHub Actions CodeQL
+  coverage.
 - The Stack Kubernetes operator (`deploy/stack_operator.py`) resumes interrupted
   commands without manual cleanup by fencing operations with a Kubernetes Lease
   and verifying Job and NetworkPolicy ownership before mutation. Operator Roles

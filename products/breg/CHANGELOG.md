@@ -12,14 +12,14 @@
   literal must populate `minimum_length`.
 
 - Unmarked v1 seals from v0.53.0 or v0.54.0 now produce dedicated refusal
-  guidance directing operators to retain the database and step through the
-  supported releases in order (v0.55.1 bridge, then v0.56.x, then v0.57.0),
-  using `verify.package.predecessor-unreadable`,
+  guidance naming the first step (retain the database and use the supported
+  v0.55.1 bridge, after which operators step through v0.56.0, v0.56.1, and
+  v0.57.0), using `verify.package.predecessor-unreadable`,
   `breg.package.predecessor-unreadable`, and
   `apply.package.predecessor-unreadable`. Display-block refusals point directly
   at the `display` key and name the converter command.
 
-## 0.56.0
+## 0.50.0 to 0.56.1
 
 - Access profiles can pin a grant to a reviewed field value with a fixed
   `value` row boundary, enforced in the PostgreSQL row policy.

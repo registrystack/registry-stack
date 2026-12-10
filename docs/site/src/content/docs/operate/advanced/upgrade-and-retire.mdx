@@ -539,9 +539,9 @@ before you repeat it on the deployment.
 The v0.56.0 `breg` runtime, `bregctl verify` and `bregctl doctor` refuse a retained seal that
 uses the authored `display` format. The refusal for a supported predecessor directs you to
 keep the database and build the converted successor using the active seal as `--baseline-package`.
-From v0.57.0, an unmarked v1 seal from v0.53.0 or v0.54.0 directs you to retain the database and
-step through the supported releases in order: first the v0.55.1 bridge, then v0.56.x (converting
-`display`), then v0.57.0.
+From v0.57.0, an unmarked v1 seal from v0.53.0 or v0.54.0 produces a refusal naming the first
+step (the v0.55.1 bridge). After that bridge, step through v0.56.0 (converting `display`), then
+v0.56.1, then v0.57.0.
 Apply the successor in step 7 before starting the v0.56.0 runtime.
 :::
 
