@@ -3428,7 +3428,7 @@ async fn pinned_envoy_enforces_public_audit_and_access_log_policy_beside_signed_
     // 4. Flush Session's pending ends and aggregate public minute counts.
     harness.calls.end_all(Duration::from_secs(5)).await;
     let audit_text = journal.text();
-    for secret in [
+    for (index, forbidden) in [
         "secret-query",
         "visitor-agent",
         "192.0.2.55",
@@ -3437,8 +3437,14 @@ async fn pinned_envoy_enforces_public_audit_and_access_log_policy_beside_signed_
         "rsp1_",
         "/find/",
         "missing",
-    ] {
-        assert!(!audit_text.contains(secret), "{secret} in {audit_text}");
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            !audit_text.contains(forbidden),
+            "forbidden canary at index {index} appeared in audit journal"
+        );
     }
     let audit_entries: Vec<serde_json::Value> = audit_text
         .lines()
