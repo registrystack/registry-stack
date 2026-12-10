@@ -670,4 +670,3 @@ test('checkAs checks a representative page prefix while keeping the method and S
   assert.equal(peer.calls[0].headers.cookie, 'registry-session-' + runNamespace + '=reviewer')
   assert.equal(peer.calls[0].headers['x-private'], undefined)
 })
-

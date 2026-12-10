@@ -88,7 +88,7 @@ The host running the preview is inside the trust boundary. Use a host you trust 
 The proxy operator must limit access because any admitted visitor can sign in as any enabled synthetic person.
 Restrict proxy access to your intended collaborators and use synthetic data.
 Preserve the browser's canonical public `Host` and forward only to the loopback gateway.
-The gateway accepts its numeric loopback `Host` for non-browser runner calls and refuses a loopback `Host` on requests that carry browser signals (`Origin`, `Sec-Fetch-*` or `Cookie`) or that target `/_rstack/issuer` or `/session/` paths.
+The gateway accepts its numeric loopback `Host` for non-browser runner calls and refuses a loopback `Host` (other than the configured public origin) on WebSocket upgrades, on requests that carry browser signals (`Origin`, `Sec-Fetch-*` or `Cookie`) or on requests that target `/_rstack/issuer` or `/session/` paths.
 Keep the Session listeners and issuer back-channel endpoints private.
 Session uses secure host-only cookies on this HTTPS origin.
 Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header.
@@ -100,7 +100,7 @@ Keep `server.fs.allow` restricted to the UI project directory when exposing a li
 
 {/* Evidence: crates/registry-session/src/config.rs endpoint_findings;
     crates/registry-session/src/cookies.rs BrowserCookie;
-    clients/typescript/preview/gateway.mjs startPreviewGateway, validIssuerSetCookie, isLoopbackHost;
+    clients/typescript/preview/gateway.mjs startPreviewGateway, validIssuerSetCookie, isLoopbackHost, hasBrowserSignals;
     crates/registry-rstack-dev/src/preview.rs check_session_ui_pages;
     crates/registry-rstack-dev/src/browser.rs authorize, discovery, cookie_name. */}
 
@@ -315,7 +315,7 @@ Public page and public function responses carry `Cache-Control: no-store`, carry
    The service accepts `development-loopback` only in development posture.
    With default cookies, use a browser that supports `Secure` cookies on loopback HTTP.
    With `development-loopback`, a development preview can set `cookieNamespace` and use an HTTPS `publicOrigin`.
-   Use a dedicated development host. On HTTP loopback the cookies use per-run names without the `__Host-` prefix.
+   Use a dedicated development host. The host running the preview is inside the trust boundary: use a host you trust as a whole. On HTTP loopback the cookies use per-run names without the `__Host-` prefix.
    On an HTTPS public origin the per-run session cookies carry the `__Host-` prefix, and the development issuer cookie carries the `__Secure-` prefix (its `Path` is not `/`).
    All HTTPS cookies are host-only, `Secure`, `HttpOnly` and `SameSite=Lax`.
    Before exposing the preview, restrict every proxy route to intended collaborators, including the unauthenticated person picker.
@@ -354,6 +354,8 @@ Public page and public function responses carry `Cache-Control: no-store`, carry
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
+    crates/registry-session/src/cookies.rs BrowserCookie;
+    crates/registry-rstack-dev/src/browser.rs cookie_name;
     crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, verify_manager, credential_logs,
     verify_path_processing, refused_extensions,
     a_response_header_above_the_routes_that_copies_a_credential_is_refused,
