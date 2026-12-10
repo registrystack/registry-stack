@@ -867,7 +867,7 @@ class Installation:
             # Lease holder may remove one, or a run that lost the Lease while
             # it waited could cut the database egress of the new holder's Job.
             self.fence()
-            self.remove_policy(name, name)
+            self.remove_policy(name, name, policy["metadata"].get("uid"))
 
     def hold_lease(self):
         """Keep the Lease without an expiry for the Job whose outcome is uncertain."""
@@ -1018,8 +1018,22 @@ class Installation:
             if prior.strip():
                 raise OperationError(f"Reviewed Coordinator Job {name} already exists. Inspect its outcome and deployment-status before retrying.")
         self.fence()
+        policy_uid = None
         if policy:
-            self.kubectl("create", "-f", "-", "-o", "name", data=json.dumps(policy))
+            created_policy = decode_json(
+                self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(policy)), "NetworkPolicy"
+            )
+            policy_uid = (created_policy.get("metadata") or {}).get("uid")
+            # The create may have taken most of its timeout. Check the Lease
+            # again before the Job. A refused run removes only its own policy,
+            # by uid, which is safe without the Lease.
+            try:
+                if not isinstance(policy_uid, str) or not policy_uid:
+                    raise OperationError(f"Kubernetes did not return the uid of NetworkPolicy {policy['metadata']['name']}.")
+                self.fence()
+            except OperationError:
+                self.remove_policy(policy["metadata"]["name"], name, policy_uid)
+                raise
         # If creation times out, the Job might still exist. Leave the lock for
         # the operator until Kubernetes and the product ledger agree.
         self.active_job = name
@@ -1030,7 +1044,7 @@ class Installation:
             # when the API server refused the create and Kubernetes confirms
             # the Job is absent. Any other failure stays uncertain, as above.
             if isinstance(error, CommandFailed) and REFUSED_REQUEST.search(error.stderr):
-                self.abandon_job(name, policy["metadata"]["name"] if policy else None)
+                self.abandon_job(name, policy["metadata"]["name"] if policy else None, policy_uid)
             raise
         if policy:
             reference = {"apiVersion": "batch/v1", "kind": "Job", "name": name, "uid": created["metadata"]["uid"]}
@@ -1055,7 +1069,7 @@ class Installation:
                 "Inspect the Job and product ledger before unlocking."
             )
         if policy:
-            self.remove_policy(policy["metadata"]["name"], name)
+            self.remove_policy(policy["metadata"]["name"], name, policy_uid)
         output = self.kubectl("logs", f"job/{name}", "--container", f"{product}ctl")
         label = "BReg" if product == "breg" else "Coordinator"
         report = decode_job_report(output, kind, name, label)
@@ -1125,7 +1139,7 @@ class Installation:
                 raise OperationError("The Coordinator activation receipt did not preserve the reviewed identity.")
         return active["activationId"]
 
-    def abandon_job(self, job, policy):
+    def abandon_job(self, job, policy, policy_uid):
         """Release a Job's policy and lock once Kubernetes confirms it never created the Job."""
         try:
             if self.kubectl("get", "job", job, "--ignore-not-found", "-o", "name").strip():
@@ -1137,14 +1151,30 @@ class Installation:
         self.active_job = None
         if policy:
             try:
-                self.kubectl("delete", "networkpolicy", policy, "--ignore-not-found")
+                self.delete_policy(policy, policy_uid)
             except OperationError as error:
                 print(f"registry-stack: NetworkPolicy {policy} has no Job and was not removed. Delete it. {error}", file=sys.stderr)
 
-    def remove_policy(self, policy, job):
+    def delete_policy(self, policy, uid):
+        """Delete a NetworkPolicy only while it is still the object with this uid.
+
+        Two runs can create policies of the same name, as the reviewed
+        Coordinator apply does, so a name alone could remove another run's.
+        """
+        if not isinstance(uid, str) or not uid:
+            raise OperationError(f"NetworkPolicy {policy} has no uid to delete it by.")
+        path = f"/apis/networking.k8s.io/v1/namespaces/{self.args.namespace}/networkpolicies/{policy}"
+        options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": uid}}
+        try:
+            self.kubectl("delete", "--raw", path, "-f", "-", data=json.dumps(options))
+        except CommandFailed as error:
+            if "(NotFound)" not in (error.stderr or ""):
+                raise
+
+    def remove_policy(self, policy, job, uid):
         """Remove the operation's database egress once its Job has a known outcome."""
         try:
-            self.kubectl("delete", "networkpolicy", policy, "--ignore-not-found")
+            self.delete_policy(policy, uid)
         except OperationError as error:
             print(
                 f"registry-stack: NetworkPolicy {policy} was not removed. Kubernetes removes it with Job {job}. {error}",
@@ -1511,8 +1541,9 @@ class Installation:
         missing = [reviewed for reviewed in maps["items"] if self.bundle_configmap(reviewed) is None]
         for reviewed in missing:
             name = reviewed["metadata"]["name"]
+            # Outside the try: a refusal must stop the command, not count as a failed create.
+            self.fence()
             try:
-                self.fence()
                 output = self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(reviewed))
             except OperationError as error:
                 # A timeout, lost response or concurrent create may have stored
