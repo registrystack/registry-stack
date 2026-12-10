@@ -18,7 +18,8 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from stack_operator import (
-    BREG_SUCCESSOR_WARNINGS, Installation, OperationError, activation_action, command_output, main, operator_reference,
+    BREG_SUCCESSOR_WARNINGS, CommandFailed, CommandTimedOut, Installation, OperationError, activation_action,
+    command_output, main, operator_reference,
     rendered_operation, require_install_retry, release_values, successor_job_values, verify_active,
     verify_backup_receipt,
 )
@@ -837,12 +838,18 @@ class JobLifecycleTest(unittest.TestCase):
         self.existing_job = ""
         self.lookup_error = None
         self.calls = []
+        self.store = FakeLease()
 
     def kubectl(self, command, *args, data=None, **kwargs):
         self.calls.append((command, *args))
         body = json.loads(data) if data else {}
-        if command == "create" and body.get("kind") == "Lease":
-            return json.dumps({"metadata": {"uid": "lease-uid"}})
+        if command == "delete" and self.delete_error and args[0] == self.delete_error[0]:
+            raise OperationError(self.delete_error[1])
+        result = self.store(command, *args, data=data)
+        if result is not FakeLease.NOT_MINE:
+            return result
+        if command == "get" and args[0] in ("jobs", "networkpolicies"):
+            return json.dumps({"items": []})
         if command == "create" and body.get("kind") == "NetworkPolicy":
             return "networkpolicy.networking.k8s.io/status-test"
         if command == "create" and body.get("kind") == "Job":
@@ -863,12 +870,11 @@ class JobLifecycleTest(unittest.TestCase):
         if command == "logs":
             return json.dumps(self.report)
         if command == "delete":
-            if self.delete_error and args[0] == self.delete_error[0]:
-                raise OperationError(self.delete_error[1])
             return ""
         raise self.failureException(f"Unexpected Kubernetes command {command}")
 
     def installation(self):
+        self.store = FakeLease()
         installation = Installation(self.args)
         job = {"kind": "Job", "metadata": {"name": "status-test"}}
         policy = {"kind": "NetworkPolicy", "metadata": {"name": "status-test"}}
@@ -1009,7 +1015,51 @@ class JobLifecycleTest(unittest.TestCase):
             pass
         deletes = [entry for entry in installation.kubectl.call_args_list if entry.args[0] == "delete"]
         self.assertEqual(len(deletes), 1)
-        self.assertEqual(json.loads(deletes[0].kwargs["data"])["preconditions"], {"uid": "lease-uid"})
+        self.assertEqual(json.loads(deletes[0].kwargs["data"])["preconditions"], {"uid": "lease-uid-1", "resourceVersion": "1"})
+
+    def test_failed_job_whose_logs_cannot_be_read_holds_the_lease(self):
+        self.conditions = [{"type": "Failed", "status": "True"}]
+        installation = self.installation()
+        original = installation.kubectl.side_effect
+
+        def unreadable_logs(command, *args, **kwargs):
+            if command == "logs":
+                raise OperationError("kubectl logs failed: container not found")
+            return original(command, *args, **kwargs)
+
+        installation.kubectl.side_effect = unreadable_logs
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaisesRegex(OperationError, "kubectl logs failed"):
+            with installation.lock():
+                installation.job("status", DIGEST)
+        lease = self.store.lease
+        self.assertIsNotNone(lease)
+        self.assertNotIn("leaseDurationSeconds", lease["spec"])
+        self.assertEqual(lease["metadata"]["annotations"]["registrystack.org/held-for-job"], "status-test")
+        self.assertIn("Lease directory-operator-lock retained while Job status-test", stderr.getvalue())
+
+    def test_unreadable_report_of_a_complete_job_also_holds_the_lease(self):
+        installation = self.installation()
+        original = installation.kubectl.side_effect
+        installation.kubectl.side_effect = (
+            lambda command, *args, **kwargs: "not a report" if command == "logs" else original(command, *args, **kwargs)
+        )
+        with redirect_stderr(io.StringIO()), self.assertRaises(OperationError):
+            with installation.lock():
+                installation.job("status", DIGEST)
+        self.assertEqual(self.store.lease["metadata"]["annotations"]["registrystack.org/held-for-job"], "status-test")
+
+    def test_a_held_lease_that_cannot_be_written_warns_that_it_will_expire(self):
+        self.conditions = []
+        installation = self.installation()
+        stderr = io.StringIO()
+        with patch("stack_operator.time", fake_clock()), redirect_stderr(stderr), self.assertRaises(OperationError):
+            with installation.lock():
+                self.store.fail("replace", CommandFailed("kubectl replace failed", "Error from server (Forbidden): no"))
+                installation.job("status", DIGEST)
+        self.assertIn("leaseDurationSeconds", self.store.lease["spec"])
+        self.assertIn("expires", stderr.getvalue())
+        self.assertIn("waits for Job status-test", stderr.getvalue())
 
 
 class RenderJobTest(unittest.TestCase):
@@ -1879,6 +1929,28 @@ class UpgradeRetryTest(unittest.TestCase):
         self.assertEqual(status["activePackageDigest"], OTHER_DIGEST)
         self.assertEqual(self.deployed, release_values(self.target, serve=True))
 
+    def test_finished_upgrade_says_so_before_the_receipt_check(self):
+        self.fail_helm = False
+        self.installation().apply()
+        applied = len(self.helm_inputs)
+        # A Lease left behind made the operator run the same upgrade again.
+        retry = self.installation()
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertIsNone(retry.apply())
+        self.assertEqual(stdout.getvalue(), f"BReg already serves {DIGEST}. Nothing to do.\n")
+        retry.stop.assert_not_called()
+        self.assertEqual([call.args[0] for call in retry.job.call_args_list], ["status"])
+        self.assertEqual(len(self.helm_inputs), applied)
+        self.assertIsNone(self.record)
+
+    def test_ledger_target_without_helm_serving_it_keeps_the_receipt_check(self):
+        self.fail_helm = False
+        self.installation().apply()
+        self.deployed = release_values(self.target, serve=False)
+        with self.assertRaisesRegex(OperationError, "current installation and activation"):
+            self.installation().apply()
+
     def test_retry_after_the_backup_window_resumes_with_the_original_receipt(self):
         self.backup_receipt(OTHER_DIGEST, "previous-activation", captured_at=datetime.now(timezone.utc) - timedelta(hours=2))
         self.interrupt()
@@ -2078,6 +2150,8 @@ class CommandLineTest(unittest.TestCase):
         self.events = []
         self.operations = {}
         self.policies = {}
+        self.store = FakeLease()
+        self.history = []
         self.write_receipt()
 
     def write_receipt(self, **overrides):
@@ -2115,10 +2189,25 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(args[1:5], [context, "restore-target", "--namespace", "directory"])
         return (self.helm if tool == "helm" else self.kubectl)(verb, rest, data)
 
+    def adopted_copy(self):
+        """A restored copy that was already adopted and serves, with Helm history to roll back to."""
+        self.claim["matches"] = True
+        self.deployed = release_values(self.target, serve=True)
+        self.history = [
+            {"revision": 4, "status": "superseded"}, {"revision": 5, "status": "deployed"},
+            {"revision": 6, "status": "pending-upgrade"},
+        ]
+
     def helm(self, verb, args, data):
+        if verb == "list" and "--all" in args:
+            self.events.append("helm release state")
+            return json.dumps(self.releases)
         if verb == "list":
             self.events.append("helm list")
             return json.dumps(self.releases)
+        if verb == "history":
+            self.events.append("helm history")
+            return json.dumps(self.history)
         if verb == "get":
             self.events.append("helm get values")
             return json.dumps(self.deployed)
@@ -2147,9 +2236,14 @@ class CommandLineTest(unittest.TestCase):
         if verb == "create" and args[0] == "--dry-run=client":
             return data
         body = json.loads(data) if data else {}
-        if verb == "create" and body["kind"] == "Lease":
-            self.events.append("lease acquire")
-            return json.dumps({"metadata": {"uid": "lease-uid"}})
+        result = self.store(verb, *args, data=data)
+        if result is not FakeLease.NOT_MINE:
+            event = {"create": "lease acquire", "delete": "lease release"}.get(self.store.calls[-1][0])
+            if event:
+                self.events.append(event)
+            return result
+        if verb == "get" and args[0] in ("jobs", "networkpolicies"):
+            return json.dumps({"items": []})
         if verb == "create" and body["kind"] == "NetworkPolicy":
             self.policies[body["metadata"]["name"]] = None
             return f"networkpolicy.networking.k8s.io/{body['metadata']['name']}"
@@ -2169,12 +2263,8 @@ class CommandLineTest(unittest.TestCase):
             return json.dumps({"status": {"conditions": [{"type": "Complete", "status": "True"}]}})
         if verb == "logs":
             return json.dumps(self.report(self.operations[args[0].removeprefix("job/")]))
-        if verb == "delete" and args[0] == "networkpolicy":
-            self.assertEqual(self.policies.pop(args[1]), f"{args[1]}-uid")
-            return ""
-        self.assertEqual((verb, args[0]), ("delete", "--raw"))
-        self.assertEqual(body["preconditions"], {"uid": "lease-uid"})
-        self.events.append("lease release")
+        self.assertEqual((verb, args[0]), ("delete", "networkpolicy"))
+        self.assertEqual(self.policies.pop(args[1]), f"{args[1]}-uid")
         return ""
 
     def report(self, kind):
@@ -2199,7 +2289,7 @@ class CommandLineTest(unittest.TestCase):
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "helm template serving", "helm list", "job claim-status", "job status",
+            "lease acquire", "helm release state", "helm template serving", "helm list", "job claim-status", "job status",
             "job claim-adopt", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
@@ -2222,7 +2312,7 @@ class CommandLineTest(unittest.TestCase):
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "helm template serving", "helm list", "helm get values", "job claim-status", "job status", "job status", "job doctor",
+            "lease acquire", "helm release state", "helm template serving", "helm list", "helm get values", "job claim-status", "job status", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
         self.assertEqual(json.loads(stdout)["activationId"], "restored-activation")
@@ -2288,7 +2378,7 @@ class CommandLineTest(unittest.TestCase):
         # can stop with a values file that stages no package.
         code, stdout, stderr = self.run_operator("stop", values={"casework": {"enabled": True, "serve": True}})
         self.assertEqual((code, stdout, stderr), (1, "", "registry-stack: Helm has no release to stop.\n"))
-        self.assertEqual(self.events, ["lease acquire", "helm list", "lease release"])
+        self.assertEqual(self.events, ["lease acquire", "helm release state", "helm list", "lease release"])
 
     def test_adopt_restored_refuses_a_missing_or_unreadable_receipt(self):
         cases = (
@@ -2307,7 +2397,7 @@ class CommandLineTest(unittest.TestCase):
                 code, stdout, stderr = self.adopt_restored()
                 self.assertEqual((code, stdout), (1, ""))
                 self.assertRegex(stderr, f"^registry-stack: {message}")
-                self.assertEqual(self.events, ["lease acquire", "lease release"])
+                self.assertEqual(self.events, ["lease acquire", "helm release state", "lease release"])
 
     def test_adopt_restored_resume_refuses_a_receipt_of_another_activation(self):
         self.claim["matches"] = True
@@ -2351,6 +2441,430 @@ class CommandLineTest(unittest.TestCase):
             "or a BReg report. Inspect them before retrying.\n"
         )
 
+    def test_every_operation_refuses_a_pending_release_and_names_the_repair(self):
+        self.adopted_copy()
+        self.releases = [{"name": "directory", "revision": "6", "status": "pending-upgrade"}]
+        receipt = str(self.receipt)
+        for action in (("status",), ("stop",), ("install",), ("upgrade", "--backup-receipt", receipt),
+                       (*ADOPT_RESTORED, "--backup-receipt", receipt)):
+            with self.subTest(action=action[0]):
+                self.events.clear()
+                code, stdout, stderr = self.run_operator(*action)
+                self.assertEqual((code, stdout), (1, ""))
+                self.assertIn("Helm release directory is in pending-upgrade at revision 6", stderr)
+                self.assertIn("helm --kube-context restore-target --namespace directory rollback directory 5", stderr)
+                self.assertIn("run the same command again", stderr)
+                self.assertFalse([event for event in self.events if event.startswith(("job ", "helm upgrade"))])
+                self.assertEqual(self.events[-1], "lease release")
+
+    def test_pending_install_has_no_revision_to_roll_back_to(self):
+        self.adopted_copy()
+        self.releases = [{"name": "directory", "revision": "1", "status": "pending-install"}]
+        self.history = [{"revision": 1, "status": "pending-install"}]
+        code, _, stderr = self.run_operator("status")
+        self.assertEqual(code, 1)
+        self.assertIn("pending-install at revision 1", stderr)
+        self.assertIn("no deployed revision", stderr)
+
+    def test_settled_release_runs_as_before(self):
+        self.adopted_copy()
+        self.releases = [{"name": "directory", "revision": "5", "status": "deployed"}]
+        code, stdout, stderr = self.run_operator("status")
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(json.loads(stdout)["database"]["activationId"], RESTORED_ACTIVATION)
+        self.assertNotIn("helm history", self.events)
+
+
+class FakeLease:
+    """One Lease as the API server keeps it: create, get, replace and delete with their preconditions."""
+
+    NOT_MINE = object()
+
+    def __init__(self):
+        self.lease = None
+        self.version = 0
+        self.failures = {}
+        self.calls = []
+
+    def fail(self, verb, error, times=1):
+        self.failures[verb] = [error] * times
+
+    def store(self, body):
+        self.version += 1
+        body = copy.deepcopy(body)
+        body["metadata"]["resourceVersion"] = str(self.version)
+        self.lease = body
+        return json.dumps(body)
+
+    def __call__(self, command, *args, data=None, **kwargs):
+        body = json.loads(data) if data else {}
+        if command == "create" and body.get("kind") == "Lease":
+            verb = "create"
+        elif command == "get" and args and args[0] == "lease":
+            verb = "get"
+        elif command == "replace" and body.get("kind") == "Lease":
+            verb = "replace"
+        elif command == "delete" and args and args[0] == "--raw" and "/leases/" in args[1]:
+            verb = "delete"
+        else:
+            return self.NOT_MINE
+        self.calls.append((verb, body))
+        if self.failures.get(verb):
+            error = self.failures[verb].pop(0)
+            if callable(error):
+                error = error(body)
+            if error is not None:
+                raise error
+        if verb == "create":
+            if self.lease is not None:
+                raise CommandFailed("kubectl create failed", 'Error from server (AlreadyExists): leases "x" already exists')
+            body["metadata"]["uid"] = f"lease-uid-{self.version + 1}"
+            return self.store(body)
+        if verb == "get":
+            return "" if self.lease is None else json.dumps(self.lease)
+        if verb == "replace":
+            if self.lease is None:
+                raise CommandFailed("kubectl replace failed", "Error from server (NotFound): not found")
+            if body["metadata"].get("resourceVersion") != self.lease["metadata"]["resourceVersion"]:
+                raise CommandFailed("kubectl replace failed", "Error from server (Conflict): the object has been modified")
+            body["metadata"]["uid"] = self.lease["metadata"]["uid"]
+            return self.store(body)
+        preconditions = body["preconditions"]
+        if self.lease is None:
+            raise CommandFailed("kubectl delete failed", "Error from server (NotFound): not found")
+        if (preconditions.get("uid") != self.lease["metadata"]["uid"]
+                or preconditions.get("resourceVersion", self.lease["metadata"]["resourceVersion"])
+                != self.lease["metadata"]["resourceVersion"]):
+            raise CommandFailed("kubectl delete failed", "Error from server (Conflict): Precondition failed")
+        self.lease = None
+        return ""
+
+    def holder(self):
+        return None if self.lease is None else self.lease["spec"].get("holderIdentity")
+
+
+def clock_with(on_sleep=None):
+    """A monotonic clock that moves only when the operator sleeps, with a hook for what happens meanwhile."""
+    now = [0.0]
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if on_sleep:
+            on_sleep(seconds)
+        now[0] += seconds
+
+    return SimpleNamespace(monotonic=lambda: now[0], sleep=sleep), slept
+
+
+TRANSIENT = "Unable to connect to the server: dial tcp 10.0.0.1:6443: connect: connection refused"
+
+
+class LeaseTest(unittest.TestCase):
+    """The operator Lease expires when its holder stops, and only a dead holder is taken over."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        values = Path(temporary.name) / "values.json"
+        values.write_text(json.dumps(PACKAGE_VALUES))
+        self.args = SimpleNamespace(
+            namespace="pilot", release="directory", kube_context="test-only",
+            kubectl_bin="kubectl", helm_bin="helm", chart=Path(temporary.name) / "chart", values=values, timeout=30,
+        )
+        self.store = FakeLease()
+        self.jobs = []
+        self.job_states = {}
+        self.policies = []
+        self.deleted = []
+        self.created = []
+
+    def kubectl(self, command, *args, data=None, **kwargs):
+        result = self.store(command, *args, data=data)
+        if result is not FakeLease.NOT_MINE:
+            return result
+        if command == "get" and args[0] == "jobs":
+            items = []
+            for name in self.jobs:
+                states = self.job_states.get(name, ["Complete"])
+                state = states.pop(0) if len(states) > 1 else states[0]
+                conditions = [] if state == "Active" else [{"type": state, "status": "True"}]
+                items.append({"metadata": {"name": name}, "status": {"conditions": conditions}})
+            return json.dumps({"items": items})
+        if command == "get" and args[0] == "networkpolicies":
+            return json.dumps({"items": [{"metadata": {"name": name}} for name in self.policies]})
+        if command == "delete" and args[0] == "networkpolicy":
+            self.deleted.append(args[1])
+            self.policies.remove(args[1])
+            return ""
+        if command == "create":
+            self.created.append(json.loads(data)["kind"])
+            return json.dumps({"metadata": {"uid": "created-uid"}})
+        raise self.failureException(f"Unexpected Kubernetes command {command} {args}")
+
+    def installation(self):
+        installation = Installation(self.args)
+        installation.kubectl = Mock(side_effect=self.kubectl)
+        return installation
+
+    def stale_lease(self, **spec):
+        """A Lease whose holder stopped renewing it."""
+        self.store.store({
+            "apiVersion": "coordination.k8s.io/v1", "kind": "Lease",
+            "metadata": {"name": "directory-operator-lock", "namespace": "pilot", "uid": "old-uid"},
+            "spec": {"holderIdentity": "crashed-run", "leaseDurationSeconds": 60, "acquireTime": "2026-12-10T01:00:00.000000Z",
+                     "renewTime": "2026-12-10T01:00:20.000000Z", "leaseTransitions": 0, **spec},
+        })
+
+    def test_new_lease_expires_and_is_released_by_uid_and_version(self):
+        installation = self.installation()
+        with installation.lock():
+            spec = self.store.lease["spec"]
+            self.assertEqual(spec["leaseDurationSeconds"], 60)
+            self.assertEqual(spec["holderIdentity"], installation.holder)
+            for field in ("acquireTime", "renewTime"):
+                self.assertRegex(spec[field], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$")
+            version = self.store.lease["metadata"]["resourceVersion"]
+        self.assertIsNone(self.store.lease)
+        delete = self.store.calls[-1]
+        self.assertEqual(delete[0], "delete")
+        self.assertEqual(delete[1]["preconditions"], {"uid": "lease-uid-1", "resourceVersion": version})
+
+    def test_renewal_replaces_the_renew_time_with_the_last_seen_version(self):
+        installation = self.installation()
+        with installation.lock():
+            before = copy.deepcopy(self.store.lease)
+            self.assertTrue(installation.renew_lease())
+            after = self.store.lease
+            self.assertEqual(after["spec"]["holderIdentity"], installation.holder)
+            self.assertEqual(after["spec"]["acquireTime"], before["spec"]["acquireTime"])
+            self.assertNotEqual(after["metadata"]["resourceVersion"], before["metadata"]["resourceVersion"])
+            replace = [body for verb, body in self.store.calls if verb == "replace"][-1]
+            self.assertEqual(replace["metadata"]["resourceVersion"], before["metadata"]["resourceVersion"])
+        self.assertIsNone(self.store.lease)
+
+    def test_background_renewal_keeps_the_lease_fresh(self):
+        installation = self.installation()
+        installation.lease_seconds = 0.3
+        with installation.lock():
+            import time as real_time
+            real_time.sleep(0.45)
+            renewals = [verb for verb, _ in self.store.calls].count("replace")
+        self.assertGreaterEqual(renewals, 2)
+        self.assertIsNone(self.store.lease)
+
+    def test_takeover_attempt_while_the_holder_still_renews_is_refused(self):
+        holder = self.installation()
+        with holder.lock():
+            contender = self.installation()
+            clock, slept = clock_with(lambda seconds: holder.renew_lease())
+            with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+                with self.assertRaisesRegex(OperationError, "^Cannot acquire Lease directory-operator-lock"):
+                    with contender.lock():
+                        self.fail("The contender ran while the holder still renewed the Lease.")
+            self.assertEqual(slept[0], 60)
+            self.assertEqual(self.store.holder(), holder.holder)
+        self.assertIsNone(self.store.lease)
+
+    def test_two_contenders_for_a_dead_holder_one_wins(self):
+        self.stale_lease()
+        second = self.installation()
+
+        def first_takes_over_meanwhile(seconds):
+            # The first contender finished its own wait and replaced the Lease.
+            lease = copy.deepcopy(self.store.lease)
+            lease["spec"].update(holderIdentity="first-contender", leaseTransitions=1)
+            self.store.store(lease)
+
+        clock, _ = clock_with(first_takes_over_meanwhile)
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "^Cannot acquire Lease"):
+                with second.lock():
+                    self.fail("Both contenders took the Lease.")
+        self.assertEqual(self.store.holder(), "first-contender")
+
+    def test_takeover_of_a_dead_holder_waits_for_its_job_and_removes_finished_policies(self):
+        self.stale_lease(leaseTransitions=2)
+        self.jobs = ["directory-breg-apply-succ-1", "directory-breg-status-2"]
+        self.job_states = {"directory-breg-apply-succ-1": ["Active", "Active", "Complete"]}
+        self.policies = ["directory-breg-apply-succ-1", "directory-breg-orphan-3"]
+        installation = self.installation()
+        clock, slept = clock_with()
+        stderr = io.StringIO()
+        with patch("stack_operator.time", clock), redirect_stderr(stderr):
+            with installation.lock():
+                spec = self.store.lease["spec"]
+                self.assertEqual(spec["holderIdentity"], installation.holder)
+                self.assertEqual(spec["leaseTransitions"], 3)
+                self.assertEqual(spec["leaseDurationSeconds"], 60)
+                self.assertEqual(self.policies, [])
+                self.assertEqual(sorted(self.deleted), ["directory-breg-apply-succ-1", "directory-breg-orphan-3"])
+        self.assertEqual(slept[0], 60)
+        self.assertGreaterEqual(len(slept), 3)
+        self.assertIn("taken over from a holder that stopped renewing it", stderr.getvalue())
+        self.assertIn("directory-breg-apply-succ-1", stderr.getvalue())
+        self.assertIsNone(self.store.lease)
+
+    def test_takeover_keeps_the_lease_when_the_earlier_job_does_not_finish(self):
+        self.stale_lease()
+        self.jobs = ["directory-breg-apply-succ-1"]
+        self.job_states = {"directory-breg-apply-succ-1": ["Active"]}
+        self.policies = ["directory-breg-apply-succ-1"]
+        installation = self.installation()
+        clock, _ = clock_with()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "directory-breg-apply-succ-1 is still running"):
+                with installation.lock():
+                    self.fail("The operation ran beside an active Job.")
+        lease = self.store.lease
+        self.assertNotIn("leaseDurationSeconds", lease["spec"])
+        self.assertEqual(lease["metadata"]["annotations"]["registrystack.org/held-for-job"], "directory-breg-apply-succ-1")
+        self.assertEqual(self.policies, ["directory-breg-apply-succ-1"])
+
+    def test_old_lease_without_a_duration_is_refused_at_once(self):
+        self.stale_lease()
+        del self.store.lease["spec"]["leaseDurationSeconds"]
+        installation = self.installation()
+        clock, slept = clock_with()
+        with patch("stack_operator.time", clock), self.assertRaisesRegex(OperationError, "^Cannot acquire Lease"):
+            with installation.lock():
+                self.fail("An old Lease was taken over.")
+        self.assertEqual(slept, [])
+        self.assertEqual(self.store.holder(), "crashed-run")
+
+    def test_held_lease_is_refused_and_names_its_job(self):
+        self.stale_lease()
+        del self.store.lease["spec"]["leaseDurationSeconds"]
+        self.store.lease["metadata"]["annotations"] = {"registrystack.org/held-for-job": "directory-breg-apply-succ-1"}
+        installation = self.installation()
+        clock, slept = clock_with()
+        with patch("stack_operator.time", clock), self.assertRaisesRegex(
+            OperationError, "held for Job directory-breg-apply-succ-1, whose outcome is uncertain",
+        ):
+            with installation.lock():
+                self.fail("A held Lease was taken over.")
+        self.assertEqual(slept, [])
+
+    def test_lease_released_while_waiting_is_created_again(self):
+        self.stale_lease()
+
+        def released(seconds):
+            self.store.lease = None
+
+        installation = self.installation()
+        clock, _ = clock_with(released)
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with installation.lock():
+                self.assertEqual(self.store.holder(), installation.holder)
+        self.assertIsNone(self.store.lease)
+
+    def test_create_whose_response_was_lost_keeps_the_lease_without_creating_again(self):
+        def stored_then_lost(body):
+            # The API server stored the Lease, then the connection dropped.
+            body = copy.deepcopy(body)
+            body["metadata"]["uid"] = "lease-uid-1"
+            self.store.store(body)
+            return CommandTimedOut("kubectl create timed out")
+
+        self.store.fail("create", stored_then_lost)
+        installation = self.installation()
+        with installation.lock():
+            self.assertEqual(self.store.holder(), installation.holder)
+        self.assertEqual([verb for verb, _ in self.store.calls].count("create"), 1)
+        self.assertIsNone(self.store.lease)
+
+    def test_fencing_stops_before_a_change_once_the_lease_names_another_holder(self):
+        installation = self.installation()
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "Lease directory-operator-lock .*another operation"):
+                with installation.lock():
+                    lease = copy.deepcopy(self.store.lease)
+                    lease["spec"]["holderIdentity"] = "later-run"
+                    self.store.store(lease)
+                    installation.create_upgrade_record({"version": "1"})
+        self.assertEqual(self.created, [])
+        # The other run's Lease is left in place.
+        self.assertEqual(self.store.holder(), "later-run")
+
+    def test_fencing_stops_after_a_renewal_found_the_lease_gone(self):
+        installation = self.installation()
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "Lease directory-operator-lock .*was lost"):
+                with installation.lock():
+                    self.store.lease = None
+                    self.assertFalse(installation.renew_lease())
+                    installation.helm_apply(Path("chart"), {}, "Apply Helm release")
+        self.assertEqual(self.created, [])
+
+    def test_fencing_stops_when_renewal_has_failed_for_most_of_the_duration(self):
+        installation = self.installation()
+        clock, _ = clock_with()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "not renewed"):
+                with installation.lock():
+                    clock.sleep(50)
+                    installation.fence()
+
+    def test_lease_taken_over_meanwhile_is_not_released_by_the_old_holder(self):
+        installation = self.installation()
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            with installation.lock():
+                lease = copy.deepcopy(self.store.lease)
+                lease["spec"]["holderIdentity"] = "later-run"
+                self.store.store(lease)
+        self.assertEqual(self.store.holder(), "later-run")
+        self.assertIn("another operation", stderr.getvalue())
+
+    def test_reads_retry_while_the_api_server_is_unreachable(self):
+        installation = Installation(self.args)
+        outcomes = [CommandFailed("kubectl get failed", TRANSIENT), CommandTimedOut("kubectl get timed out"), "{}"]
+
+        def flaky(args, label, data=None, timeout=60):
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        clock, slept = clock_with()
+        with patch("stack_operator.time", clock), patch("stack_operator.command_output", side_effect=flaky):
+            self.assertEqual(installation.kubectl("get", "lease", "x", "-o", "json"), "{}")
+        self.assertEqual(len(slept), 2)
+
+    def test_reads_do_not_retry_a_refusal_and_creates_never_retry(self):
+        installation = Installation(self.args)
+        clock, slept = clock_with()
+        for verb, error in (
+            ("get", CommandFailed("kubectl get failed", "Error from server (Forbidden): jobs is forbidden")),
+            ("create", CommandFailed("kubectl create failed", TRANSIENT)),
+            ("create", CommandTimedOut("kubectl create timed out")),
+        ):
+            with self.subTest(verb=verb, error=error):
+                runner = Mock(side_effect=error)
+                with patch("stack_operator.time", clock), patch("stack_operator.command_output", runner):
+                    with self.assertRaises(OperationError):
+                        installation.kubectl(verb, "-f", "-")
+                self.assertEqual(runner.call_count, 1)
+        self.assertEqual(slept, [])
+
+    def test_reads_stop_retrying_after_a_few_minutes(self):
+        installation = Installation(self.args)
+        runner = Mock(side_effect=CommandFailed("kubectl get failed", TRANSIENT))
+        clock, slept = clock_with()
+        with patch("stack_operator.time", clock), patch("stack_operator.command_output", runner):
+            with self.assertRaises(CommandFailed):
+                installation.kubectl("get", "jobs")
+        self.assertGreater(sum(slept), 60)
+        self.assertLessEqual(sum(slept), 300)
+
+    def test_release_retries_a_lost_connection(self):
+        installation = self.installation()
+        clock, slept = clock_with()
+        with patch("stack_operator.time", clock):
+            with installation.lock():
+                self.store.fail("delete", CommandFailed("kubectl delete failed", TRANSIENT))
+        self.assertIsNone(self.store.lease)
+        self.assertEqual(len(slept), 1)
 
 if __name__ == "__main__":
     unittest.main()

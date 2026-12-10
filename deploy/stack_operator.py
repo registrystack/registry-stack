@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import uuid
@@ -50,6 +51,23 @@ BREG_JOB_TEMPLATE = "templates/breg-operation-job.yaml"
 COORDINATOR_JOB_TEMPLATE = "templates/coordinator-operation-job.yaml"
 COORDINATOR_BUNDLE_OPERATIONS = ("plan", "apply-initial", "deployment-status")
 MAX_OPERATOR_REFERENCE_BYTES = 256
+# The operator Lease expires this long after its holder last renewed it, so a
+# run that crashed or lost the API server stops blocking the next one.
+LEASE_SECONDS = 60
+# A Lease kept for a Job whose outcome nobody read names that Job and never
+# expires. A person inspects the Job and ledger, then deletes it.
+HELD_FOR_JOB = "registrystack.org/held-for-job"
+OPERATION_COMPONENTS = "app.kubernetes.io/component in (breg-operation,coordinator-operation)"
+# kubectl and Helm print these when they could not reach the API server, or
+# the API server could not answer yet. Only reads and the Lease's own renewal
+# and release are repeated after them.
+UNREACHABLE = re.compile(
+    r"Unable to connect to the server|connection refused|connection reset|i/o timeout|TLS handshake timeout"
+    r"|unexpected EOF|Kubernetes cluster unreachable|context deadline exceeded|no route to host"
+    r"|the server is currently unable to handle the request|net/http: request canceled|http2: "
+    r"|Error from server \((?:Timeout|ServiceUnavailable|InternalError|TooManyRequests)\)",
+)
+RETRY_SECONDS = 180
 BREG_SUCCESSOR_WARNINGS = (
     "warning: Review authority bindings are absent; affected retained Proposals will require rebase or cancellation after activation.",
     "warning: The retained Review closure could not be verified; affected Proposals will require rebase or cancellation after activation.",
@@ -58,6 +76,10 @@ BREG_SUCCESSOR_WARNINGS = (
 
 class OperationError(Exception):
     """A failed precondition or a refused operation."""
+
+
+class CommandTimedOut(OperationError):
+    """The command did not finish. Whatever it asked for may still have happened."""
 
 
 class CommandFailed(OperationError):
@@ -365,7 +387,7 @@ def command_output(args, label, data=None, timeout=60):
     except FileNotFoundError as error:
         raise OperationError(f"Required command is unavailable: {args[0]}") from error
     except subprocess.TimeoutExpired as error:
-        raise OperationError(
+        raise CommandTimedOut(
             f"{label} timed out. Inspect its state before retrying.{stderr_tail(error.stderr)}"
         ) from error
     if result.returncode:
@@ -374,6 +396,39 @@ def command_output(args, label, data=None, timeout=60):
             result.stderr,
         )
     return result.stdout
+
+
+def unreachable(error):
+    """Whether a failed command could not reach the API server, so repeating a read may succeed."""
+    return isinstance(error, CommandTimedOut) or (
+        isinstance(error, CommandFailed) and bool(UNREACHABLE.search(error.stderr or ""))
+    )
+
+
+def retrying(call, budget=RETRY_SECONDS):
+    """Repeat a call that is safe to repeat while the API server is unreachable, for a few minutes at most."""
+    deadline = time.monotonic() + budget
+    delay = 1
+    while True:
+        try:
+            return call()
+        except OperationError as error:
+            if not unreachable(error) or time.monotonic() + delay > deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 30)
+
+
+def micro_time():
+    """The current time as a Kubernetes MicroTime."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def job_finished(job):
+    return any(
+        condition.get("status") == "True" and condition.get("type") in {"Complete", "Failed"}
+        for condition in (job.get("status") or {}).get("conditions") or []
+    )
 
 
 def decode_json(output, label):
@@ -501,6 +556,13 @@ class Installation:
         self.selector = f"app.kubernetes.io/instance={args.release}"
         self.upgrade_record_name = f"{args.release}-operator-upgrade"
         self.active_job = None
+        self.lease_name = f"{args.release}-operator-lock"
+        self.lease_seconds = LEASE_SECONDS
+        self.lease = None
+        self.holder = None
+        self.lease_lost = None
+        self.renewed_at = None
+        self.renewal = None
         self.target = decode_json(args.values.read_text(), "Operator values")
 
     @property
@@ -516,56 +578,349 @@ class Installation:
             if value is None:
                 raise OperationError(f"The values file has no {path}. Add it for the staged BReg package.")
 
-    def kubectl(self, *args, data=None, timeout=60):
-        return command_output([*self.kube, *args], f"kubectl {args[0]}", data, timeout)
+    def kubectl(self, *args, data=None, timeout=60, retry=True):
+        def call():
+            return command_output([*self.kube, *args], f"kubectl {args[0]}", data, timeout)
+        # A read is safe to repeat. A change whose first attempt may have
+        # reached the API server is never repeated.
+        return retrying(call) if retry and args[0] in ("get", "logs") else call()
 
     def releases(self):
-        output = command_output(
+        output = retrying(lambda: command_output(
             [*self.helm, "list", "--filter", f"^{re.escape(self.args.release)}$", "-o", "json"],
             "Read Helm releases",
-        )
+        ))
         return decode_json(output, "helm list")
 
     def values(self, *, all_values=True):
-        output = command_output(
+        output = retrying(lambda: command_output(
             [*self.helm, "get", "values", self.args.release, "-o", "json", *(["--all"] if all_values else [])],
             "Read current Helm values",
-        )
+        ))
         return decode_json(output, "helm get values")
 
-    @contextlib.contextmanager
-    def lock(self):
-        name = f"{self.args.release}-operator-lock"
+    def require_settled_release(self):
+        """Refuse a Helm release that an interrupted Helm command left pending, and name its repair."""
+        release = self.args.release
+        output = retrying(lambda: command_output(
+            [*self.helm, "list", "--all", "--filter", f"^{re.escape(release)}$", "-o", "json"],
+            "Read the Helm release state",
+        ))
+        for item in decode_json(output, "helm list --all") or []:
+            state = str(item.get("status", ""))
+            if not state.startswith("pending-"):
+                continue
+            history = decode_json(retrying(lambda: command_output(
+                [*self.helm, "history", release, "-o", "json"], "Read the Helm release history",
+            )), "helm history")
+            deployed = [entry.get("revision") for entry in history or [] if entry.get("status") == "deployed"]
+            if deployed:
+                rollback = shlex.join([*self.helm, "rollback", release, str(max(deployed))])
+                repair = f"roll Helm back to its last deployed revision with `{rollback}`"
+            else:
+                repair = "repair the release by hand: Helm has no deployed revision to roll back to"
+            raise OperationError(
+                f"Helm release {release} is in {state} at revision {item.get('revision')}. An earlier Helm "
+                "command stopped before it finished, and Helm refuses every later change until it is repaired. "
+                f"Once no Helm command or operator is running, {repair}, then run the same command again."
+            )
+
+    def read_lease(self, once=False, timeout=60):
+        args = ("get", "lease", self.lease_name, "--ignore-not-found", "-o", "json")
+        output = self.kubectl(*args, timeout=timeout, retry=not once)
+        return decode_json(output, "Lease") if output.strip() else None
+
+    def lease_body(self, lease, **spec):
+        body = copy.deepcopy(lease)
+        body["metadata"].pop("managedFields", None)
+        body["spec"] = {**body.get("spec", {}), **spec}
+        return body
+
+    def lease_is_mine(self, lease):
+        return (lease is not None and (lease.get("spec") or {}).get("holderIdentity") == self.holder
+                and lease["metadata"].get("uid") == self.lease["metadata"].get("uid"))
+
+    def acquire_lease(self):
+        name = self.lease_name
+        refusal = OperationError(f"Cannot acquire Lease {name}. Check for another operation and inspect its Jobs.")
+        self.holder = str(uuid.uuid4())
+        self.lease_lost = None
+        now = micro_time()
         document = {
             "apiVersion": "coordination.k8s.io/v1",
             "kind": "Lease",
             "metadata": {"name": name, "namespace": self.args.namespace},
-            "spec": {"holderIdentity": str(uuid.uuid4())},
+            "spec": {"holderIdentity": self.holder, "leaseDurationSeconds": self.lease_seconds,
+                     "acquireTime": now, "renewTime": now, "leaseTransitions": 0},
         }
         try:
-            lease = decode_json(self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(document)), "Lease")
+            self.lease = decode_json(self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(document)), "Lease")
         except OperationError as error:
-            raise OperationError(f"Cannot acquire Lease {name}. Check for another operation and inspect its Jobs.") from error
+            # The create is not repeated. Reading the Lease shows whether it
+            # reached the API server or another operation holds the Lease.
+            try:
+                existing = self.read_lease()
+            except OperationError:
+                raise refusal from error
+            if existing is None:
+                raise refusal from error
+            if (existing.get("spec") or {}).get("holderIdentity") == self.holder:
+                self.lease = existing
+            else:
+                self.lease = self.take_over(existing, refusal)
+        self.renewed_at = time.monotonic()
+
+    def take_over(self, lease, refusal):
+        """Take a Lease over only after its holder left it unchanged for a full duration."""
+        name = self.lease_name
+        metadata, spec = lease.get("metadata") or {}, lease.get("spec") or {}
+        job = (metadata.get("annotations") or {}).get(HELD_FOR_JOB)
+        if job:
+            raise OperationError(
+                f"Lease {name} is held for Job {job}, whose outcome is uncertain. Inspect the Job and the product "
+                f"ledger, then delete the Lease with `kubectl delete lease {name}` and run the command again."
+            )
+        duration = spec.get("leaseDurationSeconds")
+        if type(duration) is not int or not 1 <= duration <= 3600 or not spec.get("renewTime"):
+            raise refusal
+        observed = (spec.get("holderIdentity"), spec.get("renewTime"), metadata.get("resourceVersion"))
+        print(f"registry-stack: Lease {name} exists. Waiting {duration} seconds to see whether its holder still "
+              "renews it.", file=sys.stderr)
+        # Wait by this process's own clock. The Lease's times come from
+        # another machine's clock and are only compared for change.
+        time.sleep(duration)
+        try:
+            current = self.read_lease()
+        except OperationError as error:
+            raise refusal from error
+        if current is None:
+            document = self.lease_body(lease, **spec)
+            document["metadata"] = {"name": name, "namespace": self.args.namespace}
+            return self.create_lease_once(document, refusal)
+        spec = current.get("spec") or {}
+        if (spec.get("holderIdentity"), spec.get("renewTime"), current["metadata"].get("resourceVersion")) != observed:
+            raise refusal
+        now = micro_time()
+        body = self.lease_body(
+            current, holderIdentity=self.holder, leaseDurationSeconds=self.lease_seconds, acquireTime=now,
+            renewTime=now, leaseTransitions=int(spec.get("leaseTransitions") or 0) + 1,
+        )
+        try:
+            taken = decode_json(self.kubectl("replace", "-f", "-", "-o", "json", data=json.dumps(body)), "Lease")
+        except OperationError as error:
+            # A conflict means another operation took it first. A lost
+            # response may still have stored this replace.
+            try:
+                taken = self.read_lease()
+            except OperationError:
+                raise refusal from error
+            if taken is None or (taken.get("spec") or {}).get("holderIdentity") != self.holder:
+                raise refusal from error
+        print(f"registry-stack: Lease {name} taken over from a holder that stopped renewing it.", file=sys.stderr)
+        return taken
+
+    def create_lease_once(self, document, refusal):
+        now = micro_time()
+        document["spec"] = {"holderIdentity": self.holder, "leaseDurationSeconds": self.lease_seconds,
+                            "acquireTime": now, "renewTime": now,
+                            "leaseTransitions": int(document["spec"].get("leaseTransitions") or 0) + 1}
+        try:
+            return decode_json(self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(document)), "Lease")
+        except OperationError as error:
+            try:
+                created = self.read_lease()
+            except OperationError:
+                raise refusal from error
+            if created is None or (created.get("spec") or {}).get("holderIdentity") != self.holder:
+                raise refusal from error
+            return created
+
+    def renew_lease(self, once=False):
+        """Renew the Lease once. Record a loss when it is gone or names another holder."""
+        timeout = max(1, int(self.lease_seconds / 3))
+        current = self.read_lease(once=once, timeout=timeout)
+        if current is None:
+            self.lease_lost = "was lost: it no longer exists"
+            return False
+        if not self.lease_is_mine(current):
+            self.lease_lost = "was lost: another operation holds it"
+            return False
+        body = self.lease_body(current, renewTime=micro_time())
+        output = self.kubectl("replace", "-f", "-", "-o", "json", data=json.dumps(body), timeout=timeout)
+        self.lease = decode_json(output, "Lease")
+        self.renewed_at = time.monotonic()
+        return True
+
+    def keep_renewing(self, stopped):
+        interval = self.lease_seconds / 3
+        delay = interval
+        failing = False
+        while not stopped.wait(delay):
+            # This loop is the renewal's retry: each attempt is single and
+            # short, and a failed one is tried again sooner. Fencing refuses
+            # the next change once the Lease has gone unrenewed for most of
+            # its duration.
+            try:
+                if not self.renew_lease(once=True):
+                    return
+                delay, failing = interval, False
+            except OperationError as error:
+                if not failing:
+                    print(f"registry-stack: Lease {self.lease_name} was not renewed. Retrying. {error}", file=sys.stderr)
+                delay, failing = min(2, interval), True
+
+    def start_renewal(self):
+        stopped = threading.Event()
+        thread = threading.Thread(target=self.keep_renewing, args=(stopped,), daemon=True)
+        thread.start()
+        self.renewal = (stopped, thread)
+
+    def stop_renewal(self):
+        if self.renewal:
+            stopped, thread = self.renewal
+            stopped.set()
+            thread.join()
+            self.renewal = None
+
+    def fence(self):
+        """Refuse the next change unless this run still holds the Lease."""
+        if self.holder is None:
+            return
+        name = self.lease_name
+        if self.lease_lost:
+            raise OperationError(f"Lease {name} {self.lease_lost}. Stopping before the next change. "
+                                 "Inspect the release, its Jobs and the product ledger.")
+        age = time.monotonic() - self.renewed_at
+        if age > self.lease_seconds * 3 / 4:
+            raise OperationError(f"Lease {name} was not renewed for {int(age)} seconds, so another operation may take "
+                                 "it over. Stopping before the next change. Inspect the release and its Jobs.")
+        current = self.read_lease()
+        if not self.lease_is_mine(current):
+            self.lease_lost = "was lost: it no longer exists" if current is None else "was lost: another operation holds it"
+            raise OperationError(f"Lease {name} {self.lease_lost}. Stopping before the next change. "
+                                 "Inspect the release, its Jobs and the product ledger.")
+
+    def settle_operation_jobs(self):
+        """Wait for any operation Job an earlier run left running, then remove finished Jobs' policies."""
+        selector = f"{self.selector},{OPERATION_COMPONENTS}"
+        deadline = time.monotonic() + self.args.timeout
+        reported = set()
+        while True:
+            jobs = decode_json(self.kubectl("get", "jobs", "-l", selector, "-o", "json"), "Operation Jobs")
+            items = jobs.get("items") or []
+            active = [job["metadata"]["name"] for job in items if not job_finished(job)]
+            if not active:
+                break
+            if time.monotonic() >= deadline:
+                self.active_job = active[0]
+                raise OperationError(
+                    f"Operation Job {active[0]} is still running. The Lease stays held for it. "
+                    "Inspect the Job and the product ledger."
+                )
+            for name in set(active) - reported:
+                print(f"registry-stack: Waiting for operation Job {name} from an earlier run to finish.", file=sys.stderr)
+            reported.update(active)
+            time.sleep(2)
+        policies = decode_json(self.kubectl("get", "networkpolicies", "-l", selector, "-o", "json"), "Operation NetworkPolicies")
+        for policy in policies.get("items") or []:
+            name = policy["metadata"]["name"]
+            self.remove_policy(name, name)
+
+    def hold_lease(self):
+        """Keep the Lease without an expiry for the Job whose outcome is uncertain."""
+        name, job = self.lease_name, self.active_job
+        print(f"Lease {name} retained while Job {job} has an uncertain outcome.", file=sys.stderr)
+        deadline = time.monotonic() + RETRY_SECONDS
+        delay = 1
+        while True:
+            error = None
+            try:
+                current = self.read_lease()
+                if not self.lease_is_mine(current):
+                    print(f"registry-stack: Lease {name} is no longer held by this operation and was left in place.",
+                          file=sys.stderr)
+                    return
+                body = self.lease_body(current)
+                body["spec"].pop("leaseDurationSeconds", None)
+                body["metadata"].setdefault("annotations", {})[HELD_FOR_JOB] = job
+                self.lease = decode_json(self.kubectl("replace", "-f", "-", "-o", "json", data=json.dumps(body)), "Lease")
+                return
+            except OperationError as failure:
+                error = failure
+            if not unreachable(error) or time.monotonic() + delay > deadline:
+                break
+            time.sleep(delay)
+            delay = min(delay * 2, 30)
+        print(
+            f"registry-stack: Lease {name} could not be kept for Job {job}, so it expires about "
+            f"{self.lease_seconds} seconds after its last renewal. The next operation waits for Job {job} to "
+            f"finish before it continues. {error}",
+            file=sys.stderr,
+        )
+
+    def release_lease(self, failed):
+        name = self.lease_name
+        path = f"/apis/coordination.k8s.io/v1/namespaces/{self.args.namespace}/leases/{name}"
+        deadline = time.monotonic() + RETRY_SECONDS
+        delay = 1
+        while True:
+            metadata = self.lease["metadata"]
+            preconditions = {"uid": metadata["uid"]}
+            if metadata.get("resourceVersion"):
+                preconditions["resourceVersion"] = metadata["resourceVersion"]
+            options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": preconditions}
+            try:
+                self.kubectl("delete", "--raw", path, "-f", "-", data=json.dumps(options))
+                return
+            except OperationError as error:
+                failure = error
+            try:
+                current = self.read_lease()
+            except OperationError:
+                current = self.lease
+            if current is None:
+                return
+            if not self.lease_is_mine(current):
+                print(f"registry-stack: Lease {name} is now held by another operation and was left in place.",
+                      file=sys.stderr)
+                return
+            if current["metadata"].get("resourceVersion") != metadata.get("resourceVersion"):
+                # A renewal whose response was lost changed the version.
+                self.lease = current
+            elif not unreachable(failure) or time.monotonic() + delay > deadline:
+                break
+            else:
+                time.sleep(delay)
+                delay = min(delay * 2, 30)
+            if time.monotonic() > deadline:
+                break
+        # Keep the operation's own failure as the reported error.
+        message = f"Lease {name} was not released. Delete it once no operation is running. {failure}"
+        if not failed:
+            raise OperationError(message) from failure
+        print(f"registry-stack: {message}", file=sys.stderr)
+
+    @contextlib.contextmanager
+    def lock(self):
+        self.acquire_lease()
         failed = False
         try:
+            self.start_renewal()
+            # A Lease that expired or was deleted can leave a Job running.
+            self.settle_operation_jobs()
             yield
         except BaseException:
             failed = True
             raise
         finally:
-            if self.active_job:
-                print(f"Lease {name} retained while Job {self.active_job} has an uncertain outcome.", file=sys.stderr)
+            self.stop_renewal()
+            if self.lease_lost:
+                print(f"registry-stack: Lease {self.lease_name} {self.lease_lost} and was left in place.", file=sys.stderr)
+            elif self.active_job:
+                self.hold_lease()
             else:
-                path = f"/apis/coordination.k8s.io/v1/namespaces/{self.args.namespace}/leases/{name}"
-                options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": lease["metadata"]["uid"]}}
-                try:
-                    self.kubectl("delete", "--raw", path, "-f", "-", data=json.dumps(options))
-                except OperationError as error:
-                    # Keep the operation's own failure as the reported error.
-                    message = f"Lease {name} was not released. Delete it once no operation is running. {error}"
-                    if not failed:
-                        raise OperationError(message) from error
-                    print(f"registry-stack: {message}", file=sys.stderr)
+                self.release_lease(failed)
+            self.holder = None
 
     def render_job(self, kind, overrides=None, *, product="breg"):
         coordinator_initial = product == "coordinator" and kind == "apply-initial"
@@ -614,6 +969,7 @@ class Installation:
             prior = self.kubectl("get", "job", name, "--ignore-not-found", "-o", "name")
             if prior.strip():
                 raise OperationError(f"Reviewed Coordinator Job {name} already exists. Inspect its outcome and deployment-status before retrying.")
+        self.fence()
         if policy:
             self.kubectl("create", "-f", "-", "-o", "name", data=json.dumps(policy))
         # If creation times out, the Job might still exist. Leave the lock for
@@ -643,7 +999,6 @@ class Installation:
                 if condition.get("status") == "True" and condition.get("type") in {"Complete", "Failed"}
             ), None)
             if terminal:
-                self.active_job = None
                 break
             time.sleep(2)
         if terminal is None:
@@ -656,6 +1011,9 @@ class Installation:
         output = self.kubectl("logs", f"job/{name}", "--container", f"{product}ctl")
         label = "BReg" if product == "breg" else "Coordinator"
         report = decode_job_report(output, kind, name, label)
+        # Only a report that was read and decoded makes the outcome known. A
+        # Failed Job can mean its Pod was deleted while the command still ran.
+        self.active_job = None
         command = "apply" if product == "coordinator" and kind == "apply-initial" else kind
         if (terminal != "Complete" or report.get("ok") is not True
                 or (product == "coordinator" and report.get("command") != command)):
@@ -705,6 +1063,7 @@ class Installation:
                 or not coordinator_active_matches(observed, digest, self.coordinator_database_id)
                 or observed["activationId"] != active["activationId"]):
             raise OperationError("The live activation differs from the recorded Coordinator activation in the reviewed Job.")
+        self.fence()
         try:
             created = decode_json(
                 self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(expected)),
@@ -753,6 +1112,7 @@ class Installation:
             )
 
     def stop(self):
+        self.fence()
         releases = self.releases()
         if not releases:
             raise OperationError("Helm has no release to stop.")
@@ -974,6 +1334,7 @@ class Installation:
             self.helm_apply(chart, values, label)
 
     def helm_apply(self, chart, values, label):
+        self.fence()
         command_output([
             *self.helm, "upgrade", "--install", self.args.release, str(chart),
             "-f", "-", "--wait", f"--timeout={self.args.timeout}s",
@@ -1037,6 +1398,7 @@ class Installation:
             "immutable": True,
             "data": data,
         }
+        self.fence()
         created = decode_json(self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(record)), "Upgrade checkpoint")
         if created.get("data") != data or created.get("immutable") is not True or not created["metadata"].get("uid"):
             raise OperationError("The upgrade checkpoint did not preserve the accepted inputs.")
@@ -1045,6 +1407,7 @@ class Installation:
     def remove_upgrade_record(self, record):
         path = f"/api/v1/namespaces/{self.args.namespace}/configmaps/{self.upgrade_record_name}"
         options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": record["metadata"]["uid"]}}
+        self.fence()
         try:
             self.kubectl("delete", "--raw", path, "-f", "-", data=json.dumps(options))
         except OperationError:
@@ -1101,6 +1464,7 @@ class Installation:
         for reviewed in missing:
             name = reviewed["metadata"]["name"]
             try:
+                self.fence()
                 output = self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(reviewed))
             except OperationError as error:
                 # A timeout, lost response or concurrent create may have stored
@@ -1155,6 +1519,11 @@ class Installation:
                 raise OperationError("Helm does not identify the predecessor or candidate of the pending upgrade.")
 
         status, _ = self.job("status", digest)
+        if (record is None and status.get("activePackageDigest") == digest
+                and self.values(all_values=False) == release_values(self.target, serve=True)):
+            verify_active(status, digest, self.args.database_id)
+            print(f"BReg already serves {digest}. Nothing to do.")
+            return None
         committed = previous != digest and status.get("activePackageDigest") == digest
         verify_active(status, digest if committed else previous, self.args.database_id)
         activation_id = previous_activation(status, previous) if committed else status["activationId"]
@@ -1472,6 +1841,7 @@ def run_operation(args):
     if args.action != "stop":
         installation.require_staged_package()
     with installation.lock():
+        installation.require_settled_release()
         if getattr(args, "bundle_review", None) is not None and args.action in ("status", "stop"):
             installation.check_serving_render()
         if args.action == "status":
@@ -1491,8 +1861,8 @@ def run_operation(args):
             print("Serving workloads are stopped. Helm keeps the release stopped until install, with the same values, or upgrade reopens it.")
         elif args.action == "adopt-restored":
             print(json.dumps(installation.adopt(), indent=2))
-        else:
-            print(json.dumps(installation.apply(), indent=2))
+        elif (result := installation.apply()) is not None:
+            print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
