@@ -2663,7 +2663,7 @@ class OperatorRenderTest(OperatorValues):
     def installation(self):
         installation = self.operator.Installation(self.args)
 
-        def kubectl(*args, data=None, timeout=60):
+        def kubectl(*args, data=None, timeout=60, retry=True):
             # Stands in for "kubectl create --dry-run=client -o json".
             self.assertEqual(args[:2], ("create", "--dry-run=client"))
             converted = run([YQ, "-o=json", "-I=0", "."], input=data)
@@ -2749,6 +2749,7 @@ class OperatorCommandTest(OperatorValues):
     """
 
     DATABASE_ID = "directory-db"
+    COMPLETE = {"conditions": [{"type": "Complete", "status": "True"}]}
 
     def setUp(self):
         super().setUp()
@@ -2759,6 +2760,7 @@ class OperatorCommandTest(OperatorValues):
         self.applied = []  # The (BReg, Session, host) serve flags of each release apply.
         self.review_ports = []
         self.checkpoints = []  # Upgrade checkpoints the operator created.
+        self.lease = None  # The operator's Lease, as the API server holds it.
 
     def helm(self, args, data):
         command = args[5]
@@ -2819,12 +2821,41 @@ class OperatorCommandTest(OperatorValues):
                     self.checkpoints.append(created)
                 if created["kind"] == "Job":
                     self.jobs[created["metadata"]["name"]] = created["metadata"]["labels"]["registry.stack/operation"]
+                if created["kind"] == "Lease":
+                    self.assertIsNone(self.lease)
+                    created["metadata"]["resourceVersion"] = "1"
+                    self.lease = created
                 return json.dumps(created)
+            case ["get", "lease", name, "--ignore-not-found", "-o", "json"]:
+                self.assertEqual(name, f"{RELEASE}-operator-lock")
+                return json.dumps(self.lease) if self.lease else ""
+            case ["replace", "-f", "-", "-o", "json"]:
+                # Optimistic concurrency: a replace must carry the version it read.
+                replaced = json.loads(data)
+                self.assertEqual(replaced["kind"], "Lease")
+                self.assertEqual(replaced["metadata"]["resourceVersion"], self.lease["metadata"]["resourceVersion"])
+                replaced["metadata"]["resourceVersion"] = str(int(replaced["metadata"]["resourceVersion"]) + 1)
+                self.lease = replaced
+                return json.dumps(replaced)
+            case ["delete", "--raw", path, "-f", "-"] if "/leases/" in path:
+                preconditions = json.loads(data)["preconditions"]
+                self.assertEqual(preconditions["uid"], self.lease["metadata"]["uid"])
+                self.lease = None
+                return ""
             case ["create", "-f", "-", "-o", "name"] | ["patch", *_] | ["delete", *_]:
                 return ""
             case ["get", "job", name, "-o", "json"]:
                 self.assertIn(name, self.jobs)
-                return json.dumps({"status": {"conditions": [{"type": "Complete", "status": "True"}]}})
+                return json.dumps({"status": self.COMPLETE})
+            case ["get", "jobs", "-l", selector, "-o", "json"]:
+                # Every Job this fake creates completes at once, so an earlier
+                # run's operation Jobs are all finished when a command starts.
+                self.assertIn(self.operator.OPERATION_COMPONENTS, selector)
+                return json.dumps({"items": [
+                    {"metadata": {"name": name}, "status": self.COMPLETE} for name in self.jobs
+                ]})
+            case ["get", "networkpolicies", "-l", _, "-o", "json"]:
+                return json.dumps({"items": []})
             case ["logs", job, "--container", "bregctl"]:
                 return json.dumps(self.report(self.jobs[job.removeprefix("job/")]))
             case ["get", "pods" | "deployments" | "replicasets", "-l", *_]:
@@ -2871,9 +2902,11 @@ class OperatorCommandTest(OperatorValues):
                     self.fail(f"{' '.join(command)} exited {exit.code}: {stderr.getvalue().strip()}")
                 self.assertEqual(exit.code, 1)
                 self.assertIn(refused, stderr.getvalue())
+                self.assertIsNone(self.lease, "a refused command left its Lease")
                 return stdout.getvalue()
         if refused is not None:
             self.fail(f"{' '.join(command)} did not refuse: {refused}")
+        self.assertIsNone(self.lease, "a finished command left its Lease")
         return stdout.getvalue()
 
     def serving(self):
