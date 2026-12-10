@@ -55,14 +55,14 @@ class ReleaseSelectionTest(unittest.TestCase):
 
     def test_refuses_a_start_before_the_immediate_predecessor(self) -> None:
         for tag in (
-            "v0.56.0", "v0.55.1", "v0.55.0", "v0.54.0", "v0.53.0", "v0.52.0", "v0.51.0", "v0.50.0",
-            "v0.49.0", "v0.48.0", "v0.47.0", "v0.46.0", "v0.45.0", "v0.44.0", "v0.43.0", "v0.42.0",
-            "v0.41.0", "v0.40.0", "v0.39.0", "v0.33.0", "v0.1.0",
+            "v0.56.1", "v0.56.0", "v0.55.1", "v0.55.0", "v0.54.0", "v0.53.0", "v0.52.0", "v0.51.0",
+            "v0.50.0", "v0.49.0", "v0.48.0", "v0.47.0", "v0.46.0", "v0.45.0", "v0.44.0", "v0.43.0",
+            "v0.42.0", "v0.41.0", "v0.40.0", "v0.39.0", "v0.33.0", "v0.1.0",
         ):
             with self.subTest(tag=tag), self.assertRaisesRegex(Error, "immediate predecessor"):
-                MODULE.check_forward_path(tag, "0.57.0")
-        MODULE.check_forward_path("v0.56.1", "0.56.1")
-        MODULE.check_forward_path("v0.56.1", "0.57.0")
+                MODULE.check_forward_path(tag, "0.58.0")
+        MODULE.check_forward_path("v0.57.0", "0.57.0")
+        MODULE.check_forward_path("v0.57.0", "0.58.0")
 
     def test_refuses_a_floor_behind_the_release_before_the_workspace_version(self) -> None:
         released = ["0.9.0", "0.37.0", "0.38.0", "0.39.0"]
@@ -481,24 +481,24 @@ class ProductSelectionTest(unittest.TestCase):
 
 
 class ForwardPathFloorTest(unittest.TestCase):
-    """v0.56.1 is the predecessor for v0.57.0 development source.
+    """v0.57.0 is the predecessor for v0.58.0 development source.
 
-    Once v0.56.1 is published and the workspace moves to v0.57.0, current
+    Once v0.57.0 is published and the workspace moves to v0.58.0, current
     source reads its immediate predecessor's state and the floor moves with it.
     """
 
     def run_main(
         self,
         arguments: list[str],
-        version: str = "0.57.0",
+        version: str = "0.58.0",
         *,
-        from_version: str = "0.56.1",
+        from_version: str = "0.57.0",
         released: list[str] | None = None,
         published: list[str] | None = None,
     ) -> tuple[int, str, str, dict[str, Any]]:
         seen: dict[str, Any] = {"sides": [], "legs": []}
-        released_list = released if released is not None else ["0.55.1", "0.56.0", "0.56.1"]
-        published_list = published if published is not None else ["v0.55.1", "v0.56.0", "v0.56.1"]
+        released_list = released if released is not None else ["0.56.0", "0.56.1", "0.57.0"]
+        published_list = published if published is not None else ["v0.56.0", "v0.56.1", "v0.57.0"]
 
         def binaries(side, expected_version, names):
             seen["sides"].append((side.label, side.bin_dir, expected_version))
@@ -538,10 +538,10 @@ class ForwardPathFloorTest(unittest.TestCase):
         seen["migration"] = migration.call_args_list
         return status, stdout.getvalue(), stderr.getvalue(), seen
 
-    def test_current_source_reads_state_from_v0_56_1(self) -> None:
-        self.assertEqual(MODULE.FORWARD_PATH_FLOOR, (0, 56, 1))
+    def test_current_source_reads_state_from_v0_57_0(self) -> None:
+        self.assertEqual(MODULE.FORWARD_PATH_FLOOR, (0, 57, 0))
 
-    def test_a_default_run_rehearses_every_leg_from_v0_56_1(self) -> None:
+    def test_a_default_run_rehearses_every_leg_from_v0_57_0(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             built = Path(temporary).resolve() / "bin"
             built.mkdir()
@@ -552,21 +552,21 @@ class ForwardPathFloorTest(unittest.TestCase):
             document = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(status, 0, stderr)
         self.assertNotIn("no release from", stdout)
-        self.assertEqual(document["from"], "v0.56.1")
-        self.assertEqual(document["toWorkspaceVersion"], "0.57.0")
+        self.assertEqual(document["from"], "v0.57.0")
+        self.assertEqual(document["toWorkspaceVersion"], "0.58.0")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
         self.assertEqual(document["omitted"], dict(MODULE.RETIRED_PRODUCTS))
         self.assertEqual(document["fromVersions"],
-                         {name: f"{name} 0.56.1" for name in MODULE.BINARIES})
+                         {name: f"{name} 0.57.0" for name in MODULE.BINARIES})
         self.assertEqual(document["toVersions"],
-                         {name: f"{name} 0.57.0-dev" for name in MODULE.BINARIES})
+                         {name: f"{name} 0.58.0-dev" for name in MODULE.BINARIES})
         self.assertEqual(len(seen["fetched"]), 1)
-        self.assertEqual(seen["fetched"][0].args[0], "v0.56.1")
+        self.assertEqual(seen["fetched"][0].args[0], "v0.57.0")
         self.assertEqual(seen["bridge"], [])
         self.assertEqual(seen["migration"], [])
         self.assertNotIn("caseworkV053Migration", document)
         from_bin = Path(temporary).resolve() / "work/from-bin"
-        self.assertEqual(seen["sides"], [("from", from_bin, "0.56.1"), ("to", built, None)])
+        self.assertEqual(seen["sides"], [("from", from_bin, "0.57.0"), ("to", built, None)])
         self.assertEqual(seen["legs"],
                          [("evidence", from_bin, built), ("messaging", from_bin, built),
                           ("breg", from_bin, built), ("casework", from_bin, built)])
@@ -581,7 +581,7 @@ class ForwardPathFloorTest(unittest.TestCase):
                  "--to-bin-dir", str(built), "--work-dir", str(root / "work"), "--report", str(report)])
             document = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(status, 0, stderr)
-        self.assertEqual(document["from"], "v0.56.1")
+        self.assertEqual(document["from"], "v0.57.0")
         self.assertEqual(seen["legs"], [("casework", root / "work/from-bin", built)])
         self.assertEqual(len(seen["migration"]), 1)
         self.assertEqual(document["caseworkV053Migration"], {"schemaVersionsApplied": [203]})
@@ -592,6 +592,7 @@ class ForwardPathFloorTest(unittest.TestCase):
             ("0.55.2", (0, 55, 1), "0.55.1", ["0.54.0", "0.55.0", "0.55.1"], ["v0.54.0", "v0.55.0", "v0.55.1"]),
             ("0.56.0", (0, 55, 1), "0.55.1", ["0.54.0", "0.55.0", "0.55.1"], ["v0.54.0", "v0.55.0", "v0.55.1"]),
             ("0.57.0", (0, 56, 1), "0.56.1", ["0.55.1", "0.56.0", "0.56.1"], ["v0.55.1", "v0.56.0", "v0.56.1"]),
+            ("0.58.0", (0, 57, 0), "0.57.0", ["0.56.0", "0.56.1", "0.57.0"], ["v0.56.0", "v0.56.1", "v0.57.0"]),
         )
         for version, floor, from_ver, released, published in cases:
             with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary, \
@@ -622,7 +623,7 @@ class ForwardPathFloorTest(unittest.TestCase):
                     self.assertEqual(seen["bridge"], [])
                     self.assertNotIn("bregV055Bridge", document)
 
-    def test_fetch_only_downloads_v0_56_1(self) -> None:
+    def test_fetch_only_downloads_v0_57_0(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary) / "work"
             report = Path(temporary) / "report.json"
@@ -634,24 +635,24 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertNotIn("no release from", stdout)
         self.assertEqual(len(seen["fetched"]), 1)
-        self.assertEqual(seen["fetched"][0].args[0], "v0.56.1")
+        self.assertEqual(seen["fetched"][0].args[0], "v0.57.0")
         self.assertEqual(seen["fetched"][0].args[4],
                          ("evidence", "evidencectl", "messaging", "messagingctl",
                           "breg", "bregctl", "casework", "caseworkctl"))
-        self.assertEqual(document["fromVersions"]["breg"], "breg 0.56.1")
-        self.assertEqual(document["fromVersions"]["bregctl"], "bregctl 0.56.1")
-        self.assertEqual(seen["sides"], [("from", work.resolve() / "from-bin", "0.56.1")])
-        self.assertEqual(document["from"], "v0.56.1")
+        self.assertEqual(document["fromVersions"]["breg"], "breg 0.57.0")
+        self.assertEqual(document["fromVersions"]["bregctl"], "bregctl 0.57.0")
+        self.assertEqual(seen["sides"], [("from", work.resolve() / "from-bin", "0.57.0")])
+        self.assertEqual(document["from"], "v0.57.0")
         self.assertEqual(document["platform"], "linux-amd64")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
 
-    def test_a_named_v0_56_0_start_is_refused_before_any_state(self) -> None:
-        for chosen in (["--from-tag", "v0.56.0"],
-                       ["--from-tag", "v0.56.0", "--from-bin-dir", "/previous"],
-                       ["--from-tag", "v0.56.0", "--product", "evidence"],
-                       ["--from-tag", "v0.56.0", "--product", "messaging"],
-                       ["--from-tag", "v0.56.0", "--product", "breg"],
-                       ["--from-tag", "v0.56.0", "--breg-v055-bridge"]):
+    def test_a_named_v0_56_1_start_is_refused_before_any_state(self) -> None:
+        for chosen in (["--from-tag", "v0.56.1"],
+                       ["--from-tag", "v0.56.1", "--from-bin-dir", "/previous"],
+                       ["--from-tag", "v0.56.1", "--product", "evidence"],
+                       ["--from-tag", "v0.56.1", "--product", "messaging"],
+                       ["--from-tag", "v0.56.1", "--product", "breg"],
+                       ["--from-tag", "v0.56.1", "--breg-v055-bridge"]):
             with self.subTest(chosen=chosen), tempfile.TemporaryDirectory() as temporary:
                 work = Path(temporary) / "work"
                 status, _stdout, stderr, seen = self.run_main(
@@ -659,8 +660,8 @@ class ForwardPathFloorTest(unittest.TestCase):
                      "--work-dir", str(work)])
                 self.assertEqual(status, 1)
                 self.assertFalse(work.exists())
-                self.assertIn("refusing v0.56.0", stderr)
-                self.assertIn("reads no state written before v0.56.1", stderr)
+                self.assertIn("refusing v0.56.1", stderr)
+                self.assertIn("reads no state written before v0.57.0", stderr)
                 self.assertIn("installs on fresh state", stderr)
                 self.assertNotIn("one release at a time", stderr)
                 self.assertEqual(seen["fetched"], [])
@@ -674,9 +675,9 @@ class ForwardPathFloorTest(unittest.TestCase):
             # No product is omitted for its starting release from the floor
             # onward, so a platform omission stands in for every leg.
             with contextlib.redirect_stdout(io.StringIO()), \
-                    unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.57.0"), \
+                    unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.58.0"), \
                     unittest.mock.patch.object(MODULE, "released_versions",
-                                               return_value=["0.55.1", "0.56.0", "0.56.1"]), \
+                                               return_value=["0.56.0", "0.56.1", "0.57.0"]), \
                     unittest.mock.patch.dict(MODULE.PRODUCT_PLATFORMS,
                                              {"evidence": ("linux-amd64",),
                                               "breg": ("linux-amd64",),
@@ -685,7 +686,7 @@ class ForwardPathFloorTest(unittest.TestCase):
                     unittest.mock.patch.object(MODULE, "Keys", side_effect=AssertionError("keys")), \
                     unittest.mock.patch.object(MODULE, "Postgres", side_effect=AssertionError("container")):
                 status = MODULE.main([
-                    "--from-tag", "v0.56.1", "--platform", "macos-arm64",
+                    "--from-tag", "v0.57.0", "--platform", "macos-arm64",
                     "--to-bin-dir", temporary, "--work-dir", str(Path(temporary) / "work"),
                     "--report", str(report),
                 ])
