@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { createServer, request as httpRequest } from 'node:http'
+import { connect as netConnect } from 'node:net'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -375,4 +376,79 @@ test('the issuer relay rejects a Set-Cookie with Domain attribute on HTTPS', asy
   })
   assert.equal(response.status, 200)
   assert.deepEqual(response.getSetCookie(), [])
+})
+
+test('validIssuerSetCookie rejects obs-text NBSP and non-ASCII bytes in attributes and Path', () => {
+  const prefix = '__Secure-rstack_dev_session_abc123='
+  assert.equal(validIssuerSetCookie(prefix + 'opaque; Path=/_rstack/issuer; \u00a0Secure; \u00a0HttpOnly', prefix, true), false)
+  assert.equal(validIssuerSetCookie(prefix + 'opaque; Path=\u00a0/_rstack/issuer; Secure; HttpOnly', prefix, true), false)
+  assert.equal(validIssuerSetCookie(prefix + 'opaque; Path=/_rstack/issuer\u00a0; Secure; HttpOnly', prefix, true), false)
+  assert.equal(validIssuerSetCookie(prefix + 'opaque; Path=/_rstack/issuer; Secure=1; HttpOnly', prefix, true), false)
+  assert.equal(validIssuerSetCookie(prefix + 'opaque; Path=/_rstack/issuer; Secure; HttpOnly=1', prefix, true), false)
+  assert.equal(validIssuerSetCookie(prefix + 'opaque; \tPath = \t/_rstack/issuer\t; \tSecure\t; \tHttpOnly\t', prefix, true), true)
+})
+
+test('isLoopbackHost rejects malformed hosts and accepts canonical and non-canonical IPv6 loopback', () => {
+  assert.equal(isLoopbackHost('127.999.999.999'), false)
+  assert.equal(isLoopbackHost('[::1]evil.example'), false)
+  assert.equal(isLoopbackHost('127.0.0.1:notaport'), false)
+  assert.equal(isLoopbackHost('localhost:foo:bar'), false)
+  assert.equal(isLoopbackHost('[0:0:0:0:0:0:0:1]:4000'), true)
+  assert.equal(isLoopbackHost('[::0:1]'), true)
+})
+
+test('WebSocket upgrade on devUi refuses a loopback Host with 421 and allows the configured public Host', async t => {
+  const devUi = createServer((_request, response) => response.writeHead(200).end('ok'))
+  devUi.on('upgrade', (_request, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+    socket.end()
+  })
+  devUi.listen(0, '127.0.0.1')
+  await once(devUi, 'listening')
+  t.after(() => new Promise(resolve => devUi.close(resolve)))
+  const devUiUrl = new URL(`http://127.0.0.1:${devUi.address().port}`)
+
+  const publicOrigin = 'https://preview.example.test'
+  const gateway = await startPreviewGateway({
+    origin: null, publicOrigin, devUiUrl, runId,
+    port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
+    session: { async check() { return { kind: 'allow' } } },
+    sessionProducts: { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' } },
+    preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
+  })
+  t.after(() => gateway.close())
+
+  const gatewayUrl = new URL(gateway.origin)
+  const rawUpgrade = hostHeader => new Promise((resolve, reject) => {
+    const socket = netConnect(Number(gatewayUrl.port), gatewayUrl.hostname, () => {
+      socket.write(
+        'GET /ws HTTP/1.1\r\n'
+        + `Host: ${hostHeader}\r\n`
+        + `Origin: ${publicOrigin}\r\n`
+        + 'Upgrade: websocket\r\n'
+        + 'Connection: Upgrade\r\n'
+        + 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+        + 'Sec-WebSocket-Version: 13\r\n'
+        + 'Sec-Fetch-Site: same-origin\r\n'
+        + '\r\n',
+      )
+    })
+    let data = ''
+    socket.setEncoding('utf8')
+    socket.on('data', chunk => {
+      data += chunk
+      if (data.includes('\r\n')) {
+        socket.destroy()
+        resolve(data.split('\r\n')[0])
+      }
+    })
+    socket.on('end', () => resolve(data.split('\r\n')[0]))
+    socket.on('error', reject)
+  })
+
+  const refused = await rawUpgrade(gatewayUrl.host)
+  assert.match(refused, /^HTTP\/1\.1 421 /)
+
+  const allowed = await rawUpgrade('preview.example.test')
+  assert.match(allowed, /^HTTP\/1\.1 101 /)
 })

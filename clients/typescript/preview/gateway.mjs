@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { isIP } from 'node:net'
 import { join } from 'node:path'
 import {
   callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionDoorHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
@@ -429,43 +430,46 @@ const privateBrowserCookie = cookie => {
   return sessionCookies.has(name) || namespacedSessionCookie.test(name) || browserIssuerCookie.test(name)
 }
 
+function trimCookieWsp(value) {
+  return value.replace(/^[ \t]+|[ \t]+$/g, '')
+}
+
 // Validate a Set-Cookie value from the issuer before relaying it to the browser.
 // When publicOrigin is set (HTTPS): require Path=/_rstack/issuer, Secure, HttpOnly, and no Domain.
 // When publicOrigin is not set (loopback only): prefix check only (the issuer is trusted on loopback).
 export function validIssuerSetCookie(value, issuerCookiePrefix, isPublic) {
   if (!value.startsWith(issuerCookiePrefix)) return false
   if (!isPublic) return true
+  if (/[^\t\x20-\x7e]/.test(value)) return false
   const parts = value.split(';')
   let hasPath = false, hasSecure = false, hasHttpOnly = false
   for (let i = 1; i < parts.length; i++) {
     const raw = parts[i]
     const eqIndex = raw.indexOf('=')
-    const attrName = (eqIndex === -1 ? raw : raw.slice(0, eqIndex)).trim().toLowerCase()
-    const attrValue = eqIndex === -1 ? '' : raw.slice(eqIndex + 1).trim()
+    const attrName = trimCookieWsp(eqIndex === -1 ? raw : raw.slice(0, eqIndex)).toLowerCase()
+    const attrValue = eqIndex === -1 ? '' : trimCookieWsp(raw.slice(eqIndex + 1))
     if (attrName === 'domain') return false
     if (attrName === 'path') {
       if (hasPath || attrValue !== '/_rstack/issuer') return false
       hasPath = true
-    } else if (attrName === 'secure') hasSecure = true
-    else if (attrName === 'httponly') hasHttpOnly = true
+    } else if (attrName === 'secure') {
+      if (eqIndex !== -1) return false
+      hasSecure = true
+    } else if (attrName === 'httponly') {
+      if (eqIndex !== -1) return false
+      hasHttpOnly = true
+    }
   }
   return hasPath && hasSecure && hasHttpOnly
 }
 
 export function isLoopbackHost(host) {
-  if (!host) return false
-  const lower = host.toLowerCase()
-  let hostname
-  if (lower.startsWith('[')) {
-    const bracket = lower.indexOf(']')
-    if (bracket === -1) return false
-    hostname = lower.slice(0, bracket + 1)
-  } else {
-    const colon = lower.indexOf(':')
-    hostname = colon === -1 ? lower : lower.slice(0, colon)
-  }
+  if (typeof host !== 'string' || !host || /[\s/?#@]/.test(host)) return false
+  const parsed = URL.parse('http://' + host)
+  if (!parsed || parsed.pathname !== '/' || parsed.username || parsed.password || parsed.search || parsed.hash) return false
+  const hostname = parsed.hostname
   if (hostname === '[::1]' || hostname === 'localhost' || hostname === 'localhost.') return true
-  return /^127(?:\.\d{1,3}){3}$/.test(hostname)
+  return isIP(hostname) === 4 && hostname.startsWith('127.')
 }
 
 export function hasBrowserSignals(headers) {
@@ -1103,7 +1107,7 @@ export async function startPreviewGateway({
     // checks above, function calls) use the loopback Host without browser
     // headers and reach non-sensitive paths, so they still work.
     if (publicOrigin !== undefined && isLoopbackHost(headers.host) && headers.host.toLowerCase() !== publicHost) {
-      const browserPath = rawPath.startsWith(issuerPrefix) || rawPath === '/session' || rawPath.startsWith('/session/')
+      const browserPath = issuerRoute(rawPath) || rawPath === '/session' || rawPath.startsWith('/session/')
       if (browserPath || hasBrowserSignals(headers)) {
         throw new RequestError(421, 'Misdirected request')
       }
@@ -1539,7 +1543,16 @@ export async function startPreviewGateway({
     server.on('upgrade', (request, socket, head) => {
       void (async () => {
         const route = devUiRoute(request.url)
-        if (!ownHost(request) || request.headersDistinct.origin?.length !== 1 || request.headers.origin !== browserOrigin()
+        if (!ownHost(request)) {
+          rejectUpgrade(socket, 403)
+          return
+        }
+        if (publicOrigin !== undefined && isLoopbackHost(request.headers.host)
+          && request.headers.host.toLowerCase() !== publicHost) {
+          rejectUpgrade(socket, 421)
+          return
+        }
+        if (request.headersDistinct.origin?.length !== 1 || request.headers.origin !== browserOrigin()
           || request.method !== 'GET' || request.headers.upgrade?.toLowerCase() !== 'websocket'
           || route === undefined || issuerRoute(route.path) || privateDevUiPath(route.path) || isApiPath(route.path) || moduleRoute(route.path) !== undefined) {
           rejectUpgrade(socket, 403)
