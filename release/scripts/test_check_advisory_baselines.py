@@ -55,7 +55,7 @@ LIVE_RENEWED_SOURCE_REVISIONS = {}
 # than derived from the baselines: deriving it from their own reviewed_at values
 # would make the checker's future-dated guard unreachable for the newest
 # exception. Move it forward by hand when the baselines are renewed.
-LIVE_REVIEW_EVALUATION_DATE = "2026-12-09"
+LIVE_REVIEW_EVALUATION_DATE = "2026-12-10"
 LIVE_REFERENCE_PROVENANCE = {
     "functions-host": "local_reproduction",
     "breg": "local_reproduction",
