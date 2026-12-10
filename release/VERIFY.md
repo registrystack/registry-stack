@@ -357,7 +357,8 @@ reports and Grype reports for `evidence`, `mint`, and `relay`, joined by
 `discovery` from `v0.24.0`, `breg` from `v0.26.0`, and `casework` from
 `v0.30.0`, with `scheduling` from `v0.33.0`. Reports for `breg-mcp`,
 `breg-review`, `messaging`, `registry-render`, and `evidence-oid4vci` join from
-`v0.38.0`, and `evidence-oid4vp` and `functions-host` join from `v0.56.1`. Coordinator reports join when its runtime publication is enabled in the
+`v0.38.0`, and `evidence-oid4vp` and `functions-host` join from `v0.56.1`. Reports for `documents` join
+from `v0.57.0`. Coordinator reports join when its runtime publication is enabled in the
 release roster. Mint reports are excluded from `v0.31.0` onward; `v0.19.x` and
 `v0.20.x` archives contain those reports for `relay`
 only. For a Stack release that carries a unit forward, the archive holds reports

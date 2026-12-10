@@ -42,8 +42,8 @@ release manifests, and docs.
 
 Registry Stack ships eleven installable products on one release train. Each
 has its own deployment contract and adopter tooling, and each one is optional.
-The eleventh, the Document Store, is in Beta: its binaries and installer ship
-from v0.57.0, and its container image follows under its own release gate.
+The eleventh, the Document Store, is in Beta: its binaries, installer and
+container image ship from v0.57.0.
 
 - **Base Registry Engine:** a configuration-defined writable registry backed by
   PostgreSQL. A registry project declares Record Types, relationships,

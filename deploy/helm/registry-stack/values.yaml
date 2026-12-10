@@ -367,11 +367,10 @@ messaging:
   tolerations: []
   affinity: {}
 
-# Registry Document Store, in Beta. Releases do not publish its image yet:
-# build it from release/docker/Dockerfile.documents, push it to a registry the
-# cluster pulls from, and pin it by digest. Storage is whatever the runtime
-# file declares: PostgreSQL
-# by default, or S3-compatible storage the operator admits in dependencyEgress.
+# Registry Document Store, in Beta. Releases publish its image from v0.57.0:
+# take documents.image.repository and .digest from the release manifest. Storage
+# is whatever the runtime file declares: PostgreSQL by default, or
+# S3-compatible storage the operator admits in dependencyEgress.
 documents:
   enabled: false
   # Serving remains fenced until the reviewed package is active.
