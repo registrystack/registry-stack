@@ -1110,11 +1110,15 @@ invariants:
       as its own task, so a caller that goes away does not stop it between a
       committed change and its response entry and key. A
       change whose commit the database did not confirm is journaled
-      unfinished. After the commit error of any replay or discard, only a
-      rollback the database reported at error severity shows it did not
-      commit, and only a discarded job or delivery expired at the next
-      generation shows a discard did. Any other read is unfinished, because
-      a commit whose session ended may become visible after the read.
+      unfinished. After a commit error on replay, only a rollback the database
+      reported at error severity shows it did not commit, and any other read
+      is unfinished because a commit whose session ended may become visible
+      after the read. After a commit error on discard, the current read-back
+      checks whether the job or delivery is expired at the next generation and
+      journals discarded when it is (including if a concurrent authorized
+      operator's discard committed that generation), otherwise checking
+      whether the database reported a rollback at error severity for refused
+      or journaling unfinished.
       Only an action that changed nothing is journaled refused.
     refusal: >-
       Answer 404 resource.not-found byte for byte as for an unknown item,

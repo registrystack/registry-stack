@@ -146,6 +146,7 @@ in Docker unless `RSTACK_DEV_DATABASE_URL` names a server. The project's
 | `schedulingctl` | `rstack scheduling` |
 | `coordinatorctl` | `rstack coordinator` |
 | `adapterctl` | `rstack adapter` |
+| `documentsctl` | `rstack documents` |
 | `breg-mcp` | `rstack breg mcp` |
 | `breg-review` | `rstack breg review` |
 | `evidence-oid4vci` | `rstack evidence oid4vci` |

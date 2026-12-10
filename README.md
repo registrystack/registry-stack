@@ -95,7 +95,7 @@ container image ship from v0.57.0.
   Docs: [Registry Adapter](products/adapter/README.md).
 - **Document Store:** holds document bytes in custody for an owning system
   and releases one exact, verified version to the recipient a document grant
-  names. In Beta: binaries and installer ship from v0.57.0.
+  names. In Beta: binaries, installer and container image ship from v0.57.0.
   Docs: [Document Store](products/documents/README.md).
 
 Evidence Gateway reads its sources through reviewed Adapter pack routes, such

@@ -670,9 +670,9 @@ decisions:
       digit, which the codes incident and other require. The wire and
       journal members are reasonCode and operatorReference, the shared
       platform names, and a meaning other products share keeps the platform
-      spelling (incident, other, receiver-recovered). The Document Store is
-      the first product to use the shared reason; other products take the
-      same members and spellings as they adopt it. The code
+      spelling (incident, other, receiver-recovered). The Document Store uses
+      the shared reason alongside other products that take the same members
+      and spellings as they adopt it. The code
       is chosen from the list, and the reference is a bounded token with no
       whitespace, which refuses a sentence but not separator-joined words
       or an identifier: it can still name a person (DOCUMENTS-RES-23), so operators name a

@@ -27,7 +27,7 @@
       "sha256:7db505d90756626f425c6c5468eca565c82f589b144ecaa4f411ad9bbf79e614"
     ],
     "application_layer_ids": [
-      "sha256:906ed830660a841ed11dcaba4aab7e95cc5ff060ff67e86e2f3d464aa60b24a7",
+      "sha256:d362c201a391c651a332419abde3fa79c44fe72d9e6884eca96f7ac3817cdb4f",
       "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
     ],
     "config": {
@@ -52,7 +52,7 @@
       ],
       "stop_signal": ""
     },
-    "definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892"
+    "definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48"
   },
   "policies": [
     {
@@ -93,14 +93,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
-      "component_layer_id": "sha256:906ed830660a841ed11dcaba4aab7e95cc5ff060ff67e86e2f3d464aa60b24a7",
+      "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
+      "component_layer_id": "sha256:d362c201a391c651a332419abde3fa79c44fe72d9e6884eca96f7ac3817cdb4f",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:a015a01993af0dc2391b9e88f774b257d6f31632583be4789b9f94f7aab95f3b",
-        "reference_source_revision": "dc6d71bef4c961238534a6eb3d428d2d1323645e",
+        "reference_image_digest": "sha256:586f74408023bd8b1db6dc712fa606df7b39b7882ed33f334a07ae077ffee9eb",
+        "reference_source_revision": "0492b036f241e3e100704a0f39b64b5377dd8981",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+        "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -120,10 +120,10 @@
           },
           {
             "path": "/usr/local/bin/evidence-oid4vci",
-            "sha256": "sha256:82b51e744bf47e7011ada0d1bdcbe3bb6145c7d776f0384fbf903088c45a3673"
+            "sha256": "sha256:d3398ee386012316b1c3fa8cf1d3f9ef0359db41b6fcc081d6909e7032661cb0"
           }
         ],
-        "definition_digest": "sha256:aba0d1c0e3cd82c6df43eb94520dc0a67418d8eb7444414f2caa04d1febc0b4a"
+        "definition_digest": "sha256:dadf0371707cc31c921dd7b002b6937d178166d6c95aff92049b5fbe5f770a77"
       }
     },
     {
@@ -151,14 +151,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
-      "component_layer_id": "sha256:906ed830660a841ed11dcaba4aab7e95cc5ff060ff67e86e2f3d464aa60b24a7",
+      "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
+      "component_layer_id": "sha256:d362c201a391c651a332419abde3fa79c44fe72d9e6884eca96f7ac3817cdb4f",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:a015a01993af0dc2391b9e88f774b257d6f31632583be4789b9f94f7aab95f3b",
-        "reference_source_revision": "dc6d71bef4c961238534a6eb3d428d2d1323645e",
+        "reference_image_digest": "sha256:586f74408023bd8b1db6dc712fa606df7b39b7882ed33f334a07ae077ffee9eb",
+        "reference_source_revision": "0492b036f241e3e100704a0f39b64b5377dd8981",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+        "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -178,10 +178,10 @@
           },
           {
             "path": "/usr/local/bin/evidence-oid4vci",
-            "sha256": "sha256:82b51e744bf47e7011ada0d1bdcbe3bb6145c7d776f0384fbf903088c45a3673"
+            "sha256": "sha256:d3398ee386012316b1c3fa8cf1d3f9ef0359db41b6fcc081d6909e7032661cb0"
           }
         ],
-        "definition_digest": "sha256:aba0d1c0e3cd82c6df43eb94520dc0a67418d8eb7444414f2caa04d1febc0b4a"
+        "definition_digest": "sha256:dadf0371707cc31c921dd7b002b6937d178166d6c95aff92049b5fbe5f770a77"
       }
     },
     {
@@ -209,14 +209,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+      "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
       "component_layer_id": "sha256:7db505d90756626f425c6c5468eca565c82f589b144ecaa4f411ad9bbf79e614",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:a015a01993af0dc2391b9e88f774b257d6f31632583be4789b9f94f7aab95f3b",
-        "reference_source_revision": "dc6d71bef4c961238534a6eb3d428d2d1323645e",
+        "reference_image_digest": "sha256:586f74408023bd8b1db6dc712fa606df7b39b7882ed33f334a07ae077ffee9eb",
+        "reference_source_revision": "0492b036f241e3e100704a0f39b64b5377dd8981",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+        "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -236,10 +236,10 @@
           },
           {
             "path": "/usr/local/bin/evidence-oid4vci",
-            "sha256": "sha256:82b51e744bf47e7011ada0d1bdcbe3bb6145c7d776f0384fbf903088c45a3673"
+            "sha256": "sha256:d3398ee386012316b1c3fa8cf1d3f9ef0359db41b6fcc081d6909e7032661cb0"
           }
         ],
-        "definition_digest": "sha256:aba0d1c0e3cd82c6df43eb94520dc0a67418d8eb7444414f2caa04d1febc0b4a"
+        "definition_digest": "sha256:dadf0371707cc31c921dd7b002b6937d178166d6c95aff92049b5fbe5f770a77"
       }
     },
     {
@@ -267,14 +267,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+      "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
       "component_layer_id": "sha256:c16b2ec4b1493bad1b1de23d659c899e60abb166bda756d02792f0a03ba54a43",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:a015a01993af0dc2391b9e88f774b257d6f31632583be4789b9f94f7aab95f3b",
-        "reference_source_revision": "dc6d71bef4c961238534a6eb3d428d2d1323645e",
+        "reference_image_digest": "sha256:586f74408023bd8b1db6dc712fa606df7b39b7882ed33f334a07ae077ffee9eb",
+        "reference_source_revision": "0492b036f241e3e100704a0f39b64b5377dd8981",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+        "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -294,10 +294,10 @@
           },
           {
             "path": "/usr/local/bin/evidence-oid4vci",
-            "sha256": "sha256:82b51e744bf47e7011ada0d1bdcbe3bb6145c7d776f0384fbf903088c45a3673"
+            "sha256": "sha256:d3398ee386012316b1c3fa8cf1d3f9ef0359db41b6fcc081d6909e7032661cb0"
           }
         ],
-        "definition_digest": "sha256:aba0d1c0e3cd82c6df43eb94520dc0a67418d8eb7444414f2caa04d1febc0b4a"
+        "definition_digest": "sha256:dadf0371707cc31c921dd7b002b6937d178166d6c95aff92049b5fbe5f770a77"
       }
     },
     {
@@ -325,14 +325,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+      "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
       "component_layer_id": "sha256:1f5d28bd51650f429293f7730ede274b81dc0744aa918bc887133c4ad610258c",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:a015a01993af0dc2391b9e88f774b257d6f31632583be4789b9f94f7aab95f3b",
-        "reference_source_revision": "dc6d71bef4c961238534a6eb3d428d2d1323645e",
+        "reference_image_digest": "sha256:586f74408023bd8b1db6dc712fa606df7b39b7882ed33f334a07ae077ffee9eb",
+        "reference_source_revision": "0492b036f241e3e100704a0f39b64b5377dd8981",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+        "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -352,10 +352,10 @@
           },
           {
             "path": "/usr/local/bin/evidence-oid4vci",
-            "sha256": "sha256:82b51e744bf47e7011ada0d1bdcbe3bb6145c7d776f0384fbf903088c45a3673"
+            "sha256": "sha256:d3398ee386012316b1c3fa8cf1d3f9ef0359db41b6fcc081d6909e7032661cb0"
           }
         ],
-        "definition_digest": "sha256:aba0d1c0e3cd82c6df43eb94520dc0a67418d8eb7444414f2caa04d1febc0b4a"
+        "definition_digest": "sha256:dadf0371707cc31c921dd7b002b6937d178166d6c95aff92049b5fbe5f770a77"
       }
     },
     {
@@ -383,14 +383,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+      "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
       "component_layer_id": "sha256:6e18ad80f3d64a8cbbcd1ff2e8a0d5ce7282cf664e816b86183a59d30a618e8a",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:a015a01993af0dc2391b9e88f774b257d6f31632583be4789b9f94f7aab95f3b",
-        "reference_source_revision": "dc6d71bef4c961238534a6eb3d428d2d1323645e",
+        "reference_image_digest": "sha256:586f74408023bd8b1db6dc712fa606df7b39b7882ed33f334a07ae077ffee9eb",
+        "reference_source_revision": "0492b036f241e3e100704a0f39b64b5377dd8981",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+        "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -410,10 +410,10 @@
           },
           {
             "path": "/usr/local/bin/evidence-oid4vci",
-            "sha256": "sha256:82b51e744bf47e7011ada0d1bdcbe3bb6145c7d776f0384fbf903088c45a3673"
+            "sha256": "sha256:d3398ee386012316b1c3fa8cf1d3f9ef0359db41b6fcc081d6909e7032661cb0"
           }
         ],
-        "definition_digest": "sha256:aba0d1c0e3cd82c6df43eb94520dc0a67418d8eb7444414f2caa04d1febc0b4a"
+        "definition_digest": "sha256:dadf0371707cc31c921dd7b002b6937d178166d6c95aff92049b5fbe5f770a77"
       }
     },
     {
@@ -441,14 +441,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+      "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
       "component_layer_id": "sha256:7db505d90756626f425c6c5468eca565c82f589b144ecaa4f411ad9bbf79e614",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:a015a01993af0dc2391b9e88f774b257d6f31632583be4789b9f94f7aab95f3b",
-        "reference_source_revision": "dc6d71bef4c961238534a6eb3d428d2d1323645e",
+        "reference_image_digest": "sha256:586f74408023bd8b1db6dc712fa606df7b39b7882ed33f334a07ae077ffee9eb",
+        "reference_source_revision": "0492b036f241e3e100704a0f39b64b5377dd8981",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+        "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -468,10 +468,10 @@
           },
           {
             "path": "/usr/local/bin/evidence-oid4vci",
-            "sha256": "sha256:82b51e744bf47e7011ada0d1bdcbe3bb6145c7d776f0384fbf903088c45a3673"
+            "sha256": "sha256:d3398ee386012316b1c3fa8cf1d3f9ef0359db41b6fcc081d6909e7032661cb0"
           }
         ],
-        "definition_digest": "sha256:aba0d1c0e3cd82c6df43eb94520dc0a67418d8eb7444414f2caa04d1febc0b4a"
+        "definition_digest": "sha256:dadf0371707cc31c921dd7b002b6937d178166d6c95aff92049b5fbe5f770a77"
       }
     },
     {
@@ -499,14 +499,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+      "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
       "component_layer_id": "sha256:c16b2ec4b1493bad1b1de23d659c899e60abb166bda756d02792f0a03ba54a43",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:a015a01993af0dc2391b9e88f774b257d6f31632583be4789b9f94f7aab95f3b",
-        "reference_source_revision": "dc6d71bef4c961238534a6eb3d428d2d1323645e",
+        "reference_image_digest": "sha256:586f74408023bd8b1db6dc712fa606df7b39b7882ed33f334a07ae077ffee9eb",
+        "reference_source_revision": "0492b036f241e3e100704a0f39b64b5377dd8981",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+        "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -526,10 +526,10 @@
           },
           {
             "path": "/usr/local/bin/evidence-oid4vci",
-            "sha256": "sha256:82b51e744bf47e7011ada0d1bdcbe3bb6145c7d776f0384fbf903088c45a3673"
+            "sha256": "sha256:d3398ee386012316b1c3fa8cf1d3f9ef0359db41b6fcc081d6909e7032661cb0"
           }
         ],
-        "definition_digest": "sha256:aba0d1c0e3cd82c6df43eb94520dc0a67418d8eb7444414f2caa04d1febc0b4a"
+        "definition_digest": "sha256:dadf0371707cc31c921dd7b002b6937d178166d6c95aff92049b5fbe5f770a77"
       }
     },
     {
@@ -557,14 +557,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+      "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
       "component_layer_id": "sha256:1f5d28bd51650f429293f7730ede274b81dc0744aa918bc887133c4ad610258c",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:a015a01993af0dc2391b9e88f774b257d6f31632583be4789b9f94f7aab95f3b",
-        "reference_source_revision": "dc6d71bef4c961238534a6eb3d428d2d1323645e",
+        "reference_image_digest": "sha256:586f74408023bd8b1db6dc712fa606df7b39b7882ed33f334a07ae077ffee9eb",
+        "reference_source_revision": "0492b036f241e3e100704a0f39b64b5377dd8981",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+        "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -584,10 +584,10 @@
           },
           {
             "path": "/usr/local/bin/evidence-oid4vci",
-            "sha256": "sha256:82b51e744bf47e7011ada0d1bdcbe3bb6145c7d776f0384fbf903088c45a3673"
+            "sha256": "sha256:d3398ee386012316b1c3fa8cf1d3f9ef0359db41b6fcc081d6909e7032661cb0"
           }
         ],
-        "definition_digest": "sha256:aba0d1c0e3cd82c6df43eb94520dc0a67418d8eb7444414f2caa04d1febc0b4a"
+        "definition_digest": "sha256:dadf0371707cc31c921dd7b002b6937d178166d6c95aff92049b5fbe5f770a77"
       }
     },
     {
@@ -615,14 +615,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+      "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
       "component_layer_id": "sha256:6e18ad80f3d64a8cbbcd1ff2e8a0d5ce7282cf664e816b86183a59d30a618e8a",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:a015a01993af0dc2391b9e88f774b257d6f31632583be4789b9f94f7aab95f3b",
-        "reference_source_revision": "dc6d71bef4c961238534a6eb3d428d2d1323645e",
+        "reference_image_digest": "sha256:586f74408023bd8b1db6dc712fa606df7b39b7882ed33f334a07ae077ffee9eb",
+        "reference_source_revision": "0492b036f241e3e100704a0f39b64b5377dd8981",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:9a36d4be62f0f6bf4a9d2bfc5217749230b07994c0101f98ed48b3776b00d892",
+        "runtime_definition_digest": "sha256:5f850e3557edac6a8cd7aa05f89224408655eeae1a09267d6fea124d48222f48",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -642,10 +642,10 @@
           },
           {
             "path": "/usr/local/bin/evidence-oid4vci",
-            "sha256": "sha256:82b51e744bf47e7011ada0d1bdcbe3bb6145c7d776f0384fbf903088c45a3673"
+            "sha256": "sha256:d3398ee386012316b1c3fa8cf1d3f9ef0359db41b6fcc081d6909e7032661cb0"
           }
         ],
-        "definition_digest": "sha256:aba0d1c0e3cd82c6df43eb94520dc0a67418d8eb7444414f2caa04d1febc0b4a"
+        "definition_digest": "sha256:dadf0371707cc31c921dd7b002b6937d178166d6c95aff92049b5fbe5f770a77"
       }
     }
   ]

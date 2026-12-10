@@ -2,11 +2,24 @@
 
 ## Unreleased
 
+## 0.57.0
+
 - Registry Metadata (`GET /v1/registry`) publishes `minimumLength` (1 to 1,024)
   on each `query.requiredFilters` alternative when configured (omitted when
   absent). The BReg Rust, Node.js, and Python clients validate and expose
   `minimumLength`. The addition is additive: older clients ignore unknown
-  response members.
+  response members. Rust callers constructing `BRegRequiredFilter` by struct
+  literal must populate `minimum_length`.
+
+- Unmarked v1 seals from v0.53.0 or v0.54.0 now produce dedicated refusal
+  guidance directing operators to retain the database and step through the
+  supported releases in order (v0.55.1 bridge, then v0.56.x, then v0.57.0),
+  using `verify.package.predecessor-unreadable`,
+  `breg.package.predecessor-unreadable`, and
+  `apply.package.predecessor-unreadable`. Display-block refusals point directly
+  at the `display` key and name the converter command.
+
+## 0.56.0
 
 - Access profiles can pin a grant to a reviewed field value with a fixed
   `value` row boundary, enforced in the PostgreSQL row policy.
@@ -24,10 +37,7 @@
   `breg.package.predecessor-successor-required`. `bregctl plan` and
   `bregctl apply` report `apply.package.predecessor-successor-required` when
   such a package is the target. `bregctl doctor` reports
-  `startup.package.refused` with the same text. An unmarked v1 seal from
-  v0.53.0 or v0.54.0 directs the operator to retain the database and use the
-  supported v0.55.1 bridge, separate from historical formats that require a
-  fresh baseline.
+  `startup.package.refused` with the same text.
 
 - `bregctl plan` and `bregctl apply` accept `--expected-database-id` and
   refuse a runtime file that names another database before contacting it.

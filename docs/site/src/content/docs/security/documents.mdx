@@ -189,7 +189,7 @@ The worker checks the stored envelope before signing or sending those same bytes
 
 The `/v1/operator` routes let an operator token list, read, replay, and discard dead-lettered
 verification jobs, erasure jobs, and hook deliveries.
-Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-59` hold the enforcement points and tests.
+Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-71` hold the enforcement points and tests.
 
 **Reads** (`GET` on the three lists and their one-item paths).
 
@@ -239,11 +239,13 @@ Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-59` hold the enforcement points and te
   The action runs as its own task, so a caller that goes away does not stop it between a committed
   change and its response entry and key.
   A change whose commit the database did not confirm is journaled `unfinished`.
-  After the commit error of any replay or discard, only a rollback the database reported at error
-  severity counts as refused, and only a job or delivery expired at the next generation counts as
-  discarded.
-  Any other read is `unfinished`, because a commit whose session ended may become visible after
-  the read.
+  After a commit error on replay, only a rollback the database reported at error severity counts
+  as refused, and any other read is `unfinished`, because a commit whose session ended may become
+  visible after the read.
+  After a commit error on discard, read-back checks whether the job or delivery is expired at the
+  next generation and journals `discarded` when it is (including under a concurrent authorized
+  operator's discard), otherwise journaling `refused` on an error-severity rollback or
+  `unfinished`.
 - Invariant: a version's verification job generations only grow, including across verifier
   bindings, so an action at a generation read under an earlier binding is refused against the job
   that replaced it.

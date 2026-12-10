@@ -82,7 +82,7 @@ Paths held by a Session page keep that page's sign-in check.
 Paths held by no page or module, such as Vite client and source modules, are served to any visitor signed in under one of the file's kinds, or anonymously when the Session file declares a public page.
 Configure `server.hmr.path` in Vite to a path outside every page prefix, such as `'__vite_hmr'`, so pages under non-root prefixes keep hot module replacement working without colliding with `/`.
 `rstack dev check` and `rstack dev start` refuse a prefix root page alongside another sign-in kind in live mode and point to `/pages/<i>/match` in the Session file.
-Because unrouted development server files are shared across the file's sign-in kinds, keep `server.fs.allow` restricted to the UI project, especially when sharing a preview with `--public-origin`.
+Because unrouted development server files are shared across the file's sign-in kinds, keep `server.fs.allow` restricted to the UI project. (`--public-origin` refuses services with an authored Session file.)
 To serve the built files instead of the development server, remove `ui.dev`, or on Linux with Bubblewrap keep the declaration and run `rstack dev start PROJECT --strict`.
 
 If the development server exits, the run stops. In the run state directory, check

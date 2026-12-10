@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.57.0
+
 - BREAKING: Require a `sessionExchangeClients` entry (`id`, `identityProvider`,
   `products`, `roles`) in `PlatformIdentityDeployment` for every external
   sign-in kind when running `rstack identity generate thunderid
@@ -85,6 +87,14 @@
   visitors share one caller)`. Regenerate kept `access-report.txt` files with
   `rstack service access-report --write`, and regenerate saved JSON baselines
   from earlier releases (or compare with `--since`).
+- `rstack dev` supports mixed Session sign-in kinds in live local previews.
+- Hardened the preview pointer write path against races and expanded GitHub
+  Actions CodeQL coverage.
+- The Stack Kubernetes operator (`deploy/stack_operator.py`) resumes interrupted
+  commands without manual cleanup by fencing operations with a Kubernetes Lease
+  and verifying Job and NetworkPolicy ownership before mutation. Operator Roles
+  must grant `list` on Jobs and NetworkPolicies and `get` and `update` on Leases
+  as documented in `deploy/OPERATIONS.md`.
 
 ## 0.56.1
 

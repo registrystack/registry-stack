@@ -759,9 +759,9 @@ Session and the chart reject these keys and direct you to `sourceReads`.
 Configure the shared unsigned rate limit under `rateLimits.globalPublic` (`requestsPerMinute` and `burst`, each 1 to 1,000,000, default 900 requests per minute and burst 300).
 It is independent of `rateLimits.globalSignIn`, does not take part in the `session.maximumPendingSignIns` store-sizing rule, and is accepted even when no public routes are configured.
 
-- **Pages.** Every `GET` or `HEAD` under a `public: true` page prefix costs one token from `globalPublic`. That covers HTML, scripts, styles, images, and fonts. Other methods are refused before a token is spent.
+- **Pages.** Every `GET` or `HEAD` under a `public: true` page prefix costs one token from `globalPublic`, including requests from signed-in visitors. That covers HTML, scripts, styles, images, and fonts. Other methods are refused before a token is spent.
 - **Functions.** Every call to a public function path costs one token, including a Scheduling availability read made through a function. A request that fails the method or origin rule is refused before a token is spent.
-- **Not counted here.** Sign-in starts (`globalSignIn`), signed pages (`perPerson`), and signed service calls (`functions.serviceCallsPerPerson` and passes).
+- **Not counted here.** Sign-in starts (`globalSignIn`), sign-in and `/session/me` checks (`perPerson`), signed pages (not Session-limited), and signed service calls (`functions.serviceCallsPerPerson` and passes).
 - **Concurrency.** A public function runs at most `min(limits.concurrency.perCaller, limits.concurrency.total)` calls at once because all visitors share one caller. A call over that limit is answered as not started.
 
 Apply these controls at your ingress:
