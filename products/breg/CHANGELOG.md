@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `bregctl plan` reports `appliesUnattended` and `unattendedReasons`, each
+  reason a stable `code`, the plan member as its `path`, and a value-free
+  `message`. It is true when nothing is pending and this release would
+  serve the database, for a rebuild with no change and the same schema
+  fingerprint, and for a successor whose changes are only optional fields,
+  derived relations, or widened checks on encrypted fields. An access or
+  disclosure change, a new Record type, a lock-or-rewrite risk, a reviewed
+  migration and any unclassified change need a person. The plan also
+  reports the candidate's `schemaFingerprint` and the active package's
+  `activeSchemaFingerprint`; a difference its listed changes do not
+  explain, including across compiler releases, is
+  `breg.unattended.engine-schema-change`. With nothing pending, `plan` now
+  compares the live catalog with what this release serves and reports
+  `breg.unattended.package-not-servable` when they differ. A deploy job
+  applies only when `pending` and `appliesUnattended` are both true, which
+  replaces the advice to apply whenever `pending` is true.
+
 - `bregctl plan`, `bregctl apply` and `--baseline-package` read a package
   sealed by an earlier release as this release's own package when this
   release rebuilds its sealed sources to the same bytes, as serving already

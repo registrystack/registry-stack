@@ -1147,16 +1147,24 @@ pub async fn plan_verified_package(
     match activate(request, ApplyMode::Plan).await {
         Ok(Activated::Planned(plan)) => Ok(plan),
         Ok(Activated::Applied(_)) => Err(MigrationError::ApplyFailed),
-        Err(MigrationError::AlreadyActive) => Ok(ActivationPlan {
-            activation: PlannedActivation::AlreadyActive,
-            role_mode: role_mode.as_str(),
-            resumes_activation_id: None,
-            required_backups: Vec::new(),
-            timer_previews: Vec::new(),
-            statistical_release_impacts: Vec::new(),
-            checks: PlannedActivation::AlreadyActive.checks(),
-        }),
+        Err(MigrationError::AlreadyActive) => Ok(already_active_plan(role_mode, None)),
         Err(error) => Err(error),
+    }
+}
+
+fn already_active_plan(
+    role_mode: RoleMode,
+    active_catalog_finding: Option<&'static str>,
+) -> ActivationPlan {
+    ActivationPlan {
+        activation: PlannedActivation::AlreadyActive,
+        role_mode: role_mode.as_str(),
+        resumes_activation_id: None,
+        required_backups: Vec::new(),
+        timer_previews: Vec::new(),
+        statistical_release_impacts: Vec::new(),
+        active_catalog_finding,
+        checks: PlannedActivation::AlreadyActive.checks(),
     }
 }
 
@@ -1190,6 +1198,11 @@ pub struct ActivationPlan {
     pub timer_previews: Vec<TimerActivationPreview>,
     /// Retained release series whose definition digest changes on activation.
     pub statistical_release_impacts: Vec<StatisticalReleaseImpact>,
+    /// With nothing pending, the managed-catalog invariant the live database
+    /// breaks for this release's engine, which startup would refuse: for
+    /// example an engine-owned index this release adds and the database
+    /// lacks. Other activations install and verify the exact target catalog.
+    pub active_catalog_finding: Option<&'static str>,
     /// The database checks that passed, in the order they ran.
     pub checks: &'static [&'static str],
 }
@@ -1629,6 +1642,41 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                     };
                     match grants_missing {
                         Ok(true) => {}
+                        Ok(false) if mode == ApplyMode::Plan => {
+                            // Nothing is pending, so the plan reports whether
+                            // this release's engine would serve the live
+                            // catalog, as startup checks it, instead of
+                            // leaving that to the first start after an image
+                            // change.
+                            let finding = match current {
+                                Some(current) => {
+                                    connection
+                                        .managed_catalog_finding(
+                                            current,
+                                            &ExpectedManagedCatalog::compiled(
+                                                request.package.registry(),
+                                            ),
+                                            request.roles.migration,
+                                            request.roles.runtime,
+                                        )
+                                        .await
+                                }
+                                None => Err(crate::postgres::PostgresKernelError::Configuration(
+                                    "a role change names the active identity",
+                                )),
+                            };
+                            let _ = connection.release().await;
+                            return match finding {
+                                Ok(finding) => Ok(Activated::Planned(already_active_plan(
+                                    RoleMode::from_roles(
+                                        request.roles.migration,
+                                        request.roles.runtime,
+                                    ),
+                                    finding,
+                                ))),
+                                Err(error) => Err(refusal_before_maintenance(error)),
+                            };
+                        }
                         Ok(false) => {
                             let _ = connection.release().await;
                             return Err(MigrationError::AlreadyActive);
@@ -1822,6 +1870,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             required_backups,
             timer_previews,
             statistical_release_impacts,
+            active_catalog_finding: None,
             checks: activation.checks(),
         }));
     }

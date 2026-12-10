@@ -493,6 +493,11 @@ if plan.get("databaseId") != database_id:
     raise SystemExit("plan did not report the runtime database identity it checked")
 if (plan.get("resumesActivationId") is not None) != (resumes == "resumes"):
     raise SystemExit("plan did not report whether it resumes a failed activation")
+reasons = plan.get("unattendedReasons")
+if not isinstance(reasons, list) or plan.get("appliesUnattended") is not (not reasons):
+    raise SystemExit("plan did not answer whether the activation applies unattended")
+if activation == "initial" and plan["appliesUnattended"]:
+    raise SystemExit("plan answered that a first activation applies unattended")
 PY
 }
 

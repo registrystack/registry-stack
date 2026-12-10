@@ -18,6 +18,7 @@ use registry_breg::package::{
 use registry_breg::postgres::{ConnectionConfig, ExpectedRegistryIdentity};
 use registry_breg::proposal_retention::ProposalActivationCompatibilityInventory;
 use registry_breg::runtime_config::{load_runtime_config, RuntimeConfig, RuntimeConfigError};
+use registry_breg::unattended::{unattended_reasons, UnattendedReason};
 
 #[derive(Debug)]
 pub(crate) enum ApplyLifecycleError {
@@ -93,8 +94,16 @@ pub(crate) struct PlanLifecycleOutcome {
     pub database_id: String,
     pub registry_revision: String,
     pub active_package_digest: Option<String>,
+    /// The candidate's sealed schema fingerprint.
+    pub schema_fingerprint: String,
+    /// The active package's sealed schema fingerprint, which serving checks
+    /// the database against.
+    pub active_schema_fingerprint: Option<String>,
     pub plan: ActivationPlan,
     pub migration: MigrationInspectionSummary,
+    /// Why the planned activation needs a person; empty when it applies
+    /// unattended.
+    pub unattended_reasons: Vec<UnattendedReason>,
 }
 
 pub(crate) struct PlanLifecycleRequest<'a> {
@@ -502,14 +511,20 @@ fn execute(
         let migration = target
             .migration_summary()
             .map_err(ApplyLifecycleError::TargetPackage)?;
+        let unattended_reasons = unattended_reasons(&plan, &target, current_package.as_ref());
         return Ok(Executed::Planned(Box::new(PlanLifecycleOutcome {
             diagnostics,
             package_digest: target.package_digest().to_owned(),
             database_id: deployment.database_id().to_owned(),
             registry_revision: target.registry().revision().to_owned(),
             active_package_digest: current_identity.map(|current| current.package_digest),
+            schema_fingerprint: target.manifest().schema_fingerprint.clone(),
+            active_schema_fingerprint: current_package
+                .as_ref()
+                .map(|active| active.schema_fingerprint().to_owned()),
             plan,
             migration,
+            unattended_reasons,
         })));
     }
     let activated = runtime

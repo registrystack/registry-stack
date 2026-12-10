@@ -526,6 +526,7 @@ async fn active_proposal_store_only_package_plans_and_applies_role_changes() {
     let unchanged = ctl_ok(&activation_args("plan"));
     assert_eq!(unchanged["activation"], "none");
     assert_eq!(unchanged["pending"], false);
+    assert_eq!(unchanged["appliesUnattended"], true, "{unchanged:#}");
     let (code, unchanged) = ctl(&activation_args("apply"));
     assert_eq!(code, 1, "{unchanged:#}");
     assert_eq!(
@@ -543,6 +544,15 @@ async fn active_proposal_store_only_package_plans_and_applies_role_changes() {
     assert_eq!(planned["activation"], "role-change");
     assert_eq!(planned["pending"], true);
     assert_eq!(planned["roleMode"], "single");
+    assert_eq!(planned["appliesUnattended"], false);
+    assert_eq!(
+        planned["unattendedReasons"],
+        json!([{
+            "code": "breg.unattended.role-mode-change",
+            "path": "activation",
+            "message": "apply would activate the active package again to change its database roles or restore its runtime grants"
+        }])
+    );
     let applied = ctl_ok(&activation_args("apply"));
     assert_eq!(applied["activation"], "role-change");
     assert_eq!(applied["packageDigest"], initial["packageDigest"]);
@@ -589,8 +599,8 @@ fn release_outside_the_window() -> String {
 /// An active package sealed by a release outside the predecessor window, which
 /// this release rebuilds to the same bytes, is this release's own package:
 /// `plan` with that package reports nothing pending. When the database lacks
-/// an object this release's engine expects, serving refuses it and `doctor`
-/// says so before anything stops.
+/// an object this release's engine expects, `plan` and `doctor` both say so
+/// before anything stops.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_releases_own() {
     let mut deployment = Deployment::new().await;
@@ -651,15 +661,75 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     let unchanged = ctl_ok(&activation_args("plan"));
     assert_eq!(unchanged["activation"], "none", "{unchanged:#}");
     assert_eq!(unchanged["pending"], false);
+    assert_eq!(unchanged["appliesUnattended"], true, "{unchanged:#}");
+    assert_eq!(unchanged["unattendedReasons"], json!([]));
+    assert_eq!(unchanged["schemaFingerprint"], fingerprint);
+    assert_eq!(unchanged["activeSchemaFingerprint"], fingerprint);
+
+    // The same project rebuilt by this release against the active package is
+    // a successor with no change and no statement: it applies unattended.
+    let active = load_predecessor_package(
+        &package,
+        &PackageLoadContext {
+            posture: Posture::Production,
+        },
+    )
+    .expect("this release reads the package it reproduces as a baseline");
+    let rebuilt = deployment.path("rebuilt");
+    prepare_package(PackageBuildRequest {
+        from_package_digest: Some(active.package_digest().into()),
+        compiler_source_revision: "provision-proof".into(),
+        schema_fingerprint: fingerprint.into(),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".into(),
+            bytes: std::fs::read(project_root.join("registry.yaml")).unwrap(),
+        },
+        modules: vec![],
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".into(),
+            bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
+        },
+        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(active.migration_baseline().clone()),
+        },
+    })
+    .unwrap()
+    .publish_to_directory(&rebuilt)
+    .unwrap();
+    let rebuild = ctl_ok(&[
+        "plan".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+        "--package".as_ref(),
+        rebuilt.as_os_str(),
+    ]);
+    assert_eq!(rebuild["activation"], "successor", "{rebuild:#}");
+    assert_eq!(rebuild["migration"]["changeCount"], 0);
+    assert_eq!(rebuild["migration"]["generatedStatementCount"], 0);
+    assert_eq!(rebuild["appliesUnattended"], true, "{rebuild:#}");
+    assert_eq!(rebuild["schemaFingerprint"], fingerprint);
+    assert_eq!(rebuild["activeSchemaFingerprint"], fingerprint);
 
     // The database lacks an index this release's engine owns, as it would
-    // after an image swap to a release that adds one. Serving refuses it,
-    // and `doctor` says so while the old release still serves.
+    // after an image swap to a release that adds one. Serving refuses it;
+    // `plan` and `doctor` both say so while the old release still serves.
     let admin = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
     admin
         .batch_execute("DROP INDEX registry_internal.registry_record_timer_generations_due_idx")
         .await
         .unwrap();
+    let drifted = ctl_ok(&activation_args("plan"));
+    assert_eq!(drifted["activation"], "none", "{drifted:#}");
+    assert_eq!(drifted["pending"], false);
+    assert_eq!(drifted["appliesUnattended"], false, "{drifted:#}");
+    assert_eq!(
+        drifted["unattendedReasons"][0]["code"],
+        "breg.unattended.package-not-servable"
+    );
+    assert_eq!(
+        drifted["unattendedReasons"][0]["path"],
+        "activePackageDigest"
+    );
     let (code, doctor) = ctl(&[
         "doctor".as_ref(),
         "--runtime-config".as_ref(),
@@ -667,7 +737,9 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     ]);
     assert_eq!(code, 1, "{doctor:#}");
     assert!(
-        doctor.to_string().contains("startup.database.catalog-drift"),
+        doctor
+            .to_string()
+            .contains("startup.database.catalog-drift"),
         "{doctor:#}"
     );
     assert!(

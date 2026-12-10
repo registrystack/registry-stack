@@ -749,6 +749,12 @@ impl VerifiedPredecessorPackage {
         &self.manifest.schema_fingerprint
     }
 
+    /// The compiler release that sealed the package, absent for v0.53 and
+    /// v0.54 seals.
+    pub fn compiler_release(&self) -> Option<&str> {
+        self.manifest.compiler.release.as_deref()
+    }
+
     pub fn migration_baseline(&self) -> &CompiledRegistryMigrationBaseline {
         &self.migration_baseline
     }

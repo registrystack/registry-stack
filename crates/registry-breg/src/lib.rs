@@ -193,6 +193,8 @@ pub mod timer_activation_preview;
 pub mod timer_operator;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub mod tooling;
+#[cfg(all(feature = "runtime", feature = "tooling"))]
+pub mod unattended;
 pub mod unique_set;
 pub mod wasm_handler;
 #[cfg(feature = "wasm")]

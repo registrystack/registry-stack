@@ -404,8 +404,9 @@ Record reads return 503 until it restarts on the successor. `bregctl status` lis
 with outcome `applied` beside every earlier one.
 
 Applying the package that is already active is refused with `apply.package.already-active` and
-changes nothing; `plan` reports `pending: false` in that case, so a deploy job applies only when
-`plan` reports `pending: true`. An activation also closes every open import authority, because each
+changes nothing; `plan` reports `pending: false` in that case. A deploy job that applies without a
+person applies only when `plan` reports `pending: true` and `appliesUnattended: true`. Any other
+pending plan waits for a person who reads `unattendedReasons`. An activation also closes every open import authority, because each
 is bound to the package it opened under; open a new one to continue a load, as
 [move data in bulk](../breg-data/) describes.
 
@@ -416,6 +417,53 @@ is bound to the package it opened under; open a new one to continue a load, as
     crates/registry-breg/src/import_authority.rs, supersede_every_open();
     crates/registry-breg/src/postgres/context.rs, begin_record_transaction().
     Outputs observed with bregctl 0.42.0 on a disposable PostgreSQL 17. */}
+
+### Decide whether a plan applies unattended
+
+`plan` also answers whether the activation it describes needs a person. `appliesUnattended` is
+`true` exactly when `unattendedReasons` is empty. `bregctl` computes both from the verified
+candidate, the verified active package and the database checks it just ran; no flag or file sets
+them. Each reason has a stable `code`, the `path` of the plan member that shows the cause, and a
+`message` that carries no Record value.
+
+The answer is `true` when nothing is pending and this release would serve the database as it is,
+when the candidate rebuilds the active package with no change, no generated statement and the same
+schema fingerprint, and when every change in a successor is an added optional field, an added or
+additively changed derived relation, or a vocabulary code added to or a length bound widened on an
+encrypted field. Everything else names a reason:
+
+| Code | Why a person decides |
+| --- | --- |
+| `breg.unattended.initial-activation` | The database has no active package. |
+| `breg.unattended.role-mode-change` | Apply would activate the active package again to change its roles or restore its grants. |
+| `breg.unattended.interrupted-activation` | Apply would resume an activation an earlier apply left unfinished. |
+| `breg.unattended.package-not-servable` | Nothing is pending, but the database catalog differs from what this release expects, so it would not serve it. `bregctl doctor` names the objects. |
+| `breg.unattended.reviewed-migration` | The package carries reviewed migrations. |
+| `breg.unattended.access-or-disclosure-change` | A change alters who may read, write or receive data, in either direction. |
+| `breg.unattended.record-type-added` | A new Record type brings its own access, so it counts as an access change. |
+| `breg.unattended.lock-or-rewrite-risk` | An added index or constraint, or a widened check on a plaintext field, locks a table while it checks every row. `bregctl diff` reports the same class. |
+| `breg.unattended.data-backfill-required`, `breg.unattended.destructive-or-irreversible`, `breg.unattended.unsupported-change` | The change's class needs a person. |
+| `breg.unattended.engine-schema-change` | The candidate's schema fingerprint differs from the active package's in a way its listed changes do not explain, or the package installs an engine store. |
+| `breg.unattended.timer-change`, `breg.unattended.statistical-release-hidden` | The plan lists timer previews or hidden statistical releases. |
+| `breg.unattended.unclassified-change` | No decision covers the change. |
+
+`schemaFingerprint` is the candidate's sealed fingerprint and `activeSchemaFingerprint` the active
+package's, which serving checks the database against. Within one compiler release, a difference
+comes from the listed changes. With no listed change, or across compiler releases, a difference is
+`engine-schema-change`: the apply may change tables the engine owns. So a change built by a newer
+release over a package an earlier release sealed needs a person even when the change alone would
+apply unattended. Apply a rebuild with no change first, which seals the package with the current
+release; the change after it is then classified on its own.
+
+The answer covers the package and the database only. A runtime file change, such as another
+sign-in issuer, is not in the plan, so a deploy job still needs a person for one.
+
+{/* Evidence: crates/registry-breg/src/unattended.rs, unattended_reasons() and change_reason();
+    crates/registry-breg/src/tooling.rs, locks_or_rewrites_a_table();
+    crates/registry-breg/src/migration.rs, already_active_plan() and the catalog check on the
+    nothing-pending path; crates/registry-bregctl/src/lib.rs, PlanSuccessReport;
+    crates/registry-breg/src/unattended/tests.rs; crates/registry-bregctl/tests/provision_postgres.rs,
+    a_reproduced_active_package_from_an_earlier_release_plans_as_this_releases_own. */}
 
 ## Recover a failed activation
 
