@@ -468,7 +468,8 @@ class HelmServiceBundleTest(unittest.TestCase):
 
     def test_operator_does_not_stage_configmaps_before_install_preflights_pass(self):
         helm = self.scratch / "operator-helm"
-        helm.write_text("#!/bin/sh\nexit 10\n", encoding="utf-8")
+        # Only the release state read succeeds: no release exists yet.
+        helm.write_text('#!/bin/sh\n[ "$5" = list ] && echo "[]" && exit 0\nexit 10\n', encoding="utf-8")
         helm.chmod(0o755)
         command = self.operator("--helm-bin", str(helm))
         kubectl = self.scratch / "kubectl"
@@ -489,6 +490,8 @@ class HelmServiceBundleTest(unittest.TestCase):
                     print(json.dumps(body))
             elif args[4] == "apply":
                 pathlib.Path(__file__).with_name("staged.json").write_text(sys.stdin.read())
+            elif args[4] == "get" and args[5] in ("jobs", "networkpolicies"):
+                print('{"items":[]}')
             elif args[4] == "get":
                 pass
             elif args[4] != "delete":
