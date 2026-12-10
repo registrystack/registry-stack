@@ -956,11 +956,15 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(planned["workflowsDigest"], workflows_digest);
     assert_eq!(planned["workflows"][0]["change"], "unchanged");
     assert_eq!(planned["workflows"][0]["packageDigest"], digest);
+    assert_eq!(planned["appliesUnattended"], true, "{planned:#}");
     status_doc["deployment"]["databaseId"] = json!("wrong-database");
     fs::write(&status_path, serde_norway::to_string(&status_doc).unwrap()).unwrap();
+    let wrong = local_cli(&status_path, "plan", true);
+    assert_eq!(wrong["databaseId"], "wrong-database");
+    assert_eq!(wrong["appliesUnattended"], false);
     assert_eq!(
-        local_cli(&status_path, "plan", true)["databaseId"],
-        "wrong-database"
+        wrong["unattendedReasons"][0]["code"],
+        "coordinator.unattended.deployment-unverified"
     );
     assert_eq!(
         local_cli(&status_path, "deployment-status", false)["diagnostics"][0]["code"],
@@ -978,10 +982,17 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(checked["active"]["roleMode"], "split");
     status_doc["deployment"]["runtimeRole"] = json!("wrong_runtime_role");
     fs::write(&status_path, serde_norway::to_string(&status_doc).unwrap()).unwrap();
-    assert_eq!(
-        local_cli(&status_path, "plan", true)["runtimeRole"],
-        "wrong_runtime_role"
-    );
+    let other_role = local_cli(&status_path, "plan", true);
+    assert_eq!(other_role["runtimeRole"], "wrong_runtime_role");
+    assert_eq!(other_role["appliesUnattended"], false);
+    assert!(other_role["unattendedReasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+            |reason| reason["code"] == "coordinator.unattended.runtime-role-change"
+                && reason["path"] == "runtimeRole"
+        ));
     let wrong_role = local_cli(&status_path, "deployment-status", false);
     assert_eq!(
         wrong_role["diagnostics"][0]["code"],
@@ -3859,7 +3870,17 @@ async fn initial_only_apply_refuses_an_activation_since_plan_and_keeps_ordinary_
         json!([f.pin(&TwoFlowFixture::governed_project(), "governed")]),
     );
     let concurrent = f.root_path.join("concurrent.yaml");
-    assert!(local_cli(&reviewed, "plan", true)["active"].is_null());
+    let initial = local_cli(&reviewed, "plan", true);
+    assert!(initial["active"].is_null());
+    assert_eq!(initial["appliesUnattended"], false);
+    assert_eq!(
+        initial["unattendedReasons"][0]["code"],
+        "coordinator.unattended.initial-activation"
+    );
+    assert_eq!(
+        initial["unattendedReasons"][1]["code"],
+        "coordinator.unattended.workflow-installed"
+    );
     let committed = local_cli(&concurrent, "apply", true);
     assert_eq!(committed["workflowsDigest"], concurrent_flows.digest());
     let refused = local_cli_args(&reviewed, &["apply", "--initial-only"], false);
@@ -3966,6 +3987,8 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
     assert_eq!(f.active_flows().await, installed);
     let planned = local_cli(&both_path, "plan", true);
     assert_eq!(planned["workflowsDigest"], workflows.digest());
+    assert_eq!(planned["appliesUnattended"], true, "{planned:#}");
+    assert_eq!(planned["unattendedReasons"], json!([]));
     for (index, flow, pin) in [(0, DELAYED, &delayed_v1), (1, GOVERNED, &governed_v1)] {
         assert_eq!(planned["workflows"][index]["workflow"], flow);
         assert_eq!(planned["workflows"][index]["change"], "unchanged");
@@ -4248,6 +4271,15 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         f.runtime("upgrade.yaml", json!([delayed_v2, governed_v1]));
     let planned = local_cli(&upgrade_path, "plan", true);
     assert_eq!(planned["workflows"][0]["change"], "replace");
+    assert_eq!(planned["appliesUnattended"], false);
+    assert_eq!(
+        planned["unattendedReasons"],
+        json!([{
+            "code": "coordinator.unattended.workflow-replaced",
+            "path": "workflows",
+            "message": format!("apply would replace workflow {DELAYED}; a workflow is a procedure its owner signs")
+        }])
+    );
     assert_eq!(
         planned["workflows"][0]["packageDigest"],
         digest(&delayed_v2)
@@ -4424,6 +4456,11 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
     let planned = local_cli_args(&only_path, &["plan", "--remove-workflow", GOVERNED], true);
     assert_eq!(planned["workflows"][1]["workflow"], GOVERNED);
     assert_eq!(planned["workflows"][1]["change"], "remove");
+    assert_eq!(planned["appliesUnattended"], false);
+    assert_eq!(
+        planned["unattendedReasons"][0]["code"],
+        "coordinator.unattended.workflow-removed"
+    );
     let applied = deployment::apply(
         &migration,
         &only_delayed_runtime,
@@ -5949,6 +5986,18 @@ async fn a_run_whose_retained_definition_does_not_restore_is_held_alone() {
         before,
         "the preflight holds nothing"
     );
+    // So does the plan, which names the run this version would hold.
+    let planned = local_cli(&path, "plan", true);
+    assert_eq!(planned["appliesUnattended"], false, "{planned:#}");
+    assert_eq!(
+        planned["unattendedReasons"][0]["code"],
+        "coordinator.unattended.runs-held"
+    );
+    assert!(planned["unattendedReasons"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("held or to be held while it serves: 1;"));
+    assert_eq!(f.run_progress(held).await, before, "the plan holds nothing");
 
     // Startup serves. It holds only the refused run and audits that once,
     // before the hold, by reference.

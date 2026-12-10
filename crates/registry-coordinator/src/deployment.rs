@@ -1418,9 +1418,134 @@ pub async fn plan(
         remove,
     )?;
     check_removals(store, &*client, &changes).await?;
+    // Runs this version would hold are observed as `deployment-status`
+    // observes them, which needs the current schema and the listed workflows
+    // to be the active ones. Any other plan already needs a person.
+    let held_runs = if active.is_some()
+        && schema.pending.is_empty()
+        && changes
+            .iter()
+            .all(|change| change.change == Change::Unchanged)
+    {
+        // The deployment check `deployment-status` runs refuses a state the
+        // plan still reports, such as another database identity. The plan
+        // then names that refusal as a reason instead of failing.
+        match store.observe_runtime_bindings(runtime).await {
+            Ok(held) => HeldRuns::Observed(held.len()),
+            Err(_) => HeldRuns::Unverified,
+        }
+    } else {
+        HeldRuns::NotObserved
+    };
+    // Apply grants the configured runtime role and records it, so a role the
+    // activation does not record, or one missing grants, is a change.
+    let roles_current = match &active {
+        None => true,
+        Some(active) => {
+            active.runtime_role.as_deref() == Some(d.runtime_role.as_str())
+                && matches!(
+                    activation::observe_role(&*client, &l, None, &extras(&runtime.namespace)).await,
+                    Ok(Some(role)) if role.mode == RoleMode::Split && role.grants_current
+                )
+        }
+    };
+    let reasons = unattended_reasons(
+        active.is_some(),
+        &changes,
+        &schema.pending,
+        roles_current,
+        held_runs,
+    );
     Ok(
-        serde_json::json!({"databaseId":d.database_id,"workflowsDigest":workflows.digest(),"workflows":changes,"active":active,"minimumObservationIntervalSeconds":runtime.minimum_observation_interval_seconds,"schema":{"applied":schema.applied,"pending":schema.pending},"runtimeRole":d.runtime_role}),
+        serde_json::json!({"databaseId":d.database_id,"workflowsDigest":workflows.digest(),"workflows":changes,"active":active,"minimumObservationIntervalSeconds":runtime.minimum_observation_interval_seconds,"schema":{"applied":schema.applied,"pending":schema.pending},"runtimeRole":d.runtime_role,"appliesUnattended":reasons.is_empty(),"unattendedReasons":reasons}),
     )
+}
+/// What the plan learned about live runs this version would hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeldRuns {
+    /// Not observed: the plan already needs a person.
+    NotObserved,
+    Observed(usize),
+    /// The observation `deployment-status` makes was refused.
+    Unverified,
+}
+/// One reason a plan needs a person. The path names the plan member that
+/// shows the cause.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnattendedReason {
+    pub code: &'static str,
+    pub path: &'static str,
+    pub message: String,
+}
+/// Coordinator classifies no change inside a workflow: a workflow is a
+/// procedure its owner signs, so installing, replacing or removing one needs
+/// a person whatever its size. A plan applies unattended only when nothing
+/// is pending and no live run keeps a definition this version refuses.
+fn unattended_reasons(
+    active: bool,
+    changes: &[WorkflowChange],
+    pending_schema_versions: &[i64],
+    roles_current: bool,
+    held_runs: HeldRuns,
+) -> Vec<UnattendedReason> {
+    let mut reasons = Vec::new();
+    if !active {
+        reasons.push(UnattendedReason {
+            code: "coordinator.unattended.initial-activation",
+            path: "active",
+            message: "the database has no activation; its first activation is a person's decision"
+                .to_owned(),
+        });
+    }
+    for change in changes {
+        let (code, verb) = match change.change {
+            Change::Unchanged => continue,
+            Change::Install => ("coordinator.unattended.workflow-installed", "install"),
+            Change::Replace => ("coordinator.unattended.workflow-replaced", "replace"),
+            Change::Remove => ("coordinator.unattended.workflow-removed", "remove"),
+        };
+        reasons.push(UnattendedReason {
+            code,
+            path: "workflows",
+            message: format!(
+                "apply would {verb} workflow {}; a workflow is a procedure its owner signs",
+                change.workflow
+            ),
+        });
+    }
+    if !pending_schema_versions.is_empty() {
+        reasons.push(UnattendedReason {
+            code: "coordinator.unattended.schema-migration-pending",
+            path: "schema.pending",
+            message: "the database is at another schema version, which is a state boundary"
+                .to_owned(),
+        });
+    }
+    if !roles_current {
+        reasons.push(UnattendedReason {
+            code: "coordinator.unattended.runtime-role-change",
+            path: "runtimeRole",
+            message: "apply would grant the configured runtime role, which the active activation does not record or which lacks its grants"
+                .to_owned(),
+        });
+    }
+    match held_runs {
+        HeldRuns::NotObserved | HeldRuns::Observed(0) => {}
+        HeldRuns::Observed(held_runs) => reasons.push(UnattendedReason {
+            code: "coordinator.unattended.runs-held",
+            path: "active",
+            message: format!(
+                "live runs that keep a definition this version refuses, held or to be held while it serves: {held_runs}; `coordinatorctl deployment-status` lists them"
+            ),
+        }),
+        HeldRuns::Unverified => reasons.push(UnattendedReason {
+            code: "coordinator.unattended.deployment-unverified",
+            path: "active",
+            message: "the plan could not complete the deployment check `deployment-status` runs, because it refused this deployment or the database did not answer, so it could not look for runs this version holds; run `coordinatorctl deployment-status` to see why"
+                .to_owned(),
+        }),
+    }
+    reasons
 }
 /// Activate the listed workflows in one transaction. Each workflow's package is
 /// installed, replaced or kept on its own; a workflow is removed only when named
