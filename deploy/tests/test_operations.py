@@ -2200,8 +2200,11 @@ class CommandLineTest(unittest.TestCase):
 
     def helm(self, verb, args, data):
         if verb == "list" and "--all" in args:
+            # Helm 4 lists every status by default and has no --all flag.
+            raise CommandFailed("Read the Helm release state failed with exit 1.", "Error: unknown flag: --all")
+        if verb == "list" and "--pending" in args:
             self.events.append("helm release state")
-            return json.dumps(self.releases)
+            return json.dumps([item for item in self.releases if str(item.get("status", "")).startswith("pending-")])
         if verb == "list":
             self.events.append("helm list")
             return json.dumps(self.releases)

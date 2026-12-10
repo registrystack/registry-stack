@@ -603,10 +603,10 @@ class Installation:
         """Refuse a Helm release that an interrupted Helm command left pending, and name its repair."""
         release = self.args.release
         output = retrying(lambda: command_output(
-            [*self.helm, "list", "--all", "--filter", f"^{re.escape(release)}$", "-o", "json"],
+            [*self.helm, "list", "--pending", "--filter", f"^{re.escape(release)}$", "-o", "json"],
             "Read the Helm release state",
         ))
-        for item in decode_json(output, "helm list --all") or []:
+        for item in decode_json(output, "helm list --pending") or []:
             state = str(item.get("status", ""))
             if not state.startswith("pending-"):
                 continue
