@@ -6,13 +6,14 @@ use crate::{
         AssuranceProfile, HolderPresentedAcquisition, SchemaFault, SourceConfig,
         WALLET_PRESENTATION_PROTOCOL_ID,
     },
-    model::{ChannelKind, LookupResult, SubjectLinkMode},
+    model::{ChannelKind, LookupResult},
     observability::{DependencyOutcome, SourceLookupOutcome, SourceObserver, UndeclaredNotFound},
     presented::PresentedFacts,
     secrets::SecretResolver,
     selector::{ResolvedAuthorization, ResolvedSubject},
-    wallet_presentation::WalletPresentationConfig,
 };
+#[cfg(feature = "wallet-presentation")]
+use crate::{model::SubjectLinkMode, wallet_presentation::WalletPresentationConfig};
 use chrono::{DateTime, Utc};
 use registry_adapter_core::{
     walk_steps, AdapterPack, Endpoint, EndpointAuthentication, EvidenceConnectionPolicy,
@@ -805,6 +806,7 @@ pub fn channel_source_refusals(bundle: &Bundle) -> Vec<ChannelSourceRefusal> {
 /// protocol configuration `source_id` reaches, if it does. A configuration
 /// that is absent or does not parse is left to source compilation, which
 /// refuses it with its own reason.
+#[cfg(feature = "wallet-presentation")]
 fn comparison_refusal(
     bundle: &Bundle,
     source_id: &str,
@@ -840,6 +842,15 @@ fn comparison_refusal(
                 "a possession wallet presentation protocol takes no comparison: remove comparedClaim, comparedSelector and normalisationProfile",
             ),
         })
+}
+
+#[cfg(not(feature = "wallet-presentation"))]
+fn comparison_refusal(
+    _bundle: &Bundle,
+    _source_id: &str,
+    _holder_presented: &HolderPresentedAcquisition,
+) -> Option<&'static str> {
+    None
 }
 
 fn dependency_outcome(failure: &PackSourceFailure) -> DependencyOutcome {

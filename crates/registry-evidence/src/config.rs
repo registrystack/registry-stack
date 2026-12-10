@@ -6619,6 +6619,24 @@ fn validate_strings(
     Ok(())
 }
 
+/// Claims whose values the wallet presentation protocol never projects:
+/// protocol-reserved members and the members the closed `verification` object
+/// already states. Always compiled so configuration validation applies even
+/// when the `wallet-presentation` feature is disabled.
+pub(crate) const RESERVED_CLAIMS: [&str; 11] = [
+    "iss",
+    "vct",
+    "iat",
+    "nbf",
+    "exp",
+    "cnf",
+    "status",
+    "_sd",
+    "_sd_alg",
+    "verification",
+    "values",
+];
+
 fn validate_comparison_fields(
     holder: &HolderPresentedAcquisition,
     roles: &[SubjectRole],
@@ -6626,7 +6644,6 @@ fn validate_comparison_fields(
     at: &str,
 ) -> Result<(), Violation> {
     use crate::name_normalisation::NAME_MATCH_V1;
-    use crate::wallet_presentation::RESERVED_CLAIMS;
     use registry_adapter_engine::host_protocol::MAXIMUM_ACCESS_ATTRIBUTION_BYTES;
 
     let hp_at = format!("{at}/acquisition/holderPresented");
