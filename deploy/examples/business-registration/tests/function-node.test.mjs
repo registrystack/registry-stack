@@ -1,10 +1,14 @@
 import { execFile, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { bundleDigest } from '../host.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -254,4 +258,184 @@ test('Node NO_PROXY host:port matching bypasses only the exact port for fetch an
     'http://connection-reports.invalid:8080/relay-other-fetch',
     'http://connection-reports.invalid:8080/relay-other-http',
   ])
+})
+
+test('startHost exempts mapped connection relays alongside the products door and sends unlisted loopback through the proxy', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'reference-host-egress-'))
+  t.after(() => rm(scratch, { recursive: true }))
+  const connectionsDir = join(scratch, 'connections')
+  const secretsDir = join(scratch, 'secrets')
+  const root = join(scratch, 'bundle')
+  await mkdir(connectionsDir)
+  await mkdir(secretsDir)
+  await mkdir(join(root, 'functions'), { recursive: true })
+  await mkdir(join(root, 'project/web/dist'), { recursive: true })
+
+  for (const [name, address] of Object.entries({
+    ledger: { kind: 'postgres', host: 'connection-ledger', port: 15432, database: 'public records/#' },
+    terminal: { kind: 'tcp', host: 'connection-terminal', port: 15432 },
+    unused: { kind: 'tcp', host: 'connection-unused', port: 15432 },
+  })) {
+    await writeFile(join(connectionsDir, name + '.json'), JSON.stringify(address))
+  }
+  await writeFile(join(secretsDir, 'projected'), JSON.stringify({ user: 'fixture+user', password: 'canary p@ss:%/#?' }), { mode: 0o600 })
+  await symlink('projected', join(secretsDir, 'connection-ledger'))
+
+  const manifest = {
+    declarationDigest: 'd'.repeat(64),
+    serviceId: 'business-registration',
+    preview: { page: '/' },
+    connections: { ledger: { kind: 'postgres' }, terminal: { kind: 'tcp' }, unused: { kind: 'tcp' } },
+    functions: [
+      {
+        id: 'register-business', entry: 'functions/register-business.mjs', secrets: [],
+        connections: [{ name: 'ledger', kind: 'postgres' }],
+        timeoutSeconds: 10, bodyBytes: 65_536, concurrency: { perCaller: 4, total: 8 },
+      },
+      {
+        id: 'check-business', entry: 'functions/check-business.mjs', secrets: [],
+        connections: [{ name: 'terminal', kind: 'tcp' }],
+        timeoutSeconds: 10, bodyBytes: 65_536, concurrency: { perCaller: 4, total: 8 },
+      },
+    ],
+    staticOutput: 'project/web/dist',
+  }
+  await writeFile(join(root, 'manifest.json'), JSON.stringify(manifest))
+  for (const id of ['register-business', 'check-business']) {
+    await writeFile(join(root, 'functions', id + '.mjs'), `
+      const handle = async (request) => {
+        const target = new URL(request.url).searchParams.get('target')
+        const response = await fetch(target)
+        return Response.json({ status: response.status, body: await response.text(), noProxy: process.env.NO_PROXY })
+      }
+      export default {
+        name: '${id}',
+        handle,
+        notStarted: () => new Response(null, { status: 503, headers: { 'retry-after': '1' } }),
+      }
+    `)
+  }
+  await writeFile(join(root, 'project/web/dist/index.html'), 'index.html')
+  const digest = await bundleDigest(root)
+
+  const proxyRequests = []
+  let unlistedHits = 0
+  let doorHits = 0
+  const proxy = createServer((req, res) => {
+    proxyRequests.push(req.url)
+    res.writeHead(403).end('proxy-denied')
+  }).listen(0, '127.0.0.1')
+  const unlisted = createServer((_req, res) => {
+    unlistedHits += 1
+    res.end('unlisted-loopback')
+  }).listen(0, '127.0.0.1')
+  const door = createServer((_req, res) => {
+    doorHits += 1
+    res.end('tcp-door')
+  }).listen(0, '127.0.0.1')
+  t.after(() => {
+    proxy.closeAllConnections()
+    proxy.close()
+    unlisted.closeAllConnections()
+    unlisted.close()
+    door.closeAllConnections()
+    door.close()
+  })
+  await Promise.all([once(proxy, 'listening'), once(unlisted, 'listening'), once(door, 'listening')])
+
+  const hostUrl = new URL('../host.mjs', import.meta.url).href
+  const coordinatorHeader = Buffer.from(JSON.stringify({ kind: 'service', via: 'coordinator', role: null, clientId: 'test-coordinator' })).toString('base64url')
+  const proxyOrigin = `http://127.0.0.1:${proxy.address().port}`
+  const doorAddr = `127.0.0.1:${door.address().port}`
+  const unlistedUrl = `http://127.0.0.1:${unlisted.address().port}/probe`
+  const recipeDir = fileURLToPath(new URL('..', import.meta.url))
+
+  const childScript = `
+    import assert from 'node:assert/strict'
+    import { Agent } from 'undici'
+    import { startHost } from ${JSON.stringify(hostUrl)}
+    const [bundleDir, expectedDigest, connectionsDir, secretsDir, productsUrl, targetUrl, expectedNoProxy] = process.argv.slice(1)
+    const host = await startHost(bundleDir, expectedDigest, {
+      functionsPort: 0, pagesPort: 0, publicOrigin: 'https://apply.example.test',
+      productsUrl, connectionsDir, secretsDir, report: () => {},
+    })
+    const direct = new Agent()
+    try {
+      assert.equal(process.env.NO_PROXY, expectedNoProxy)
+      const response = await fetch(host.functionsOrigin + '/api/functions/check-business?target=' + encodeURIComponent(targetUrl), {
+        headers: { 'registry-call-caller': ${JSON.stringify(coordinatorHeader)} },
+        dispatcher: direct,
+      })
+      assert.equal(response.status, 200)
+      console.log(await response.text())
+    } finally {
+      await direct.close()
+      await host.close()
+    }
+  `
+
+  // 1. TCP door + mapped connections: unlisted loopback gets 403 via proxy, door works directly.
+  const tcpExpectedNoProxy = `${doorAddr},connection-ledger:15432,connection-terminal:15432,connection-unused:15432`
+  const tcpResult = await execFileAsync(process.execPath, [
+    '--import', preload, '--input-type=module', '-e', childScript,
+    root, digest, connectionsDir, secretsDir, doorAddr, unlistedUrl, tcpExpectedNoProxy,
+  ], {
+    cwd: recipeDir,
+    env: {
+      ...process.env,
+      no_proxy: `127.0.0.1:${unlisted.address().port}`,
+      NO_PROXY: `127.0.0.1:${unlisted.address().port}`,
+      REGISTRY_FUNCTIONS_EGRESS_PROXY: proxyOrigin,
+      REGISTRY_FUNCTIONS_PRODUCTS_URL: doorAddr,
+    },
+    encoding: 'utf8',
+    timeout: 10_000,
+  })
+  assert.equal(tcpResult.stderr, '')
+  assert.deepEqual(JSON.parse(tcpResult.stdout), {
+    status: 403, body: 'proxy-denied', noProxy: tcpExpectedNoProxy,
+  })
+  assert.equal(unlistedHits, 0)
+  assert.deepEqual(proxyRequests, [unlistedUrl])
+
+  // 2. TCP door itself bypasses the proxy when called from a function.
+  const doorCall = await execFileAsync(process.execPath, [
+    '--import', preload, '--input-type=module', '-e', childScript,
+    root, digest, connectionsDir, secretsDir, doorAddr, `http://${doorAddr}/ok`, tcpExpectedNoProxy,
+  ], {
+    cwd: recipeDir,
+    env: {
+      ...process.env,
+      REGISTRY_FUNCTIONS_EGRESS_PROXY: proxyOrigin,
+      REGISTRY_FUNCTIONS_PRODUCTS_URL: doorAddr,
+    },
+    encoding: 'utf8',
+    timeout: 10_000,
+  })
+  assert.equal(doorCall.stderr, '')
+  assert.deepEqual(JSON.parse(doorCall.stdout), {
+    status: 200, body: 'tcp-door', noProxy: tcpExpectedNoProxy,
+  })
+  assert.equal(doorHits, 1)
+
+  // 3. Unix-socket door + mapped connections: NO_PROXY has only relays (no leading comma).
+  const unixExpectedNoProxy = 'connection-ledger:15432,connection-terminal:15432,connection-unused:15432'
+  const unixResult = await execFileAsync(process.execPath, [
+    '--import', preload, '--input-type=module', '-e', childScript,
+    root, digest, connectionsDir, secretsDir, 'unix:/run/door.sock', unlistedUrl, unixExpectedNoProxy,
+  ], {
+    cwd: recipeDir,
+    env: {
+      ...process.env,
+      REGISTRY_FUNCTIONS_EGRESS_PROXY: proxyOrigin,
+      REGISTRY_FUNCTIONS_PRODUCTS_URL: 'unix:/run/door.sock',
+    },
+    encoding: 'utf8',
+    timeout: 10_000,
+  })
+  assert.equal(unixResult.stderr, '')
+  assert.deepEqual(JSON.parse(unixResult.stdout), {
+    status: 403, body: 'proxy-denied', noProxy: unixExpectedNoProxy,
+  })
+  assert.equal(unlistedHits, 0)
 })
