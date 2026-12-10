@@ -1,6 +1,6 @@
 import { execFile, fork } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, lstat, readFile, realpath, stat } from 'node:fs/promises'
+import { access, lstat, open, realpath, stat } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { functionCallHeaders, publicCallerHeader } from './call-pass.mjs'
@@ -384,17 +384,26 @@ export function createFunctionGenerations({ childEntry, pointer, load, initial =
 
   async function refreshPointer() {
     let source
+    let handle
     try {
-      const file = await lstat(pointer)
+      // Check and read one open file, so the pointer cannot be replaced
+      // between the two. A link is refused at open instead of followed, and
+      // a pipe opens without waiting for a writer.
+      handle = await open(pointer, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      const file = await handle.stat()
       if (!file.isFile() || file.uid !== process.getuid() || (file.mode & 0o077) !== 0 || file.size > 64 * 1024) {
         report('Expected an owner-only preview function generation pointer.')
         return
       }
-      source = await readFile(pointer, 'utf8')
+      source = await handle.readFile('utf8')
     } catch (error) {
       if (error.code === 'ENOENT') return
-      report('Cannot read preview function generation pointer.')
+      report(error.code === 'ELOOP'
+        ? 'Expected an owner-only preview function generation pointer.'
+        : 'Cannot read preview function generation pointer.')
       return
+    } finally {
+      await handle?.close()
     }
     try {
       const manifest = JSON.parse(source)

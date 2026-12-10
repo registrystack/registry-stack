@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -10,6 +10,64 @@ for (const sandboxed of [true, false]) {
   test('function generations drain calls and retain the last good child (' + (sandboxed ? 'Bubblewrap' : 'portable') + ')',
     t => exerciseGenerations(t, sandboxed))
 }
+
+// A pointer is accepted only as an owner-only regular file. These generations
+// run no functions, so a loaded generation is visible as the current id alone.
+async function pointerFixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'rstack-pointer-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const pointer = join(root, 'functions-generation.json')
+  const diagnostics = []
+  const generations = createFunctionGenerations({
+    childEntry: fileURLToPath(new URL('../function-child.mjs', import.meta.url)),
+    pointer,
+    async load() { return { functions: [] } },
+    log: line => diagnostics.push(line),
+  })
+  t.after(() => generations.close())
+  await generations.start()
+  // Another user's file: the supervisor never writes here.
+  const foreign = join(root, 'foreign.json')
+  await writeFile(foreign, JSON.stringify({ generation: 2 }), { mode: 0o600 })
+  const place = async (make) => {
+    const staged = join(root, 'pointer.' + Math.random().toString(36).slice(2))
+    await make(staged)
+    await rename(staged, pointer)
+  }
+  return { pointer, foreign, diagnostics, generations, place }
+}
+
+test('a function generation pointer that is not an owner-only file is refused', async t => {
+  const { foreign, diagnostics, generations, place } = await pointerFixture(t)
+  await place(staged => symlink(foreign, staged))
+  await generations.refresh()
+  assert.equal(generations.current().id, 1)
+  assert.deepEqual(diagnostics, ['Expected an owner-only preview function generation pointer.'])
+  await place(staged => writeFile(staged, JSON.stringify({ generation: 2 }), { mode: 0o640 }))
+  await generations.refresh()
+  assert.equal(generations.current().id, 1)
+  await place(staged => writeFile(staged, JSON.stringify({ generation: 2 }), { mode: 0o600 }))
+  await generations.refresh()
+  assert.equal(generations.current().id, 2)
+})
+
+test('a pointer swapped for a link between its check and its read is not followed', async t => {
+  const { foreign, generations, place } = await pointerFixture(t)
+  let swapping = true
+  const swapper = (async () => {
+    while (swapping) {
+      await place(staged => writeFile(staged, JSON.stringify({ generation: 1 }), { mode: 0o600 }))
+      await place(staged => symlink(foreign, staged))
+    }
+  })()
+  try {
+    for (let attempt = 0; attempt < 3000 && generations.current().id === 1; attempt++) await generations.refresh()
+  } finally {
+    swapping = false
+    await swapper
+  }
+  assert.equal(generations.current().id, 1, 'The linked file was read as the pointer.')
+})
 
 async function exerciseGenerations(t, sandboxed) {
   if (!sandboxed) {
