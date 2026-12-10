@@ -242,10 +242,15 @@ Rows `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-71` hold the enforcement points and te
   After a commit error on replay, only a rollback the database reported at error severity counts
   as refused, and any other read is `unfinished`, because a commit whose session ended may become
   visible after the read.
-  After a commit error on discard, read-back checks whether the job or delivery is expired at the
-  next generation and journals `discarded` when it is (including under a concurrent authorized
-  operator's discard), otherwise journaling `refused` on an error-severity rollback or
+  After a commit error on a verification-job discard, read-back checks first whether the job is
+  expired at the next generation and journals `discarded` when it is (including under a concurrent
+  authorized operator's discard), otherwise journaling `refused` on an error-severity rollback or
   `unfinished`.
+  After a commit error on a hook-delivery discard, an error-severity rollback is journaled
+  `refused` without read-back, while any other commit error reads back and journals `discarded` if
+  the delivery is expired at the next generation (including under a concurrent authorized
+  operator's discard) or `unfinished` otherwise.
+  Erasure discards are always refused.
 - Invariant: a version's verification job generations only grow, including across verifier
   bindings, so an action at a generation read under an earlier binding is refused against the job
   that replaced it.

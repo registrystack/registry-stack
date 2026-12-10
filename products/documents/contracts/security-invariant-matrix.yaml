@@ -1113,12 +1113,17 @@ invariants:
       unfinished. After a commit error on replay, only a rollback the database
       reported at error severity shows it did not commit, and any other read
       is unfinished because a commit whose session ended may become visible
-      after the read. After a commit error on discard, the current read-back
-      checks whether the job or delivery is expired at the next generation and
-      journals discarded when it is (including if a concurrent authorized
-      operator's discard committed that generation), otherwise checking
-      whether the database reported a rollback at error severity for refused
-      or journaling unfinished.
+      after the read. After a commit error on a verification-job discard, the
+      current read-back checks first whether the job is expired at the next
+      generation and journals discarded when it is (including if a concurrent
+      authorized operator's discard committed that generation), otherwise
+      checking whether the database reported a rollback at error severity for
+      refused or journaling unfinished. After a commit error on a hook-delivery
+      discard, an error-severity rollback is journaled refused without
+      read-back, while any other commit error reads back and journals discarded
+      if the delivery is expired at the next generation (including under a
+      concurrent authorized operator's discard) or unfinished otherwise.
+      Erasure discards are always refused.
       Only an action that changed nothing is journaled refused.
     refusal: >-
       Answer 404 resource.not-found byte for byte as for an unknown item,
