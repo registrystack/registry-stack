@@ -1,9 +1,10 @@
 name: CodeQL
 
-# Static analysis (SAST) for Rust, JavaScript/TypeScript, and Python. The Rust
-# analyzer runs buildless (build-mode none) beside the interpreted languages in
-# the docs site, node bindings, and Python sidecars. CodeQL has no shell
-# analyzer, so the repository's shell scripts are outside this workflow.
+# Static analysis (SAST) for Rust, JavaScript/TypeScript, Python, and the
+# GitHub Actions workflows under .github. The Rust analyzer runs buildless
+# (build-mode none) beside the interpreted languages in the docs site, node
+# bindings, and Python sidecars. CodeQL has no shell analyzer, so the
+# repository's shell scripts are outside this workflow.
 # .github/codeql/codeql-config.yml excludes test-only paths, such as crate
 # integration tests, from every language's analysis.
 
@@ -37,6 +38,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - language: actions
+            build-mode: none
           - language: javascript-typescript
             build-mode: none
           - language: python
