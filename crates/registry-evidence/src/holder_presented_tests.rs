@@ -775,7 +775,7 @@ mod authoring_comparison_bounds {
         MAXIMUM_COMPARED_VALUE_BYTES, RESERVED_COMPARED_CLAIMS,
     };
 
-    use crate::wallet_presentation::RESERVED_CLAIMS;
+    use crate::config::RESERVED_CLAIMS;
 
     #[test]
     fn the_authoring_reserved_claims_match_the_protocol() {

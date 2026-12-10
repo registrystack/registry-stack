@@ -55,21 +55,7 @@ const MAXIMUM_CREDENTIAL_AGE_SECONDS: u32 = 315_360_000;
 /// ago than this, beyond clock skew, cannot still be held.
 const MAXIMUM_RESULT_WINDOW_SECONDS: i64 = 3_600;
 
-/// Claims whose values the protocol never projects: protocol-reserved members
-/// and the members the closed `verification` object already states.
-pub(crate) const RESERVED_CLAIMS: [&str; 11] = [
-    "iss",
-    "vct",
-    "iat",
-    "nbf",
-    "exp",
-    "cnf",
-    "status",
-    "_sd",
-    "_sd_alg",
-    "verification",
-    "values",
-];
+use crate::config::RESERVED_CLAIMS;
 
 static REQUEST_HEADERS: [HeaderName; 1] = [header::ACCEPT];
 
