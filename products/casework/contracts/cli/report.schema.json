@@ -168,6 +168,10 @@
             }
           ]
         },
+        "appliesUnattended": {
+          "description": "Whether nothing here needs a person: true only when the active\npackage, schema, database identity and runtime grants are already\ncurrent, so apply has nothing to do. It is computed against this\ndatabase and never taken from the caller.",
+          "type": "boolean"
+        },
         "candidatePackageDigest": {
           "$ref": "#/$defs/Digest"
         },
@@ -233,6 +237,13 @@
           "maximum": 9223372036854775807,
           "minimum": -9223372036854775808,
           "type": "integer"
+        },
+        "unattendedReasons": {
+          "description": "Why the plan needs a person; empty exactly when `appliesUnattended`.",
+          "items": {
+            "$ref": "#/$defs/UnattendedReason"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -246,7 +257,9 @@
         "effects",
         "refusals",
         "runtimeRoleMode",
-        "changesPending"
+        "changesPending",
+        "appliesUnattended",
+        "unattendedReasons"
       ],
       "type": "object"
     },
@@ -2449,6 +2462,27 @@
           "type": "string"
         }
       ]
+    },
+    "UnattendedReason": {
+      "additionalProperties": false,
+      "description": "One reason a plan needs a person. The path names the plan member that\nshows the cause.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "path",
+        "message"
+      ],
+      "type": "object"
     },
     "Url": {
       "description": "An absolute http or https URL with a host preserved as written, no user information, and no backslash, whitespace or control character. DNS case and equivalent IPv6 literals are permitted.",

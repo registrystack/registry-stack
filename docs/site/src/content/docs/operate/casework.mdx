@@ -349,6 +349,17 @@ their checks. To change posture, apply to a fresh database.
 `plan` writes nothing; read its package digest, pending schema versions, role mode, and refusals.
 Apply runs pending schema migrations even when you keep the active package. If the active package,
 schema and runtime grants are already current, apply returns `casework.activation.already-active`.
+That is the only plan with `appliesUnattended: true`. Casework does not classify a change inside a
+package, so any other plan needs a person and names why in `unattendedReasons`:
+`casework.unattended.initial-activation`, `package-changed`, `schema-migration-pending`,
+`apply-refused`, or `role-mode-change`, each with the plan member that shows it as its `path`. A
+deploy job that applies without a person applies only when `appliesUnattended` is `true`, which
+after an image upgrade means there is nothing to apply. The answer covers the package and the
+database, not the runtime file.
+
+{/* Evidence: crates/registry-casework/src/activation.rs, ActivationPlan and unattended_reasons();
+    crates/registry-casework/tests/review_migration_postgres.rs,
+    reapplying_the_active_package_is_refused_and_writes_nothing. */}
 `--operator-reference` is stored as a keyed hash;
 `--backup-reference` is stored as text, so use a snapshot identifier without personal data.
 

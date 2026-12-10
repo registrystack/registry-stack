@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The `caseworkctl plan` report, and the `activation` member of
+  `caseworkctl doctor`, carry `appliesUnattended` and `unattendedReasons`.
+  The answer is true only when nothing needs applying. Any other plan names
+  `casework.unattended.initial-activation`, `package-changed`,
+  `schema-migration-pending`, `apply-refused` or `role-mode-change`. The
+  report schema gains both members.
+
 - BREAKING: Only a delegated staff read admits a token that carries `act`, and
   only when `act` names the actor the reader policy binds to the client. Other
   routes, and a delegated read under an unknown or unconfigured policy, answer

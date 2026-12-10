@@ -276,6 +276,7 @@ mod tests {
             "PinnedWorkEffect",
             "StrandedWork",
             "TaskTemplateEffect",
+            "UnattendedReason",
             "Diagnostic",
             "Related",
             "Source",

@@ -323,6 +323,91 @@ pub struct ActivationPlan {
     pub runtime_role_mode: Option<RoleMode>,
     /// Whether apply would record an activation.
     pub changes_pending: bool,
+    /// Whether nothing here needs a person: true only when the active
+    /// package, schema, database identity and runtime grants are already
+    /// current, so apply has nothing to do. It is computed against this
+    /// database and never taken from the caller.
+    pub applies_unattended: bool,
+    /// Why the plan needs a person; empty exactly when `appliesUnattended`.
+    pub unattended_reasons: Vec<UnattendedReason>,
+}
+
+/// One reason a plan needs a person. The path names the plan member that
+/// shows the cause.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(extend("additionalProperties" = false)))]
+#[serde(rename_all = "camelCase")]
+pub struct UnattendedReason {
+    pub code: String,
+    pub path: String,
+    pub message: String,
+}
+
+impl UnattendedReason {
+    fn new(condition: &str, path: &str, message: &str) -> Self {
+        Self {
+            code: format!("casework.unattended.{condition}"),
+            path: path.to_owned(),
+            message: message.to_owned(),
+        }
+    }
+}
+
+/// Casework classifies no change inside a package, so a plan applies
+/// unattended only when there is nothing to apply: the one refusal is
+/// `already-active`. Every other plan names why it needs a person.
+fn unattended_reasons(
+    analysis: &Analysis,
+    candidate_package_digest: &str,
+) -> Vec<UnattendedReason> {
+    let already_active = format!("{REFUSAL_PREFIX}.already-active");
+    let mut reasons = Vec::new();
+    match &analysis.active {
+        None => reasons.push(UnattendedReason::new(
+            "initial-activation",
+            "active",
+            "the database has no active package; its first activation is a person's decision",
+        )),
+        Some(active) if active.package_digest != candidate_package_digest => {
+            reasons.push(UnattendedReason::new(
+                "package-changed",
+                "candidatePackageDigest",
+                "the candidate is not the active package; a changed package can change who decides what, which a person reviews",
+            ));
+        }
+        Some(_) => {}
+    }
+    if !analysis.pending_schema_versions.is_empty() {
+        reasons.push(UnattendedReason::new(
+            "schema-migration-pending",
+            "pendingSchemaVersions",
+            "apply would run schema migrations, whose locks the plan does not assess",
+        ));
+    }
+    if analysis
+        .refusals
+        .iter()
+        .any(|refusal| refusal.code != already_active)
+    {
+        reasons.push(UnattendedReason::new(
+            "apply-refused",
+            "refusals",
+            "apply would refuse this package; read refusals",
+        ));
+    }
+    let nothing_to_apply = analysis
+        .refusals
+        .iter()
+        .any(|refusal| refusal.code == already_active);
+    if reasons.is_empty() && !nothing_to_apply {
+        reasons.push(UnattendedReason::new(
+            "role-mode-change",
+            "runtimeRoleMode",
+            "apply would record an activation of the active package to change the runtime role's mode or reissue its grants",
+        ));
+    }
+    reasons
 }
 
 /// What `caseworkctl apply` recorded.
@@ -421,7 +506,10 @@ impl PostgresStore {
             }
         }
         transaction.commit().await?;
+        let unattended_reasons = unattended_reasons(&analysis, candidate.package_digest);
         Ok(ActivationPlan {
+            applies_unattended: unattended_reasons.is_empty(),
+            unattended_reasons,
             runtime_role_mode: observation.map(|observation| observation.mode),
             plan_kind: plan_kind(analysis.active.as_ref()),
             active: analysis.active,
