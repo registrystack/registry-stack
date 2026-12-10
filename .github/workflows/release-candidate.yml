@@ -755,9 +755,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Covers an uncached native compile through the pinned Zig toolchain,
     # AWS-LC-FIPS included, plus the toolchain install. The payload builds
-    # every arm64 Linux binary in sequence, Adapter included, which takes
-    # close to an hour on the hosted arm64 runner.
-    timeout-minutes: 90
+    # every arm64 Linux binary in sequence (including Adapter and Document
+    # Store), which approaches 90 minutes on the hosted arm64 runner.
+    timeout-minutes: 150
     permissions:
       contents: read
     env:
@@ -937,7 +937,10 @@ jobs:
     name: Build native macOS ${{ matrix.group }} payload once
     needs: validate
     runs-on: macos-26
-    timeout-minutes: 90
+    # The core macOS shard builds the remaining Stack binaries sequentially
+    # (including Evidence OID4VP and Document Store) plus AWS-LC-FIPS, which
+    # exceeds 90 minutes on the hosted macos-26 runner.
+    timeout-minutes: 150
     permissions:
       contents: read
     strategy:
