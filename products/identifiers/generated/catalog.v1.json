@@ -6412,7 +6412,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/tools/migration-descriptor.v1alpha1.schema.json",
-        "sha256": "b7268d94873cd2879900201b8febbb93f51839e0f2b82cbc745c12f2003199d8",
+        "sha256": "5fddcff7cd85be0dacabc2212bf88975980d5147a63d399acaaf2b7e8cf2279d",
         "mediaType": "application/schema+json"
       }
     },

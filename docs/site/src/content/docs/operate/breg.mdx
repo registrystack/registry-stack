@@ -601,12 +601,18 @@ bregctl plan --runtime-config /etc/breg/runtime.yaml --package /var/lib/breg/bui
 Planned the first activation on this registry; nothing was changed. Run `bregctl apply --initial --package DIR` to activate it.
   activation                initial
   package digest            sha256:ae245974f8da79cd441669fbe0e2461ceb26e216cd1f7f25a7240fd131d20fee
+  database id               registry-main
   registry revision         sha256:4877be0dd9ded0447278206d829445780bf93a6cee356bc1526773003acad158
+  schema fingerprint        sha256:9c1d55e0f6b0a3f2d7e84c6b1a0f3e5d2c7b9a8e6f4d3c2b1a0e9f8d7c6b5a43
+  applies unattended        no
   role mode                 split
   plan kind                 initial
   change count              0
   reviewed migration count  0
   checks passed             migration-role, runtime-write-authority, prerequisites, uninitialized-database
+
+  needs a person because
+  breg.unattended.initial-activation (activation): the database has no active package; its first activation is a person's decision
 ```
 
 Use `--posture` to declare the deployment posture when you run

@@ -3338,6 +3338,13 @@ fn derived_field_contract_error(
     format!("(({label} || pg_catalog.left({identifier}::text, 0))::bigint)::text::{target_type}")
 }
 
+/// Whether the column added for `field` carries a CHECK. PostgreSQL validates
+/// it against every row while it holds the table's exclusive lock, even
+/// though the new column is empty.
+pub(crate) fn added_column_has_check(field: &crate::model::CompiledField) -> bool {
+    field.encryption.is_none() && field_check("", &field.field_type).is_some()
+}
+
 fn field_check(identifier: &str, field_type: &FieldTypeSource) -> Option<String> {
     match field_type {
         FieldTypeSource::String { min_length, .. } if *min_length > 0 => {

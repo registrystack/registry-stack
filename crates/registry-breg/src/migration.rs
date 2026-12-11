@@ -1143,12 +1143,13 @@ pub async fn apply_verified_package(
 pub async fn plan_verified_package(
     request: ApplyVerifiedPackageRequest<'_>,
 ) -> Result<ActivationPlan> {
-    let role_mode = RoleMode::from_roles(request.roles.migration, request.roles.runtime);
-    match activate(request, ApplyMode::Plan).await {
-        Ok(Activated::Planned(plan)) => Ok(plan),
-        Ok(Activated::Applied(_)) => Err(MigrationError::ApplyFailed),
-        Err(MigrationError::AlreadyActive) => Ok(already_active_plan(role_mode, None)),
-        Err(error) => Err(error),
+    // The active package reaches the plan as a role-change activation, which
+    // reports nothing pending with its catalog finding. Any other refusal,
+    // `AlreadyActive` included, is returned rather than read as a plan with
+    // nothing pending, which would skip that check.
+    match activate(request, ApplyMode::Plan).await? {
+        Activated::Planned(plan) => Ok(plan),
+        Activated::Applied(_) => Err(MigrationError::ApplyFailed),
     }
 }
 

@@ -5,15 +5,26 @@
 - `bregctl plan` reports `appliesUnattended` and `unattendedReasons`, each
   reason a stable `code`, the plan member as its `path`, and a value-free
   `message`. It is true when nothing is pending and this release would
-  serve the database, for a rebuild with no change and the same schema
-  fingerprint, and for a successor whose changes are only optional fields,
-  derived relations, or widened checks on encrypted fields. An access or
-  disclosure change, a new Record type, a lock-or-rewrite risk, a reviewed
-  migration and any unclassified change need a person. The plan also
+  serve the database, for a rebuild with no change, the same governed model
+  and the same schema fingerprint, and for a successor whose changes are
+  only added derived relations, optional fields whose column carries no
+  check, index or foreign key, or widened checks on encrypted fields. An
+  access or disclosure change, changed derived SQL, a new Record type, a
+  lock-or-rewrite risk, a reviewed migration, a model change no listed
+  change names and any unclassified change need a person. The plan also
   reports the candidate's `schemaFingerprint` and the active package's
-  `activeSchemaFingerprint`; a difference its listed changes do not
+  `activeSchemaFingerprint`. A difference its listed changes do not
   explain, including across compiler releases, is
-  `breg.unattended.engine-schema-change`. With nothing pending, `plan` now
+  `breg.unattended.engine-schema-change`.
+
+- `bregctl diff` and the package change set list changes to disclosure
+  conditions, a mutation policy, membership, consent requirements, lookups,
+  read paths and inverse names, batch limits, a Record type's dataset and a
+  derived field's type or classification, each as an access or disclosure
+  change. A reviewed successor that also makes one of these changes covers
+  it with a descriptor. An added optional field whose column carries a
+  check, a unique lookup, a spatial index or a foreign key is a
+  lock-or-rewrite risk. With nothing pending, `plan` now
   compares the live catalog with what this release serves and reports
   `breg.unattended.package-not-servable` when they differ. A deploy job
   applies only when `pending` and `appliesUnattended` are both true, which

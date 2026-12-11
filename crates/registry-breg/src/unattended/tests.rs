@@ -155,6 +155,55 @@ fn an_optional_field_applies_unattended() {
     assert_eq!(reasons, Vec::new());
 }
 
+/// The minimal example with `field` appended to the contact record type.
+fn with_field(source: &str, field: &str) -> String {
+    assert_eq!(source.matches(LAST_CONTACT_FIELD).count(), 1);
+    source.replace(
+        LAST_CONTACT_FIELD,
+        &format!("        maximumLength: 40\n        classification: internal\n{field}\nactions:"),
+    )
+}
+
+/// Optional fields whose column, index or key scans or locks the table.
+const TABLE_LOCKING_FIELDS: [&str; 3] = [
+    // A text column arrives with a length CHECK that PostgreSQL validates
+    // against every row under an exclusive lock.
+    "      - id: note\n        type: text\n        maximumLength: 400\n        classification: internal\n",
+    // A string with a minimum length arrives with a CHECK on it.
+    "      - id: callsign\n        type: string\n        minimumLength: 2\n        maximumLength: 12\n        classification: internal\n",
+    // A unique lookup builds a unique index without CONCURRENTLY.
+    "      - id: national-id\n        type: string\n        maximumLength: 40\n        classification: restricted\n        encrypted: true\n        lookup: {unique: true}\n",
+];
+
+#[test]
+fn an_optional_field_that_scans_or_indexes_the_table_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    for (index, field) in TABLE_LOCKING_FIELDS.into_iter().enumerate() {
+        let root = parent.path().join(index.to_string());
+        std::fs::create_dir(&root).unwrap();
+        let (active, candidate) =
+            active_and_candidate(&root, &with_field(MINIMAL, field), OTHER_FINGERPRINT, None);
+        assert!(
+            candidate
+                .manifest()
+                .migration_plan
+                .changes
+                .iter()
+                .any(|change| change.code == CompiledRegistryChangeCode::FieldAddedOptional),
+            "{field}"
+        );
+        let reasons = unattended_reasons(
+            &plan(PlannedActivation::Successor),
+            &candidate,
+            Some(&active),
+        );
+        assert!(
+            codes(&reasons).contains(&LOCK_OR_REWRITE_RISK),
+            "{field}: {reasons:?}"
+        );
+    }
+}
+
 #[test]
 fn an_added_index_locks_a_table_and_needs_a_person() {
     let parent = tempfile::tempdir().unwrap();
@@ -378,4 +427,149 @@ fn lock_or_rewrite_risk_agrees_with_the_diff_classification() {
             "{diff:?} {reasons:?}"
         );
     }
+}
+
+const CONTACT_LABEL: &str = "    label: Contact\n    description: A named institutional contact.\n";
+
+/// The minimal example with `addition` inserted in the contact record type.
+fn with_contact(source: &str, addition: &str) -> String {
+    assert_eq!(source.matches(CONTACT_LABEL).count(), 1);
+    source.replace(CONTACT_LABEL, &format!("{CONTACT_LABEL}{addition}"))
+}
+
+const FIELDS_CONDITION: &str = "    disclosureConditions:\n      hide-phone:\n        when:\n          - type: field-equals\n            field: jurisdiction\n            value: sealed\n        withhold: fields\n        fields: [phone]\n        exemptProfiles: [directory-editor]\n";
+const RECORD_CONDITION: &str = "    disclosureConditions:\n      hide-sealed:\n        when:\n          - type: field-equals\n            field: jurisdiction\n            value: sealed\n        withhold: record\n        exemptProfiles: [directory-editor]\n";
+const MUTATION_POLICY: &str = "    mutationPolicy:\n      create: proposal-required\n";
+
+fn successor_reasons_from(
+    parent: &Path,
+    active_source: &str,
+    candidate_source: &str,
+) -> Vec<UnattendedReason> {
+    let active_root = parent.join("active");
+    prepare_package(request(
+        active_source,
+        FINGERPRINT,
+        None,
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    ))
+    .unwrap()
+    .publish_to_directory(&active_root)
+    .unwrap();
+    let active = load_predecessor_package(&active_root, &context()).unwrap();
+    let candidate_root = parent.join("candidate");
+    prepare_package(request(
+        candidate_source,
+        FINGERPRINT,
+        Some(active.package_digest().to_owned()),
+        PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(active.migration_baseline().clone()),
+        },
+    ))
+    .unwrap()
+    .publish_to_directory(&candidate_root)
+    .unwrap();
+    let candidate = load_package(&candidate_root, &context()).unwrap();
+    unattended_reasons(
+        &plan(PlannedActivation::Successor),
+        &candidate,
+        Some(&active),
+    )
+}
+
+#[test]
+fn removing_a_field_disclosure_condition_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let reasons = successor_reasons_from(
+        parent.path(),
+        &with_contact(&with_optional_field(MINIMAL), FIELDS_CONDITION),
+        &with_optional_field(MINIMAL),
+    );
+    assert!(
+        codes(&reasons).contains(&ACCESS_OR_DISCLOSURE_CHANGE),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn removing_a_record_condition_beside_an_optional_field_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let reasons = successor_reasons_from(
+        parent.path(),
+        &with_contact(MINIMAL, RECORD_CONDITION),
+        &with_optional_field(MINIMAL),
+    );
+    assert!(
+        codes(&reasons).contains(&ACCESS_OR_DISCLOSURE_CHANGE),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn removing_a_mutation_policy_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let reasons = successor_reasons_from(
+        parent.path(),
+        &with_contact(MINIMAL, MUTATION_POLICY),
+        MINIMAL,
+    );
+    assert!(
+        codes(&reasons).contains(&ACCESS_OR_DISCLOSURE_CHANGE),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn a_model_change_no_listed_change_names_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let relabelled = MINIMAL.replace("    label: Contact\n", "    label: Institutional contact\n");
+    assert_ne!(relabelled, MINIMAL);
+    let reasons = successor_reasons_from(parent.path(), MINIMAL, &relabelled);
+    assert!(
+        codes(&reasons).contains(&UNCLASSIFIED_CHANGE),
+        "{reasons:?}"
+    );
+}
+
+fn derived_relation_change(code: CompiledRegistryChangeCode) -> CompiledRegistryChange {
+    CompiledRegistryChange {
+        class: CompiledRegistryChangeClass::CompatibleAdditive,
+        code,
+        target: crate::package::CompiledRegistryChangeTarget {
+            kind: crate::package::CompiledRegistryChangeTargetKind::DerivedRelation,
+            record_type_id: Some("contact".to_owned()),
+            member_id: Some("summary".to_owned()),
+        },
+    }
+}
+
+#[test]
+fn an_added_derived_relation_applies_unattended() {
+    let parent = tempfile::tempdir().unwrap();
+    let (_, candidate) = active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, None);
+    let change = derived_relation_change(CompiledRegistryChangeCode::DerivedRelationAdded);
+    assert_eq!(change_reason(&candidate, &change), None);
+}
+
+#[test]
+fn an_additive_code_with_no_decision_is_unclassified() {
+    let parent = tempfile::tempdir().unwrap();
+    let (_, candidate) = active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, None);
+    for code in [
+        CompiledRegistryChangeCode::FieldPatternAdded,
+        CompiledRegistryChangeCode::RecordAttachmentSlotAdded,
+    ] {
+        let reason = change_reason(&candidate, &derived_relation_change(code)).unwrap();
+        assert_eq!(reason.code, UNCLASSIFIED_CHANGE, "{code:?}");
+    }
+}
+
+#[test]
+fn a_changed_derived_relation_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let (_, candidate) = active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, None);
+    let change = derived_relation_change(CompiledRegistryChangeCode::DerivedRelationChanged);
+    let reason =
+        change_reason(&candidate, &change).expect("a changed derived SQL body applied unattended");
+    assert_eq!(reason.code, DERIVED_SQL_CHANGED);
 }

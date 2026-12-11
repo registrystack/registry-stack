@@ -53,6 +53,7 @@ const ENGINE_SCHEMA_CHANGE: &str = "breg.unattended.engine-schema-change";
 const TIMER_CHANGE: &str = "breg.unattended.timer-change";
 const STATISTICAL_RELEASE_HIDDEN: &str = "breg.unattended.statistical-release-hidden";
 const UNCLASSIFIED_CHANGE: &str = "breg.unattended.unclassified-change";
+const DERIVED_SQL_CHANGED: &str = "breg.unattended.derived-sql-changed";
 
 /// The reasons the activation `plan` describes needs a person, in a stable
 /// order without duplicates. An empty list means it applies unattended.
@@ -136,6 +137,16 @@ fn successor_reasons(
     let candidate_fingerprint = &candidate.manifest().schema_fingerprint;
     match active {
         Some(active) => {
+            // The listed changes compare what the migration baseline holds.
+            // A model difference they do not name, such as a label edit or a
+            // registry-level setting outside the baseline, is not decided.
+            if migration_plan.changes.is_empty() && !active.governs_the_same_model(candidate) {
+                reasons.push(UnattendedReason::new(
+                    UNCLASSIFIED_CHANGE,
+                    "migration.changeCounts",
+                    "the candidate's model differs from the active package's in a way no listed change names",
+                ));
+            }
             // Within one compiler release the engine's own tables are the
             // same, so a different fingerprint comes from the listed changes,
             // each decided above. With no listed change, or across compiler
@@ -226,10 +237,16 @@ fn change_reason(
     }
     let additive = "migration.changeCounts.compatibleAdditive";
     match change.code {
-        Code::FieldAddedOptional | Code::DerivedRelationAdded | Code::DerivedRelationChanged => {
-            None
-        }
-        Code::FieldVocabularyCodesAdded
+        Code::DerivedRelationAdded => None,
+        // Derived SQL may read any column its reader's row security admits,
+        // so new SQL behind an unchanged field can disclose other data.
+        Code::DerivedRelationChanged => Some(UnattendedReason::new(
+            DERIVED_SQL_CHANGED,
+            additive,
+            "the package changes the SQL of a derived relation, which decides what its derived fields disclose",
+        )),
+        Code::FieldAddedOptional
+        | Code::FieldVocabularyCodesAdded
         | Code::FieldLengthWidened
         | Code::ConstraintAdded
         | Code::IndexAdded => locks_or_rewrites_a_table(candidate.registry(), change).then(|| {
@@ -264,6 +281,15 @@ fn change_reason(
         | Code::EntityAccessLogChanged
         | Code::EntityGeoJsonChanged
         | Code::EntityTemporalChanged
+        | Code::EntityDatasetChanged
+        | Code::EntityBatchChanged
+        | Code::EntityMembershipChanged
+        | Code::EntityConsentRequirementsChanged
+        | Code::EntityLookupsChanged
+        | Code::EntityReadPathsChanged
+        | Code::EntityChangeControlChanged
+        | Code::EntityDisclosureConditionsChanged
+        | Code::DerivedFieldChanged
         | Code::RecordAttachmentSlotAdded
         | Code::RecordAttachmentSlotRemoved
         | Code::RecordAttachmentSlotChanged

@@ -99,6 +99,7 @@ fn classify_change(
     match change.code {
         Code::ConstraintAdded
         | Code::IndexAdded
+        | Code::FieldAddedOptional
         | Code::FieldVocabularyCodesAdded
         | Code::FieldLengthWidened => {
             if locks_or_rewrites_a_table(candidate, change) {
@@ -152,7 +153,18 @@ fn classify_change(
         | Code::ActionChanged
         | Code::TimerAdded
         | Code::TimerRemoved
-        | Code::TimerChanged => DiffClassification::AccessChange,
+        | Code::TimerChanged
+        // These decide who may read, write or receive a Record and are
+        // enforced at request time or by row security, not by storage.
+        | Code::EntityDatasetChanged
+        | Code::EntityBatchChanged
+        | Code::EntityMembershipChanged
+        | Code::EntityConsentRequirementsChanged
+        | Code::EntityLookupsChanged
+        | Code::EntityReadPathsChanged
+        | Code::EntityChangeControlChanged
+        | Code::EntityDisclosureConditionsChanged
+        | Code::DerivedFieldChanged => DiffClassification::AccessChange,
         _ => match change.class {
             BaseClass::CompatibleAdditive => DiffClassification::CompatibleAdditive,
             BaseClass::DataBackfillRequired => DiffClassification::DataBackfillRequired,
@@ -176,6 +188,25 @@ pub(crate) fn locks_or_rewrites_a_table(
 
     match change.code {
         Code::ConstraintAdded | Code::IndexAdded => true,
+        // The column arrives empty, yet its CHECK is validated against every
+        // row, a unique lookup or a spatial projection builds its index
+        // without CONCURRENTLY, and a reference validates its foreign key.
+        Code::FieldAddedOptional => change
+            .target
+            .record_type_id
+            .as_deref()
+            .and_then(|entity| candidate.entities().get(entity))
+            .zip(change.target.member_id.as_deref())
+            .and_then(|(entity, field)| entity.fields.get(field).map(|field| (entity, field)))
+            .is_none_or(|(entity, field)| {
+                crate::generated_ddl::added_column_has_check(field)
+                    || crate::package::field_requires_unique_lookup_index(field)
+                    || matches!(
+                        field.field_type,
+                        crate::contract::FieldTypeSource::Reference { .. }
+                    )
+                    || crate::generated_ddl::spatial_projection_fields(entity).contains(&field.id)
+            }),
         // The migration stays additive, but it replaces the column check under
         // an exclusive table lock and validates every row against it. An
         // encrypted column stores envelopes and carries no check to replace.
