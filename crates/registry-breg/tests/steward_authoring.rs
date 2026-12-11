@@ -384,7 +384,8 @@ fn acting_for_worked_examples_validate_for_production_and_enforce_documented_lim
             .to_json_value()
     };
 
-    // Limit 1: guardian cannot patch the child's own person record via an id boundary.
+    // Limit 1 (guardian-for-child): mutating the example to allow guardian to patch
+    // the child's own person record via an id boundary is refused by the compiler.
     let mut guardian = load_json("guardian-for-child");
     guardian["accessProfiles"]["guardian"]["permissions"]["records"][0]["operations"] =
         json!(["get", "list", "patch"]);
@@ -396,26 +397,27 @@ fn acting_for_worked_examples_validate_for_production_and_enforce_documented_lim
         "expected membership-key-type: {codes:?}"
     );
 
-    // Limit 2: household head cannot directly patch household-headship.
+    // Limit 2 (household-head): mutating the example to let household-head directly
+    // patch household-headship under a claim boundary is refused by the compiler.
     let mut household = load_json("household-head");
     household["accessProfiles"]["household-head"]["permissions"]["records"]
         .as_array_mut()
         .unwrap()
         .push(json!({
             "recordType": "household-headship",
-            "rowBoundaries": [{"field": "household", "membership": "household-headship"}],
+            "rowBoundaries": [{"field": "principal", "claim": "sub", "operator": "equals"}],
             "operations": ["get", "patch"],
             "readableFields": ["valid-until"],
             "writableFields": ["valid-until"]
         }));
     let codes = codes_of(&household);
     assert!(
-        codes.contains("breg.access.membership-source-write")
-            || codes.contains("breg.access.membership-source-recursive"),
-        "expected source write/recursive refusal: {codes:?}"
+        codes.contains("breg.access.membership-source-write"),
+        "expected breg.access.membership-source-write: {codes:?}"
     );
 
-    // Limit 3: licensing-agent cannot reference tax-mandate (unlisted profile).
+    // Limit 3 (service-agent): mutating the example so licensing-agent references
+    // tax-mandate (unlisted profile) is refused by the compiler.
     let mut agent = load_json("service-agent");
     agent["accessProfiles"]["licensing-agent"]["permissions"]["records"][1]["rowBoundaries"][0]
         ["membership"] = json!("tax-mandate");
@@ -425,7 +427,8 @@ fn acting_for_worked_examples_validate_for_production_and_enforce_documented_lim
         "expected profile-not-listed: {codes:?}"
     );
 
-    // Limit 4: acting-delegate cannot reference read-only-mandate.
+    // Limit 4 (delegated-access): mutating the example so acting-delegate references
+    // read-only-mandate is refused by the compiler.
     let mut delegated = load_json("delegated-access");
     delegated["accessProfiles"]["acting-delegate"]["permissions"]["records"][1]["rowBoundaries"]
         [0]["membership"] = json!("read-only-mandate");
@@ -435,7 +438,8 @@ fn acting_for_worked_examples_validate_for_production_and_enforce_documented_lim
         "expected profile-not-listed: {codes:?}"
     );
 
-    // Limit 5: single-record delegate cannot invoke an Action that writes the delegated case itself.
+    // Limit 5 (single-record-delegation): mutating the example to add an Action
+    // that writes the delegated case itself under an id boundary is refused.
     let mut single = load_json("single-record-delegation");
     single["actions"]["rename-case"] = json!({
         "execution": {"mode": "immediate"},

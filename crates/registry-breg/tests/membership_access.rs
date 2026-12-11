@@ -81,7 +81,7 @@ fn membership_boundaries_is_refused_with_its_replacement_named() {
     );
     assert!(diagnostic
         .suggested_action
-        .contains("membership: {key, principal, active}"));
+        .contains("membership: {key, principal, active, profiles}"));
     assert!(diagnostic
         .suggested_action
         .contains("rowBoundaries entry {field, membership}"));
@@ -195,7 +195,7 @@ fn module_membership_boundaries_is_refused_with_its_replacement_named() {
         );
         assert!(code
             .suggested_action
-            .contains("membership: {key, principal, active}"));
+            .contains("membership: {key, principal, active, profiles}"));
         assert!(code
             .suggested_action
             .contains("rowBoundaries entry {field, membership}"));
@@ -223,7 +223,7 @@ fn a_project_record_profile_refuses_membership_boundaries_with_its_replacement_n
     );
     assert!(diagnostic
         .suggested_action
-        .contains("membership: {key, principal, active}"));
+        .contains("membership: {key, principal, active, profiles}"));
     assert!(diagnostic
         .suggested_action
         .contains("rowBoundaries entry {field, membership}"));

@@ -12,6 +12,7 @@ A professional agent (such as an accountant) can act for many organisations in o
 - Each kind of mandate needs its own membership source. There is no wildcard mandate across services.
 - A mandate source admits only the profiles in its `profiles` list. Pointing `licensing-agent` at `tax-mandate` fails `bregctl check` with `breg.access.membership-profile-not-listed`.
 - An agent cannot patch the client's `organization` record itself through an `id` boundary (`breg.access.membership-key-type`), and cannot edit or extend their own mandate (`breg.access.membership-source-write`).
+- A delegate's rights come from the delegate's own access profile (`tax-agent` or `licensing-agent`) and membership row. BReg does not intersect those rights with what the represented organisation could do.
 
 ## Check and test
 

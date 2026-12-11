@@ -90,6 +90,7 @@ postgres_targets=(
   postgres_immediate_action_generated_identifiers
   postgres_consent_access
   postgres_membership_access
+  postgres_acting_for_examples
   postgres_mutation_logical_names
   postgres_webhook_outbox
   postgres_webhook_delivery

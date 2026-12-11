@@ -638,9 +638,7 @@ BReg refuses it with `breg.access.membership-source-key-write`. Set the key thro
 whose reference target grant you scope, or use an unrestricted grant. An unrestricted grant
 can still reactivate any row, so give it only to administrators.
 
-BReg keeps at most one active row per key and principal in each membership source, or one active row at any instant when `validity` is declared. A second
-overlapping active row for the same person and key answers `409 mutation.conflict`. A successor package that meets
-existing duplicates is refused with `breg.membership.duplicate-live-rows` until the overlap is cleared.
+BReg keeps at most one active row per key and principal in each membership source, or one active row at any instant when `validity` is declared. A second active row without `validity` answers `409 mutation.conflict`. When `validity` is declared, an overlapping active row for the same person and key answers `409 membership.validity-overlap`. A renewal after expiry must state a `from` timestamp at or after the earlier row's `until` timestamp, because omitting `from` creates a left-unbounded window that overlaps the expired row. An open-ended mandate with no `until` must be given an `until` timestamp or deactivated before a successor row is staged. A successor package that meets existing overlapping active rows is refused with `breg.membership.duplicate-live-rows`, and active rows with `from` at or after `until` are refused with `breg.membership.invalid-validity-window` (tombstoned rows are skipped so history does not block migration).
 
 {/* Evidence: crates/registry-breg/src/contract.rs, MembershipDeclarationSource, MembershipValiditySource, MembershipRowBoundarySource;
     crates/registry-breg/src/membership.rs, validate_declaration, validate_entries, validate_write_admission, source_predicate;
@@ -694,14 +692,16 @@ Refusals are explicit:
 
 When `Registry-Acting-For` is present:
 
-- Reads, lists, lookups, snapshots, revision reads, direct writes, batches, immediate Actions, and Proposals are narrowed to that party.
-- List cursors, `Idempotency-Key` records, and Proposal `ETag` values are bound to the party, so replaying them under a different party or without the header is refused.
-- Immediate Action receipts and Proposal documents carry `actingFor` with the party UUID.
+- Reads, lists, lookups, snapshots, revision reads, direct writes, batches, membership-bounded ingestion runs, external views over membership-bounded roots, immediate Actions, Action availability, and Proposals (including messages, attachments, review status, and review context) are narrowed to that party. Routes that do not accept `Registry-Acting-For` (discovery metadata, statistics, GIS, Import ingestion runs, non-membership grants, and `GET /v1/acting-for/parties`) refuse it with `400 request.acting-for-not-applicable`.
+- List cursors, `Idempotency-Key` records, ingestion runs, and Proposal `ETag` values are bound to the party, so replaying them under a different party or without the header is refused.
+- Immediate Action receipts, Proposal documents, and Proposal submission reads (`GET /v1/proposals/{id}/submissions/{version}`) carry `actingFor` with the party UUID.
 - Committed Record revisions store the party UUID as `changeContext.actingFor`, never the human actor's principal. Disclose it on history reads by listing `actingFor` in `provenanceFields`. Callers cannot supply `actingFor` in a request body.
-- Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals. Committed membership writes also record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`). Refusals never record `memberships`.
+- Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals. Committed membership writes, including every membership-admitted Proposal write, also record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`). Refusals never record `memberships`.
+
+Known limit: a delegate's rights come from the delegate's own access profile and membership row. BReg does not intersect those rights with what the represented party could do on their own. Author each delegate profile with only the operations and fields that role should hold.
 
 To build a party switcher before making requests, call `GET /v1/acting-for/parties` with a verified non-delegated person token.
-BReg returns a paged list (`parties` and `pageInfo` with `limit` and `cursor`) of the parties for which the caller holds an active, in-window membership under at least one profile the token can reach.
+BReg returns a paged list (`parties` and `pageInfo` with `limit` from 1 to 200, default 50, and `cursor`) of the parties for which the caller holds an active, in-window membership under at least one profile the token can reach without a missing task grant. A continuation cursor works without repeating `limit`, and a caller with no matching sources receives an empty `parties` list.
 Each entry lists the party UUID, its `recordType`, and each matching membership source with its reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
 The route returns no display label.
 To show a party's name, read that party Record through the normal read route under the caller's own grants, keeping field disclosure in one place.

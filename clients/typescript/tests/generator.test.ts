@@ -87,6 +87,7 @@ test('BReg accepts the route families emitted by the native fixture set', () => 
     '/v1/proposals/{proposal_id}/additions/supporting',
     '/v1/proposals/{proposal_id}/additions/{addition_id}',
     '/v1/proposals/{proposal_id}/asks/{ask_id}/answer',
+    '/v1/acting-for/parties',
   ]) assert.doesNotThrow(() => generate(JSON.stringify({ ...document({ type: 'string' }), paths: { [path]: {} } }), { breg: true }), path)
 })
 

@@ -441,8 +441,9 @@ async fn household_head_example_narrows_writes_and_proposals_per_household() {
     assert_eq!(s, StatusCode::CREATED, "{h2}");
     let hh2 = h2["data"]["recordId"].as_str().unwrap().to_owned();
 
+    let mut headships = Vec::new();
     for (key, hh) in [("hd1", &hh1), ("hd2", &hh2)] {
-        let (s, _, body) = h
+        let (s, headers, body) = h
             .send(
                 Method::POST,
                 "/v1/records/household-headships?accessProfile=registrar",
@@ -458,7 +459,13 @@ async fn household_head_example_narrows_writes_and_proposals_per_household() {
             )
             .await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
+        headships.push((
+            body["data"]["recordId"].as_str().unwrap().to_owned(),
+            headers.get("etag").unwrap().to_str().unwrap().to_owned(),
+        ));
     }
+    let (hd1_id, hd1_etag) = &headships[0];
+    let (hd2_id, hd2_etag) = &headships[1];
 
     // Head acting for hh1 proposes and applies an application for hh1.
     let (s, headers, prop) = h
@@ -548,6 +555,66 @@ async fn household_head_example_narrows_writes_and_proposals_per_household() {
     assert_eq!(s, StatusCode::OK, "{revs}");
     assert_eq!(revs["items"][0]["changeContext"]["actingFor"], hh1);
     assert!(!revs.to_string().contains("head-1"));
+
+    // Revoking hh1 headship (active: false) immediately ends access and removes hh1 from parties.
+    let (s, _, body) = h
+        .send(
+            Method::PATCH,
+            &format!("/v1/records/household-headships/{hd1_id}?accessProfile=registrar"),
+            &registrar,
+            &[
+                ("content-type", "application/json-patch+json"),
+                ("idempotency-key", "revoke-hd1"),
+                ("if-match", hd1_etag),
+            ],
+            Some(json!([{"op": "replace", "path": "/data/active", "value": false}])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let (s, _, revoked_read) = h
+        .send(
+            Method::GET,
+            &format!("/v1/records/benefit-applications/{app_id}?accessProfile=household-head"),
+            &head,
+            &[("registry-acting-for", &hh1)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{revoked_read}");
+    assert_eq!(revoked_read["code"], "acting-for.not-held");
+
+    // Expiring hh2 headship (validUntil in the past) immediately ends access and leaves parties empty.
+    let (s, _, body) = h
+        .send(
+            Method::PATCH,
+            &format!("/v1/records/household-headships/{hd2_id}?accessProfile=registrar"),
+            &registrar,
+            &[
+                ("content-type", "application/json-patch+json"),
+                ("idempotency-key", "expire-hd2"),
+                ("if-match", hd2_etag),
+            ],
+            Some(json!([{"op": "replace", "path": "/data/validUntil", "value": "2021-01-01T00:00:00Z"}])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let (s, _, expired_read) = h
+        .send(
+            Method::GET,
+            "/v1/records/benefit-applications?accessProfile=household-head",
+            &head,
+            &[("registry-acting-for", &hh2)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{expired_read}");
+    assert_eq!(expired_read["code"], "acting-for.not-held");
+
+    let (s, _, parties_after) = h
+        .send(Method::GET, "/v1/acting-for/parties", &head, &[], None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{parties_after}");
+    assert_eq!(parties_after["parties"], json!([]));
 }
 
 #[tokio::test]
@@ -580,8 +647,9 @@ async fn service_agent_example_isolates_tax_mandate_from_licensing_and_other_cli
     assert_eq!(s, StatusCode::CREATED, "{b}");
     let org_b = b["data"]["recordId"].as_str().unwrap().to_owned();
 
+    let mut mandates = Vec::new();
     for (key, org) in [("tm-a", &org_a), ("tm-b", &org_b)] {
-        let (s, _, body) = h
+        let (s, headers, body) = h
             .send(
                 Method::POST,
                 "/v1/records/tax-mandates?accessProfile=registrar",
@@ -597,7 +665,13 @@ async fn service_agent_example_isolates_tax_mandate_from_licensing_and_other_cli
             )
             .await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
+        mandates.push((
+            body["data"]["recordId"].as_str().unwrap().to_owned(),
+            headers.get("etag").unwrap().to_str().unwrap().to_owned(),
+        ));
     }
+    let (tm_a_id, tm_a_etag) = &mandates[0];
+    let (tm_b_id, tm_b_etag) = &mandates[1];
 
     // GET /v1/acting-for/parties lists both clients under tax-mandate with tax-agent only.
     let (s, _, parties) = h
@@ -658,6 +732,72 @@ async fn service_agent_example_isolates_tax_mandate_from_licensing_and_other_cli
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{wrong_service}");
     assert_eq!(wrong_service["code"], "acting-for.not-held");
+
+    // Revoking tax-mandate for org_a (active: false) immediately ends tax access for org_a.
+    let (s, _, body) = h
+        .send(
+            Method::PATCH,
+            &format!("/v1/records/tax-mandates/{tm_a_id}?accessProfile=registrar"),
+            &registrar,
+            &[
+                ("content-type", "application/json-patch+json"),
+                ("idempotency-key", "revoke-tm-a"),
+                ("if-match", tm_a_etag),
+            ],
+            Some(json!([{"op": "replace", "path": "/data/active", "value": false}])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let (s, _, revoked_tax) = h
+        .send(
+            Method::GET,
+            "/v1/records/tax-filings?accessProfile=tax-agent",
+            &accountant,
+            &[("registry-acting-for", &org_a)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{revoked_tax}");
+    assert_eq!(revoked_tax["code"], "acting-for.not-held");
+
+    // Expiring tax-mandate for org_b (validUntil in the past) immediately ends tax access for org_b.
+    let (s, _, body) = h
+        .send(
+            Method::PATCH,
+            &format!("/v1/records/tax-mandates/{tm_b_id}?accessProfile=registrar"),
+            &registrar,
+            &[
+                ("content-type", "application/json-patch+json"),
+                ("idempotency-key", "expire-tm-b"),
+                ("if-match", tm_b_etag),
+            ],
+            Some(json!([{"op": "replace", "path": "/data/validUntil", "value": "2021-01-01T00:00:00Z"}])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let (s, _, expired_tax) = h
+        .send(
+            Method::GET,
+            "/v1/records/tax-filings?accessProfile=tax-agent",
+            &accountant,
+            &[("registry-acting-for", &org_b)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{expired_tax}");
+    assert_eq!(expired_tax["code"], "acting-for.not-held");
+
+    let (s, _, parties_after) = h
+        .send(
+            Method::GET,
+            "/v1/acting-for/parties",
+            &accountant,
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{parties_after}");
+    assert_eq!(parties_after["parties"], json!([]));
 }
 
 #[tokio::test]

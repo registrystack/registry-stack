@@ -86,6 +86,7 @@ pub fn proposal(mut source: Value, automatic: bool) -> (CompiledRegistry, Compil
     }
     source["recordTypes"]["membership"]["accessRequirements"]["requiredScopes"] =
         json!(["proposal:manage"]);
+    source["recordTypes"]["membership"]["membership"]["profiles"] = json!(["clerk"]);
     source["recordTypes"]["target"]["fields"].as_array_mut().unwrap().push(
         json!({"id":"organization","type":"reference","target":"organization","classification":"internal"}),
     );

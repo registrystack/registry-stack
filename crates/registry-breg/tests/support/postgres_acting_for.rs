@@ -45,25 +45,62 @@ fn acting_for_project() -> Value {
         .as_object_mut()
         .unwrap()
         .remove("hooks");
-    // Let member read facility revisions (with actingFor provenance) and snapshots.
+    // Ensure facility supports batch & ingestion runs, and member + steward can run them.
+    if project["recordTypes"]["facility"].get("batch").is_none() {
+        project["recordTypes"]["facility"]["batch"] =
+            json!({"maximumItems": 10, "maximumBytes": 65536});
+    }
     let member_records = project["accessProfiles"]["member"]["permissions"]["records"]
         .as_array_mut()
         .unwrap();
     let member_facility = &mut member_records[0];
-    member_facility["operations"]
-        .as_array_mut()
-        .unwrap()
-        .extend([json!("revisions"), json!("snapshot")]);
+    let member_ops = member_facility["operations"].as_array_mut().unwrap();
+    for op in ["revisions", "snapshot", "batch"] {
+        if !member_ops.iter().any(|existing| existing == op) {
+            member_ops.push(json!(op));
+        }
+    }
     member_facility["revisionAccess"] = json!(true);
     member_facility["provenanceFields"] = json!(["actingFor"]);
-    // Ensure member can list proposals without duplicating existing operations.
-    let proposal_ops = project["accessProfiles"]["member"]["permissions"]["proposals"][0]
-        ["operations"]
+    let steward_facility = project["accessProfiles"]["steward"]["permissions"]["records"]
         .as_array_mut()
-        .unwrap();
-    if !proposal_ops.iter().any(|op| op == "list") {
-        proposal_ops.push(json!("list"));
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["recordType"] == "facility")
+        .expect("steward facility grant");
+    let steward_ops = steward_facility["operations"].as_array_mut().unwrap();
+    if !steward_ops.iter().any(|existing| existing == "batch") {
+        steward_ops.push(json!("batch"));
     }
+    // Enable Proposal messages, optional attachment slot, and review-status on propose-facility.
+    project["actions"]["propose-facility"]["execution"]["proposal"]["messages"] =
+        json!({"maximumCount": 4});
+    project["actions"]["propose-facility"]["execution"]["proposal"]["attachments"] = json!([{
+        "id": "support",
+        "required": false,
+        "maximumBytes": 4096,
+        "contentTypes": ["text/plain"],
+        "classification": "restricted"
+    }]);
+    let proposal_grant = &mut project["accessProfiles"]["member"]["permissions"]["proposals"][0];
+    let proposal_ops = proposal_grant["operations"].as_array_mut().unwrap();
+    for op in ["list", "edit", "message", "get-review-status"] {
+        if !proposal_ops.iter().any(|existing| existing == op) {
+            proposal_ops.push(json!(op));
+        }
+    }
+    proposal_grant["readableAttachments"] = json!(["support"]);
+    proposal_grant["writableAttachments"] = json!(["support"]);
+    // Also grant steward non-membership get-review-status on propose-facility so we can
+    // verify non-membership review-status refuses Registry-Acting-For with 400.
+    project["accessProfiles"]["steward"]["permissions"]["proposals"] = json!([{
+        "action": "propose-facility",
+        "operations": ["get", "get-review-status"],
+        "targets": [
+            {"recordType": "organization", "rowBoundaries": "unrestricted"},
+            {"recordType": "facility", "rowBoundaries": "unrestricted"}
+        ]
+    }]);
     // Add an observer-no-provenance profile that reads facility revisions WITHOUT actingFor provenance.
     project["accessProfiles"]["member-no-prov"] = json!({
         "principalClaim": "sub",
@@ -155,6 +192,103 @@ fn acting_for_project() -> Value {
             json!("agent-member"),
             json!("dual-key"),
         ]);
+    // Add a task-grant-requiring membership source and an accessRequirements-gated
+    // membership source to verify GET /v1/acting-for/parties omits both when the
+    // caller lacks the task grant or required scope.
+    let primary_dataset = project["recordTypes"]["organization"]["primaryDataset"].clone();
+    project["recordTypes"]["task-gated-membership"] = json!({
+        "primaryDataset": primary_dataset,
+        "route": "task-gated-memberships",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "organization", "type": "reference", "target": "organization", "classification": "internal", "required": true},
+            {"id": "principal", "type": "string", "maximumLength": 120, "classification": "internal", "required": true},
+            {"id": "active", "type": "boolean", "classification": "internal", "required": true}
+        ],
+        "membership": {
+            "key": "organization",
+            "principal": "principal",
+            "active": "active",
+            "profiles": ["task-gated-member"]
+        }
+    });
+    project["recordTypes"]["scoped-membership"] = json!({
+        "primaryDataset": primary_dataset,
+        "route": "scoped-memberships",
+        "mutationMode": "mutable",
+        "accessRequirements": {
+            "requiredScopes": ["scoped:extra"]
+        },
+        "fields": [
+            {"id": "organization", "type": "reference", "target": "organization", "classification": "internal", "required": true},
+            {"id": "principal", "type": "string", "maximumLength": 120, "classification": "internal", "required": true},
+            {"id": "active", "type": "boolean", "classification": "internal", "required": true}
+        ],
+        "membership": {
+            "key": "organization",
+            "principal": "principal",
+            "active": "active",
+            "profiles": ["scoped-member"]
+        }
+    });
+    project["accessProfiles"]["task-gated-member"] = json!({
+        "principalClaim": "sub",
+        "actorKind": "agent",
+        "requesterClients": ["test-agent-client"],
+        "requiredScopes": ["membership:use"],
+        "requiredPurposes": ["review"],
+        "taskGrant": {"sourceIssuer": "https://casework.example.test"},
+        "permissions": {
+            "records": [{
+                "recordType": "facility",
+                "operations": ["get"],
+                "rowBoundaries": [{"field": "organization", "membership": "task-gated-membership"}],
+                "readableFields": ["organization", "label"]
+            }]
+        }
+    });
+    project["accessProfiles"]["scoped-member"] = json!({
+        "principalClaim": "sub",
+        "actorKind": "human",
+        "requiredScopes": ["membership:use", "scoped:extra"],
+        "permissions": {
+            "records": [{
+                "recordType": "facility",
+                "operations": ["get"],
+                "rowBoundaries": [{"field": "organization", "membership": "scoped-membership"}],
+                "readableFields": ["organization", "label"]
+            }]
+        }
+    });
+    project["accessProfiles"]["scoped-admin"] = json!({
+        "principalClaim": "sub",
+        "actorKind": "human",
+        "requiredScopes": ["records:manage", "scoped:extra"],
+        "permissions": {
+            "records": [
+                {
+                    "recordType": "organization",
+                    "rowBoundaries": "unrestricted",
+                    "operations": ["get"],
+                    "readableFields": ["name"]
+                },
+                {
+                    "recordType": "task-gated-membership",
+                    "rowBoundaries": "unrestricted",
+                    "operations": ["create", "get", "list"],
+                    "readableFields": ["organization", "principal", "active"],
+                    "writableFields": ["organization", "principal", "active"]
+                },
+                {
+                    "recordType": "scoped-membership",
+                    "rowBoundaries": "unrestricted",
+                    "operations": ["create", "get", "list"],
+                    "readableFields": ["organization", "principal", "active"],
+                    "writableFields": ["organization", "principal", "active"]
+                }
+            ]
+        }
+    });
     // Let steward manage membership validity fields and read/create/patch memberships.
     let steward_membership = &mut project["accessProfiles"]["steward"]["permissions"]["records"][1];
     steward_membership["readableFields"]
@@ -170,6 +304,7 @@ fn acting_for_project() -> Value {
 
 struct ActingForFixture {
     database: TestDatabase,
+    expected: registry_breg::postgres::ExpectedRegistryIdentity,
     app: axum::Router,
     idp: MockIdp,
     audit_capture: AuditCapture,
@@ -213,8 +348,11 @@ impl ActingForFixture {
 
         let idp = MockIdp::start().await;
         let mut verifier_config = oidc_verifier_config(idp.issuer(), vec![AUDIENCE.into()]);
-        verifier_config.allowed_clients =
-            vec!["test-client".to_owned(), "test-agent-client".to_owned()];
+        verifier_config.allowed_clients = vec![
+            "test-client".to_owned(),
+            "test-agent-client".to_owned(),
+            "test-service-client".to_owned(),
+        ];
         let issuer = AuthenticatorIssuer::new(
             "primary",
             verifier_config,
@@ -227,18 +365,20 @@ impl ActingForFixture {
         .with_declared_kinds(DeclaredKinds::Clients(std::collections::BTreeMap::from([
             ("test-client".to_owned(), ActorKind::Human),
             ("test-agent-client".to_owned(), ActorKind::Agent),
+            ("test-service-client".to_owned(), ActorKind::Service),
         ])));
         let authenticator = Arc::new(
             RegistryAuthenticator::with_issuers(
                 &compiled,
                 vec![issuer],
-                AuthorityClaimConfig::new("sub", None).with_contextual_claims(
-                    ClaimNames::default(),
-                    std::collections::BTreeMap::from([(
-                        "test-agent-client".to_owned(),
-                        TRUSTED_AGENT_ACTOR.to_owned(),
-                    )]),
-                ),
+                AuthorityClaimConfig::new("sub", Some("purpose".to_owned()))
+                    .with_contextual_claims(
+                        ClaimNames::default(),
+                        std::collections::BTreeMap::from([(
+                            "test-agent-client".to_owned(),
+                            TRUSTED_AGENT_ACTOR.to_owned(),
+                        )]),
+                    ),
             )
             .expect("authenticator builds"),
         );
@@ -309,10 +449,37 @@ impl ActingForFixture {
         let app = authenticated_router(service, authenticator);
         Self {
             database,
+            expected,
             app,
             idp,
             audit_capture,
         }
+    }
+
+    fn service_token(&self, subject: &str, scope: &str) -> String {
+        self.idp.mint_token(json!({
+            "iss": self.idp.issuer(),
+            "aud": AUDIENCE,
+            "sub": subject,
+            "azp": "test-service-client",
+            "scope": scope,
+            "client_id": "test-service-client",
+            "exp": 4_102_444_800_i64,
+            "iat": 1_700_000_000_i64
+        }))
+    }
+
+    fn non_delegated_agent_token(&self, subject: &str, scope: &str) -> String {
+        self.idp.mint_token(json!({
+            "iss": self.idp.issuer(),
+            "aud": AUDIENCE,
+            "sub": subject,
+            "azp": "test-agent-client",
+            "scope": scope,
+            "client_id": "test-agent-client",
+            "exp": 4_102_444_800_i64,
+            "iat": 1_700_000_000_i64
+        }))
     }
 
     fn token(&self, subject: &str, scope: &str) -> String {
@@ -350,6 +517,7 @@ impl ActingForFixture {
         headers: &[(&str, &str)],
         body: Option<Value>,
     ) -> (StatusCode, axum::http::HeaderMap, Value) {
+        let is_patch = method == Method::PATCH;
         let mut builder = Request::builder()
             .method(method)
             .uri(uri)
@@ -364,7 +532,12 @@ impl ActingForFixture {
         let body_bytes = match body {
             Some(value) => {
                 if !has_ct {
-                    builder = builder.header("content-type", "application/json");
+                    let ct = if is_patch {
+                        "application/json-patch+json"
+                    } else {
+                        "application/json"
+                    };
+                    builder = builder.header("content-type", ct);
                 }
                 serde_json::to_vec(&value).unwrap()
             }
@@ -1498,6 +1671,975 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
             && e["record"]["outcome"] == "empty"
             && e["record"]["resultCount"] == 0
     }));
+
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn real_postgres_acting_for_pool_isolation_across_aborted_transaction() {
+    // Pool size 1 guarantees every request shares the exact same physical PostgreSQL connection.
+    let project = acting_for_project();
+    let compiled = Arc::new(
+        compile_project(
+            &parse_project_json(&serde_json::to_vec(&project).unwrap()).unwrap(),
+            &[],
+            CompileProfile::Production,
+        )
+        .expect("compiles"),
+    );
+    let database = TestDatabase::create(1).await;
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .unwrap();
+    let (migration, task) = database.connect_migration().await;
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .unwrap();
+    let expected = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        RegistryStateTestIdentity {
+            package_id: "pool-iso",
+            database_id: "db-pool-iso",
+            label: "pool-iso-1",
+        },
+    )
+    .await
+    .unwrap();
+    task.abort();
+
+    let org_a = Uuid::new_v4();
+    let org_b = Uuid::new_v4();
+    let org_t = &compiled.entities()["organization"].physical_table;
+    let org_name = &compiled.entities()["organization"].fields["name"].physical_name;
+    let org_owner = &compiled.entities()["organization"].fields["owner"].physical_name;
+    database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{org_t}\"
+                     (record_id, record_revision, record_lifecycle, active_package_revision, \"{org_name}\", \"{org_owner}\")
+                 VALUES ($1, 1, 'active', $3, 'Org A', 'member-iso'),
+                        ($2, 1, 'active', $3, 'Org B', 'member-iso')"
+            ),
+            &[&org_a, &org_b, &expected.activation_id],
+        )
+        .await
+        .unwrap();
+
+    let mem = &compiled.entities()["membership"];
+    let mtable = &mem.physical_table;
+    let mkey = &mem.fields["organization"].physical_name;
+    let mprin = &mem.fields["principal"].physical_name;
+    let mact = &mem.fields["active"].physical_name;
+    database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{mtable}\"
+                     (record_id, record_revision, record_lifecycle, active_package_revision, \"{mkey}\", \"{mprin}\", \"{mact}\")
+                 VALUES ($1, 1, 'active', $4, $2, 'member-iso', true),
+                        ($3, 1, 'active', $4, $5, 'member-iso', true)"
+            ),
+            &[&Uuid::new_v4(), &org_a, &Uuid::new_v4(), &expected.activation_id, &org_b],
+        )
+        .await
+        .unwrap();
+
+    let fac = &compiled.entities()["facility"];
+    let ftable = &fac.physical_table;
+    let forg = &fac.fields["organization"].physical_name;
+    let flabel = &fac.fields["label"].physical_name;
+    let fnum = &fac.fields["number"].physical_name;
+    database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{ftable}\"
+                     (record_id, record_revision, record_lifecycle, active_package_revision, \"{forg}\", \"{flabel}\", \"{fnum}\")
+                 VALUES ($1, 1, 'active', $4, $2, 'Fac A', 'FAC-ISO-A'),
+                        ($3, 1, 'active', $4, $5, 'Fac B', 'FAC-ISO-B')"
+            ),
+            &[&Uuid::new_v4(), &org_a, &Uuid::new_v4(), &expected.activation_id, &org_b],
+        )
+        .await
+        .unwrap();
+
+    // TestDatabase::create(1) configures a pool of size 1; assert pg_backend_pid() matches.
+    let pool = database.runtime_config.build_pool().unwrap();
+
+    // Transaction 1 sets registry.acting_for = org_a and aborts on a SQL error.
+    let pid1: i32 = {
+        let mut conn = pool.get_for_test().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let pid: i32 = tx
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        tx.execute(
+            "SELECT set_config('registry.principal', 'member-iso', true),
+                    set_config('registry.access_profile', 'member', true),
+                    set_config('registry.purpose', '', true),
+                    set_config('registry.row_boundaries', '[]', true),
+                    set_config('registry.active_package_revision', $1, true),
+                    set_config('registry.recipients', '', true),
+                    set_config('registry.acting_for', $2, true)",
+            &[&expected.activation_id, &org_a.to_string()],
+        )
+        .await
+        .unwrap();
+        let count_a: i64 = tx
+            .query_one(
+                &format!("SELECT count(*) FROM registry_data.\"{ftable}\""),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(count_a, 1, "acting_for=org_a narrows to 1 facility");
+        // Deliberately abort the transaction with a division-by-zero error.
+        assert!(tx.execute("SELECT 1 / 0", &[]).await.is_err());
+        // Rollback/drop returns the exact same physical connection to the pool.
+        let _ = tx.rollback().await;
+        pid
+    };
+
+    // Transaction 2 reuses the exact same pooled connection WITHOUT setting registry.acting_for.
+    {
+        let mut conn = pool.get_for_test().await.unwrap();
+        let tx = conn.transaction().await.unwrap();
+        let pid2: i32 = tx
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            pid1, pid2,
+            "must reuse the exact same PostgreSQL backend connection"
+        );
+        let leaked: Option<String> = tx
+            .query_one(
+                "SELECT NULLIF(current_setting('registry.acting_for', true), '')",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(
+            leaked.is_none(),
+            "registry.acting_for must not leak across an aborted transaction on a pooled connection: {leaked:?}"
+        );
+        tx.execute(
+            "SELECT set_config('registry.principal', 'member-iso', true),
+                    set_config('registry.access_profile', 'member', true),
+                    set_config('registry.purpose', '', true),
+                    set_config('registry.row_boundaries', '[]', true),
+                    set_config('registry.active_package_revision', $1, true),
+                    set_config('registry.recipients', '', true)",
+            &[&expected.activation_id],
+        )
+        .await
+        .unwrap();
+        let count_all: i64 = tx
+            .query_one(
+                &format!("SELECT count(*) FROM registry_data.\"{ftable}\""),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            count_all, 2,
+            "without Registry-Acting-For on the reused connection, both facilities are visible"
+        );
+        tx.rollback().await.unwrap();
+    }
+
+    database.cleanup().await;
+}
+
+#[tokio::test]
+async fn real_postgres_acting_for_proposal_oracle_messages_attachments_submission_and_apply_expiry()
+{
+    let fixture = ActingForFixture::create().await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-prop", "membership:use");
+
+    let org1 = fixture
+        .create_org_with_owner(&steward, "Prop Org 1", Some("member-prop"), "po-1")
+        .await;
+    let org2 = fixture
+        .create_org_with_owner(&steward, "Prop Org 2", Some("member-prop"), "po-2")
+        .await;
+    let org3 = fixture
+        .create_org_with_owner(&steward, "Prop Org 3", Some("member-prop"), "po-3")
+        .await;
+    let _mem1 = fixture
+        .create_membership(&steward, &org1, "member-prop", true, None, None, "pm-1")
+        .await;
+    let (mem2_id, mem2_etag) = fixture
+        .create_membership(&steward, &org2, "member-prop", true, None, None, "pm-2")
+        .await;
+
+    // Create a facility in org1 for Action availability testing (F1).
+    let (s, _, fac1) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/facilities?accessProfile=member",
+            &member,
+            &[("idempotency-key", "pf-1"), ("registry-acting-for", &org1)],
+            Some(json!({"data": {"organization": org1, "label": "open"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{fac1}");
+    let fac1_id = fac1["data"]["recordId"].as_str().unwrap().to_owned();
+
+    // F1: Action availability binds and enforces Registry-Acting-For.
+    let (s, _, avail_ok) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/close-facility/availability?accessProfile=member",
+            &member,
+            &[("registry-acting-for", &org1)],
+            Some(json!({"targetInput": "facility", "input": {"facility": fac1_id}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "availability under org1: {avail_ok}");
+    assert_eq!(avail_ok["availability"]["available"], true);
+
+    let (s, _, avail_unheld) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/close-facility/availability?accessProfile=member",
+            &member,
+            &[("registry-acting-for", &org3)],
+            Some(json!({"targetInput": "facility", "input": {"facility": fac1_id}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{avail_unheld}");
+    assert_eq!(avail_unheld["code"], "acting-for.not-held");
+
+    let (s, _, avail_wrong) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/close-facility/availability?accessProfile=member",
+            &member,
+            &[("registry-acting-for", &org2)],
+            Some(json!({"targetInput": "facility", "input": {"facility": fac1_id}})),
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::NOT_FOUND,
+        "wrong party must not inspect org1's facility availability: {avail_wrong}"
+    );
+    assert_eq!(avail_wrong["code"], "resource.not-found");
+
+    // Start a Proposal under org1.
+    let (s, headers, prop1) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-facility/proposals?accessProfile=member",
+            &member,
+            &[
+                ("idempotency-key", "po-start-1"),
+                ("registry-acting-for", &org1),
+            ],
+            Some(json!({"input": {"organization": org1, "label": "New Org1 Clinic"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{prop1}");
+    let prop1_id = prop1["id"].as_str().unwrap().to_owned();
+    let prop1_etag = headers.get("etag").unwrap().to_str().unwrap().to_owned();
+    let missing_id = Uuid::new_v4().to_string();
+
+    // F11: Proposal existence oracle — existing unvisible Proposal ID vs nonexistent UUID
+    // produce byte-identical responses (status, headers, problem JSON excluding traceId).
+    let normalize_problem = |mut body: Value| -> Value {
+        body.as_object_mut().unwrap().remove("traceId");
+        body
+    };
+    for (label, acting_for, expected_status, expected_code) in [
+        (
+            "malformed",
+            "not-a-uuid",
+            StatusCode::BAD_REQUEST,
+            "request.acting-for-invalid",
+        ),
+        (
+            "unheld-party",
+            org3.as_str(),
+            StatusCode::FORBIDDEN,
+            "acting-for.not-held",
+        ),
+        (
+            "other-held-party",
+            org2.as_str(),
+            StatusCode::NOT_FOUND,
+            "resource.not-found",
+        ),
+    ] {
+        let (s_exist, h_exist, b_exist) = fixture
+            .send(
+                Method::GET,
+                &format!("/v1/proposals/{prop1_id}?accessProfile=member"),
+                &member,
+                &[("registry-acting-for", acting_for)],
+                None,
+            )
+            .await;
+        let (s_miss, h_miss, b_miss) = fixture
+            .send(
+                Method::GET,
+                &format!("/v1/proposals/{missing_id}?accessProfile=member"),
+                &member,
+                &[("registry-acting-for", acting_for)],
+                None,
+            )
+            .await;
+        assert_eq!(s_exist, expected_status, "{label} existing: {b_exist}");
+        assert_eq!(s_miss, expected_status, "{label} missing: {b_miss}");
+        assert_eq!(b_exist["code"], expected_code);
+        assert_eq!(
+            normalize_problem(b_exist),
+            normalize_problem(b_miss),
+            "{label}: existing vs missing proposal responses must be identical"
+        );
+        assert_eq!(
+            h_exist.get("content-type"),
+            h_miss.get("content-type"),
+            "{label}: content-type must match"
+        );
+        assert_eq!(
+            h_exist.get("cache-control"),
+            h_miss.get("cache-control"),
+            "{label}: cache-control must match"
+        );
+    }
+
+    // F3: Upload and download a Proposal attachment under acting-for=org1.
+    let (s, att_headers, att_up) = fixture
+        .send(
+            Method::PATCH,
+            &format!("/v1/proposals/{prop1_id}/attachments/support?accessProfile=member"),
+            &member,
+            &[
+                ("idempotency-key", "att-up-1"),
+                ("if-match", &prop1_etag),
+                ("registry-acting-for", &org1),
+                ("content-type", "text/plain"),
+            ],
+            None,
+        )
+        .await;
+    // Empty text/plain upload may be refused; send non-empty bytes via raw request if needed.
+    let prop1_etag = if s == StatusCode::OK {
+        att_headers
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    } else {
+        let req = Request::builder()
+            .method(Method::PATCH)
+            .uri(format!(
+                "/v1/proposals/{prop1_id}/attachments/support?accessProfile=member"
+            ))
+            .header("authorization", format!("Bearer {member}"))
+            .header("idempotency-key", "att-up-bytes")
+            .header("if-match", &prop1_etag)
+            .header("registry-acting-for", &org1)
+            .header("content-type", "text/plain")
+            .body(Body::from("supporting note"))
+            .unwrap();
+        let resp = fixture.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "attachment upload failed: {att_up}"
+        );
+        resp.headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    // Submit prop1 under org1.
+    let (s, sub_headers, submitted) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{prop1_id}/submit?accessProfile=member"),
+            &member,
+            &[
+                ("idempotency-key", "po-sub-1"),
+                ("if-match", &prop1_etag),
+                ("registry-acting-for", &org1),
+            ],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{submitted}");
+    let sub_etag = sub_headers
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    // Download under org1 succeeds; under org2 is 404; under org3 is 403 acting-for.not-held.
+    let dl_ok = fixture
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!(
+                    "/v1/proposals/{prop1_id}/attachments/support?submissionVersion=1&accessProfile=member"
+                ))
+                .header("authorization", format!("Bearer {member}"))
+                .header("registry-acting-for", &org1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dl_ok.status(), StatusCode::OK);
+    let (s, _, dl_other) = fixture
+        .send(
+            Method::GET,
+            &format!(
+                "/v1/proposals/{prop1_id}/attachments/support?submissionVersion=1&accessProfile=member"
+            ),
+            &member,
+            &[("registry-acting-for", &org2)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{dl_other}");
+    let (s, _, dl_unheld) = fixture
+        .send(
+            Method::GET,
+            &format!(
+                "/v1/proposals/{prop1_id}/attachments/support?submissionVersion=1&accessProfile=member"
+            ),
+            &member,
+            &[("registry-acting-for", &org3)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{dl_unheld}");
+    assert_eq!(dl_unheld["code"], "acting-for.not-held");
+
+    // F12: GET /v1/proposals/{id}/submissions/1 includes actingFor == org1.
+    let (s, _, submission) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{prop1_id}/submissions/1?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org1)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{submission}");
+    assert_eq!(submission["actingFor"], org1);
+
+    // F2: Proposal messages (write, list, mark read) bind and enforce acting-for.
+    let (s, msg_headers, msg_written) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{prop1_id}/messages?accessProfile=member"),
+            &member,
+            &[
+                ("idempotency-key", "po-msg-1"),
+                ("if-match", &sub_etag),
+                ("registry-acting-for", &org1),
+            ],
+            Some(json!({"text": "Please review clinic one"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{msg_written}");
+    let _msg_etag = msg_headers
+        .get("etag")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    let (s, _, msgs_ok) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{prop1_id}/messages?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org1)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{msgs_ok}");
+    assert_eq!(msgs_ok["items"].as_array().unwrap().len(), 1, "{msgs_ok}");
+    let (s, _, msgs_other) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{prop1_id}/messages?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org2)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{msgs_other}");
+    let (s, _, msgs_unheld) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{prop1_id}/messages?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org3)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{msgs_unheld}");
+    assert_eq!(msgs_unheld["code"], "acting-for.not-held");
+
+    // F4: review-status enforces acting-for on membership profile, refuses 400 on non-membership steward.
+    let (s, _, rs_ok) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{prop1_id}/review-status?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org1)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{rs_ok}");
+    let (s, _, rs_non_mem) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{prop1_id}/review-status?accessProfile=steward"),
+            &steward,
+            &[("registry-acting-for", &org1)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{rs_non_mem}");
+    assert_eq!(rs_non_mem["code"], "request.acting-for-not-applicable");
+
+    // F9: Proposal list with include=targets carries Registry-Acting-For onto target reads.
+    let (s, _, list_targets) = fixture
+        .send(
+            Method::GET,
+            "/v1/proposals?accessProfile=member&include=targets",
+            &member,
+            &[("registry-acting-for", &org1)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{list_targets}");
+    assert_eq!(list_targets["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list_targets["items"][0]["id"], prop1_id);
+
+    // F12: Non-Apply Proposal writes (start, submit, message) all recorded `memberships` in terminal audit.
+    let entries = fixture.audit_capture.entries();
+    for op_substr in ["start", "submit", "message"] {
+        assert!(
+            entries.iter().any(|e| {
+                e["record"]["phase"] == "terminal"
+                    && e["record"]["outcome"] == "committed"
+                    && e["record"]["operationId"]
+                        .as_str()
+                        .is_some_and(|op| op.contains(op_substr))
+                    && e["record"]["actingForReference"].is_string()
+                    && e["record"]["memberships"].as_array().is_some_and(|m| {
+                        !m.is_empty()
+                            && m[0]["recordType"] == "membership"
+                            && m[0]["recordRevision"].as_i64().is_some_and(|r| r >= 1)
+                    })
+            }),
+            "Proposal {op_substr} terminal audit must record memberships with revision"
+        );
+    }
+
+    // F18 Priority #4: Membership revoked between Submit and Apply refuses Apply.
+    let (s, p2_h, p2) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-facility/proposals?accessProfile=member",
+            &member,
+            &[
+                ("idempotency-key", "po-start-2"),
+                ("registry-acting-for", &org2),
+            ],
+            Some(json!({"input": {"organization": org2, "label": "Will Fail Apply"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p2}");
+    let p2_id = p2["id"].as_str().unwrap().to_owned();
+    let p2_etag = p2_h.get("etag").unwrap().to_str().unwrap().to_owned();
+    let (s, p2_sub_h, p2_sub) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{p2_id}/submit?accessProfile=member"),
+            &member,
+            &[
+                ("idempotency-key", "po-sub-2"),
+                ("if-match", &p2_etag),
+                ("registry-acting-for", &org2),
+            ],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{p2_sub}");
+    let p2_sub_etag = p2_sub_h.get("etag").unwrap().to_str().unwrap().to_owned();
+    let p2_digest = p2_sub["effectDigest"].as_str().unwrap().to_owned();
+
+    // Revoke org2 membership BEFORE Apply.
+    let (s, _, revoked) = fixture
+        .send(
+            Method::PATCH,
+            &format!("/v1/records/memberships/{mem2_id}?accessProfile=steward"),
+            &steward,
+            &[("idempotency-key", "revoke-mem2"), ("if-match", &mem2_etag)],
+            Some(json!([{"op": "replace", "path": "/data/active", "value": false}])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{revoked}");
+
+    // Apply must now be refused with 403 acting-for.not-held.
+    let (s, _, apply_refused) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{p2_id}/apply?accessProfile=member"),
+            &member,
+            &[
+                ("idempotency-key", "po-apply-2"),
+                ("if-match", &p2_sub_etag),
+                ("registry-acting-for", &org2),
+            ],
+            Some(json!({"submissionVersion": 1, "effectDigest": p2_digest})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{apply_refused}");
+    assert_eq!(apply_refused["code"], "acting-for.not-held");
+
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn real_postgres_acting_for_ingestion_runs_bind_party_and_refuse_revoked_and_non_membership()
+{
+    let fixture = ActingForFixture::create().await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-ing", "membership:use");
+
+    let org1 = fixture.create_org(&steward, "Ing Org 1", "ing-o1").await;
+    let org2 = fixture.create_org(&steward, "Ing Org 2", "ing-o2").await;
+    let (mem1_id, mem1_etag) = fixture
+        .create_membership(&steward, &org1, "member-ing", true, None, None, "ing-m1")
+        .await;
+    fixture
+        .create_membership(&steward, &org2, "member-ing", true, None, None, "ing-m2")
+        .await;
+
+    let chunk_items = vec![json!({
+        "operation": "create",
+        "data": {"organization": org1, "label": "Ingested Clinic"}
+    })];
+    let canonical_bytes =
+        registry_platform_canonical_json::canonicalize_json(&json!({"items": chunk_items}))
+            .unwrap();
+    let chunk_digest: String = <sha2::Sha256 as sha2::Digest>::digest(&canonical_bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let run_body = json!({
+        "packageRevision": fixture.expected.package_digest,
+        "schemaFingerprint": fixture.expected.schema_fingerprint,
+        "profileId": "member",
+        "operation": "create",
+        "inputDigest": chunk_digest,
+        "inputLength": canonical_bytes.len(),
+        "itemCount": 1,
+        "chunkCount": 1,
+        "chunkAlgorithmVersion": "greedy-canonical-http-batch-v1"
+    });
+
+    // Non-membership steward profile refuses Registry-Acting-For on ingestion runs with 400.
+    let mut steward_run = run_body.clone();
+    steward_run["profileId"] = json!("steward");
+    let (s, _, non_mem) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/facilities/ingestion-runs?accessProfile=steward",
+            &steward,
+            &[("registry-acting-for", &org1)],
+            Some(steward_run),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{non_mem}");
+    assert_eq!(non_mem["code"], "request.acting-for-not-applicable");
+
+    // Membership-bounded member creates an ingestion run bound to org1.
+    let (s, _, created) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/facilities/ingestion-runs?accessProfile=member",
+            &member,
+            &[("registry-acting-for", &org1)],
+            Some(run_body),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let run_id = created["run"]["runId"].as_str().unwrap().to_owned();
+
+    // Listing under org1 shows the run; listing under org2 does NOT.
+    let (s, _, list1) = fixture
+        .send(
+            Method::GET,
+            "/v1/records/facilities/ingestion-runs?accessProfile=member",
+            &member,
+            &[("registry-acting-for", &org1)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{list1}");
+    assert_eq!(list1["runs"].as_array().unwrap().len(), 1);
+
+    let (s, _, list2) = fixture
+        .send(
+            Method::GET,
+            "/v1/records/facilities/ingestion-runs?accessProfile=member",
+            &member,
+            &[("registry-acting-for", &org2)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{list2}");
+    assert_eq!(list2["runs"].as_array().unwrap().len(), 0);
+
+    // Reading the run under org2 is refused with profile-mismatch (bound context differs).
+    let (s, _, read_wrong) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/records/facilities/ingestion-runs/{run_id}?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org2)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{read_wrong}");
+    assert_eq!(read_wrong["code"], "ingestion.profile-mismatch");
+
+    // Submitting chunk 0 under org1 succeeds and writes changeContext.actingFor == org1.
+    let (s, _, chunk_res) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/records/facilities/ingestion-runs/{run_id}/chunks?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org1)],
+            Some(json!({
+                "chunkIndex": 0,
+                "digest": chunk_digest,
+                "prefixDigest": chunk_digest,
+                "items": chunk_items
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{chunk_res}");
+    let fac_id = chunk_res["receipt"]["batch"]["results"][0]["record"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (s, _, revs) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/records/facilities/{fac_id}/revisions?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org1)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{revs}");
+    assert_eq!(revs["items"][0]["changeContext"]["actingFor"], org1);
+
+    // Ingestion run audit entries carry actingForReference.
+    let entries = fixture.audit_capture.entries();
+    assert!(
+        entries.iter().any(|e| {
+            e["record"]["kind"] == "ingestionRun"
+                && e["record"]["outcome"] == "created"
+                && e["record"]["actingForReference"].is_string()
+        }),
+        "ingestion run created audit must carry actingForReference"
+    );
+
+    // Revoking org1 membership causes read, list, receipt recovery, and cancel to return 403 acting-for.not-held.
+    let (s, _, _) = fixture
+        .send(
+            Method::PATCH,
+            &format!("/v1/records/memberships/{mem1_id}?accessProfile=steward"),
+            &steward,
+            &[("idempotency-key", "rev-ing-m1"), ("if-match", &mem1_etag)],
+            Some(json!([{"op": "replace", "path": "/data/active", "value": false}])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    for (method, path) in [
+        (Method::GET, "/v1/records/facilities/ingestion-runs?accessProfile=member".to_owned()),
+        (Method::GET, format!("/v1/records/facilities/ingestion-runs/{run_id}?accessProfile=member")),
+        (Method::GET, format!("/v1/records/facilities/ingestion-runs/{run_id}/chunks/0/receipt?accessProfile=member")),
+        (Method::POST, format!("/v1/records/facilities/ingestion-runs/{run_id}/cancel?accessProfile=member")),
+    ] {
+        let (s, _, refused) = fixture
+            .send(method.clone(), &path, &member, &[("registry-acting-for", &org1)], None)
+            .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {path}: {refused}");
+        assert_eq!(refused["code"], "acting-for.not-held");
+    }
+
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn real_postgres_acting_for_parties_refusals_cursor_without_limit_and_task_grant() {
+    let fixture = ActingForFixture::create().await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-p14", "membership:use");
+    let service_tok = fixture.service_token("svc-caller", "membership:use");
+    let agent_tok = fixture.non_delegated_agent_token("agent-caller", "membership:use");
+
+    let org1 = fixture.create_org(&steward, "P14 Org 1", "p14-1").await;
+    let org2 = fixture.create_org(&steward, "P14 Org 2", "p14-2").await;
+    let org_task = fixture
+        .create_org(&steward, "P14 Task Org", "p14-task")
+        .await;
+    let org_scoped = fixture
+        .create_org(&steward, "P14 Scoped Org", "p14-scoped")
+        .await;
+
+    fixture
+        .create_membership(&steward, &org1, "member-p14", true, None, None, "p14-m1")
+        .await;
+    fixture
+        .create_membership(&steward, &org2, "member-p14", true, None, None, "p14-m2")
+        .await;
+    // Create active rows in task-gated-membership and scoped-membership for member-p14.
+    let scoped_admin = fixture.token("steward", "records:manage scoped:extra");
+    let (s, _, body) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/task-gated-memberships?accessProfile=scoped-admin",
+            &scoped_admin,
+            &[("idempotency-key", "p14-tg")],
+            Some(json!({"data": {"organization": org_task, "principal": "member-p14", "active": true}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let (s, _, body) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/scoped-memberships?accessProfile=scoped-admin",
+            &scoped_admin,
+            &[("idempotency-key", "p14-sc")],
+            Some(json!({"data": {"organization": org_scoped, "principal": "member-p14", "active": true}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+
+    // 1. Neither task-gated-member (caller has no task grant) nor scoped-member (caller lacks
+    //    scoped:extra accessRequirements) is advertised in GET /v1/acting-for/parties.
+    let (s, _, all) = fixture
+        .send(Method::GET, "/v1/acting-for/parties", &member, &[], None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{all}");
+    let parties = all["parties"].as_array().unwrap();
+    assert_eq!(parties.len(), 2, "only org1 and org2 should appear: {all}");
+    assert!(
+        !all.to_string().contains(&org_task),
+        "task-gated org must be omitted: {all}"
+    );
+    assert!(
+        !all.to_string().contains(&org_scoped),
+        "scoped org must be omitted: {all}"
+    );
+
+    // 2. Cursor works WITHOUT repeating `limit`.
+    let (s, _, p1) = fixture
+        .send(
+            Method::GET,
+            "/v1/acting-for/parties?limit=1",
+            &member,
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{p1}");
+    assert_eq!(p1["parties"].as_array().unwrap().len(), 1);
+    assert_eq!(p1["pageInfo"]["hasMore"], true);
+    let cursor = p1["pageInfo"]["nextCursor"].as_str().unwrap().to_owned();
+
+    let (s, _, p2) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/acting-for/parties?cursor={cursor}"),
+            &member,
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "cursor without limit must succeed: {p2}");
+    assert_eq!(p2["parties"].as_array().unwrap().len(), 1);
+    assert_eq!(p2["pageInfo"]["hasMore"], false);
+    assert_ne!(p1["parties"][0]["party"], p2["parties"][0]["party"]);
+
+    // 3. Invalid cursor returns 400 query.cursor-invalid AND records refusal audit.
+    let before_count = fixture.audit_capture.entries().len();
+    let (s, _, bad_cur) = fixture
+        .send(
+            Method::GET,
+            "/v1/acting-for/parties?cursor=not-a-valid-cursor",
+            &member,
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{bad_cur}");
+    assert_eq!(bad_cur["code"], "query.cursor-invalid");
+    let after_entries = fixture.audit_capture.entries();
+    assert!(
+        after_entries[before_count..].iter().any(|e| {
+            e["record"]["operationId"] == "acting-for.parties.list"
+                && (e["record"]["phase"] == "refusal" || e["record"]["outcome"] == "refused")
+        }),
+        "invalid cursor must record a refusal audit entry"
+    );
+
+    // 4. Invalid limit (0, 201, non-number) and unknown query param -> 400 query.invalid.
+    for query in ["limit=0", "limit=201", "limit=abc", "unknown=1"] {
+        let (s, _, bad_q) = fixture
+            .send(
+                Method::GET,
+                &format!("/v1/acting-for/parties?{query}"),
+                &member,
+                &[],
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{query}: {bad_q}");
+        assert_eq!(bad_q["code"], "query.invalid");
+    }
+
+    // 5. Non-delegated ActorKind::Service and ActorKind::Agent tokens -> 403 profile.not-authorized.
+    for (label, tok) in [("service", &service_tok), ("agent", &agent_tok)] {
+        let (s, _, refused) = fixture
+            .send(Method::GET, "/v1/acting-for/parties", tok, &[], None)
+            .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{label}: {refused}");
+        assert_eq!(refused["code"], "profile.not-authorized");
+    }
 
     fixture.database.cleanup().await;
 }

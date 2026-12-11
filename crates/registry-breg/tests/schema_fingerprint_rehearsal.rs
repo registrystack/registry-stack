@@ -51,10 +51,11 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // and their indexes, the application-rebase blocked reason, and the Proposal
 // subject reference column and its partial index, the Proposal form entry
 // and ask citation tables with the form entry index, and the message table
-// with each side's read position on the Proposal state row, and the GIN
-// expression index for Proposal input target IDs.
+// with each side's read position on the Proposal state row, the acting-for
+// party column on the Proposal state row, and the GIN expression index for
+// Proposal input target IDs.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:e7a4b733dffb8e906647a6eadcccda558a5988899a58d8658c2a8b4eafc01eed";
+    "sha256:d9a8a3865913b140ff74a7815de138037908c3e282a6e923a74aa884bef3cf54";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []
