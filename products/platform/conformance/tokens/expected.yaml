@@ -1023,3 +1023,19 @@ rows:
       mcp-edge: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this fixture tests the BReg record task-grant profile" }
       evidence-oid4vci: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this fixture tests the BReg record task-grant profile" }
       evidence-oid4vp: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this fixture tests the BReg record task-grant profile" }
+  - fixture: delegated-token
+    against: plain-read
+    configuration: default
+    products:
+      breg: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      casework: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      messaging: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      scheduling: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      documents: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      coordinator: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      adapter: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      evidence: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      render: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      mcp-edge: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      evidence-oid4vci: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      evidence-oid4vp: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }

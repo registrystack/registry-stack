@@ -436,7 +436,9 @@ async fn observe(case: FixtureCase, posture: Posture) -> Observation {
             }
         }
         FailedCheck::KeySourceUnavailable => Stage::Unavailable,
-        FailedCheck::TokenClaims | FailedCheck::TaskGrantClaims => Stage::Claims,
+        FailedCheck::Delegation | FailedCheck::TokenClaims | FailedCheck::TaskGrantClaims => {
+            Stage::Claims
+        }
         FailedCheck::Scope
         | FailedCheck::AccessProfile
         | FailedCheck::TaskGrantScope

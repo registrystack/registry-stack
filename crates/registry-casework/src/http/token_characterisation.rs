@@ -401,7 +401,9 @@ fn stage_of(check: FailedCheck) -> Stage {
         FailedCheck::AccessProfile => Stage::Profile,
         FailedCheck::ActorKind => Stage::ActorKind,
         FailedCheck::KeySourceUnavailable => Stage::Unavailable,
-        FailedCheck::TokenClaims | FailedCheck::TaskGrantClaims => Stage::Claims,
+        FailedCheck::Delegation | FailedCheck::TokenClaims | FailedCheck::TaskGrantClaims => {
+            Stage::Claims
+        }
         other => panic!("the corpus has no stage for the check {}", other.as_str()),
     }
 }
