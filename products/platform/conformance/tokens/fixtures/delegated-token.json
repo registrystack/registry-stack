@@ -1,0 +1,42 @@
+{
+  "schema": "registry.token-fixture/v1",
+  "id": "delegated-token",
+  "class": "negative",
+  "provider": "synthetic",
+  "kind": "user-access",
+  "tokenUse": "access",
+  "subjectKind": "user",
+  "source": {
+    "basis": "constructed",
+    "reason": "Exercise default refusal of delegated tokens carrying an act claim after signature, audience, client and scope checks can succeed."
+  },
+  "header": {
+    "alg": "ES256",
+    "typ": "at+jwt",
+    "kid": {
+      "generated": true
+    }
+  },
+  "claims": {
+    "iss": {
+      "bind": "issuer"
+    },
+    "aud": {
+      "bind": "audience"
+    },
+    "sub": "00000000-0000-4000-8000-000000000001",
+    "client_id": "journey-app",
+    "scope": "records:get",
+    "iat": {
+      "offsetSeconds": 0
+    },
+    "exp": {
+      "offsetSeconds": 300
+    },
+    "registry_actor_kind": "human",
+    "act": {
+      "sub": "assistant-actor"
+    }
+  },
+  "notes": "An otherwise valid access token carrying an RFC 8693 act claim. Resource servers refuse delegated tokens unless they declare delegation for the bound actor."
+}

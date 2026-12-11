@@ -112,7 +112,7 @@ fn read_scope_skips_openid_connect_scopes() {
 #[test]
 fn every_fixture_loads_and_validates() {
     let corpus = corpus();
-    assert_eq!(corpus.fixtures().len(), 34, "20 positive and 14 negative");
+    assert_eq!(corpus.fixtures().len(), 35, "20 positive and 15 negative");
     let positive = corpus
         .fixtures()
         .iter()
@@ -429,7 +429,7 @@ fn no_fixture_file_holds_a_private_jwk_member_or_a_live_looking_token() {
         });
         checked += 1;
     }
-    assert_eq!(checked, 34);
+    assert_eq!(checked, 35);
 }
 
 #[test]
