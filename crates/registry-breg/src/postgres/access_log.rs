@@ -73,6 +73,19 @@ impl PostgresRecordReadService {
             #[cfg(feature = "postgres-test")]
             self.outrun_request_deadline_for_test(transaction.transaction())
                 .await?;
+            if let Some(party) = claims.acting_for() {
+                let held = super::super::verify_record_acting_for_held(
+                    transaction.transaction(),
+                    &plan.entity,
+                    claims.access_profile(),
+                    party,
+                )
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+                if !held {
+                    return Err(ReadServiceError::ActingForNotHeld);
+                }
+            }
             let subject_field = plan
                 .entity
                 .fields

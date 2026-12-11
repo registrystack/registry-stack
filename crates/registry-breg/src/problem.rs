@@ -23,6 +23,7 @@ pub fn type_uri(code: &str) -> String {
 #[non_exhaustive]
 pub enum ProblemCode {
     AccessProfileAmbiguous,
+    ActingForNotHeld,
     ActionEvidenceFailed,
     ActionGuardFailed,
     ActionHandlerFailed,
@@ -62,6 +63,8 @@ pub enum ProblemCode {
     QueryFilterRequired,
     QueryInvalid,
     RequestAccessReasonRequired,
+    RequestActingForInvalid,
+    RequestActingForNotApplicable,
     RequestInvalid,
     RequestTimeout,
     ResourceNotFound,
@@ -81,6 +84,7 @@ impl ProblemCode {
     /// Every registered code, ordered by its code string.
     pub const ALL: &'static [Self] = &[
         Self::AccessProfileAmbiguous,
+        Self::ActingForNotHeld,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -120,6 +124,8 @@ impl ProblemCode {
         Self::QueryFilterRequired,
         Self::QueryInvalid,
         Self::RequestAccessReasonRequired,
+        Self::RequestActingForInvalid,
+        Self::RequestActingForNotApplicable,
         Self::RequestInvalid,
         Self::RequestTimeout,
         Self::ResourceNotFound,
@@ -144,6 +150,7 @@ impl ProblemCode {
     /// generated package operation catalogue.
     pub const DOCUMENTED: &'static [Self] = &[
         Self::AccessProfileAmbiguous,
+        Self::ActingForNotHeld,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -181,6 +188,8 @@ impl ProblemCode {
         Self::QueryFilterRequired,
         Self::QueryInvalid,
         Self::RequestAccessReasonRequired,
+        Self::RequestActingForInvalid,
+        Self::RequestActingForNotApplicable,
         Self::RequestInvalid,
         Self::RequestTimeout,
         Self::ResourceNotFound,
@@ -199,6 +208,7 @@ impl ProblemCode {
     pub const fn code(self) -> &'static str {
         match self {
             Self::AccessProfileAmbiguous => "access-profile.ambiguous",
+            Self::ActingForNotHeld => "acting-for.not-held",
             Self::ActionEvidenceFailed => "action.evidence-failed",
             Self::ActionGuardFailed => "action.guard-failed",
             Self::ActionHandlerFailed => "action.handler-failed",
@@ -238,6 +248,8 @@ impl ProblemCode {
             Self::QueryFilterRequired => "query.filter-required",
             Self::QueryInvalid => "query.invalid",
             Self::RequestAccessReasonRequired => "request.access-reason-required",
+            Self::RequestActingForInvalid => "request.acting-for-invalid",
+            Self::RequestActingForNotApplicable => "request.acting-for-not-applicable",
             Self::RequestInvalid => "request.invalid",
             Self::RequestTimeout => "request.timeout",
             Self::ResourceNotFound => "resource.not-found",
@@ -263,9 +275,12 @@ impl ProblemCode {
             | Self::QueryFilterRequired
             | Self::QueryInvalid
             | Self::RequestAccessReasonRequired
+            | Self::RequestActingForInvalid
+            | Self::RequestActingForNotApplicable
             | Self::RequestInvalid => 400,
             Self::AuthenticationRefused | Self::DevelopmentTaskAssertion => 401,
-            Self::IngestionProfileMismatch
+            Self::ActingForNotHeld
+            | Self::IngestionProfileMismatch
             | Self::ProfileNotAuthorized
             | Self::ProposalSubjectNotCaller
             | Self::WriteOutsideBoundary => 403,
@@ -344,6 +359,9 @@ impl ProblemCode {
             Self::AccessProfileAmbiguous => {
                 "Multiple access profiles admit this request on this route; select one with accessProfile."
             }
+            Self::ActingForNotHeld => {
+                "The caller holds no active, in-window membership for the named party."
+            }
             Self::ActionEvidenceFailed => "The declared Evidence dependency could not be accepted.",
             Self::ActionGuardFailed => "The action guard was not satisfied.",
             Self::ActionHandlerFailed => "The action handler could not produce an accepted result.",
@@ -404,6 +422,12 @@ impl ProblemCode {
             Self::QueryInvalid => "The query request is invalid.",
             Self::RequestAccessReasonRequired => {
                 "The access profile requires a valid Registry-Access-Reason header."
+            }
+            Self::RequestActingForInvalid => {
+                "The Registry-Acting-For header must appear once with a canonical lowercase UUID."
+            }
+            Self::RequestActingForNotApplicable => {
+                "Registry-Acting-For is only accepted for a direct person token on a grant bounded by membership sources keying on one Record type."
             }
             Self::RequestInvalid => "The request is invalid.",
             Self::RequestTimeout => "The request timed out.",

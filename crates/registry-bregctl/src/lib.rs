@@ -13738,6 +13738,22 @@ fn push_row_reach(row_reach: &Value, lines: &mut report::Lines) {
             ),
             ("rows", reach["rows"].as_str().unwrap_or("").to_owned()),
             (
+                "acting-for",
+                if let Some(af) = reach.get("actingFor").filter(|v| v.is_object()) {
+                    format!(
+                        "{} (key Record types: {})",
+                        if af["usable"].as_bool() == Some(true) {
+                            "usable"
+                        } else {
+                            "not usable"
+                        },
+                        joined_or(&af["keyRecordTypes"], "none")
+                    )
+                } else {
+                    "not applicable".to_owned()
+                },
+            ),
+            (
                 "configuration path",
                 reach["sourcePath"].as_str().unwrap_or("").to_owned(),
             ),

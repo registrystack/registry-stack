@@ -343,6 +343,10 @@ impl ProposalAuthority {
             .map_or(&[], Vec::as_slice)
     }
 
+    pub(crate) fn target_memberships(&self) -> &BTreeMap<String, Vec<CompiledMembershipBoundary>> {
+        &self.target_memberships
+    }
+
     pub(crate) fn locks_membership(&self) -> bool {
         self.operation == ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply)
             && !self.target_memberships.is_empty()

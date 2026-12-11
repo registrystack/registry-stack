@@ -6163,6 +6163,7 @@ pub enum ProvenanceFieldSource {
     ReasonCode,
     ReasonText,
     SourceReferences,
+    ActingFor,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]

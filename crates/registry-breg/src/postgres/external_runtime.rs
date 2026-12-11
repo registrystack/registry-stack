@@ -1074,6 +1074,8 @@ impl PostgresExternalViewService {
                     record_revision: None,
                     result_count: None,
                     field_set_reference: None,
+                    acting_for: context.acting_for(),
+                    memberships: Vec::new(),
                     correlation: correlation.clone(),
                 },
                 query_reference: None,

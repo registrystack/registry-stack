@@ -627,6 +627,7 @@ pub struct RecordReadRefusal {
     pub requester_client: Option<String>,
     pub selected_access_profile: Option<String>,
     pub purpose_present: bool,
+    pub acting_for: Option<uuid::Uuid>,
     pub correlation: RequestCorrelation,
 }
 
@@ -713,6 +714,7 @@ pub struct RevisionReadRefusal {
     pub requester_client: Option<String>,
     pub selected_access_profile: Option<String>,
     pub purpose_present: bool,
+    pub acting_for: Option<uuid::Uuid>,
     pub correlation: RequestCorrelation,
 }
 
@@ -768,6 +770,58 @@ pub enum ReadServiceError {
     /// the key state an encrypted field requires is absent. The refusal names
     /// the failure class only, never the value or the envelope bytes.
     FieldEncryptionUnavailable,
+    /// The caller sent `Registry-Acting-For` naming a party they do not hold
+    /// an active, in-window membership for under the grant's membership sources.
+    ActingForNotHeld,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActingForSourceQuery {
+    pub source_record_type: String,
+    pub key_record_type: String,
+    pub admitted_profiles: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActingForPartiesRequest {
+    pub claims: super::VerifiedRequestClaims,
+    pub sources: Vec<ActingForSourceQuery>,
+    pub limit: u16,
+    pub cursor: Option<String>,
+    pub correlation: crate::correlation::RequestCorrelation,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActingForPartySource {
+    pub record_type: String,
+    pub profiles: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActingForParty {
+    pub party: uuid::Uuid,
+    pub record_type: String,
+    pub sources: Vec<ActingForPartySource>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActingForPartiesPageInfo {
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActingForPartiesPage {
+    pub parties: Vec<ActingForParty>,
+    pub page_info: ActingForPartiesPageInfo,
 }
 
 /// Record reads execute only after the HTTP layer has selected and authorized
@@ -858,6 +912,15 @@ pub trait RecordReadService: Send + Sync {
         &self,
         request: RecordReadRequest,
     ) -> ServiceFuture<'_, Result<HeldReadResponse, ReadServiceError>>;
+
+    /// List the parties the verified person may act for now, across eligible
+    /// membership sources.
+    fn list_acting_for_parties(
+        &self,
+        _request: ActingForPartiesRequest,
+    ) -> ServiceFuture<'_, Result<ActingForPartiesPage, ReadServiceError>> {
+        Box::pin(async { Err(ReadServiceError::Unavailable) })
+    }
 
     fn lookup(
         &self,

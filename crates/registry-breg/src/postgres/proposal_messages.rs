@@ -29,15 +29,10 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = begin_proposal_transaction(
-                guard.client(),
-                self.lock_key,
-                self.lock_timeout,
-                &self.expected,
-                authority,
-            )
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+            let guarded = self
+                .coordinator
+                .begin_proposal_transaction(guard.client(), authority)
+                .await?;
             guarded
                 .set_statement_budget(
                     deadline.saturating_duration_since(tokio::time::Instant::now()),
@@ -114,15 +109,10 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = begin_proposal_transaction(
-                guard.client(),
-                self.lock_key,
-                self.lock_timeout,
-                &self.expected,
-                authority,
-            )
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+            let guarded = self
+                .coordinator
+                .begin_proposal_transaction(guard.client(), authority)
+                .await?;
             guarded
                 .set_statement_budget(
                     deadline.saturating_duration_since(tokio::time::Instant::now()),

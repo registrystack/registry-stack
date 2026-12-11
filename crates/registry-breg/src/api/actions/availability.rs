@@ -259,6 +259,7 @@ pub(in crate::api) async fn observe_target(
         .await
         .map_err(|error| match error {
             ReadServiceError::FieldEncryptionUnavailable => field_encryption_unavailable(),
+            ReadServiceError::ActingForNotHeld => super::super::acting_for::acting_for_not_held(),
             _ => unavailable(),
         })?
         .ok_or_else(|| concealed(FailedCheck::Visibility))?;

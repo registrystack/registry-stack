@@ -50,6 +50,7 @@ pub fn immediate(with_steward: bool) -> (CompiledRegistry, CompiledActionInvento
         source["accessProfiles"]["steward"] = steward;
     }
     source["recordTypes"]["membership"]["fields"][0]["target"] = json!("parent");
+    source["recordTypes"]["membership"]["membership"]["profiles"] = json!(["registrar"]);
     source["recordTypes"]["membership"]
         .as_object_mut()
         .unwrap()

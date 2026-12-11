@@ -269,7 +269,8 @@ async fn install_party_storage(client: &impl GenericClient) -> Result<(), Mutati
              ADD COLUMN IF NOT EXISTS party_read_position bigint NOT NULL DEFAULT 0
                  CHECK (party_read_position >= 0),
              ADD COLUMN IF NOT EXISTS official_read_position bigint NOT NULL DEFAULT 0
-                 CHECK (official_read_position >= 0);
+                 CHECK (official_read_position >= 0),
+             ADD COLUMN IF NOT EXISTS acting_for_party uuid;
          CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_messages (
              action_id text NOT NULL,
              proposal_id uuid NOT NULL,
@@ -449,6 +450,7 @@ pub(crate) struct ProposalWorkflowHeader {
     pub current_proposal_erased: bool,
     pub applier_reference: Option<String>,
     pub application_reason_present: bool,
+    pub acting_for_party: Option<Uuid>,
 }
 
 impl std::fmt::Debug for ProposalWorkflowHeader {
@@ -466,6 +468,7 @@ impl std::fmt::Debug for ProposalWorkflowHeader {
                 "application_reason_present",
                 &self.application_reason_present,
             )
+            .field("has_acting_for_party", &self.acting_for_party.is_some())
             .finish()
     }
 }
@@ -484,14 +487,15 @@ pub(crate) async fn initialize_draft(
     entity_id: &str,
     record_id: Uuid,
     owner_reference: &str,
+    acting_for_party: Option<Uuid>,
 ) -> Result<(), MutationError> {
     transaction
         .execute(
             "INSERT INTO registry_internal.registry_proposal_state
              (action_id, proposal_id, owner_reference, state,
-              submission_version, workflow_revision)
-         VALUES ($1, $2, $3, 'draft', 1, 1)",
-            &[&entity_id, &record_id, &owner_reference],
+              submission_version, workflow_revision, acting_for_party)
+         VALUES ($1, $2, $3, 'draft', 1, 1, $4)",
+            &[&entity_id, &record_id, &owner_reference, &acting_for_party],
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
@@ -895,7 +899,7 @@ pub(crate) async fn load_header(
         "SELECT s.owner_reference, s.state, s.submission_version, s.workflow_revision,
                 COALESCE(s.detail_erased_at IS NOT NULL, false)
                     OR COALESCE(p.erased_at IS NOT NULL, false), a.applied_by,
-                a.reason_present, s.subject_reference
+                a.reason_present, s.subject_reference, s.acting_for_party
            FROM registry_internal.registry_proposal_state s
            LEFT JOIN registry_internal.registry_proposal_submissions p
              ON p.action_id = s.action_id
@@ -931,6 +935,7 @@ pub(crate) async fn load_header(
         // no reason to record.
         application_reason_present: row.get::<_, Option<bool>>(6).unwrap_or(false),
         subject_reference: row.get(7),
+        acting_for_party: row.get(8),
     })
 }
 
@@ -1587,6 +1592,7 @@ mod tests {
             applier_reference: Some("private-applier-reference-canary".to_owned()),
             application_reason_present: true,
             subject_reference: Some("private-subject-reference-canary".to_owned()),
+            acting_for_party: None,
         };
         let debug = format!("{header:?}");
         assert!(!debug.contains("private-owner-reference-canary"));
@@ -1759,7 +1765,7 @@ mod tests {
             "expiresAt": chrono::Utc::now().timestamp() + 900,
         })).expect("binding");
         let tx = migration.transaction().await.expect("transaction");
-        initialize_draft(&tx, REQUEST_ENTITY, proposal_id, "submitter")
+        initialize_draft(&tx, REQUEST_ENTITY, proposal_id, "submitter", None)
             .await
             .expect("draft");
         save(&tx, REQUEST_ENTITY, proposal_id, 1, &submitted)
@@ -1794,7 +1800,7 @@ mod tests {
         let (database, mut migration, migration_task) = install_schema().await;
         let proposal_id = Uuid::new_v4();
         let transaction = migration.transaction().await.expect("draft transaction");
-        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter")
+        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter", None)
             .await
             .expect("draft initializes");
         transaction.commit().await.expect("draft commits");
@@ -1824,7 +1830,7 @@ mod tests {
         let (database, mut migration, migration_task) = install_schema().await;
         let id = Uuid::new_v4();
         let tx = migration.transaction().await.unwrap();
-        initialize_draft(&tx, REQUEST_ENTITY, id, "submitter")
+        initialize_draft(&tx, REQUEST_ENTITY, id, "submitter", None)
             .await
             .unwrap();
         let input = Map::from_iter([
@@ -1871,7 +1877,7 @@ mod tests {
         let target_id = Uuid::new_v4();
 
         let transaction = migration.transaction().await.expect("draft transaction");
-        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter")
+        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter", None)
             .await
             .expect("draft initializes");
         transaction
@@ -2052,7 +2058,7 @@ mod tests {
             .into_workflow();
 
         let transaction = migration.transaction().await.expect("draft transaction");
-        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter")
+        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter", None)
             .await
             .expect("draft initializes");
         save(&transaction, REQUEST_ENTITY, proposal_id, 1, &submitted)

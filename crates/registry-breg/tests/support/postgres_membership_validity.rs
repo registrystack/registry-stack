@@ -811,15 +811,18 @@ async fn real_postgres_shortening_validity_until_waits_for_locked_write() {
     )
     .await
     .unwrap();
-    let locked: bool = tx
-        .query_one(
-            &format!("SELECT registry_context.\"{lock_fn}\"($1)"),
+    let locked = tx
+        .query_opt(
+            &format!(
+                "SELECT record_id, record_revision FROM registry_context.\"{lock_fn}\"($1) LIMIT 1"
+            ),
             &[&org_uuid],
         )
         .await
-        .unwrap()
-        .get(0);
-    assert!(locked, "in-window membership row is locked FOR SHARE");
+        .unwrap();
+    let row = locked.expect("in-window membership row is locked FOR SHARE");
+    assert_eq!(row.get::<_, Uuid>(0), mem_uuid);
+    assert_eq!(row.get::<_, i64>(1), 1);
 
     // A second connection attempting to shorten valid-until must wait on the FOR SHARE lock.
     let (mut updater, updater_task) = fixture.database.connect_admin().await;
@@ -870,15 +873,16 @@ async fn real_postgres_shortening_validity_until_waits_for_locked_write() {
     )
     .await
     .unwrap();
-    let after_expiry: bool = tx2
-        .query_one(
-            &format!("SELECT registry_context.\"{lock_fn}\"($1)"),
+    let after_expiry = tx2
+        .query_opt(
+            &format!(
+                "SELECT record_id, record_revision FROM registry_context.\"{lock_fn}\"($1) LIMIT 1"
+            ),
             &[&org_uuid],
         )
         .await
-        .unwrap()
-        .get(0);
-    assert!(!after_expiry, "expired row is not locked");
+        .unwrap();
+    assert!(after_expiry.is_none(), "expired row is not locked");
     tx2.rollback().await.unwrap();
 
     drop(reader);

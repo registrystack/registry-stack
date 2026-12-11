@@ -432,6 +432,7 @@ async fn items(
             super::field_encryption_unavailable()
         }
         Err(super::ReadServiceError::CursorInvalid) => super::cursor_invalid(),
+        Err(super::ReadServiceError::ActingForNotHeld) => super::acting_for::acting_for_not_held(),
     }
 }
 

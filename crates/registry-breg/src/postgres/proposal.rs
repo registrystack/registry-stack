@@ -8,7 +8,7 @@ use crate::api::proposals::{ProposalListQuery, ProposalMutationInput, ProposalTa
 use crate::api::VerifiedRequestClaims;
 use crate::model::{ProposalOperation, ProposalParty};
 use crate::mutation::{link_readable, CheckedProposalTaskAuthority, ProposalApplyPreflight};
-use crate::postgres::{begin_proposal_transaction, ProposalAuthority, ProposalAuthorityOperation};
+use crate::postgres::{ProposalAuthority, ProposalAuthorityOperation};
 use crate::proposal_store;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -407,15 +407,10 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = begin_proposal_transaction(
-                guard.client(),
-                self.lock_key,
-                self.lock_timeout,
-                &self.expected,
-                authority,
-            )
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+            let guarded = self
+                .coordinator
+                .begin_proposal_transaction(guard.client(), authority)
+                .await?;
             guarded
                 .set_statement_budget(
                     deadline.saturating_duration_since(tokio::time::Instant::now()),
@@ -836,15 +831,10 @@ impl PostgresRecordMutationService {
             .map_err(|_| MutationError::Unavailable)?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = begin_proposal_transaction(
-                guard.client(),
-                self.lock_key,
-                self.lock_timeout,
-                &self.expected,
-                authority,
-            )
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+            let guarded = self
+                .coordinator
+                .begin_proposal_transaction(guard.client(), authority)
+                .await?;
             guarded
                 .set_statement_budget(
                     deadline.saturating_duration_since(tokio::time::Instant::now()),
@@ -1074,15 +1064,10 @@ impl PostgresRecordMutationService {
         let client = self.proposal_read_client(authority, deadline).await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = begin_proposal_transaction(
-                guard.client(),
-                self.lock_key,
-                self.lock_timeout,
-                &self.expected,
-                authority,
-            )
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+            let guarded = self
+                .coordinator
+                .begin_proposal_transaction(guard.client(), authority)
+                .await?;
             guarded
                 .set_statement_budget(
                     deadline.saturating_duration_since(tokio::time::Instant::now()),
@@ -1159,15 +1144,10 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = begin_proposal_transaction(
-                guard.client(),
-                self.lock_key,
-                self.lock_timeout,
-                &self.expected,
-                authority,
-            )
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+            let guarded = self
+                .coordinator
+                .begin_proposal_transaction(guard.client(), authority)
+                .await?;
             guarded
                 .set_statement_budget(
                     deadline.saturating_duration_since(tokio::time::Instant::now()),
@@ -1270,15 +1250,10 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = begin_proposal_transaction(
-                guard.client(),
-                self.lock_key,
-                self.lock_timeout,
-                &self.expected,
-                authority,
-            )
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+            let guarded = self
+                .coordinator
+                .begin_proposal_transaction(guard.client(), authority)
+                .await?;
             guarded
                 .set_statement_budget(
                     deadline.saturating_duration_since(tokio::time::Instant::now()),
@@ -1455,15 +1430,10 @@ impl PostgresRecordMutationService {
         let client = self.proposal_read_client(authority, deadline).await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = begin_proposal_transaction(
-                guard.client(),
-                self.lock_key,
-                self.lock_timeout,
-                &self.expected,
-                authority,
-            )
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+            let guarded = self
+                .coordinator
+                .begin_proposal_transaction(guard.client(), authority)
+                .await?;
             guarded
                 .set_statement_budget(
                     deadline.saturating_duration_since(tokio::time::Instant::now()),
@@ -1580,15 +1550,10 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = begin_proposal_transaction(
-                guard.client(),
-                self.lock_key,
-                self.lock_timeout,
-                &self.expected,
-                authority,
-            )
-            .await
-            .map_err(|_| MutationError::Unavailable)?;
+            let guarded = self
+                .coordinator
+                .begin_proposal_transaction(guard.client(), authority)
+                .await?;
             guarded
                 .set_statement_budget(
                     deadline.saturating_duration_since(tokio::time::Instant::now()),
@@ -1852,6 +1817,36 @@ impl PostgresRecordMutationService {
         let mut has_more = false;
         let mut continuation = None;
         let mut authorized_projections = 0;
+        if authorities
+            .iter()
+            .any(|authority| authority.common.acting_for().is_some())
+        {
+            let mut any_held = false;
+            for authority in authorities
+                .iter()
+                .filter(|authority| authority.common.acting_for().is_some())
+            {
+                match self
+                    .coordinator
+                    .begin_proposal_transaction(client, authority)
+                    .await
+                {
+                    Ok(guarded) => {
+                        guarded
+                            .rollback()
+                            .await
+                            .map_err(|_| MutationError::Unavailable)?;
+                        any_held = true;
+                        break;
+                    }
+                    Err(MutationError::ActingForNotHeld) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            if !any_held {
+                return Err(MutationError::ActingForNotHeld);
+            }
+        }
         'page: loop {
             if tokio::time::Instant::now() >= deadline {
                 return Err(MutationError::Unavailable);
@@ -1894,15 +1889,15 @@ impl PostgresRecordMutationService {
                 ) else {
                     continue;
                 };
-                let guarded = begin_proposal_transaction(
-                    client,
-                    self.lock_key,
-                    self.lock_timeout,
-                    &self.expected,
-                    authority,
-                )
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
+                let guarded = match self
+                    .coordinator
+                    .begin_proposal_transaction(client, authority)
+                    .await
+                {
+                    Ok(guarded) => guarded,
+                    Err(MutationError::ActingForNotHeld) => continue,
+                    Err(error) => return Err(error),
+                };
                 let document = proposal_store::load_document_with_ask(
                     guarded.transaction(),
                     id,

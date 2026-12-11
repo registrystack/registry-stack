@@ -1378,6 +1378,10 @@ pub(crate) fn source_predicate(boundary: &CompiledMembershipBoundary, alias: &st
             "{alias}.{} IS TRUE",
             quote_identifier(&boundary.active_column)
         ),
+        format!(
+            "(NULLIF(current_setting('registry.acting_for', true), '') IS NULL OR {alias}.{} = NULLIF(current_setting('registry.acting_for', true), '')::uuid)",
+            quote_identifier(&boundary.membership_key_column)
+        ),
     ];
     if let Some(valid_from) = &boundary.valid_from_column {
         let col = quote_identifier(valid_from);
@@ -1388,6 +1392,60 @@ pub(crate) fn source_predicate(boundary: &CompiledMembershipBoundary, alias: &st
         clauses.push(format!("({alias}.{col} IS NULL OR now() < {alias}.{col})"));
     }
     clauses.join(" AND ")
+}
+
+/// The `registry_context` helper listing active, in-window parties for one
+/// membership source (used by `GET /v1/acting-for/parties`).
+pub(crate) fn parties_function_name(source: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"breg/membership_parties/v1");
+    hash.update((source.len() as u64).to_be_bytes());
+    hash.update(source.as_bytes());
+    format!("membership_parties_{}", hex_prefix(&hash.finalize(), 12))
+}
+
+/// Active, in-window predicate over a membership source entity for listing
+/// parties the current `registry.principal` may act for.
+pub(crate) fn parties_source_predicate(entity: &CompiledEntity, alias: &str) -> Option<String> {
+    let declaration = entity.membership.as_ref()?;
+    let principal = quote_identifier(&entity.fields.get(&declaration.principal)?.physical_name);
+    let active = quote_identifier(&entity.fields.get(&declaration.active)?.physical_name);
+    let mut clauses = vec![
+        format!("{alias}.record_lifecycle = 'active'"),
+        format!("{alias}.{principal} = NULLIF(current_setting('registry.principal', true), '')"),
+        format!("{alias}.{active} IS TRUE"),
+    ];
+    if let Some(validity) = &declaration.validity {
+        if let Some(from) = &validity.from {
+            let col = quote_identifier(&entity.fields.get(from)?.physical_name);
+            clauses.push(format!("({alias}.{col} IS NULL OR {alias}.{col} <= now())"));
+        }
+        if let Some(until) = &validity.until {
+            let col = quote_identifier(&entity.fields.get(until)?.physical_name);
+            clauses.push(format!("({alias}.{col} IS NULL OR now() < {alias}.{col})"));
+        }
+    }
+    Some(clauses.join(" AND "))
+}
+
+/// RLS guard for one membership source's `membership_parties_*` probe: only
+/// that probe running under one of the source's listed profiles may read it.
+pub(crate) fn parties_source_guard(
+    name: &str,
+    profiles: &crate::contract::UniqueSet<String>,
+) -> String {
+    if profiles.is_empty() {
+        return "false".to_owned();
+    }
+    let listed = profiles
+        .iter()
+        .map(|profile| quote_literal(profile))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "NULLIF(current_setting('registry.membership_probe', true), '') = {} AND NULLIF(current_setting('registry.access_profile', true), '') IN ({listed})",
+        quote_literal(name),
+    )
 }
 
 pub(crate) fn source_guard(name: &str, profile: &str) -> String {

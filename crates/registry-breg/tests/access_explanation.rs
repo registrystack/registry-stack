@@ -715,3 +715,113 @@ fn adding_a_membership_entry_to_an_action_target_reads_as_narrowing() {
         );
     }
 }
+
+#[cfg(feature = "tooling")]
+#[test]
+fn explain_access_reports_acting_for_usability_for_single_and_multi_key_grants() {
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    source["recordTypes"]["region"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "regions",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "name", "type": "string", "maximumLength": 80, "classification": "internal"}
+        ]
+    });
+    source["recordTypes"]["region-membership"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "region-memberships",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "region", "type": "reference", "target": "region", "classification": "internal", "required": true},
+            {"id": "principal", "type": "string", "maximumLength": 120, "classification": "internal", "required": true},
+            {"id": "active", "type": "boolean", "classification": "internal", "required": true}
+        ],
+        "membership": {
+            "key": "region",
+            "principal": "principal",
+            "active": "active",
+            "profiles": ["dual-key"]
+        }
+    });
+    source["recordTypes"]["cross-site"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "cross-sites",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "organization", "type": "reference", "target": "organization", "classification": "internal", "required": true},
+            {"id": "region", "type": "reference", "target": "region", "classification": "internal", "required": true},
+            {"id": "label", "type": "string", "maximumLength": 80, "classification": "internal"}
+        ]
+    });
+    source["recordTypes"]["membership"]["membership"]["profiles"] = json!(["member", "dual-key"]);
+    source["accessProfiles"]["dual-key"] = json!({
+        "principalClaim": "sub",
+        "actorKind": "human",
+        "requiredScopes": ["dual:read", "membership:use"],
+        "permissions": {
+            "records": [{
+                "recordType": "cross-site",
+                "operations": ["get", "list"],
+                "rowBoundaries": [
+                    {"field": "organization", "membership": "membership"},
+                    {"field": "region", "membership": "region-membership"}
+                ],
+                "readableFields": ["organization", "region", "label"]
+            }]
+        }
+    });
+
+    let compiled = compile(&source);
+    let mut explained =
+        serde_json::to_value(registry_breg::access::explain_access(&compiled)).unwrap();
+    explained["apiVersion"] = json!("id.registrystack.org/formats/breg/access-explanation/v2");
+    explained["kind"] = json!("BRegAccessExplanation");
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../products/breg/contracts/explain/AccessExplanation.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .unwrap();
+    assert!(
+        validator.is_valid(&explained),
+        "explain access output must match AccessExplanation.schema.json: {:?}",
+        validator
+            .validate(&explained)
+            .err()
+            .map(|errs| errs.map(|e| e.to_string()).collect::<Vec<_>>())
+    );
+
+    let row_reach = explained["rowReach"].as_array().unwrap();
+    let member = row_reach
+        .iter()
+        .find(|reach| reach["profile"] == "member" && reach["recordType"] == "facility")
+        .unwrap();
+    assert_eq!(
+        member["actingFor"],
+        json!({"keyRecordTypes": ["organization"], "usable": true})
+    );
+
+    let dual = row_reach
+        .iter()
+        .find(|reach| reach["profile"] == "dual-key" && reach["recordType"] == "cross-site")
+        .unwrap();
+    assert_eq!(
+        dual["actingFor"],
+        json!({"keyRecordTypes": ["organization", "region"], "usable": false})
+    );
+
+    let steward = row_reach
+        .iter()
+        .find(|reach| reach["profile"] == "steward" && reach["recordType"] == "facility")
+        .unwrap();
+    assert!(steward.get("actingFor").is_none());
+}

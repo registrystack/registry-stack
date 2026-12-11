@@ -2789,6 +2789,21 @@ fn additive_migration_plan(
         {
             new_statement_ids.insert((*id).to_owned());
             if previous_probe_functions.contains_key(id) {
+                if let Some(name) = id.strip_prefix("registry_context.") {
+                    if name.starts_with("membership_lock_") {
+                        // Lock helpers changed return type from boolean to TABLE;
+                        // drop and recreate rather than CREATE OR REPLACE.
+                        removed_dependency_statements.push(DdlStatement {
+                            id: format!("{id}.drop"),
+                            kind: DdlStatementKind::Function,
+                            sql: format!(
+                                "DROP FUNCTION IF EXISTS registry_context.{}(uuid)",
+                                quote_identifier(name),
+                            ),
+                        });
+                        continue;
+                    }
+                }
                 replacement_statement_ids.insert((*id).to_owned());
             }
         }
