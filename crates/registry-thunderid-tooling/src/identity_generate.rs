@@ -54,11 +54,15 @@ const RECEIPT_FILE: &str = "identity-receipt.json";
 /// The largest input file the generator reads, in bytes.
 pub const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
 
-/// True when an assertion mapping cannot emit `act` or `may_act` claims.
-/// `InstitutionalGrant` maps fixed grant and provenance claims, and
-/// `FirstParty` maps only `registry_assertion_issuer` plus `projectedClaims`
-/// validated against `RESERVED_CLAIM_NAMES` (which forbids `act` and `may_act`).
-fn mapping_emits_no_delegation(mapping: AssertionMapping) -> bool {
+/// True when the generated attribute mapping for an assertion issuer adds no
+/// delegation claim. `InstitutionalGrant` maps fixed grant and provenance
+/// claims, and `FirstParty` maps only `registry_assertion_issuer` plus
+/// `projectedClaims` validated against `RESERVED_CLAIM_NAMES` (which forbids
+/// `act`, `may_act` and `cnf`). The issuer can still add `act` when the
+/// exchange request carries an actor token, whatever the mapping says. Such a
+/// token, or one carrying `may_act` or `cnf`, is refused by the product at
+/// runtime.
+fn mapping_adds_no_delegation_claim(mapping: AssertionMapping) -> bool {
     match mapping {
         AssertionMapping::InstitutionalGrant | AssertionMapping::FirstParty => true,
     }
@@ -1696,7 +1700,7 @@ fn generate_with_function_keys(
                                     .assertion_issuers
                                     .get(&exchange.assertion_issuer_id)
                                     .is_some_and(|issuer| {
-                                        mapping_emits_no_delegation(issuer.mapping)
+                                        mapping_adds_no_delegation_claim(issuer.mapping)
                                     })
                             })
                     });

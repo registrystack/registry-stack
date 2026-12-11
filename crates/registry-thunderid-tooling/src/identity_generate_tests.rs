@@ -4745,8 +4745,8 @@ accessProfiles:
 
 #[test]
 fn a_first_party_exchange_profile_is_exempt_on_the_product_that_declares_it() {
-    // A product that declares a first-party exchange profile (which cannot emit
-    // `act` or `may_act`) admits its own exchange client, even with
+    // A product that declares a first-party exchange profile (whose generated
+    // mapping adds no delegation claim) admits its own exchange client, even with
     // `allowedClients: unrestricted`, while another non-delegating product that
     // admits that client is still refused.
     let mut c = case();

@@ -343,14 +343,17 @@ resolves no secret.
   product outside its `products` list) is refused when admitted by
   `allowedClients` (including `allowedClients: unrestricted`) of any product
   whose identity facts do not declare delegation (`declaresDelegation: true`),
-  except where the product itself declares that exchange (its listed
-  `sessionExchangeClients`, an exchange profile declared on that product whose
-  mapping cannot emit `act` or `may_act`, namely `institutional-grant` or
-  `first-party`, or the product being that exchange's bootstrap audience)
-  (`identity.deployment.delegating-client-not-allowed`). Only `breg` (when
-  `trustedActors` admits a client) and `casework` (when `delegatedStaffReaders`
-  admits a client) may set `declaresDelegation: true`; every other product is
-  refused at read time with `identity.facts.delegation-unsupported`.
+  except where the product itself declares that it accepts exchanged
+  assertions from that client (its listed `sessionExchangeClients`, an
+  `institutional-grant` or `first-party` exchange profile declared on that
+  product, or the product being that exchange's bootstrap audience)
+  (`identity.deployment.delegating-client-not-allowed`). The generated mapping
+  for such an exchange adds no delegation claim, and a token that still
+  arrives with `act`, `may_act` or `cnf` (for example because the exchange
+  request carried an actor token) is refused by the product at runtime. Only
+  `breg` (when `trustedActors` admits a client) and `casework` (when
+  `delegatedStaffReaders` admits a client) may set `declaresDelegation: true`;
+  every other product is refused at read time with `identity.facts.delegation-unsupported`.
 - The receipt gains two members when the deployment declares a person
   audience or session applications: `personAudience` is
   `{"audience": "...", "products": [...]}` (the member products, sorted), and
