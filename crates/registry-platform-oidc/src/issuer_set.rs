@@ -244,24 +244,31 @@ impl IssuerSet {
                 },
             )
         };
-        if verified.claims.extra.contains_key("may_act") {
-            return Err(refused(OidcError::DelegationNotAccepted));
-        }
-        let kind = if let Some(act) = verified.claims.extra.get("act") {
-            if has_nested_delegation(act) {
-                return Err(refused(OidcError::DelegationNotAccepted));
+        let kind = match delegated {
+            None => {
+                refuse_delegated_token(&verified).map_err(refused)?;
+                let kind = settle(&entry.declared)?;
+                refuse_identity_only(&kind, &verified.scopes).map_err(refused)?;
+                kind
             }
-            if !delegated.is_some_and(|delegated| delegated(&verified)) {
-                return Err(refused(OidcError::DelegationNotAccepted));
+            Some(delegated) => {
+                if verified.claims.extra.contains_key("may_act") {
+                    return Err(refused(OidcError::DelegationNotAccepted));
+                }
+                if let Some(act) = verified.claims.extra.get("act") {
+                    if !is_valid_single_act(act) || !delegated(&verified) {
+                        return Err(refused(OidcError::DelegationNotAccepted));
+                    }
+                    // The kind claim describes the person, so it decides nothing, but
+                    // it must still be readable.
+                    settle(&DeclaredKinds::None)?;
+                    CallerKind::Declared(ActorKind::Agent)
+                } else {
+                    let kind = settle(&entry.declared)?;
+                    refuse_identity_only(&kind, &verified.scopes).map_err(refused)?;
+                    kind
+                }
             }
-            // The kind claim describes the person, so it decides nothing, but
-            // it must still be readable.
-            settle(&DeclaredKinds::None)?;
-            CallerKind::Declared(ActorKind::Agent)
-        } else {
-            let kind = settle(&entry.declared)?;
-            refuse_identity_only(&kind, &verified.scopes).map_err(refused)?;
-            kind
         };
         Ok(VerifiedCaller {
             issuer_id: Arc::clone(&entry.id),
@@ -271,10 +278,25 @@ impl IssuerSet {
     }
 }
 
-/// True when an `act` object carries a nested `act` or `may_act` member.
-fn has_nested_delegation(act: &serde_json::Value) -> bool {
-    act.as_object()
-        .is_some_and(|object| object.contains_key("act") || object.contains_key("may_act"))
+/// Refuse any verified token carrying an `act` or `may_act` claim with
+/// [`OidcError::DelegationNotAccepted`].
+///
+/// [`IssuerSet::verify`] calls this helper, and any resource-server path that
+/// verifies an access token directly through [`TokenVerifier`] calls it too so
+/// every non-delegating path enforces the same boundary.
+pub fn refuse_delegated_token(token: &VerifiedToken) -> Result<(), OidcError> {
+    if token.claims.extra.contains_key("act") || token.claims.extra.contains_key("may_act") {
+        return Err(OidcError::DelegationNotAccepted);
+    }
+    Ok(())
+}
+
+/// True when an `act` claim is a non-empty JSON object carrying no nested
+/// `act` or `may_act` member.
+fn is_valid_single_act(act: &serde_json::Value) -> bool {
+    act.as_object().is_some_and(|object| {
+        !object.is_empty() && !object.contains_key("act") && !object.contains_key("may_act")
+    })
 }
 
 /// The `iss` of a credential shaped like a signed token, read before any key
