@@ -696,10 +696,9 @@ class Installation:
             renewed = self.renew_lease(once=True)
         except OperationError as error:
             self.release_lease(failed=True)
-            raise OperationError(
-                f"{refusal} Lease {name} could not be renewed. The operator's Role needs get and update on Leases. "
-                f"{error}"
-            ) from error
+            forbidden = isinstance(error, CommandFailed) and "(Forbidden)" in (error.stderr or "")
+            role = " The operator's Role needs get, update and delete on Leases." if forbidden else ""
+            raise OperationError(f"{refusal} Lease {name} could not be renewed.{role} {error}") from error
         if not renewed:
             raise OperationError(f"{refusal} Lease {name} {self.lease_lost}.")
 
@@ -749,7 +748,7 @@ class Installation:
             except OperationError as read_error:
                 raise OperationError(f"{refusal} {error} {read_error}") from error
             if taken is None or (taken.get("spec") or {}).get("holderIdentity") != self.holder:
-                raise refusal from error
+                raise OperationError(f"{refusal} {error}") from error
         print(f"registry-stack: Lease {name} taken over from a holder that stopped renewing it.", file=sys.stderr)
         return taken
 
@@ -767,7 +766,7 @@ class Installation:
             except OperationError as read_error:
                 raise OperationError(f"{refusal} {error} {read_error}") from error
             if created is None or (created.get("spec") or {}).get("holderIdentity") != self.holder:
-                raise refusal from error
+                raise OperationError(f"{refusal} {error}") from error
             return created
 
     def renew_lease(self, once=False):
@@ -1198,8 +1197,8 @@ class Installation:
             if owned:
                 cleanup = f"Kubernetes removes it with Job {job}."
             else:
-                cleanup = (f"No Job owns it, so Kubernetes does not remove it. Delete it with "
-                           f"`kubectl delete networkpolicy {policy}` once no operation is running.")
+                cleanup = (f"No Job owns it, so Kubernetes does not remove it. The next operator command removes it, "
+                           f"or delete it with `kubectl delete networkpolicy {policy}` once no operation is running.")
             print(f"registry-stack: NetworkPolicy {policy} was not removed. {cleanup} {error}", file=sys.stderr)
 
     def require_no_ordinary_coordinator(self, values):
