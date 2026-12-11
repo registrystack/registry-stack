@@ -1016,6 +1016,140 @@ async fn a_default_trigger_grant_to_the_runtime_role_is_refused_at_plan_as_at_ap
     fixture.drop_runtime_role().await;
 }
 
+/// A runtime role observed single-role over a single-role activation, as a
+/// separate role with a ledger write or as a member of the migration role,
+/// is still a split role to apply, which refuses a default TRIGGER
+/// privilege the migration role grants it. The plan refuses it too.
+#[tokio::test]
+async fn a_default_trigger_grant_to_a_single_role_runtime_is_refused_at_plan_as_at_apply() {
+    let fixture = Fixture::split("default_trigger_single").await;
+    let project = project();
+    let first = digest('a');
+    let migration_user = fixture
+        .migration
+        .current_user()
+        .await
+        .expect("migration role");
+    fixture
+        .apply(&candidate(&project, &first, &[]))
+        .await
+        .expect("split-role apply");
+    fixture
+        .apply_as(&migration_user, &candidate(&project, &first, &[]))
+        .await
+        .expect("a single-role activation of the same package");
+    let runtime = fixture.runtime();
+    let role = &fixture.runtime_user;
+    for (authority, revoke, grantee) in [
+        (
+            format!("GRANT INSERT ON casework_activations TO {role}"),
+            format!("REVOKE INSERT ON casework_activations FROM {role}"),
+            role.clone(),
+        ),
+        (
+            format!("GRANT {migration_user} TO {role}"),
+            format!("REVOKE {migration_user} FROM {role}"),
+            migration_user.clone(),
+        ),
+    ] {
+        fixture
+            .client
+            .batch_execute(&authority)
+            .await
+            .expect("give the runtime role ledger authority");
+        let plan = runtime
+            .plan_activation(&candidate(&project, &first, &[]))
+            .await
+            .expect("plan with ledger authority");
+        assert_eq!(
+            plan.runtime_role_mode,
+            Some(RoleMode::Single),
+            "{authority}"
+        );
+        assert!(plan.applies_unattended, "{authority}: {:?}", plan.refusals);
+
+        let schema = &fixture.schema;
+        let default_grant = format!(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT TRIGGER ON TABLES TO {grantee}"
+        );
+        fixture
+            .client
+            .batch_execute(&default_grant)
+            .await
+            .expect("a default TRIGGER grant that reaches the runtime role");
+        let plan = runtime
+            .plan_activation(&candidate(&project, &first, &[]))
+            .await
+            .expect("plan over a default TRIGGER grant");
+        assert!(!plan.applies_unattended, "{authority}: {:?}", plan.refusals);
+        let refusal = plan
+            .refusals
+            .iter()
+            .find(|refusal| refusal.code == "casework.activation.role-mode-weakened")
+            .unwrap_or_else(|| panic!("{authority}: the plan names apply's refusal"));
+        assert!(
+            refusal.message.contains("ALTER DEFAULT PRIVILEGES"),
+            "{}",
+            refusal.message
+        );
+        let error = fixture
+            .apply(&candidate(&project, &first, &[]))
+            .await
+            .expect_err("apply refuses the default TRIGGER grant");
+        assert_eq!(
+            refusal_codes(&error),
+            ["casework.activation.role-mode-weakened"],
+            "{authority}"
+        );
+        fixture
+            .client
+            .batch_execute(&format!(
+                "ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} REVOKE TRIGGER ON TABLES FROM {grantee}; \
+                 {revoke}"
+            ))
+            .await
+            .expect("take the default TRIGGER grant and the ledger authority back");
+    }
+    drop(runtime);
+    fixture.drop_runtime_role().await;
+}
+
+/// A single-role connection is the ledger's owner, the migration role, and
+/// that role's own default privileges can list TRIGGER for it. That is no
+/// stray authority: the plan answers that nothing needs applying.
+#[tokio::test]
+async fn the_migration_role_s_own_default_trigger_privilege_refuses_no_single_role_plan() {
+    let fixture = Fixture::single("own_default_trigger").await;
+    let project = project();
+    let first = digest('a');
+    fixture
+        .apply(&candidate(&project, &first, &[]))
+        .await
+        .expect("single-role apply");
+    fixture
+        .client
+        .batch_execute(&format!(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA {} GRANT TRIGGER ON TABLES TO {}",
+            fixture.schema, fixture.runtime_user
+        ))
+        .await
+        .expect("a default TRIGGER grant to the migration role itself");
+    let plan = fixture
+        .runtime()
+        .plan_activation(&candidate(&project, &first, &[]))
+        .await
+        .expect("a single-role plan");
+    assert!(plan.applies_unattended, "{:?}", plan.refusals);
+    let error = fixture
+        .apply(&candidate(&project, &first, &[]))
+        .await
+        .expect_err("nothing needs applying");
+    assert_eq!(
+        refusal_codes(&error),
+        ["casework.activation.already-active"]
+    );
+}
+
 #[tokio::test]
 async fn single_role_status_reports_what_the_ledger_cannot_catch() {
     let fixture = Fixture::single("single").await;

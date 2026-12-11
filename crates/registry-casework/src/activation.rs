@@ -416,6 +416,12 @@ fn unattended_reasons(
                     "apply would change the task templates the database holds for the active package",
                 ));
             }
+            // An unobserved role cannot show its mode and grants are current.
+            Some(_) if !analysis.role_observed => reasons.push(UnattendedReason::new(
+                "runtime-role-unobserved",
+                "runtimeRoleMode",
+                "the plan could not observe the runtime role, so it cannot show the role's mode and grants are current",
+            )),
             // With the effects read and changing nothing, the one remaining
             // condition is the runtime role's mode or grants.
             Some(_) => reasons.push(UnattendedReason::new(
@@ -486,6 +492,8 @@ struct Analysis {
     pending_schema_versions: Vec<i64>,
     effects: Option<ActivationEffects>,
     refusals: Vec<ActivationRefusal>,
+    /// Whether the runtime role's authority over the ledger was observed.
+    role_observed: bool,
 }
 
 impl PostgresStore {
@@ -515,13 +523,12 @@ impl PostgresStore {
         let mut analysis = analyze(&transaction, candidate, observation, readable).await?;
         // Before the first apply the migration role is unknown, so the check
         // starts once the ledger names it as its owner.
-        if let Some(observation) = observation {
+        if observation.is_some() {
             let mut stray = stray_authority(&transaction, None).await?;
             // Apply refuses a split runtime role that a default privilege of
-            // the migration role grants TRIGGER on the tables it creates.
-            if observation.mode == RoleMode::Split {
-                stray.extend(default_trigger_grant_to_current_user(&transaction).await?);
-            }
+            // the migration role grants TRIGGER on the tables it creates,
+            // whatever mode the plan observes.
+            stray.extend(default_trigger_grant_to_current_user(&transaction).await?);
             if !stray.is_empty() {
                 analysis
                     .refusals
@@ -911,6 +918,7 @@ async fn analyze(
             pending_schema_versions: Vec::new(),
             effects: None,
             refusals,
+            role_observed: role.is_some(),
         });
     }
     let applied: BTreeSet<i64> = applied.into_iter().collect();
@@ -951,7 +959,7 @@ async fn analyze(
             && pending_schema_versions.is_empty()
             && effects.changes_nothing()
             && database_id_check == DatabaseIdCheck::Matches
-            && role.is_none_or(|role| {
+            && role.as_ref().is_some_and(|role| {
                 role.mode == active.role_mode
                     && (role.mode == RoleMode::Single || role.grants_current)
             })
@@ -973,6 +981,7 @@ async fn analyze(
         pending_schema_versions,
         effects,
         refusals,
+        role_observed: role.is_some(),
     })
 }
 
@@ -1227,36 +1236,15 @@ async fn default_trigger_grant(
 /// this connection's role TRIGGER on the tables it creates in the ledger's
 /// schema, directly, through `PUBLIC`, or through a role this one belongs
 /// to. It is the grant [`default_trigger_grant`] reads from the migration
-/// role's side, read from the runtime role's side for a plan.
+/// role's side, read from the runtime role's side for a plan. A connection
+/// that is the ledger's owner has none.
 async fn default_trigger_grant_to_current_user(
     transaction: &Transaction<'_>,
 ) -> Result<Option<String>, StoreError> {
-    Ok(transaction
-        .query_opt(
-            "SELECT quote_ident(current_user::text),quote_ident(pg_get_userbyid(l.relowner)),
-               CASE WHEN d.defaclnamespace=0 THEN '' ELSE ' IN SCHEMA '||quote_ident(n.nspname) END,
-               CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
-             FROM pg_class l JOIN pg_default_acl d ON d.defaclrole=l.relowner
-             CROSS JOIN LATERAL aclexplode(d.defaclacl) a
-             LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
-             WHERE l.oid=to_regclass($1)
-               AND d.defaclobjtype='r' AND (d.defaclnamespace=0 OR d.defaclnamespace=l.relnamespace)
-               AND a.privilege_type='TRIGGER'
-               AND (a.grantee=0 OR pg_has_role(current_user,a.grantee,'MEMBER'))
-             ORDER BY a.grantee=(SELECT oid FROM pg_roles WHERE rolname=current_user) DESC,
-               a.grantee=0 DESC,d.defaclnamespace DESC LIMIT 1",
-            &[&activation_layout().ledger_relation()],
-        )
-        .await?
-        .map(|row| {
-            platform_activation::DefaultTriggerGrant {
-                runtime_role: row.get(0),
-                migration_role: row.get(1),
-                scope: row.get(2),
-                grantee: row.get(3),
-            }
-            .statement()
-        }))
+    platform_activation::default_trigger_grant_to_current_user(transaction, &activation_layout())
+        .await
+        .map(|grant| grant.map(|grant| grant.statement()))
+        .map_err(platform_error)
 }
 
 /// The next action for stray authority `statements` from
@@ -1301,6 +1289,53 @@ async fn grant_runtime_role(
 #[cfg(test)]
 mod tests {
     use super::{DatabaseIdCheck, MIGRATIONS, MIGRATION_TRIGGERS};
+
+    /// An active package whose runtime role the plan could not observe is
+    /// not shown to need nothing. The plan names the unobserved role.
+    #[test]
+    fn an_unobserved_runtime_role_needs_a_person() {
+        use super::{unattended_reasons, ActivationEffects, Analysis, PinnedWorkEffect};
+        use registry_platform_activation::{Activation, PlanKind, RoleMode};
+        let analysis = |role_observed| Analysis {
+            active: Some(Activation {
+                activation_id: uuid::Uuid::nil(),
+                apply_order: 1,
+                package_digest: "sha256:a".to_owned(),
+                predecessor_package_digest: None,
+                database_id: "db".to_owned(),
+                plan_kind: PlanKind::Initial,
+                applied_at: chrono::Utc::now(),
+                operator_reference_hash: None,
+                backup_references: Vec::new(),
+                role_mode: RoleMode::Split,
+                posture: registry_platform_config::Posture::Production,
+                runtime_role: None,
+            }),
+            database_id_check: DatabaseIdCheck::Matches,
+            schema_version: Some(1),
+            pending_schema_versions: Vec::new(),
+            effects: Some(ActivationEffects {
+                pinned_work: PinnedWorkEffect {
+                    verdict: "clear",
+                    stranded: Vec::new(),
+                },
+                task_templates: Vec::new(),
+            }),
+            refusals: Vec::new(),
+            role_observed,
+        };
+        let codes = |role_observed| {
+            unattended_reasons(&analysis(role_observed), "sha256:a")
+                .into_iter()
+                .map(|reason| reason.code)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            codes(false),
+            ["casework.unattended.runtime-role-unobserved"]
+        );
+        assert_eq!(codes(true), ["casework.unattended.role-mode-change"]);
+    }
 
     /// CFG-NAME-2: the comparison a plan report states is a kebab-case value.
     #[test]

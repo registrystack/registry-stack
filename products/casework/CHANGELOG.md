@@ -7,8 +7,9 @@
   The answer is true only when nothing needs applying. Any other plan names
   `casework.unattended.initial-activation`, `package-changed`,
   `schema-migration-pending`, `apply-refused`, `task-template-change`,
-  `effects-unobserved` or `role-mode-change`. `plan` refuses a default
-  TRIGGER privilege that apply refuses. The report schema gains both members.
+  `effects-unobserved`, `runtime-role-unobserved` or `role-mode-change`.
+  `plan` refuses a default TRIGGER privilege that apply refuses, whatever
+  role mode it observes. The report schema gains both members.
 
 - BREAKING: Only a delegated staff read admits a token that carries `act`, and
   only when `act` names the actor the reader policy binds to the client. Other
