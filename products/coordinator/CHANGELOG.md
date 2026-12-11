@@ -16,8 +16,9 @@
 - `coordinatorctl plan` reports `appliesUnattended` and `unattendedReasons`.
   The answer is true only when a deployment is active, every workflow is
   unchanged, no schema version is pending, the runtime role and its grants
-  are current, the check `deployment-status` runs accepts the deployment
-  and no live run keeps a definition this version refuses.
+  are current, every configured state key version is already registered,
+  the check `deployment-status` runs accepts the deployment and no live run
+  keeps a definition this version refuses.
   Otherwise it names `coordinator.unattended.initial-activation`,
   `workflow-installed`, `workflow-replaced`, `workflow-removed`,
   `schema-migration-pending`, `runtime-role-change`, `runs-held`, or
@@ -31,9 +32,14 @@
   lock while it scans live runs. It waits at most two seconds for that lock
   and otherwise answers `deployment-unverified`. When the answer is true
   no workflow or schema change is pending, so a deploy job may skip apply.
-  Apply would still record another activation, reissue the runtime role's
-  grants, and permanently register any configured state key version that
-  is not registered yet.
+  Apply would still record another activation and reissue the runtime
+  role's grants, but it registers no state key version. `plan` names
+  `coordinator.unattended.state-key-registration`, with path
+  `deployment.stateKeys`, when the runtime file configures a state key
+  version the database has not registered, active or not, because apply
+  would register it permanently and every later runtime file must carry
+  it. It names the same reason when it cannot read the registered
+  versions. The message names version numbers only.
   `plan` also names `coordinator.unattended.default-trigger-grant` when a
   default privilege of the migration role grants the runtime role TRIGGER
   on the tables it creates, which apply refuses, with the statement that

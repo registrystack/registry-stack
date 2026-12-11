@@ -109,6 +109,27 @@ impl StateKeys {
         }
         Ok(())
     }
+    /// Configured payload state key versions whose custody marker `registered`
+    /// does not hold, which apply would register. `None` when `registered` is
+    /// not a commitment map, so a caller cannot read it as nothing to register.
+    pub(crate) fn unregistered_versions(
+        &self,
+        database: &str,
+        registered: &Value,
+    ) -> Option<Vec<u32>> {
+        let registered = registered.as_object()?;
+        let configured = self.custody_markers(database);
+        Some(
+            self.keys
+                .keys()
+                .copied()
+                .filter(|version| {
+                    let version = version.to_string();
+                    registered.get(&version) != configured.get(&version)
+                })
+                .collect(),
+        )
+    }
 
     pub(crate) fn commitment(&self, purpose: &str, parts: &[&[u8]]) -> String {
         let mut bytes = b"registry-coordinator/commitment/v1".to_vec();
@@ -210,5 +231,34 @@ mod tests {
         assert!(without
             .open::<Value>("db", "run", "input", "", &old)
             .is_err());
+    }
+
+    #[test]
+    fn unregistered_versions_name_configured_versions_custody_does_not_hold() {
+        let one = StateKeys::new(1, BTreeMap::from([(1, [1; 32])]), [3; 32]).unwrap();
+        let both =
+            StateKeys::new(1, BTreeMap::from([(1, [1; 32]), (2, [2; 32])]), [3; 32]).unwrap();
+        let registered = one.custody_markers("db");
+        assert_eq!(one.unregistered_versions("db", &registered), Some(vec![]));
+        assert_eq!(both.unregistered_versions("db", &registered), Some(vec![2]));
+        // Active version 1 stays registered, which is all verify_custody checks.
+        assert!(both.verify_custody("db", &registered, false).is_ok());
+        assert_eq!(
+            both.unregistered_versions("db", &both.custody_markers("db")),
+            Some(vec![])
+        );
+        // Another database's markers, or other key bytes, are not registration.
+        assert_eq!(
+            one.unregistered_versions("db", &one.custody_markers("other")),
+            Some(vec![1])
+        );
+        let other = StateKeys::new(1, BTreeMap::from([(1, [4; 32])]), [3; 32]).unwrap();
+        assert_eq!(
+            other.unregistered_versions("db", &registered),
+            Some(vec![1])
+        );
+        for unreadable in [Value::Null, json!([]), json!("markers")] {
+            assert_eq!(both.unregistered_versions("db", &unreadable), None);
+        }
     }
 }
