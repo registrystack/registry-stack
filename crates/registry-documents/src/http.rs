@@ -1763,6 +1763,146 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_token_without_a_scope_claim_names_the_scope_check() {
+        let app =
+            authenticating_shell_with(crate::auth::tests::authenticator(), Posture::Development);
+        let mut no_scope = crate::auth::tests::citizen_claims();
+        no_scope.as_object_mut().unwrap().remove("scope");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(DOCUMENTS_PATH)
+                    .header(
+                        "authorization",
+                        format!("Bearer {}", crate::auth::tests::token(no_scope)),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], ProblemCode::ProfileNotAuthorized.code());
+        assert_eq!(
+            body.get("failedCheck").and_then(serde_json::Value::as_str),
+            Some(FailedCheck::Scope.as_str()),
+            "a token with no scope claim must name the scope check: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delegated_token_is_refused() {
+        use registry_documents_core::{AccessProfiles, DocumentsProject};
+        use registry_platform_oidc::{DeclaredKinds, ASSERTION_ISSUER_CLAIM};
+
+        let authority = "https://authority.example.test";
+        let exchange_client = "citizen-exchange";
+        let project_yaml =
+            include_str!("../../../products/documents/examples/starter/documents.yaml").replace(
+                "requesterClients: [citizen-portal]",
+                "requesterClients: [citizen-portal, citizen-exchange]",
+            );
+        let project = DocumentsProject::decode("documents.yaml", project_yaml.as_bytes())
+            .unwrap()
+            .value;
+        let verifier = crate::auth::tests::verifier()
+            .with_allowed_clients(vec![
+                "civil-registry-app".to_owned(),
+                "citizen-portal".to_owned(),
+                exchange_client.to_owned(),
+            ])
+            .with_assertion_issuers(std::collections::BTreeMap::from([(
+                exchange_client.to_owned(),
+                vec![authority.to_owned()],
+            )]));
+        let authenticator = DocumentsAuthenticator::new(
+            vec![crate::auth::IssuerSource::new(
+                "main",
+                verifier,
+                crate::auth::tests::keys(),
+                DeclaredKinds::None,
+            )],
+            AccessProfiles::new(&project),
+        )
+        .unwrap();
+        let app = authenticating_shell_with(authenticator, Posture::Development);
+
+        let mut direct_exchange = crate::auth::tests::citizen_claims();
+        direct_exchange["azp"] = serde_json::json!(exchange_client);
+        direct_exchange[ASSERTION_ISSUER_CLAIM] = serde_json::json!(authority);
+        let admitted = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(DOCUMENTS_PATH)
+                    .header(
+                        "authorization",
+                        format!(
+                            "Bearer {}",
+                            crate::auth::tests::token(direct_exchange.clone())
+                        ),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            admitted.status(),
+            StatusCode::OK,
+            "the exchange client and profile admit a direct exchanged token without act"
+        );
+
+        let mut delegated = direct_exchange.clone();
+        delegated["act"] = serde_json::json!({"sub": "assistant-actor"});
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(DOCUMENTS_PATH)
+                    .header(
+                        "authorization",
+                        format!("Bearer {}", crate::auth::tests::token(delegated)),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers().get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], ProblemCode::AuthenticationRefused.code());
+        assert_eq!(
+            body.get("failedCheck").and_then(serde_json::Value::as_str),
+            Some(FailedCheck::Delegation.as_str()),
+            "a delegated token must fail the delegation check: {body}"
+        );
+
+        let mut may_act = direct_exchange;
+        may_act["may_act"] = serde_json::json!({"sub": "assistant-actor"});
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(DOCUMENTS_PATH)
+                    .header(
+                        "authorization",
+                        format!("Bearer {}", crate::auth::tests::token(may_act)),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers().get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+    }
+
     #[test]
     fn every_failed_check_maps_through_refusal_class() {
         for check in FailedCheck::ALL {
