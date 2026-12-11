@@ -211,9 +211,9 @@ admitted sign-in kind's `scopes`, list `oid4vp-applicant` in `sessionApps[].prod
 `evidence-oid4vp generate identity-facts --role applicant`), and let the service function open
 sessions as the signed-in resident through Session `asCaller` (with `actorKind: human` and
 `applicantTokens.issuers.<id>.allowedClients` naming each admitted Session sign-in `clientId`).
-Standalone portals without Session can supply a per-person or RFC 8693 delegated token whose `sub`
-is the resident, with `applicantTokens.issuers.<id>.allowedClients` naming that delegated portal
-client. External Session sign-in kinds keep a shared service actor (`actorKind: service` with a
+Standalone portals without Session supply a non-delegated per-person token whose `sub`
+is the resident (tokens carrying an `act` or `may_act` claim are refused with HTTP 401), with
+`applicantTokens.issuers.<id>.allowedClients` naming that portal client. External Session sign-in kinds keep a shared service actor (`actorKind: service` with a
 non-empty `sub`, which binds no resident at the session level) until external product-token exchange
 grants enforce scopes. The caller states both the presenting principal and the session reference to
 Evidence. Evidence refuses a principal that did not create the session with `503 source.unavailable`,
@@ -258,6 +258,7 @@ The pack route receives `{"lookup": "no-match", "values": {}}` and must return
 `#{lookup: "no-match"}`.
 
 {/* Evidence: products/evidence/examples/wallet-presentation/evidence.yaml, holderPresented;
+    crates/registry-evidence-oid4vp/src/auth.rs, a_delegated_token_is_refused;
     products/evidence/examples/wallet-presentation/adapter-packs/wallet-session/protocols/identity-match.json,
     disclosedClaims, subjectLink, maximumCredentialAgeSeconds;
     crates/registry-evidence/src/wallet_presentation.rs, StatusMode, RawConfig, READ_PATH,
