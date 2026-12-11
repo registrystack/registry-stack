@@ -345,8 +345,9 @@ before you start the next.
 
 A BReg package is the running release's own package when that release rebuilds the package's
 sealed sources to the same bytes, whatever release sealed it. Serving checks this at every start,
-and `bregctl plan` and `bregctl apply` then read the active package as they read one this release
-sealed. A release step that changes nothing BReg compiles or owns is a new image: the package,
+and `bregctl plan` and `bregctl apply` then accept the active package as a predecessor. The package
+keeps the release it records, so a successor whose schema fingerprint differs from it needs a person
+until a rebuild with no change seals the package with the running release. A release step that changes nothing BReg compiles or owns is a new image: the package,
 its digest and the approvals that name it stay as they are. A package the release does not
 rebuild to the same bytes is read only when the immediate predecessor sealed it, and a package
 sealed by a later release is refused. A release that changes the tables BReg's engine owns, or

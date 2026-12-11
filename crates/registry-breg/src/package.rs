@@ -66,10 +66,10 @@ use crate::migration_plan::{
 };
 use crate::model::CompiledStatisticalDataset;
 use crate::model::{
-    CompiledAccessInventory, CompiledActionInventory, CompiledEntity, CompiledFieldEncryption,
-    CompiledQueryInventory, CompiledQueryOperation, CompiledQueryTemporalValueKind,
-    CompiledRecipients, CompiledRouteInventory, GENERATED_IDENTIFIER_CONSTRAINT_PREFIX,
-    REFERENCE_INDEX_PREFIX,
+    CompiledAccessInventory, CompiledActionInventory, CompiledDerivedField, CompiledEntity,
+    CompiledFieldEncryption, CompiledQueryInventory, CompiledQueryOperation,
+    CompiledQueryTemporalValueKind, CompiledRecipients, CompiledRouteInventory,
+    GENERATED_IDENTIFIER_CONSTRAINT_PREFIX, REFERENCE_INDEX_PREFIX,
 };
 use crate::physical_names::PhysicalNameInventory;
 use crate::CompileFailure;
@@ -402,6 +402,15 @@ pub enum CompiledRegistryChangeCode {
     EntityAccessLogChanged,
     EntityGeoJsonChanged,
     EntityTemporalChanged,
+    EntityDatasetChanged,
+    EntityBatchChanged,
+    EntityMembershipChanged,
+    EntityConsentRequirementsChanged,
+    EntityLookupsChanged,
+    EntityReadPathsChanged,
+    EntityChangeControlChanged,
+    EntityDisclosureConditionsChanged,
+    DerivedFieldChanged,
     RecordAttachmentSlotAdded,
     RecordAttachmentSlotRemoved,
     RecordAttachmentSlotChanged,
@@ -779,6 +788,18 @@ impl VerifiedPredecessorPackage {
             && successor.manifest().compiler.release.as_deref() == Some(current)
     }
 
+    /// Whether the successor's governed model is the one this package
+    /// governs, byte for byte or through the proposal-ownership translation
+    /// an earlier release recorded.
+    pub(crate) fn governs_the_same_model(&self, successor: &VerifiedPackage) -> bool {
+        successor.manifest().files.iter().any(|file| {
+            file.role == PackageFileRole::GovernedModel
+                && (file.sha256 == self.migration_baseline.registry_revision
+                    || Some(file.sha256.as_str())
+                        == self.translated_proposal_ownership_revision.as_deref())
+        })
+    }
+
     /// The archived engine markers, governed model, and generated DDL must
     /// agree with the verified successor. This identifies a candidate for
     /// engine-only migration; the seal and live catalogs decide its layout.
@@ -789,12 +810,7 @@ impl VerifiedPredecessorPackage {
             && plan.prior_baseline.as_ref() == Some(self.migration_baseline())
             && self.manifest.package_id == manifest.package_id
             && self.manifest.engine_features == manifest.engine_features
-            && manifest.files.iter().any(|file| {
-                file.role == PackageFileRole::GovernedModel
-                    && (file.sha256 == self.migration_baseline.registry_revision
-                        || Some(file.sha256.as_str())
-                            == self.translated_proposal_ownership_revision.as_deref())
-            })
+            && self.governs_the_same_model(successor)
             && manifest.files.iter().any(|file| {
                 file.role == PackageFileRole::GeneratedDdl
                     && Some(file.sha256.as_str())
@@ -1622,6 +1638,7 @@ fn compare_entities(
         );
         compare_fields(entity_id, previous_entity, candidate_entity, changes);
         compare_derived_relations(entity_id, previous_entity, candidate_entity, changes);
+        compare_entity_authority(entity_id, previous_entity, candidate_entity, changes);
         compare_map(
             entity_id,
             &previous_entity.constraints,
@@ -1753,6 +1770,188 @@ fn compare_entities(
                     CompiledRegistryChangeTargetKind::RecordType,
                     Some(entity_id.as_str()),
                     None,
+                ),
+            );
+        }
+    }
+}
+
+/// Compares the entity members that decide who may read, write or receive a
+/// Record and are not compared in `compare_entities`. The destructuring names
+/// every member, so a member added to `CompiledEntity` does not compile until
+/// it is compared or named as not affecting the plan.
+fn compare_entity_authority(
+    entity_id: &str,
+    previous: &CompiledEntity,
+    candidate: &CompiledEntity,
+    changes: &mut Vec<CompiledRegistryChange>,
+) {
+    let CompiledEntity {
+        // Compared in `compare_entities`, `compare_fields` and
+        // `compare_derived_relations`.
+        route: _,
+        mutation_mode: _,
+        tombstone: _,
+        classification: _,
+        access_requirements: _,
+        access_log: _,
+        geojson: _,
+        physical_table: _,
+        temporal: _,
+        attachments: _,
+        timers: _,
+        fields: _,
+        constraints: _,
+        indexes: _,
+        access_profiles: _,
+        consent_record: _,
+        hooks: _,
+        derived_relations: _,
+        // Compiled from the reference fields, their requiredness and their
+        // unique constraints, which are compared. The authored inverse name
+        // is compared here with the field.
+        relationships: _,
+        // Compared here.
+        primary_dataset,
+        batch,
+        membership,
+        membership_boundaries,
+        consent_requirements,
+        derived_fields,
+        selector_profiles,
+        read_paths,
+        change_control,
+        disclosure_conditions,
+        api_name,
+        canonical_id,
+        // The key both maps share.
+        id: _,
+        // Which module declared the entity and its members: provenance that
+        // no request, grant or table reads.
+        source_module: _,
+        module_origins: _,
+        // Projections of `fields` and `physical_table`, which are compared.
+        stored_fields: _,
+        source_relation: _,
+        // Presentation, excluded from every execution identity.
+        display: _,
+        grouping: _,
+        event_record: _,
+        // Derived from the external views, which the registry-level
+        // comparison covers.
+        external_link_fields: _,
+        // A digest of the other members.
+        definition_revision: _,
+    } = previous;
+    let record_type = || {
+        target(
+            CompiledRegistryChangeTargetKind::RecordType,
+            Some(entity_id),
+            None,
+        )
+    };
+    let mut changed = |differs: bool, code| {
+        if differs {
+            push_change(
+                changes,
+                CompiledRegistryChangeClass::AccessOrDisclosureChange,
+                code,
+                record_type(),
+            );
+        }
+    };
+    // The dataset decides which catalog publishes the Record type, under that
+    // dataset's access profile and classification ceiling.
+    changed(
+        *primary_dataset != candidate.primary_dataset,
+        CompiledRegistryChangeCode::EntityDatasetChanged,
+    );
+    changed(
+        *batch != candidate.batch,
+        CompiledRegistryChangeCode::EntityBatchChanged,
+    );
+    changed(
+        *membership != candidate.membership
+            || *membership_boundaries != candidate.membership_boundaries,
+        CompiledRegistryChangeCode::EntityMembershipChanged,
+    );
+    changed(
+        *consent_requirements != candidate.consent_requirements,
+        CompiledRegistryChangeCode::EntityConsentRequirementsChanged,
+    );
+    changed(
+        *selector_profiles != candidate.selector_profiles,
+        CompiledRegistryChangeCode::EntityLookupsChanged,
+    );
+    // A read path's column references are inferred from the reference
+    // fields it follows, which are compared. The path itself is authored.
+    let authored_paths = |paths: &BTreeMap<String, crate::model::CompiledReadPath>| {
+        paths
+            .values()
+            .map(|path| {
+                let crate::model::CompiledReadPath {
+                    id,
+                    through,
+                    to,
+                    route,
+                    source_ref: _,
+                    target_ref: _,
+                } = path;
+                (id.clone(), through.clone(), to.clone(), route.clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    // A field that arrives or leaves is listed with its inverse name. A
+    // field both sides keep can gain, lose or rename its inverse alone.
+    let inverse_renamed = previous.fields.iter().any(|(id, field)| {
+        candidate
+            .fields
+            .get(id)
+            .is_some_and(|candidate_field| candidate_field.relationship != field.relationship)
+    });
+    changed(
+        authored_paths(read_paths) != authored_paths(&candidate.read_paths) || inverse_renamed,
+        CompiledRegistryChangeCode::EntityReadPathsChanged,
+    );
+    changed(
+        *change_control != candidate.change_control,
+        CompiledRegistryChangeCode::EntityChangeControlChanged,
+    );
+    changed(
+        *disclosure_conditions != candidate.disclosure_conditions,
+        CompiledRegistryChangeCode::EntityDisclosureConditionsChanged,
+    );
+    // The API name is part of the Record type's public address.
+    changed(
+        *api_name != candidate.api_name,
+        CompiledRegistryChangeCode::EntityRouteChanged,
+    );
+    changed(
+        *canonical_id != candidate.canonical_id,
+        CompiledRegistryChangeCode::EntityClassificationChanged,
+    );
+    // A derived field arrives or leaves with its derived relation, which
+    // `compare_derived_relations` lists. A field both sides keep can change
+    // its type or classification without its relation changing.
+    for (field_id, previous_field) in derived_fields {
+        let Some(candidate_field) = candidate.derived_fields.get(field_id) else {
+            continue;
+        };
+        // Its display is presentation.
+        let CompiledDerivedField {
+            logical,
+            display: _,
+            derivation_id,
+        } = previous_field;
+        if *logical != candidate_field.logical || *derivation_id != candidate_field.derivation_id {
+            push_change(
+                changes,
+                CompiledRegistryChangeClass::AccessOrDisclosureChange,
+                CompiledRegistryChangeCode::DerivedFieldChanged,
+                target(
+                    CompiledRegistryChangeTargetKind::Field,
+                    Some(entity_id),
+                    Some(field_id.as_str()),
                 ),
             );
         }
@@ -3438,7 +3637,7 @@ fn table_statement_entity_id(statement_id: &str) -> Option<&str> {
 /// Whether the field's DDL carries a unique blind-index statement. The unique
 /// lookup index is content-addressed per entity and field, so gaining or
 /// rekeying it is always a new statement id, never a replacement.
-fn field_requires_unique_lookup_index(field: &crate::model::CompiledField) -> bool {
+pub(crate) fn field_requires_unique_lookup_index(field: &crate::model::CompiledField) -> bool {
     field
         .encryption
         .as_ref()
