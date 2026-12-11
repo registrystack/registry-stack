@@ -203,19 +203,6 @@ pub(super) async fn list_parties(
         )
         .await;
     }
-    if matches!(
-        claims.actor_kind(),
-        Some(ActorKind::Agent | ActorKind::Service)
-    ) {
-        return audited_parties_refusal(
-            &service,
-            &claims,
-            None,
-            profile_not_authorized(FailedCheck::ActorKind),
-            &correlation,
-        )
-        .await;
-    }
     if claims.principal().is_none() {
         return audited_parties_refusal(
             &service,
@@ -424,7 +411,7 @@ fn eligible_party_sources(
             .iter()
             .filter(|profile_id| {
                 claims.reaches_profile(profile_id)
-                    && profile_admits_person_claims(registry, profile_id, claims)
+                    && profile_admits_claims(registry, profile_id, claims)
             })
             .cloned()
             .collect();
@@ -441,14 +428,14 @@ fn eligible_party_sources(
     sources
 }
 
-fn profile_admits_person_claims(
+fn profile_admits_claims(
     registry: &CompiledRegistry,
     profile_id: &str,
     claims: &VerifiedRequestClaims,
 ) -> bool {
     for entity in registry.entities().values() {
         if let Some(profile) = entity.access_profiles.get(profile_id) {
-            return matches_person_profile_requirements(
+            return matches_profile_requirements(
                 Some(profile.principal_claim.as_str()),
                 &profile.required_scopes,
                 &profile.required_purposes,
@@ -468,7 +455,7 @@ fn profile_admits_person_claims(
             .iter()
             .find(|grant| grant.profile_id == profile_id)
         {
-            return matches_person_profile_requirements(
+            return matches_profile_requirements(
                 grant.principal_claim.as_deref(),
                 &grant.required_scopes,
                 &grant.required_purposes,
@@ -487,7 +474,7 @@ fn profile_admits_person_claims(
                 .iter()
                 .find(|grant| grant.profile_id == profile_id)
             {
-                return matches_person_profile_requirements(
+                return matches_profile_requirements(
                     grant.principal_claim.as_deref(),
                     &grant.required_scopes,
                     &grant.required_purposes,
@@ -505,7 +492,7 @@ fn profile_admits_person_claims(
     false
 }
 
-fn matches_person_profile_requirements(
+fn matches_profile_requirements(
     principal_claim: Option<&str>,
     required_scopes: &std::collections::BTreeSet<String>,
     required_purposes: &std::collections::BTreeSet<String>,
@@ -527,12 +514,18 @@ fn matches_person_profile_requirements(
     {
         return false;
     }
-    match actor_kind {
-        Some(ActorKindSource::Human) if claims.actor_kind() != Some(ActorKind::Human) => {
-            return false;
-        }
-        Some(ActorKindSource::Agent | ActorKindSource::Service) => return false,
-        Some(ActorKindSource::Human) | None => {}
+    // A delegated token never reaches this point, so a profile written for a
+    // service or agent admits that principal like any other: it may list the
+    // parties it holds membership rows for in its own right, as it may name
+    // them with `Registry-Acting-For`.
+    let expected = match actor_kind {
+        None => None,
+        Some(ActorKindSource::Human) => Some(ActorKind::Human),
+        Some(ActorKindSource::Agent) => Some(ActorKind::Agent),
+        Some(ActorKindSource::Service) => Some(ActorKind::Service),
+    };
+    if expected.is_some_and(|expected| claims.actor_kind() != Some(expected)) {
+        return false;
     }
     if !requester_clients.is_empty()
         && !claims

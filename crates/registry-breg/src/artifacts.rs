@@ -3736,7 +3736,7 @@ pub(crate) fn append_acting_for_parties_openapi(
                     ),
                     "401": record_detail_problem_response("Authentication is required."),
                     "403": record_detail_problem_response(
-                        "Delegated or non-person tokens may not list acting-for parties."
+                        "Delegated tokens may not list acting-for parties."
                     )
                 }
             }

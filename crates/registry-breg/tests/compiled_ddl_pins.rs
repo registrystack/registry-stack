@@ -129,7 +129,9 @@
 //! membership probe function and RLS policy deliberately add the
 //! `registry.acting_for` narrowing predicate and the `membership_parties_*`
 //! function and policy for `GET /v1/acting-for/parties`, moving that fixture's
-//! DDL digest and pre-index baseline digest as well.
+//! DDL digest and pre-index baseline digest as well. That route refuses only
+//! delegated tokens, and its OpenAPI 403 description says so, which moves only
+//! that fixture's artifact revision.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
