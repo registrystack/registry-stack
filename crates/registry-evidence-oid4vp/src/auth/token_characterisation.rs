@@ -90,7 +90,7 @@ fn stage(error: &AuthError) -> Stage {
         "scope" => Stage::Scope,
         "actor-kind" => Stage::ActorKind,
         "key-source-unavailable" => Stage::Unavailable,
-        "delegation" | "task-grant-claims" | "token-claims" => Stage::Claims,
+        "delegation" | "sender-constraint" | "task-grant-claims" | "token-claims" => Stage::Claims,
         check => panic!("no corpus stage for {check}"),
     }
 }

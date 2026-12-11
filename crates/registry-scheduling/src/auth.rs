@@ -2093,25 +2093,47 @@ mod tests {
         );
     }
 
+    /// Scheduling declares no delegation and checks no proof of possession, so
+    /// a token carrying `act`, `may_act`, or `cnf` is refused as a credential
+    /// before any scope or task grant is read, with the operator remedy naming
+    /// the claim.
     #[tokio::test]
     async fn a_delegated_token_is_refused() {
         let auth = authenticator();
         auth.authenticate_read(&token(read_claims()))
             .await
             .expect("a direct token is admitted");
-        for (claim, value) in [
-            ("act", json!({"sub": "assistant-actor"})),
-            ("may_act", json!({"sub": "assistant-actor"})),
+        for (claim, value, expected) in [
+            (
+                "act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "may_act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "cnf",
+                json!({"jkt": "thumbprint"}),
+                FailedCheck::SenderConstraint,
+            ),
         ] {
-            let mut delegated = read_claims();
-            delegated[claim] = value;
+            let mut claims = read_claims();
+            claims[claim] = value;
+            let failure = auth
+                .authenticate_read(&token(claims))
+                .await
+                .err()
+                .expect("the credential was accepted");
             assert_eq!(
-                auth.authenticate_read(&token(delegated))
-                    .await
-                    .err()
-                    .expect("a delegated token is refused")
-                    .error,
-                AuthenticationError::Refused(FailedCheck::Delegation),
+                failure.error,
+                AuthenticationError::Refused(expected),
+                "{claim}"
+            );
+            assert!(
+                failure.remedy.is_some_and(|remedy| remedy.contains(claim)),
                 "{claim}"
             );
         }

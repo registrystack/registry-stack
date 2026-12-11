@@ -1253,21 +1253,43 @@ pub(crate) mod tests {
         dev.authenticate(&exchanged).await.unwrap();
     }
 
+    /// Messaging declares no delegation and checks no proof of possession, so
+    /// a token carrying `act`, `may_act`, or `cnf` is refused as a credential
+    /// before any profile is read, with the operator remedy naming the claim.
     #[tokio::test]
     async fn a_delegated_token_is_refused() {
         let auth = authenticator();
         auth.authenticate(&token(sender_claims()))
             .await
             .expect("a direct token is admitted");
-        for (claim, value) in [
-            ("act", json!({"sub": "assistant-actor"})),
-            ("may_act", json!({"sub": "assistant-actor"})),
+        for (claim, value, expected) in [
+            (
+                "act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "may_act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "cnf",
+                json!({"jkt": "thumbprint"}),
+                FailedCheck::SenderConstraint,
+            ),
         ] {
+            let refusal = auth
+                .authenticate_declaring(&token(with(sender_claims(), claim, value)))
+                .await
+                .expect_err("the credential was accepted");
             assert_eq!(
-                auth.authenticate(&token(with(sender_claims(), claim, value)))
-                    .await
-                    .unwrap_err(),
-                AuthenticationError::Refused(FailedCheck::Delegation),
+                refusal.error,
+                AuthenticationError::Refused(expected),
+                "{claim}"
+            );
+            assert!(
+                refusal.remedy.is_some_and(|remedy| remedy.contains(claim)),
                 "{claim}"
             );
         }

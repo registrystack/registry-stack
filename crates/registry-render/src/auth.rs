@@ -1285,6 +1285,9 @@ pub(crate) mod tests {
         dev.authenticate(&exchanged, Route::Render).await.unwrap();
     }
 
+    /// Render declares no delegation and checks no proof of possession, so a
+    /// token carrying `act`, `may_act`, or `cnf` is refused as a credential
+    /// with the operator remedy naming the claim.
     #[tokio::test]
     async fn a_delegated_token_is_refused() {
         let profile = TokenVerifierConfig::access_token_profile(
@@ -1304,24 +1307,37 @@ pub(crate) mod tests {
             .authenticate(&token(json!({})), Route::Render)
             .await
             .expect("a direct token is admitted");
-        for (claim, value) in [
-            ("act", json!({"sub": "assistant-actor"})),
-            ("may_act", json!({"sub": "assistant-actor"})),
+        for (claim, value, expected) in [
+            (
+                "act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "may_act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "cnf",
+                json!({"jkt": "thumbprint"}),
+                FailedCheck::SenderConstraint,
+            ),
         ] {
             let error = callers
                 .authenticate(&token(json!({ claim: value })), Route::Render)
                 .await
                 .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    AuthenticationError::Refused {
-                        check: FailedCheck::Delegation,
-                        ..
-                    }
-                ),
-                "{claim}: {error:?}"
-            );
+            match error {
+                AuthenticationError::Refused { check, remedy } => {
+                    assert_eq!(check, expected, "{claim}");
+                    assert!(
+                        remedy.is_some_and(|remedy| remedy.contains(claim)),
+                        "{claim}"
+                    );
+                }
+                other => panic!("{claim}: {other:?}"),
+            }
         }
     }
 }

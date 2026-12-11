@@ -1649,6 +1649,90 @@ async fn service_actor_with_sub_opens_session_and_sub_less_token_is_refused() {
     );
 }
 
+/// The verifier declares no delegation and checks no proof of possession.
+/// A portal's token whose `sub` is the resident opens a session, while the
+/// same token carrying `act` or `cnf` is refused with 401 under `delegation`
+/// or `sender-constraint` before any session exists.
+#[tokio::test]
+async fn a_resident_token_opens_a_session_and_the_same_token_carrying_act_is_refused() {
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("an ES256 key");
+    let kid = "portal-key-1";
+    let mut public = serde_json::to_value(key.public()).expect("public JWK");
+    public["kid"] = json!(kid);
+    let jwks_doc = json!({"keys": [public]}).to_string();
+
+    let harness = Harness::new(&Options {
+        applicant_static_jwks: Some("{}"),
+        applicant_actor_kind: Some("human"),
+        applicant_allowed_clients: Some("[portal]"),
+        applicant_algorithms: Some("[ES256]"),
+        ..Options::default()
+    })
+    .await;
+    common::write_secret(
+        &harness
+            .config_path
+            .parent()
+            .expect("runtime directory")
+            .join("secrets"),
+        "applicant-jwks.json",
+        jwks_doc.as_bytes(),
+    );
+    let (server, service) = harness.server().await;
+    let now = common::now();
+    let resident = json!({
+        "iss": harness.idp.issuer(),
+        "aud": common::AUDIENCE,
+        "client_id": "portal",
+        "sub": "resident-a",
+        "scope": common::SESSION_SCOPE,
+        "iat": now,
+        "exp": now + 300,
+    });
+    let mut delegated = resident.clone();
+    delegated["act"] = json!({"sub": "portal-service"});
+    let mut sender_constrained = resident.clone();
+    sender_constrained["cnf"] = json!({"jkt": "thumbprint"});
+
+    for (label, claims, check) in [
+        ("delegated", &delegated, "delegation"),
+        (
+            "sender-constrained",
+            &sender_constrained,
+            "sender-constraint",
+        ),
+    ] {
+        let refused = server
+            .post("/v1/sessions")
+            .add_header(
+                "authorization",
+                bearer(&sign_test_access_token(&key, kid, claims)),
+            )
+            .json(&json!({"policy": "national-id"}))
+            .await;
+        refused.assert_status(StatusCode::UNAUTHORIZED);
+        assert_eq!(service.store().len(), 0, "{label} token opens no session");
+        assert_eq!(
+            service.metrics().refusal_recorder().counter().get(&[check]),
+            Some(1),
+            "{label} refusal counts under {check}"
+        );
+    }
+
+    let created = server
+        .post("/v1/sessions")
+        .add_header(
+            "authorization",
+            bearer(&sign_test_access_token(&key, kid, &resident)),
+        )
+        .json(&json!({"policy": "national-id"}))
+        .await;
+    created.assert_status(StatusCode::CREATED);
+    assert_eq!(service.store().len(), 1);
+}
+
 #[tokio::test]
 async fn per_person_sessions_refuse_wrong_resident_status_and_read() {
     let harness = Harness::new(&Options {
