@@ -30,6 +30,7 @@ impl OidcError {
             }
             Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
             Self::DelegationNotAccepted => FailedCheck::Delegation,
+            Self::SenderConstrained => FailedCheck::SenderConstraint,
             Self::AudienceMismatch => FailedCheck::TokenAudience,
             Self::SubjectMismatch => FailedCheck::TokenClaims,
             Self::TokenExpired | Self::TokenNotYetValid | Self::InvalidTimeClaims => {
@@ -114,6 +115,11 @@ impl OidcError {
                 "The token carries an act or may_act delegation claim that this service does not \
                  admit. Use a direct token, or present a single non-nested act claim from a \
                  trusted actor on a service that declares delegation.",
+            ),
+            Self::SenderConstrained => Some(
+                "The token carries a cnf claim that binds it to a proof of possession this \
+                 service does not check. Have the provider issue a bearer access token \
+                 without cnf for this audience.",
             ),
             _ => None,
         }
@@ -214,6 +220,7 @@ mod failed_check_tests {
                 FailedCheck::TaskGrantClaims,
             ),
             (OidcError::DelegationNotAccepted, FailedCheck::Delegation),
+            (OidcError::SenderConstrained, FailedCheck::SenderConstraint),
             (OidcError::MissingIssuer, FailedCheck::KeySourceUnavailable),
             (
                 OidcError::ConflictingEndpointConfiguration,
@@ -252,6 +259,7 @@ mod failed_check_tests {
             OidcError::AudienceMismatch,
             OidcError::TokenExpired,
             OidcError::DelegationNotAccepted,
+            OidcError::SenderConstrained,
         ]
         .into_iter()
         .map(|error| {
@@ -276,6 +284,7 @@ mod failed_check_tests {
                     OidcError::AudienceMismatch => &["aud", "audience"],
                     OidcError::TokenExpired => &["exp"],
                     OidcError::DelegationNotAccepted => &["act", "may_act"],
+                    OidcError::SenderConstrained => &["cnf"],
                     _ => &[],
                 };
                 for key in keys {

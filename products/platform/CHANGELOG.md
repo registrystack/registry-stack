@@ -2,13 +2,19 @@
 
 ## Unreleased
 
-- BREAKING: Resource servers now refuse delegated access tokens (tokens
+- BREAKING: Resource servers now refuse sender-constrained access tokens
+  (tokens carrying a `cnf` claim) with `OidcError::SenderConstrained`
+  (`failedCheck: sender-constraint`) and delegated access tokens (tokens
   carrying an `act` or `may_act` claim) by default with
-  `OidcError::DelegationNotAccepted` inside `TokenVerifier::verify`,
-  `TokenVerifier::verify_with_peer_policy`, and `IssuerSet::verify` through the
-  shared `refuse_delegated_token` helper. Products answer HTTP 401 with their
+  `OidcError::DelegationNotAccepted` (`failedCheck: delegation`) inside
+  `TokenVerifier::verify`, `TokenVerifier::verify_with_peer_policy`, and
+  `IssuerSet::verify` through the shared `refuse_sender_constrained` and
+  `refuse_delegated_token` helpers. No product checks a proof of possession,
+  so `cnf` is refused on both plain and delegating verification paths.
+  Products answer HTTP 401 with their
   own existing credential-refusal code (not always `invalid_token`), and record
-  `failedCheck: delegation` in development refusal bodies and refusal counters.
+  `failedCheck: delegation` or `failedCheck: sender-constraint` in development
+  refusal bodies and refusal counters.
   Only products that declare delegation admit tokens carrying `act` through
   `IssuerSet::verify_with_delegation`: Base Registry Engine (BReg) when
   `trustedActors` is configured and Registry Casework's delegated staff reader
@@ -31,8 +37,10 @@
   Upgrade note: any caller that previously reached Document Store, Messaging,
   Scheduling, Render, Adapter, Evidence (including OID4VCI and OID4VP),
   Coordinator, Casework ordinary profiles or source pairs, or Registry
-  Session's machine door with a delegated token now receives HTTP 401. BReg and
-  Casework also now refuse `may_act`. Remove exchange-capable clients from
+  Session's machine door with a delegated token now receives HTTP 401. Any
+  caller that reached a product other than Evidence with a token carrying
+  `cnf` now receives HTTP 401 too. Ask the provider for a bearer access token
+  without `cnf`. BReg and Casework also now refuse `may_act`. Remove exchange-capable clients from
   `allowedClients` (or list explicit clients instead of `unrestricted`) on
   products that do not declare delegation, or move those callers to a client
   without a token-exchange grant, and re-run `rstack identity generate` to

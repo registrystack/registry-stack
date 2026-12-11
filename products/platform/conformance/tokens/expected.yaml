@@ -1039,3 +1039,19 @@ rows:
       mcp-edge: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       evidence-oid4vci: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       evidence-oid4vp: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+  - fixture: sender-constrained-token
+    against: plain-read
+    configuration: default
+    products:
+      breg: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      casework: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      messaging: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      scheduling: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      documents: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      coordinator: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      adapter: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      evidence: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      render: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      mcp-edge: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      evidence-oid4vci: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
+      evidence-oid4vp: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }

@@ -170,7 +170,9 @@ impl IssuerSet {
     /// A credential that is not three dot-separated segments with a readable
     /// header and a JSON object payload is [`OidcError::MalformedToken`]. An
     /// `iss` no entry names is [`OidcError::IssuerNotConfigured`], refused
-    /// before any key is fetched. A token carrying `act` or `may_act` is
+    /// before any key is fetched. A token carrying `cnf` is
+    /// [`OidcError::SenderConstrained`] on every path, because no product
+    /// checks a proof of possession. A token carrying `act` or `may_act` is
     /// [`OidcError::DelegationNotAccepted`]. A kind claim that contradicts the
     /// declared kind is [`OidcError::ActorKindConflict`], and one that cannot
     /// be read is [`OidcError::ActorKindMalformed`]. Only `iss` is read before
@@ -182,9 +184,11 @@ impl IssuerSet {
 
     /// [`Self::verify`] for a product that declares delegation, admitting a
     /// verified token carrying a single non-nested `act` claim only when
-    /// `delegated` accepts it. A token carrying `may_act` or a nested `act` is
-    /// always [`OidcError::DelegationNotAccepted`], and a token carrying `act`
-    /// that `delegated` rejects is also [`OidcError::DelegationNotAccepted`].
+    /// `delegated` accepts it. A token carrying `cnf` is always
+    /// [`OidcError::SenderConstrained`] before `delegated` is asked. A token
+    /// carrying `may_act` or a nested `act` is always
+    /// [`OidcError::DelegationNotAccepted`], and a token carrying `act` that
+    /// `delegated` rejects is also [`OidcError::DelegationNotAccepted`].
     /// An accepted delegated token is an agent acting for a person: it is
     /// [`CallerKind::Declared`] [`ActorKind::Agent`] whatever kind it claims
     /// or its entry declares, because a token exchange copies the person's
@@ -211,11 +215,25 @@ impl IssuerSet {
             .map(|index| &self.entries[*index])
             .ok_or_else(|| CallerRefusal::new(OidcError::IssuerNotConfigured, None))?;
         let refused = |error| CallerRefusal::new(error, Some(entry));
-        let verified = entry
-            .verifier
-            .verify_access_token_with_optional_peer_policy(token, self.peer_policy)
-            .await
-            .map_err(refused)?;
+        // The plain path goes through the verifier's public methods, which
+        // refuse `cnf`, `act` and `may_act` themselves. Only the delegating
+        // path reads an unchecked token, and it refuses `cnf` before any
+        // delegation decision.
+        let verified = match (delegated, self.peer_policy) {
+            (None, None) => entry.verifier.verify(token).await,
+            (None, Some(peer_policy)) => {
+                entry
+                    .verifier
+                    .verify_with_peer_policy(token, peer_policy)
+                    .await
+            }
+            (Some(_), peer_policy) => entry
+                .verifier
+                .verify_access_token_for_delegation(token, peer_policy)
+                .await
+                .and_then(|verified| refuse_sender_constrained(&verified).map(|()| verified)),
+        }
+        .map_err(refused)?;
         let client = match verified
             .matched_client_id()
             .map_err(|_| refused(OidcError::ClientNotAllowed))?
@@ -246,7 +264,6 @@ impl IssuerSet {
         };
         let kind = match delegated {
             None => {
-                refuse_delegated_token(&verified).map_err(refused)?;
                 let kind = settle(&entry.declared)?;
                 refuse_identity_only(&kind, &verified.scopes).map_err(refused)?;
                 kind
@@ -278,12 +295,31 @@ impl IssuerSet {
     }
 }
 
+/// RFC 7800 confirmation claim. A token that carries it is valid only with a
+/// matching proof of possession, such as DPoP or mutual TLS.
+const CONFIRMATION_CLAIM: &str = "cnf";
+
+/// Refuse any verified token carrying a `cnf` confirmation claim with
+/// [`OidcError::SenderConstrained`].
+///
+/// Admitting a sender-constrained token as an ordinary bearer would discard the
+/// constraint the authorization server issued it under.
+/// [`TokenVerifier::verify`], [`TokenVerifier::verify_with_peer_policy`] and
+/// the delegating path of [`IssuerSet::verify_with_delegation`] call this
+/// helper before any delegation decision.
+pub fn refuse_sender_constrained(token: &VerifiedToken) -> Result<(), OidcError> {
+    if token.claims.extra.contains_key(CONFIRMATION_CLAIM) {
+        return Err(OidcError::SenderConstrained);
+    }
+    Ok(())
+}
+
 /// Refuse any verified token carrying an `act` or `may_act` claim with
 /// [`OidcError::DelegationNotAccepted`].
 ///
-/// [`IssuerSet::verify`] calls this helper, and any resource-server path that
-/// verifies an access token directly through [`TokenVerifier`] calls it too so
-/// every non-delegating path enforces the same boundary.
+/// [`TokenVerifier::verify`] and [`TokenVerifier::verify_with_peer_policy`]
+/// call this helper, so [`IssuerSet::verify`] and every direct caller of those
+/// methods enforce the same boundary.
 pub fn refuse_delegated_token(token: &VerifiedToken) -> Result<(), OidcError> {
     if token.claims.extra.contains_key("act") || token.claims.extra.contains_key("may_act") {
         return Err(OidcError::DelegationNotAccepted);

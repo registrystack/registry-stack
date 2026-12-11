@@ -30,7 +30,8 @@ pub use caller_kind::{
     OPENID_CONNECT_SCOPES,
 };
 pub use issuer_set::{
-    refuse_delegated_token, CallerRefusal, IssuerEntry, IssuerSet, IssuerSetError, VerifiedCaller,
+    refuse_delegated_token, refuse_sender_constrained, CallerRefusal, IssuerEntry, IssuerSet,
+    IssuerSetError, VerifiedCaller,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1381,10 +1382,12 @@ impl TokenVerifier {
         &self.fetcher
     }
 
-    /// Verify an access token and refuse any token carrying `act` or `may_act`
-    /// with [`OidcError::DelegationNotAccepted`].
+    /// Verify an access token, refusing any token carrying `cnf` with
+    /// [`OidcError::SenderConstrained`] and any token carrying `act` or
+    /// `may_act` with [`OidcError::DelegationNotAccepted`].
     pub async fn verify(&self, token: &str) -> Result<VerifiedToken, OidcError> {
         let verified = self.verify_access_token(token, true, None).await?;
+        refuse_sender_constrained(&verified)?;
         refuse_delegated_token(&verified)?;
         Ok(verified)
     }
@@ -1392,7 +1395,8 @@ impl TokenVerifier {
     /// Verify an access token, enforce `peer_policy` against the development
     /// posture mark after cryptographic, issuer, audience, time, type, and
     /// trust checks succeed and before client admission, and refuse any token
-    /// carrying `act` or `may_act` with [`OidcError::DelegationNotAccepted`].
+    /// carrying `cnf` with [`OidcError::SenderConstrained`] or carrying `act`
+    /// or `may_act` with [`OidcError::DelegationNotAccepted`].
     pub async fn verify_with_peer_policy(
         &self,
         token: &str,
@@ -1401,14 +1405,16 @@ impl TokenVerifier {
         let verified = self
             .verify_access_token(token, true, Some(peer_policy))
             .await?;
+        refuse_sender_constrained(&verified)?;
         refuse_delegated_token(&verified)?;
         Ok(verified)
     }
 
-    /// Crate-private access-token verification used only by
-    /// [`IssuerSet::verify_settling`], which enforces delegation rules itself
-    /// for [`IssuerSet::verify`] and [`IssuerSet::verify_with_delegation`].
-    pub(crate) async fn verify_access_token_with_optional_peer_policy(
+    /// Access-token verification that refuses neither `cnf` nor `act` nor
+    /// `may_act`. Crate-private, for the delegating path of
+    /// [`IssuerSet::verify_with_delegation`] only, which refuses `cnf` and
+    /// decides `act` and `may_act` itself.
+    pub(crate) async fn verify_access_token_for_delegation(
         &self,
         token: &str,
         peer_policy: Option<PeerPolicy>,
@@ -2000,6 +2006,10 @@ pub enum OidcError {
     /// an `act` rejected by the product's delegation predicate).
     #[error("delegated tokens are not accepted")]
     DelegationNotAccepted,
+    /// The token carries `cnf`, which binds it to a proof of possession the
+    /// verifying product does not check.
+    #[error("token is sender-constrained")]
+    SenderConstrained,
     #[error("issuer must not be empty when an endpoint override is configured")]
     MissingIssuer,
     #[error("OIDC discovery and JWKS endpoint overrides are mutually exclusive")]
