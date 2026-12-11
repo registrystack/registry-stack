@@ -3851,3 +3851,218 @@ async fn real_postgres_acting_for_membership_bounded_grant_without_party_needs_t
 
     fixture.database.cleanup().await;
 }
+
+/// A profile whose Start grant on `propose-facility` is membership-bounded
+/// while its Proposal entry has no `party`, holds `rebase`, and bounds its
+/// targets without any membership source.
+fn split_rebaser_project(proposal_targets: Value) -> Value {
+    let mut project = acting_for_project();
+    // The owner-role member entry also holds rebase, for the with-header case.
+    project["accessProfiles"]["member"]["permissions"]["proposals"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|grant| grant["action"] == "propose-facility")
+        .for_each(|grant| {
+            grant["operations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("rebase"))
+        });
+    let mut profile = project["accessProfiles"]["member"].clone();
+    profile["requiredScopes"] = json!(["membership:rebaser"]);
+    let grant = profile["permissions"]["proposals"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|grant| grant["action"] == "propose-facility")
+        .expect("member proposal grant");
+    grant.as_object_mut().unwrap().remove("party");
+    grant["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("rebase"));
+    grant["targets"] = proposal_targets;
+    project["accessProfiles"]["member-rebaser"] = profile;
+    project["recordTypes"]["membership"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("member-rebaser"));
+    project
+}
+
+fn split_rebaser_variants() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "unrestricted",
+            json!([
+                {"recordType": "facility", "rowBoundaries": "unrestricted"},
+                {"recordType": "organization", "rowBoundaries": "unrestricted"}
+            ]),
+        ),
+        (
+            "claim",
+            json!([
+                {"recordType": "facility", "rowBoundaries":
+                    [{"field": "organization", "claim": "organization", "operator": "in"}]},
+                {"recordType": "organization", "rowBoundaries":
+                    [{"field": "owner", "claim": "sub", "operator": "equals"}]}
+            ]),
+        ),
+        (
+            "fixed value",
+            json!([
+                {"recordType": "facility", "rowBoundaries":
+                    [{"field": "label", "operator": "equals", "value": "open"}]},
+                {"recordType": "organization", "rowBoundaries": "unrestricted"}
+            ]),
+        ),
+    ]
+}
+
+#[test]
+fn a_membership_bounded_start_grant_beside_an_unbounded_partyless_rebase_entry_compiles() {
+    for (variant, targets) in split_rebaser_variants() {
+        let bytes = serde_json::to_vec(&split_rebaser_project(targets)).unwrap();
+        let compiled = compile_project(
+            &parse_project_json(&bytes).unwrap(),
+            &[],
+            CompileProfile::Production,
+        );
+        assert!(
+            compiled.is_ok(),
+            "{variant}: {:?}",
+            compiled.err().map(|error| error.to_string())
+        );
+    }
+}
+
+#[tokio::test]
+async fn real_postgres_acting_for_headerless_rebase_cannot_move_a_party_recorded_proposal() {
+    let (_, targets) = split_rebaser_variants().remove(0);
+    let fixture = ActingForFixture::create_with(split_rebaser_project(targets)).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-rb", "membership:rebaser membership:use");
+    let org_a = fixture
+        .create_org_with_owner(&steward, "RB Org A", Some("member-rb"), "rb-org-a")
+        .await;
+    let org_b = fixture
+        .create_org_with_owner(&steward, "RB Org B", Some("member-rb"), "rb-org-b")
+        .await;
+    for (org, key) in [(&org_a, "rb-mem-a"), (&org_b, "rb-mem-b")] {
+        fixture
+            .create_membership(&steward, org, "member-rb", true, None, None, key)
+            .await;
+    }
+    let start = |key: &'static str, profile: &'static str| {
+        let member = member.clone();
+        let org_a = org_a.clone();
+        let fixture = &fixture;
+        async move {
+            let (s, _, started) = fixture
+                .send(
+                    Method::POST,
+                    &format!("/v1/actions/propose-facility/proposals?accessProfile={profile}"),
+                    &member,
+                    &[("idempotency-key", key), ("registry-acting-for", &org_a)],
+                    Some(json!({"input": {"organization": org_a, "label": "Party A Clinic"}})),
+                )
+                .await;
+            assert_eq!(s, StatusCode::CREATED, "{started}");
+            assert_eq!(started["actingFor"], org_a);
+            started["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let rebase_as = |profile: &'static str,
+                     id: String,
+                     key: &'static str,
+                     organization: String,
+                     party: Option<String>| {
+        let member = member.clone();
+        let fixture = &fixture;
+        async move {
+            let mut get_headers = Vec::new();
+            if let Some(party) = party.as_deref() {
+                get_headers.push(("registry-acting-for", party));
+            }
+            let (s, headers, got) = fixture
+                .send(
+                    Method::GET,
+                    &format!("/v1/proposals/{id}?accessProfile={profile}"),
+                    &member,
+                    &get_headers,
+                    None,
+                )
+                .await;
+            if s != StatusCode::OK {
+                return (s, headers, got);
+            }
+            let etag = etag_of(&headers);
+            let mut post_headers = vec![("idempotency-key", key), ("if-match", etag.as_str())];
+            if let Some(party) = party.as_deref() {
+                post_headers.push(("registry-acting-for", party));
+            }
+            fixture
+                .send(
+                    Method::POST,
+                    &format!("/v1/proposals/{id}/rebase?accessProfile={profile}"),
+                    &member,
+                    &post_headers,
+                    Some(json!({"input": {"organization": organization, "label": "Rebased"}})),
+                )
+                .await
+        }
+    };
+
+    // Started for A through the split profile, read headerless through its
+    // entry (which acts in its own right).
+    let rebaser = "member-rebaser";
+    let id = start("rb-start", rebaser).await;
+    // Without the header, the Start authority that admits the replacement
+    // target names no party, so a rebase onto B is concealed.
+    let (s, _, refused) = rebase_as(rebaser, id.clone(), "rb-none-b", org_b.clone(), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{refused}");
+    assert_eq!(refused["code"], "resource.not-found");
+    // The entry has no membership boundary, so it cannot be narrowed to a
+    // named party either: with the header the Proposal stays concealed.
+    let (s, _, refused) = rebase_as(
+        rebaser,
+        id.clone(),
+        "rb-a-a",
+        org_a.clone(),
+        Some(org_a.clone()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{refused}");
+    assert_eq!(refused["code"], "resource.not-found");
+
+    // A membership-bounded entry with the header for A rebases onto A's
+    // records only.
+    let owned = start("rb-start-owned", "member").await;
+    let (s, _, refused) = rebase_as(
+        "member",
+        owned.clone(),
+        "rb-owned-b",
+        org_b.clone(),
+        Some(org_a.clone()),
+    )
+    .await;
+    assert_ne!(s, StatusCode::OK, "{refused}");
+    let (s, _, rebased) = rebase_as(
+        "member",
+        owned.clone(),
+        "rb-owned-a",
+        org_a.clone(),
+        Some(org_a.clone()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{rebased}");
+    assert_eq!(
+        rebased["input"]["organization"],
+        org_a.as_str(),
+        "{rebased}"
+    );
+    assert_eq!(rebased["actingFor"], org_a.as_str(), "{rebased}");
+
+    fixture.database.cleanup().await;
+}
