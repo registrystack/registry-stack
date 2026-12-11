@@ -81,7 +81,10 @@ async fn read(
         )
         .await;
     }
-    let refused_check = if claims.principal().is_none() {
+    let refused_check = if claims
+        .principal()
+        .is_none_or(|value| value.trim().is_empty())
+    {
         Some(FailedCheck::TokenClaims)
     } else if record_id.is_none_or(|id| !valid_canonical_record_uuid(id))
         || headers.contains_key(crate::subject_access_log::REQUESTER_HEADER)
@@ -169,4 +172,183 @@ fn parse_options(raw: Option<&str>) -> Result<(QueryOptions, Option<String>, u16
     let mut options = QueryOptions::default();
     options.parsed.access_profile = profile;
     Ok((options, cursor, limit.unwrap_or(50)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{
+        HttpService, ReadRuntimeIdentity, ReadServiceError, ReadinessProbe, RecordReadRequest,
+        RecordReadService, ServiceFuture, VerifiedClaimValue, VerifiedRequestClaims,
+    };
+    use crate::cursor::CursorCodec;
+    use crate::{compile_project, parse_project_json, CompileProfile};
+    use axum::body::Body;
+    use axum::http::Request;
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::Duration;
+    use tower::ServiceExt as _;
+    use zeroize::Zeroizing;
+
+    struct RefuseReadService;
+
+    impl RecordReadService for RefuseReadService {
+        fn access_log(
+            &self,
+            _request: RecordReadRequest,
+            _cursor: Option<String>,
+            _limit: u16,
+        ) -> ServiceFuture<'_, Result<Option<HeldReadResponse>, ReadServiceError>> {
+            panic!("access_log must not be called for a missing or blank principal");
+        }
+
+        fn get(
+            &self,
+            _request: RecordReadRequest,
+        ) -> ServiceFuture<'_, Result<Option<HeldReadResponse>, ReadServiceError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list(
+            &self,
+            _request: RecordReadRequest,
+        ) -> ServiceFuture<'_, Result<HeldReadResponse, ReadServiceError>> {
+            Box::pin(async { Err(ReadServiceError::Unavailable) })
+        }
+
+        fn lookup(
+            &self,
+            _request: RecordReadRequest,
+        ) -> ServiceFuture<'_, Result<Option<HeldReadResponse>, ReadServiceError>> {
+            Box::pin(async { Err(ReadServiceError::Unavailable) })
+        }
+    }
+
+    struct Ready;
+
+    impl ReadinessProbe for Ready {
+        fn is_ready(&self) -> ServiceFuture<'_, bool> {
+            Box::pin(async { true })
+        }
+    }
+
+    #[tokio::test]
+    async fn blank_or_missing_principal_is_refused_before_read_service() {
+        let project = parse_project_json(
+            serde_json::to_vec(&json!({
+                "datasets": {"records": {}},
+                "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+                "kind": "BRegProject",
+                "project": {
+                    "id": "access-log-handler-test",
+                    "version": "1",
+                    "defaultLanguage": "en",
+                    "canonicalBaseIri": "https://registry.example.test"
+                },
+                "recordTypes": {
+                    "entry": {
+                        "primaryDataset": "records",
+                        "route": "entries",
+                        "mutationMode": "mutable",
+                        "classification": "restricted",
+                        "fields": [
+                            {
+                                "id": "subject",
+                                "type": "string",
+                                "maximumLength": 128,
+                                "required": false,
+                                "classification": "restricted"
+                            },
+                            {
+                                "id": "label",
+                                "type": "string",
+                                "maximumLength": 128,
+                                "required": true,
+                                "classification": "restricted"
+                            }
+                        ],
+                        "accessLog": {"subjectField": "subject"}
+                    }
+                },
+                "accessProfiles": {
+                    "reader": {
+                        "default": true,
+                        "principalClaim": "sub",
+                        "requiredScopes": "unrestricted",
+                        "permissions": {
+                            "records": [{
+                                "recordType": "entry",
+                                "operations": ["get"],
+                                "readableFields": ["label"],
+                                "rowBoundaries": "unrestricted"
+                            }]
+                        }
+                    }
+                }
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+        let registry = Arc::new(compile_project(&project, &[], CompileProfile::Authoring).unwrap());
+        let cursors = Arc::new(
+            CursorCodec::new(Zeroizing::new(vec![0x42; 32]), Duration::from_secs(300)).unwrap(),
+        );
+        let service = Arc::new(HttpService::new(
+            registry,
+            ReadRuntimeIdentity {
+                package_revision: "rev-1".to_owned(),
+                schema_fingerprint: "fp-1".to_owned(),
+            },
+            Arc::new(RefuseReadService),
+            Arc::new(Ready),
+            cursors,
+        ));
+        let app = routes(&service).with_state(service);
+
+        for (raw_principal, expected_status) in [
+            (None, StatusCode::FORBIDDEN),
+            (Some(String::new()), StatusCode::NOT_FOUND),
+            (Some("   ".to_owned()), StatusCode::NOT_FOUND),
+            (Some("\u{00A0}".to_owned()), StatusCode::NOT_FOUND),
+        ] {
+            let claims = VerifiedRequestClaims::authenticated(
+                "sub",
+                "initial-subject",
+                BTreeSet::new(),
+                None,
+                BTreeMap::from([(
+                    "sub".to_owned(),
+                    VerifiedClaimValue::direct_string("initial-subject").unwrap(),
+                )]),
+            )
+            .unwrap()
+            .with_raw_principal_for_test(raw_principal.clone());
+            let mut request = Request::builder()
+                .uri("/v1/records/entries/00000000-0000-4000-8000-000000000001/access-log?accessProfile=reader")
+                .body(Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(RequestCorrelation::breg_created());
+            request.extensions_mut().insert(claims);
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                expected_status,
+                "raw principal {raw_principal:?} must be refused before read service"
+            );
+            if expected_status == StatusCode::NOT_FOUND {
+                assert_eq!(
+                    response
+                        .extensions()
+                        .get::<registry_platform_authcommon::RefusalNote>()
+                        .map(|note| note.check),
+                    Some(FailedCheck::TokenClaims),
+                    "raw principal {raw_principal:?} must record TokenClaims"
+                );
+            }
+        }
+    }
 }

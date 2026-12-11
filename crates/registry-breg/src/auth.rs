@@ -736,6 +736,13 @@ impl RegistryAuthenticator {
         } else {
             claims.get(&self.principal_claim)
         })
+        .and_then(|value| {
+            if value.trim().is_empty() {
+                Err(AuthenticationError::InvalidClaims)
+            } else {
+                Ok(value)
+            }
+        })
         .map_err(|error| error.because(FailedCheck::TokenClaims))?;
         let purpose = self
             .purpose_claim

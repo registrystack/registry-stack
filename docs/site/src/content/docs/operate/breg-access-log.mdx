@@ -69,10 +69,15 @@ recordTypes:
 retrieves the log.
 It must be a plaintext, stored `string` or `text` field with a `maximumLength` of at most 512, and
 it may be required or optional.
-Reads of a Record with no `subjectField` value are still logged by Record identifier under the
-declared retention policy.
-That Record's log is never disclosed on `/access-log` to any caller (including an empty or missing
-principal) until `subjectField` holds the subject's verified principal.
+Reads of a Record with no bound `subjectField` value (null, empty, or whitespace-only) are still
+logged by Record identifier under the declared retention policy.
+That Record's log is never disclosed on `/access-log` to any caller until `subjectField` holds the
+subject's verified principal.
+Empty, whitespace-only, and missing principals are refused.
+Once a subject is bound on `subjectField`, that person sees every retained log entry for the Record,
+including reads recorded before the binding.
+A mistaken binding therefore exposes that retained history to the wrong person until the binding is
+corrected or cleared.
 
 {/* Evidence: crates/registry-breg/src/contract.rs AccessLogSource, MAX_ACCESS_LOG_SUBJECT_CHARACTERS;
     crates/registry-breg/tests/access_log.rs access_log_compiles_governed_defaults_and_policy,
