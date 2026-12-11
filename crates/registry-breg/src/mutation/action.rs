@@ -1701,6 +1701,15 @@ impl MutationTransaction {
             .set_statement_budget(deadline.saturating_duration_since(tokio::time::Instant::now()))
             .await
             .map_err(|_| MutationError::Unavailable)?;
+        if let Some(party) = claims.acting_for() {
+            super::membership::verify_target_acting_for_held(
+                transaction.transaction(),
+                claims.access_profile(),
+                claims.target_memberships(),
+                party,
+            )
+            .await?;
+        }
         if let Some((outcome, entry)) = self
             .recover_action_receipt(
                 transaction.transaction(),
@@ -2223,6 +2232,9 @@ impl MutationTransaction {
                 },
             )
             .collect::<Vec<_>>();
+        let change_context =
+            crate::history_context::ChangeContext::attach_acting_for(None, claims.acting_for())
+                .map_err(|_| MutationError::InvalidRequest)?;
         allocate_revision_commit(
             transaction.transaction(),
             CommitAllocation {
@@ -2231,7 +2243,7 @@ impl MutationTransaction {
                     actor_reference: &binding.principal_reference,
                     request_reference: &binding.request_reference,
                 },
-                change_context: None,
+                change_context: change_context.as_ref(),
                 members: &members,
             },
         )
@@ -2263,6 +2275,10 @@ impl MutationTransaction {
                 record_revision: None,
                 result_count: Some(usize::from(public_result_count)),
                 field_set_reference: None,
+                acting_for: claims.acting_for(),
+                memberships: membership
+                    .as_ref()
+                    .map_or_else(Vec::new, ActionMembership::audited_memberships),
                 correlation: correlation.clone(),
             },
             &application_reference,
@@ -2396,6 +2412,8 @@ impl MutationTransaction {
                     record_revision: None,
                     result_count: Some(usize::from(result_count)),
                     field_set_reference: None,
+                    acting_for: claims.acting_for(),
+                    memberships: Vec::new(),
                     correlation: correlation.clone(),
                 },
                 &application_reference,
@@ -2912,6 +2930,15 @@ impl MutationTransaction {
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+        if let Some(party) = claims.acting_for() {
+            super::membership::verify_target_acting_for_held(
+                transaction.transaction(),
+                claims.access_profile(),
+                claims.target_memberships(),
+                party,
+            )
+            .await?;
+        }
         let mut conditions = serde_json::Map::new();
         for (input_id, record_id) in refs {
             let effect = action
@@ -3039,6 +3066,8 @@ impl MutationTransaction {
                 record_revision: None,
                 result_count: Some(conditions.len()),
                 field_set_reference: None,
+                acting_for: claims.acting_for(),
+                memberships: Vec::new(),
                 correlation: correlation.clone(),
             },
         )?;
@@ -3956,13 +3985,17 @@ fn action_held_response(
             )
         })
         .collect::<serde_json::Map<_, _>>();
+    let mut body = json!({
+        "applicationId": application_id.to_string(),
+        "action": action.id,
+        "results": result_body,
+    });
+    if let Some(party) = claims.acting_for() {
+        body["actingFor"] = json!(party.to_string());
+    }
     HeldResponse::from_json(
         200,
-        &json!({
-            "applicationId": application_id.to_string(),
-            "action": action.id,
-            "results": result_body,
-        }),
+        &body,
         BTreeMap::from([(
             PermittedResponseHeader::ContentType,
             b"application/json".to_vec(),
@@ -4499,6 +4532,15 @@ impl MutationTransaction {
             .set_statement_budget(deadline.saturating_duration_since(tokio::time::Instant::now()))
             .await
             .map_err(|_| MutationError::Unavailable)?;
+        if let Some(party) = claims.acting_for() {
+            super::membership::verify_target_acting_for_held(
+                transaction.transaction(),
+                claims.access_profile(),
+                claims.target_memberships(),
+                party,
+            )
+            .await?;
+        }
         if let Some((outcome, entry)) = self
             .recover_action_receipt(
                 transaction.transaction(),

@@ -1265,6 +1265,15 @@ impl MutationTransaction {
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+        if let Some(party) = request.claims.acting_for() {
+            membership::verify_record_acting_for_held(
+                transaction.transaction(),
+                &request.plan.entity,
+                request.claims.access_profile(),
+                party,
+            )
+            .await?;
+        }
         let timer_staging = begin_record_timer_staging(
             transaction.transaction(),
             std::iter::once(&request.plan.entity),
@@ -1328,6 +1337,8 @@ impl MutationTransaction {
                     },
                     result_count: None,
                     field_set_reference: None,
+                    acting_for: request.claims.acting_for(),
+                    memberships: Vec::new(),
                     correlation: request.correlation.clone(),
                 },
             )?;
@@ -1477,6 +1488,8 @@ impl MutationTransaction {
             record_id: current.record_uuid,
             record_revision: current.record_revision,
         }];
+        let change_context = ChangeContext::attach_acting_for(None, request.claims.acting_for())
+            .map_err(|_| MutationError::InvalidRequest)?;
         allocate_revision_commit(
             transaction.transaction(),
             CommitAllocation {
@@ -1485,7 +1498,7 @@ impl MutationTransaction {
                     actor_reference: &binding.principal_reference,
                     request_reference: &binding.request_reference,
                 },
-                change_context: None,
+                change_context: change_context.as_ref(),
                 members: &members,
             },
         )
@@ -1509,6 +1522,10 @@ impl MutationTransaction {
                 record_revision: Some(current.record_revision),
                 result_count: None,
                 field_set_reference: None,
+                acting_for: request.claims.acting_for(),
+                memberships: membership
+                    .as_ref()
+                    .map_or_else(Vec::new, RecordMembership::audited_memberships),
                 correlation: request.correlation.clone(),
             },
         )?;
@@ -1643,6 +1660,15 @@ impl MutationTransaction {
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+        if let Some(party) = request.claims.acting_for() {
+            membership::verify_record_acting_for_held(
+                transaction.transaction(),
+                &request.plan.entity,
+                request.claims.access_profile(),
+                party,
+            )
+            .await?;
+        }
         // Participating writers acquire timer control immediately after the
         // registry activation lock, before ingestion-run/import parents or
         // any Record row. Exact receipt/idempotency replay still takes this
@@ -1941,6 +1967,8 @@ impl MutationTransaction {
                     record_revision: None,
                     result_count: Some(usize::from(result_count)),
                     field_set_reference: None,
+                    acting_for: request.claims.acting_for(),
+                    memberships: Vec::new(),
                     correlation: request.correlation.clone(),
                 },
             )?;
@@ -2168,6 +2196,11 @@ impl MutationTransaction {
         .await?;
         let result_count =
             u16::try_from(held_items.len()).map_err(|_| MutationError::Unavailable)?;
+        let change_context = ChangeContext::attach_acting_for(
+            request.change_context.as_ref(),
+            request.claims.acting_for(),
+        )
+        .map_err(|_| MutationError::InvalidRequest)?;
         let committed = allocate_revision_commit(
             transaction.transaction(),
             CommitAllocation {
@@ -2176,7 +2209,7 @@ impl MutationTransaction {
                     actor_reference: &binding.principal_reference,
                     request_reference: &binding.request_reference,
                 },
-                change_context: request.change_context.as_ref(),
+                change_context: change_context.as_ref(),
                 members: &commit_members,
             },
         )
@@ -2207,6 +2240,10 @@ impl MutationTransaction {
                 record_revision: None,
                 result_count: Some(usize::from(result_count)),
                 field_set_reference: None,
+                acting_for: request.claims.acting_for(),
+                memberships: membership
+                    .as_ref()
+                    .map_or_else(Vec::new, RecordMembership::audited_memberships),
                 correlation: request.correlation.clone(),
             },
         )?;
@@ -2609,6 +2646,10 @@ pub enum MutationError {
     WriteOutsideBoundary,
     #[error("the resulting record is outside the selected access profile's row boundary")]
     MembershipWriteOutsideBoundary,
+    #[error(
+        "the caller does not hold an active membership for the party named in Registry-Acting-For"
+    )]
+    ActingForNotHeld,
     #[error("mutation precondition failed")]
     PreconditionFailed,
     #[error("mutation precondition failed")]
@@ -2741,7 +2782,9 @@ impl MutationError {
             Self::AuthorizationRefused(check) => Some(*check),
             Self::WriteOutsideBoundary => Some(FailedCheck::RowBoundary),
             Self::ProposalSubjectNotCaller => Some(FailedCheck::Ownership),
-            Self::MembershipWriteOutsideBoundary => Some(FailedCheck::Membership),
+            Self::MembershipWriteOutsideBoundary | Self::ActingForNotHeld => {
+                Some(FailedCheck::Membership)
+            }
             Self::FieldGuardFailed { .. } | Self::ProposalGuardFailed(_) => {
                 Some(FailedCheck::ActionGuard)
             }

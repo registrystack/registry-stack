@@ -1616,13 +1616,13 @@
         "protocol": "id.registrystack.org/protocols/review/v1"
       }
     ],
-    "revision": "sha256:46cab7a6bcc8515596f3b734f2d2a321b1c3fbd1a31abf06211e0517d4470057",
+    "revision": "sha256:22377467184435613ed10971bbd400149119fbc20bce54a299037a1c787ce252",
     "statisticalDatasets": []
   },
   "kind": "BRegCtlReport",
   "ok": true,
   "profile": "authoring",
-  "revision": "sha256:46cab7a6bcc8515596f3b734f2d2a321b1c3fbd1a31abf06211e0517d4470057",
+  "revision": "sha256:22377467184435613ed10971bbd400149119fbc20bce54a299037a1c787ce252",
   "status": "complete",
   "version": "0.59.0-dev"
 }

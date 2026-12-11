@@ -1259,6 +1259,18 @@ pub(crate) fn openapi_action_response_schema(
         if proposal.messages.is_some() {
             schema["properties"]["messages"] = proposal_artifacts::proposal_messages_schema(false);
         }
+        if action.permissions.iter().any(|permission| {
+            permission
+                .entity_target_locks()
+                .any(|target| !target.membership_boundaries.is_empty())
+        }) || proposal.permissions.iter().any(|permission| {
+            permission
+                .targets
+                .iter()
+                .any(|target| !target.membership_boundaries.is_empty())
+        }) {
+            schema["properties"]["actingFor"] = json!({"type": "string", "format": "uuid"});
+        }
         return schema;
     }
     let result_shapes = action_response_result_shapes(action, selected_result_effects);
@@ -1279,17 +1291,31 @@ pub(crate) fn openapi_action_response_schema(
             ),
         )])),
     };
+    let mut properties = Map::from_iter([
+        ("action".to_owned(), json!({"const": action.id})),
+        (
+            "applicationId".to_owned(),
+            json!({"type": "string", "format": "uuid"}),
+        ),
+        ("results".to_owned(), results_schema),
+    ]);
+    if action.permissions.iter().any(|permission| {
+        permission
+            .entity_target_locks()
+            .any(|target| !target.membership_boundaries.is_empty())
+    }) {
+        properties.insert(
+            "actingFor".to_owned(),
+            json!({"type": "string", "format": "uuid"}),
+        );
+    }
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": format!("urn:breg:action:{}:invoke-response", action.id),
         "type": "object",
         "additionalProperties": false,
         "required": ["action", "applicationId", "results"],
-        "properties": {
-            "action": {"const": action.id},
-            "applicationId": {"type": "string", "format": "uuid"},
-            "results": results_schema
-        }
+        "properties": properties
     })
 }
 
@@ -1412,6 +1438,25 @@ pub(crate) fn openapi_action_operation(
             json!({"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[\\x21-\\x2B\\x2D-\\x3A\\x3C-\\x7E]+$"}),
             "Idempotency key bound to the action route, selected profile, package revision, normalized action input, preconditions, and granted result contract.",
         ));
+    }
+    let action_uses_membership = match access_profiles {
+        OpenApiAccessProfiles::All => action.permissions.iter().any(|permission| {
+            permission
+                .entity_target_locks()
+                .any(|target| !target.membership_boundaries.is_empty())
+        }),
+        OpenApiAccessProfiles::Selected(profile) => action
+            .permissions
+            .iter()
+            .filter(|permission| permission.profile_id == profile)
+            .any(|permission| {
+                permission
+                    .entity_target_locks()
+                    .any(|target| !target.membership_boundaries.is_empty())
+            }),
+    };
+    if action_uses_membership {
+        parameters.push(acting_for_header_parameter());
     }
     operation.insert("parameters".to_owned(), Value::Array(parameters));
     operation.insert(
@@ -2905,6 +2950,9 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
         );
     }
     append_review_completion_openapi(&mut paths, &mut component_schemas);
+    if entities.values().any(|entity| entity.membership.is_some()) {
+        append_acting_for_parties_openapi(&mut paths, &mut component_schemas);
+    }
     crate::statistical_artifacts::append_statistics_openapi(
         &mut paths,
         &mut component_schemas,
@@ -3482,6 +3530,19 @@ pub(crate) fn openapi_operation(spec: OpenApiOperationSpec<'_>) -> Value {
         operation.insert(query_profile.0, query_profile.1);
     }
     let mut parameters = operation_parameters(spec.route, spec.query, spec.access_profiles);
+    let record_uses_membership = match spec.access_profiles {
+        OpenApiAccessProfiles::All => spec
+            .route
+            .access_profiles
+            .iter()
+            .any(|profile| !crate::membership::boundaries(spec.entity, profile).is_empty()),
+        OpenApiAccessProfiles::Selected(profile) => {
+            !crate::membership::boundaries(spec.entity, profile).is_empty()
+        }
+    };
+    if record_uses_membership {
+        parameters.push(acting_for_header_parameter());
+    }
     if !geojson_profiles.is_empty() {
         if let Some(select) = parameters
             .iter_mut()
@@ -3563,6 +3624,137 @@ fn geojson_operation_response_shape(spec: OpenApiOperationSpec<'_>) -> &'static 
         Operation::List => "BRegGeoJsonFeatureCollectionV1",
         _ => unreachable!("only record get and list routes expose GeoJSON"),
     }
+}
+
+fn acting_for_header_parameter() -> Value {
+    header_parameter(
+        "Registry-Acting-For",
+        false,
+        json!({"type": "string", "format": "uuid"}),
+        "Optional recordId UUID of the party the caller acts for on this request. Valid only on grants narrowed by a single party Record type through membership sources.",
+    )
+}
+
+pub(crate) fn append_acting_for_parties_openapi(
+    paths: &mut Map<String, Value>,
+    component_schemas: &mut Map<String, Value>,
+) {
+    component_schemas.insert(
+        "BRegActingForPartiesPageV1".to_owned(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["parties", "pageInfo"],
+            "properties": {
+                "parties": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["party", "recordType", "sources"],
+                        "properties": {
+                            "party": {"type": "string", "format": "uuid"},
+                            "recordType": {"type": "string"},
+                            "sources": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": ["recordType", "profiles"],
+                                    "properties": {
+                                        "recordType": {"type": "string"},
+                                        "profiles": {
+                                            "type": "array",
+                                            "minItems": 1,
+                                            "items": {"type": "string"}
+                                        },
+                                        "validFrom": {"type": "string", "format": "date-time"},
+                                        "validUntil": {"type": "string", "format": "date-time"}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "pageInfo": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["hasMore", "nextCursor"],
+                    "properties": {
+                        "hasMore": {"type": "boolean"},
+                        "nextCursor": {"type": ["string", "null"]}
+                    }
+                }
+            }
+        }),
+    );
+    paths.insert(
+        "/v1/acting-for/parties".to_owned(),
+        json!({
+            "get": {
+                "operationId": "acting-for.parties.list",
+                "description": "List the parties the verified person may act for now across eligible membership sources.",
+                "security": bearer_security(),
+                "parameters": [
+                    header_parameter(
+                        "traceparent",
+                        false,
+                        traceparent_schema(),
+                        "Optional W3C trace context. Responses carry Registry trace context for the request.",
+                    ),
+                    query_parameter(
+                        "limit",
+                        false,
+                        false,
+                        json!({"type": "integer", "minimum": 1, "maximum": 200, "default": 50}),
+                        "Maximum number of parties returned in one page.",
+                    ),
+                    query_parameter(
+                        "cursor",
+                        false,
+                        false,
+                        json!({"type": "string", "minLength": 1, "maxLength": crate::query::MAX_CURSOR_TOKEN_BYTES}),
+                        "Opaque pagination cursor from a previous pageInfo.nextCursor value.",
+                    )
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Parties the caller currently holds an active, in-window membership for.",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/BRegActingForPartiesPageV1"}
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid query parameter, cursor, or acting-for header.",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {"$ref": "#/components/schemas/ProblemDetails"}
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication is required.",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {"$ref": "#/components/schemas/ProblemDetails"}
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Delegated or non-person tokens may not list acting-for parties.",
+                        "content": {
+                            "application/problem+json": {
+                                "schema": {"$ref": "#/components/schemas/ProblemDetails"}
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+    );
 }
 
 fn operation_parameters(
@@ -4908,6 +5100,15 @@ fn change_context_response_schema(fields: &[ProvenanceFieldSource]) -> Option<Va
                         "type": "array",
                         "maxItems": 16,
                         "items": bounded_text_schema(256)
+                    }),
+                );
+            }
+            ProvenanceFieldSource::ActingFor => {
+                properties.insert(
+                    "actingFor".to_owned(),
+                    json!({
+                        "type": "string",
+                        "format": "uuid"
                     }),
                 );
             }

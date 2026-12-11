@@ -581,6 +581,19 @@ impl PostgresRecordReadService {
     ) -> Result<MaterializedRead, ReadServiceError> {
         #[cfg(feature = "postgres-test")]
         self.outrun_request_deadline_for_test(transaction).await?;
+        if let Some(party) = claims.acting_for() {
+            let held = super::verify_record_acting_for_held(
+                transaction,
+                &plan.entity,
+                claims.access_profile(),
+                party,
+            )
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
+            if !held {
+                return Err(ReadServiceError::ActingForNotHeld);
+            }
+        }
         let query = request_query(&request.kind);
         install_evaluation_date(transaction, &self.registry, query).await?;
         install_spatial_query_context(transaction, query).await?;
@@ -856,9 +869,237 @@ impl PostgresRecordReadService {
             record_revision,
             result_count: (outcome != TerminalAuditOutcome::Unresolved).then_some(result_count),
             field_set_reference: Some(field_set_reference),
+            acting_for: claims.acting_for(),
+            memberships: Vec::new(),
             correlation: request.correlation.clone(),
         })
     }
+
+    async fn execute_acting_for_parties(
+        &self,
+        request: crate::api::ActingForPartiesRequest,
+    ) -> Result<crate::api::ActingForPartiesPage, ReadServiceError> {
+        #[derive(serde::Deserialize, serde::Serialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct PartiesCursor {
+            kind: String,
+            activation_id: String,
+            principal_reference: String,
+            limit: u16,
+            expires_at_unix_seconds: u64,
+            after_record_type: String,
+            after_party: Uuid,
+        }
+
+        if !profile_is_keyed(self.audit.profile()) {
+            return Err(ReadServiceError::Unavailable);
+        }
+        let Some(principal) = request.claims.principal() else {
+            return Err(ReadServiceError::Unavailable);
+        };
+        let principal_reference = match request.claims.caller_issuer() {
+            None => self
+                .cursors
+                .binding_digest_bytes(b"breg-cursor-principal-v3", principal.as_bytes()),
+            Some(issuer) => self.cursors.binding_digest(
+                b"breg-cursor-issuer-principal-v3",
+                &json!({"issuer": issuer, "subject": principal}),
+            ),
+        }
+        .map_err(|_| ReadServiceError::Unavailable)?;
+        let now = now_unix_seconds();
+        let after = if let Some(token) = request.cursor.as_deref() {
+            let decoded = self
+                .cursors
+                .open_external::<PartiesCursor>(token)
+                .map_err(|_| ReadServiceError::CursorInvalid)?;
+            if decoded.kind != "acting-for-parties-v1"
+                || decoded.activation_id != self.expected.activation_id
+                || decoded.principal_reference != principal_reference
+                || decoded.limit != request.limit
+                || decoded.expires_at_unix_seconds <= now
+            {
+                return Err(ReadServiceError::CursorInvalid);
+            }
+            Some((decoded.after_record_type, decoded.after_party))
+        } else {
+            None
+        };
+
+        let _attempt = crate::audit::begin_acting_for_parties_pre_io_audit(
+            &self.audit,
+            &self.expected,
+            &request.claims,
+            &request.correlation,
+        )
+        .await
+        .map_err(|_| ReadServiceError::Unavailable)?;
+
+        let mut grouped: BTreeMap<(String, Uuid), Vec<crate::api::ActingForPartySource>> =
+            BTreeMap::new();
+        if !request.sources.is_empty() {
+            let client = self
+                .pool
+                .get()
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
+            let guarded = begin_registry_transaction(
+                session.client(),
+                self.lock_key,
+                self.lock_timeout,
+                &self.expected,
+            )
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
+            let transaction = guarded.transaction();
+            for source in &request.sources {
+                let Some(first_profile) = source.admitted_profiles.first() else {
+                    continue;
+                };
+                transaction
+                    .execute_typed(
+                        "SELECT set_config('registry.principal', $1, true),
+                                set_config('registry.access_profile', $2, true),
+                                set_config('registry.active_package_revision', $3, true),
+                                set_config('registry.acting_for', '', true)",
+                        &[
+                            (&principal, Type::TEXT),
+                            (&first_profile.as_str(), Type::TEXT),
+                            (&self.expected.activation_id, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| ReadServiceError::Unavailable)?;
+                let helper = crate::membership::parties_function_name(&source.source_record_type);
+                let rows = transaction
+                    .query(
+                        &format!(
+                            "SELECT party,
+                                    to_char(valid_from AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
+                                    to_char(valid_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+                               FROM registry_context.{}()",
+                            quote_identifier(&helper)
+                        ),
+                        &[],
+                    )
+                    .await
+                    .map_err(|_| ReadServiceError::Unavailable)?;
+                for row in rows {
+                    let party: Uuid = row.try_get(0).map_err(|_| ReadServiceError::Unavailable)?;
+                    let valid_from = row
+                        .try_get::<_, Option<String>>(1)
+                        .map_err(|_| ReadServiceError::Unavailable)?
+                        .map(|raw| normalize_rfc3339_utc(&raw))
+                        .transpose()?;
+                    let valid_until = row
+                        .try_get::<_, Option<String>>(2)
+                        .map_err(|_| ReadServiceError::Unavailable)?
+                        .map(|raw| normalize_rfc3339_utc(&raw))
+                        .transpose()?;
+                    grouped
+                        .entry((source.key_record_type.clone(), party))
+                        .or_default()
+                        .push(crate::api::ActingForPartySource {
+                            record_type: source.source_record_type.clone(),
+                            profiles: source.admitted_profiles.clone(),
+                            valid_from,
+                            valid_until,
+                        });
+                }
+            }
+            guarded
+                .commit()
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            session.disarm();
+        }
+
+        let mut parties = Vec::new();
+        let limit = usize::from(request.limit);
+        let mut has_more = false;
+        for ((record_type, party), mut sources) in grouped {
+            if let Some((after_type, after_party)) = &after {
+                if (&record_type, &party) <= (after_type, after_party) {
+                    continue;
+                }
+            }
+            if parties.len() == limit {
+                has_more = true;
+                break;
+            }
+            sources.sort_by(|left, right| {
+                (
+                    &left.record_type,
+                    &left.valid_from,
+                    &left.valid_until,
+                    &left.profiles,
+                )
+                    .cmp(&(
+                        &right.record_type,
+                        &right.valid_from,
+                        &right.valid_until,
+                        &right.profiles,
+                    ))
+            });
+            sources.dedup();
+            parties.push(crate::api::ActingForParty {
+                party,
+                record_type,
+                sources,
+            });
+        }
+
+        let next_cursor = if has_more {
+            let last = parties.last().ok_or(ReadServiceError::Unavailable)?;
+            let expires_at_unix_seconds = now
+                .checked_add(self.cursors.max_age().as_secs())
+                .ok_or(ReadServiceError::Unavailable)?;
+            Some(
+                self.cursors
+                    .seal_external(&PartiesCursor {
+                        kind: "acting-for-parties-v1".to_owned(),
+                        activation_id: self.expected.activation_id.clone(),
+                        principal_reference,
+                        limit: request.limit,
+                        expires_at_unix_seconds,
+                        after_record_type: last.record_type.clone(),
+                        after_party: last.party,
+                    })
+                    .map_err(|_| ReadServiceError::Unavailable)?,
+            )
+        } else {
+            None
+        };
+
+        let entry = crate::audit::acting_for_parties_terminal_entry(
+            self.audit.profile(),
+            &self.expected,
+            &request.claims,
+            parties.len(),
+            request.correlation,
+        )
+        .map_err(|_| ReadServiceError::Unavailable)?;
+        self.audit
+            .append(entry)
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
+
+        Ok(crate::api::ActingForPartiesPage {
+            parties,
+            page_info: crate::api::ActingForPartiesPageInfo {
+                has_more,
+                next_cursor,
+            },
+        })
+    }
+}
+
+fn normalize_rfc3339_utc(raw: &str) -> Result<String, ReadServiceError> {
+    let parsed = parse_rfc3339_utc(raw)?;
+    parsed
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|_| ReadServiceError::Unavailable)
 }
 
 #[cfg(feature = "postgres-test")]
@@ -930,6 +1171,13 @@ impl RecordReadService for PostgresRecordReadService {
         })
     }
 
+    fn list_acting_for_parties(
+        &self,
+        request: crate::api::ActingForPartiesRequest,
+    ) -> ServiceFuture<'_, Result<crate::api::ActingForPartiesPage, ReadServiceError>> {
+        Box::pin(self.execute_acting_for_parties(request))
+    }
+
     fn lookup(
         &self,
         request: RecordReadRequest,
@@ -962,6 +1210,7 @@ impl RecordReadService for PostgresRecordReadService {
                     caller_issuer: request.caller_issuer.as_deref(),
                     selected_access_profile: request.selected_access_profile.as_deref(),
                     purpose_present: request.purpose_present,
+                    acting_for: request.acting_for,
                     correlation: &request.correlation,
                 },
             )
@@ -2115,7 +2364,11 @@ pub(crate) fn strict_claim_context(
         context.purpose().map(str::to_owned),
         row_boundaries,
     )
-    .map(|claims| claims.with_audit_context(context.audit_context().cloned()))
+    .map(|claims| {
+        claims
+            .with_audit_context(context.audit_context().cloned())
+            .with_acting_for(context.acting_for())
+    })
     .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| claims.with_recipients(context.recipients().clone()))
     .and_then(|claims| match context.task_grant() {
@@ -3765,6 +4018,7 @@ mod tests {
                         selected_profile: "public".to_owned(),
                         principal_reference: None,
                         purpose_reference: None,
+                        acting_for_reference: None,
                         row_boundary_reference: digest(),
                         projection_reference: digest(),
                         query_reference: digest(),
@@ -4019,6 +4273,7 @@ mod tests {
                     selected_profile: "public".to_owned(),
                     principal_reference: None,
                     purpose_reference: None,
+                    acting_for_reference: None,
                     row_boundary_reference: digest(),
                     projection_reference: digest(),
                     query_reference: digest(),
@@ -4117,6 +4372,7 @@ mod tests {
                 selected_profile: "public".to_owned(),
                 principal_reference: None,
                 purpose_reference: None,
+                acting_for_reference: None,
                 row_boundary_reference: digest(),
                 projection_reference: digest(),
                 query_reference: digest(),

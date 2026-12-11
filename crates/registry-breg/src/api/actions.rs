@@ -436,27 +436,54 @@ pub(super) async fn dispatch(
         Ok(options) => (options, true),
         Err(_) => (QueryOptions::default(), false),
     };
-    let refusal =
-        |response| action_refusal(mutations, &route, &claims, &options, &correlation, response);
+    let refusal = |acting_for, response| {
+        action_refusal(
+            mutations,
+            &route,
+            &claims,
+            &options,
+            acting_for,
+            &correlation,
+            response,
+        )
+    };
     if !valid_options {
-        return refusal(concealed(FailedCheck::Visibility)).await;
+        return refusal(None, concealed(FailedCheck::Visibility)).await;
     }
-    let surface = match authorize_action_checked(&service, &route, &claims, &options) {
+    let mut surface = match authorize_action_checked(&service, &route, &claims, &options) {
         Ok(surface) => surface,
         Err(ActionAdmissionError::Ambiguous(profiles)) => {
             return crate::correlation::ambiguous_access_profile_response(profiles);
         }
         Err(ActionAdmissionError::Refused(check)) => {
-            return refusal(profile_not_authorized(check)).await;
+            return refusal(None, profile_not_authorized(check)).await;
         }
     };
+    let acting_for = match super::acting_for::parse_and_check_target_acting_for(
+        &service.registry,
+        surface.context.target_memberships().values().flatten(),
+        &claims,
+        &headers,
+    ) {
+        Ok(party) => party,
+        Err(error) => {
+            return refusal(
+                super::acting_for::acting_for_binding_party(&error),
+                super::acting_for::acting_for_binding_problem(&error),
+            )
+            .await;
+        }
+    };
+    if let Some(party) = acting_for {
+        surface.context = surface.context.with_acting_for(Some(party));
+    }
     if !single_content_type(&headers, "application/json") {
-        return refusal(unsupported_media_type()).await;
+        return refusal(acting_for, unsupported_media_type()).await;
     }
     let idempotency_key = if route.kind == ActionRouteKind::Invoke {
         match single_header(&headers, "idempotency-key").filter(|key| valid_idempotency_key(key)) {
             Some(key) => Some(key),
-            None => return refusal(missing_idempotency_key()).await,
+            None => return refusal(acting_for, missing_idempotency_key()).await,
         }
     } else {
         None
@@ -466,13 +493,13 @@ pub(super) async fn dispatch(
             Ok(body) => body,
             // Files are what make a body on a route that takes them this large.
             Err(ActionBodyError::TooLarge) if takes_files(surface.action, route.kind) => {
-                return refusal(fixed_problem(ProblemCode::AttachmentTooLarge)).await;
+                return refusal(acting_for, fixed_problem(ProblemCode::AttachmentTooLarge)).await;
             }
-            Err(_) => return refusal(invalid_request()).await,
+            Err(_) => return refusal(acting_for, invalid_request()).await,
         };
     let parsed = match parse_body(surface.action, route.kind, &body) {
         Ok(parsed) => parsed,
-        Err(error) => return refusal(invalid_action_request(error)).await,
+        Err(error) => return refusal(acting_for, invalid_action_request(error)).await,
     };
     let body_bytes = body.len();
     drop(body);
@@ -499,14 +526,14 @@ pub(super) async fn dispatch(
                         Err(_) => unavailable(),
                     }
                 }
-                Err(response) => refusal(response).await,
+                Err(response) => refusal(acting_for, response).await,
             }
         }
         ActionRouteKind::Invoke => {
             if let Err(error) =
                 crate::mutation::validate_action_attachments(surface.action, &parsed.attachments)
             {
-                return refusal(mutation_problem(error)).await;
+                return refusal(acting_for, mutation_problem(error)).await;
             }
             // Retain the bounded validated inputs for a disclosure-safe re-read
             // only after a field guard has refused and the transaction rolled back.
@@ -611,6 +638,7 @@ async fn action_refusal(
     route: &CompiledActionRoute,
     claims: &VerifiedRequestClaims,
     options: &QueryOptions,
+    acting_for: Option<uuid::Uuid>,
     correlation: &RequestCorrelation,
     response: Response,
 ) -> Response {
@@ -638,6 +666,7 @@ async fn action_refusal(
                 caller_issuer: claims.caller_issuer(),
                 selected_access_profile,
                 purpose_present: claims.purpose().is_some(),
+                acting_for,
                 correlation,
             },
         )

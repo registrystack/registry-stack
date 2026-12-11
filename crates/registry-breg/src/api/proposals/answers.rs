@@ -25,7 +25,7 @@ pub(in crate::api) async fn answer(
     let Ok(selected) = selected_profile(raw_query.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
-    let (action, authority) = match authorize_target(
+    let (action, mut authority) = match authorize_target(
         &service,
         mutations,
         id,
@@ -40,6 +40,19 @@ pub(in crate::api) async fn answer(
         Ok(admitted) => admitted,
         Err(response) => return response,
     };
+    if let Err(response) = bind_proposal_acting_for(
+        &service,
+        mutations,
+        &mut authority,
+        &claims,
+        &headers,
+        HttpMethod::Post,
+        &correlation,
+    )
+    .await
+    {
+        return response;
+    }
     if let Err(error) = mutations.proposal_visible(id, &authority).await {
         return visibility_refusal(mutations, &authority, HttpMethod::Post, &correlation, error)
             .await;

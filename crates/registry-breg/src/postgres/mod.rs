@@ -74,7 +74,10 @@ pub(crate) use context::{
     begin_registry_transaction_with_reason, set_transaction_statement_budget,
     verify_registry_transaction_identity, RegistryLockFailure, RegistryTransactionError,
 };
-pub(crate) use context::{install_spatial_bbox_context, validate_field_value, SpatialBboxContext};
+pub(crate) use context::{
+    install_spatial_bbox_context, validate_field_value, verify_record_acting_for_held,
+    verify_target_acting_for_held, SpatialBboxContext,
+};
 pub use failure::PostgresFailure;
 pub use history_read::PostgresSnapshotReadService;
 #[cfg(feature = "postgres-test")]

@@ -484,6 +484,7 @@ pub struct AuthorizedRequestContext {
     /// Proof for the target grants. The reason text is retained only when the
     /// written type's own grant calls for it.
     reference_reason_validated: bool,
+    acting_for: Option<uuid::Uuid>,
 }
 
 impl AuthorizedRequestContext {
@@ -529,7 +530,18 @@ impl AuthorizedRequestContext {
             caller_issuer: None,
             reference_contexts: Vec::new(),
             reference_reason_validated: false,
+            acting_for: None,
         }
+    }
+
+    pub(crate) fn with_acting_for(mut self, acting_for: Option<uuid::Uuid>) -> Self {
+        self.acting_for = acting_for;
+        self
+    }
+
+    #[must_use]
+    pub fn acting_for(&self) -> Option<uuid::Uuid> {
+        self.acting_for
     }
 
     /// Carry the verified client's consent recipient set into the session
@@ -675,6 +687,10 @@ impl fmt::Debug for AuthorizedRequestContext {
                 &self.task_grant.as_ref().map(|_| "<redacted>"),
             )
             .field("recipient_count", &self.recipients.len())
+            .field(
+                "acting_for",
+                &self.acting_for.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -695,6 +711,7 @@ pub struct AuthorizedActionContext {
     audit_context: Option<crate::audit::RequestAuditContext>,
     task_grant: Option<TaskGrantBinding>,
     caller_issuer: Option<String>,
+    acting_for: Option<uuid::Uuid>,
 }
 
 impl AuthorizedActionContext {
@@ -717,7 +734,18 @@ impl AuthorizedActionContext {
             audit_context: None,
             task_grant: None,
             caller_issuer: None,
+            acting_for: None,
         }
+    }
+
+    pub(crate) fn with_acting_for(mut self, acting_for: Option<uuid::Uuid>) -> Self {
+        self.acting_for = acting_for;
+        self
+    }
+
+    #[must_use]
+    pub fn acting_for(&self) -> Option<uuid::Uuid> {
+        self.acting_for
     }
 
     pub(crate) fn with_target_memberships(
@@ -799,6 +827,10 @@ impl fmt::Debug for AuthorizedActionContext {
             .field("selected_profile", &self.selected_profile)
             .field("target_authority", &self.target_authority)
             .field("result_effects", &self.result_effects)
+            .field(
+                "acting_for",
+                &self.acting_for.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }

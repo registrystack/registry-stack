@@ -552,42 +552,110 @@ pub(crate) fn generate_ddl_with_actions(
     for probe in &membership_probes {
         let boundary = probe.boundary;
         let name = probe.name.clone();
-        let scan = format!(
-            "1 FROM registry_data.{} AS membership WHERE {} AND membership.{} = $1",
-            quote_identifier(&boundary.membership_table),
-            crate::membership::source_predicate(boundary, "membership"),
-            quote_identifier(&boundary.membership_key_column),
-        );
-        let (query, volatility) = if probe.locks {
-            (
-                format!(
-                    "PERFORM {scan} ORDER BY membership.record_id FOR SHARE; authorized := FOUND"
+        if probe.locks {
+            let body = format!(
+                "DECLARE prior_marker text := current_setting('registry.membership_probe', true); BEGIN PERFORM set_config('registry.membership_probe', {}, true); RETURN QUERY SELECT membership.record_id, membership.record_revision FROM registry_data.{} AS membership WHERE {} AND membership.{} = $1 ORDER BY membership.record_id FOR SHARE; PERFORM set_config('registry.membership_probe', COALESCE(prior_marker, ''), true); RETURN; EXCEPTION WHEN OTHERS THEN RAISE; END",
+                quote_literal(&name),
+                quote_identifier(&boundary.membership_table),
+                crate::membership::source_predicate(boundary, "membership"),
+                quote_identifier(&boundary.membership_key_column),
+            );
+            statements.push(DdlStatement {
+                id: format!("registry_context.{name}"),
+                kind: DdlStatementKind::Function,
+                sql: format!(
+                    "CREATE FUNCTION registry_context.{}(uuid) RETURNS TABLE(record_id uuid, record_revision bigint) LANGUAGE plpgsql VOLATILE STRICT SECURITY INVOKER SET search_path = pg_catalog AS {}",
+                    quote_identifier(&name),
+                    quote_literal(&body),
                 ),
-                "VOLATILE",
-            )
+            });
         } else {
-            (
-                format!("SELECT EXISTS (SELECT {scan}) INTO authorized"),
-                "STABLE",
-            )
+            let scan = format!(
+                "1 FROM registry_data.{} AS membership WHERE {} AND membership.{} = $1",
+                quote_identifier(&boundary.membership_table),
+                crate::membership::source_predicate(boundary, "membership"),
+                quote_identifier(&boundary.membership_key_column),
+            );
+            let body = format!(
+                "DECLARE prior_marker text := current_setting('registry.membership_probe', true); authorized boolean; BEGIN PERFORM set_config('registry.membership_probe', {}, true); SELECT EXISTS (SELECT {scan}) INTO authorized; PERFORM set_config('registry.membership_probe', COALESCE(prior_marker, ''), true); RETURN authorized; EXCEPTION WHEN OTHERS THEN RAISE; END",
+                quote_literal(&name),
+            );
+            statements.push(DdlStatement {
+                id: format!("registry_context.{name}"),
+                kind: DdlStatementKind::Function,
+                sql: format!(
+                    "CREATE FUNCTION registry_context.{}(uuid) RETURNS boolean LANGUAGE plpgsql STABLE STRICT SECURITY INVOKER SET search_path = pg_catalog AS {}",
+                    quote_identifier(&name),
+                    quote_literal(&body),
+                ),
+            });
+        }
+        functions.push(DdlFunction {
+            id: format!("registry_context.{name}"),
+            schema: "registry_context".to_owned(),
+            name,
+            arguments: "uuid".to_owned(),
+            runtime_execute: true,
+            spatial_bbox_execute: false,
+        });
+    }
+    // Party-listing probes for `GET /v1/acting-for/parties`: one STABLE invoker
+    // helper per membership source returning active, in-window parties for the
+    // current principal.
+    for entity in entities.values() {
+        let Some(declaration) = entity.membership.as_ref() else {
+            continue;
         };
+        if declaration.profiles.is_empty() {
+            continue;
+        }
+        let Some(predicate) = crate::membership::parties_source_predicate(entity, "membership")
+        else {
+            continue;
+        };
+        let key_col = quote_identifier(&entity.fields[&declaration.key].physical_name);
+        let from_expr = declaration
+            .validity
+            .as_ref()
+            .and_then(|v| v.from.as_deref())
+            .map(|field| {
+                format!(
+                    "membership.{}",
+                    quote_identifier(&entity.fields[field].physical_name)
+                )
+            })
+            .unwrap_or_else(|| "NULL::timestamptz".to_owned());
+        let until_expr = declaration
+            .validity
+            .as_ref()
+            .and_then(|v| v.until.as_deref())
+            .map(|field| {
+                format!(
+                    "membership.{}",
+                    quote_identifier(&entity.fields[field].physical_name)
+                )
+            })
+            .unwrap_or_else(|| "NULL::timestamptz".to_owned());
+        let name = crate::membership::parties_function_name(&entity.id);
         let body = format!(
-            "DECLARE prior_marker text := current_setting('registry.membership_probe', true); authorized boolean; BEGIN PERFORM set_config('registry.membership_probe', {}, true); {query}; PERFORM set_config('registry.membership_probe', COALESCE(prior_marker, ''), true); RETURN authorized; EXCEPTION WHEN OTHERS THEN RAISE; END",
+            "DECLARE prior_marker text := current_setting('registry.membership_probe', true); BEGIN PERFORM set_config('registry.membership_probe', {}, true); RETURN QUERY SELECT membership.{key_col}, {from_expr}, {until_expr} FROM registry_data.{} AS membership WHERE {predicate} ORDER BY membership.{key_col}, membership.record_id; PERFORM set_config('registry.membership_probe', COALESCE(prior_marker, ''), true); RETURN; EXCEPTION WHEN OTHERS THEN RAISE; END",
             quote_literal(&name),
+            quote_identifier(&entity.physical_table),
         );
         statements.push(DdlStatement {
             id: format!("registry_context.{name}"),
             kind: DdlStatementKind::Function,
             sql: format!(
-                "CREATE FUNCTION registry_context.{}(uuid) RETURNS boolean LANGUAGE plpgsql {volatility} STRICT SECURITY INVOKER SET search_path = pg_catalog AS {}",
-                quote_identifier(&name), quote_literal(&body),
+                "CREATE FUNCTION registry_context.{}() RETURNS TABLE(party uuid, valid_from timestamptz, valid_until timestamptz) LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS {}",
+                quote_identifier(&name),
+                quote_literal(&body),
             ),
         });
         functions.push(DdlFunction {
             id: format!("registry_context.{name}"),
             schema: "registry_context".to_owned(),
             name,
-            arguments: "uuid".to_owned(),
+            arguments: String::new(),
             runtime_execute: true,
             spatial_bbox_execute: false,
         });
@@ -1553,6 +1621,7 @@ fn runtime_privileges(
                 | Operation::Reference
         )
     }) || path_select_entities(entities).contains(&entity.id)
+        || entity.membership.is_some()
         || membership_probes
             .iter()
             .any(|probe| probe.boundary.membership_entity == entity.id)
@@ -1746,6 +1815,33 @@ fn membership_source_policies(
             });
         }
         policies.push(select);
+    }
+    if let Some(declaration) = entity.membership.as_ref() {
+        if !declaration.profiles.is_empty() {
+            if let Some(predicate) = crate::membership::parties_source_predicate(
+                entity,
+                &quote_identifier(&entity.physical_table),
+            ) {
+                let name = crate::membership::parties_function_name(&entity.id);
+                policies.push(DdlPolicy {
+                    permissive: true,
+                    name: format!("registry_{name}"),
+                    command: PolicyCommand::Select,
+                    access_profile: declaration
+                        .profiles
+                        .iter()
+                        .next()
+                        .cloned()
+                        .unwrap_or_default(),
+                    applies_to: DdlPolicyRole::Runtime,
+                    using_expression: Some(format!(
+                        "({}) AND ({predicate})",
+                        crate::membership::parties_source_guard(&name, &declaration.profiles),
+                    )),
+                    check_expression: None,
+                });
+            }
+        }
     }
     policies
 }

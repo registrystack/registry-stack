@@ -2080,7 +2080,8 @@ impl PostgresRecordMutationService {
                         Some(IngestionServiceError::RequestInvalidAt(location)),
                     ),
                     MutationError::MembershipPreconditionFailed
-                    | MutationError::MembershipWriteOutsideBoundary => {
+                    | MutationError::MembershipWriteOutsideBoundary
+                    | MutationError::ActingForNotHeld => {
                         crate::correlation::record_refusal_check(
                             registry_platform_authcommon::FailedCheck::Membership, correlation,
                         );
@@ -2447,7 +2448,11 @@ fn strict_claim_context(
         context.purpose().map(str::to_owned),
         row_boundaries,
     )
-    .map(|claims| claims.with_audit_context(context.audit_context().cloned()))
+    .map(|claims| {
+        claims
+            .with_audit_context(context.audit_context().cloned())
+            .with_acting_for(context.acting_for())
+    })
     .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| claims.with_human_identity(context.human_identity().cloned()))
     .and_then(|claims| claims.with_recipients(context.recipients().clone()))
@@ -2503,6 +2508,7 @@ fn strict_action_context(
         claims
             .with_target_memberships(context.target_memberships().clone())
             .with_audit_context(context.audit_context().cloned())
+            .with_acting_for(context.acting_for())
     })
     .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| match context.task_grant() {

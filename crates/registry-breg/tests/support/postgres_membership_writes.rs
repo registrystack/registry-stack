@@ -143,6 +143,22 @@ async fn probe(
     .map(|row| row.get(0))
 }
 
+async fn probe_lock(
+    tx: &Transaction<'_>,
+    function: &registry_breg::generated_ddl::DdlFunction,
+    key: Option<Uuid>,
+) -> Result<Option<(Uuid, i64)>, tokio_postgres::Error> {
+    tx.query_opt(
+        &format!(
+            "SELECT record_id, record_revision FROM registry_context.\"{}\"($1) LIMIT 1",
+            function.name
+        ),
+        &[&key],
+    )
+    .await
+    .map(|row| row.map(|row| (row.get(0), row.get(1))))
+}
+
 #[tokio::test]
 async fn the_target_load_of_a_row_outside_the_callers_memberships_returns_no_row() {
     let fixture = MembershipFixture::create(false).await;
@@ -214,13 +230,17 @@ async fn the_lock_helper_answers_true_for_a_member_and_false_for_an_inactive_or_
     )
     .await
     .unwrap();
-    for (key, answer) in [
-        (Some(MEMBER_KEY), Some(true)),
-        (Some(INACTIVE_KEY), Some(false)),
-        (Some(Uuid::nil()), Some(false)),
-        (None, None),
+    for (key, locked) in [
+        (Some(MEMBER_KEY), true),
+        (Some(INACTIVE_KEY), false),
+        (Some(Uuid::nil()), false),
+        (None, false),
     ] {
-        assert_eq!(probe(&tx, fixture.lock(), key).await.unwrap(), answer);
+        let row = probe_lock(&tx, fixture.lock(), key).await.unwrap();
+        assert_eq!(row.is_some(), locked);
+        if let Some((_, revision)) = row {
+            assert_eq!(revision, 1);
+        }
         let restored: String = tx
             .query_one("SELECT current_setting('registry.membership_probe')", &[])
             .await
@@ -274,7 +294,10 @@ async fn the_membership_lock_policy_exists() {
     }
     assert_eq!(row.get::<_, String>(5), "false");
     assert!(row.get::<_, bool>(6));
-    for (helper, volatility) in [(fixture.ordinary(), "s"), (fixture.lock(), "v")] {
+    for (helper, volatility, is_lock) in [
+        (fixture.ordinary(), "s", false),
+        (fixture.lock(), "v", true),
+    ] {
         let signature = format!("registry_context.{}(uuid)", helper.name);
         let row = fixture
             .database
@@ -282,12 +305,12 @@ async fn the_membership_lock_policy_exists() {
             .query_one(
                 "SELECT r.rolname, NOT (r.rolsuper OR r.rolbypassrls),
                     l.lanname, p.provolatile::text, p.proisstrict,
-                    NOT (p.prosecdef OR p.proleakproof OR p.proretset),
-                    p.proconfig, p.prorettype = 'boolean'::regtype
+                    NOT (p.prosecdef OR p.proleakproof), p.proretset,
+                    p.proconfig, p.prorettype = CASE WHEN $2 THEN 'record'::regtype ELSE 'boolean'::regtype END
              FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner
              JOIN pg_language l ON l.oid = p.prolang
              WHERE p.oid = $1::text::regprocedure",
-                &[&signature],
+                &[&signature, &is_lock],
             )
             .await
             .unwrap();
@@ -297,8 +320,9 @@ async fn the_membership_lock_policy_exists() {
         assert_eq!(row.get::<_, String>(3), volatility);
         assert!(row.get::<_, bool>(4));
         assert!(row.get::<_, bool>(5));
-        assert_eq!(row.get::<_, Vec<String>>(6), ["search_path=pg_catalog"]);
-        assert!(row.get::<_, bool>(7));
+        assert_eq!(row.get::<_, bool>(6), is_lock);
+        assert_eq!(row.get::<_, Vec<String>>(7), ["search_path=pg_catalog"]);
+        assert!(row.get::<_, bool>(8));
     }
     fixture.database.cleanup().await;
 }
@@ -324,10 +348,10 @@ async fn the_runtime_role_can_lock_a_membership_row_it_cannot_update() {
     assert!(row.get::<_, bool>(2));
     let tx = client.transaction().await.unwrap();
     select_profile(&tx).await;
-    assert_eq!(
-        probe(&tx, fixture.lock(), Some(MEMBER_KEY)).await.unwrap(),
-        Some(true)
-    );
+    assert!(probe_lock(&tx, fixture.lock(), Some(MEMBER_KEY))
+        .await
+        .unwrap()
+        .is_some());
     tx.commit().await.unwrap();
     for sql in [
         format!("UPDATE {source} SET {active} = false"),
@@ -358,7 +382,7 @@ async fn the_lock_helper_is_refused_in_a_read_only_transaction() {
             .unwrap(),
         Some(true)
     );
-    let error = probe(&tx, fixture.lock(), Some(MEMBER_KEY))
+    let error = probe_lock(&tx, fixture.lock(), Some(MEMBER_KEY))
         .await
         .unwrap_err();
     assert_eq!(error.code(), Some(&SqlState::READ_ONLY_SQL_TRANSACTION));
@@ -416,10 +440,10 @@ async fn the_lock_blocks_a_removal_until_the_writer_commits() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(
-        probe(&tx, fixture.lock(), Some(MEMBER_KEY)).await.unwrap(),
-        Some(true)
-    );
+    assert!(probe_lock(&tx, fixture.lock(), Some(MEMBER_KEY))
+        .await
+        .unwrap()
+        .is_some());
     let mut remover = pool.get_for_test().await.unwrap();
     let removal = remover.transaction().await.unwrap();
     removal
@@ -475,8 +499,10 @@ async fn the_lock_blocks_a_removal_until_the_writer_commits() {
     let tx = client.transaction().await.unwrap();
     select_profile(&tx).await;
     assert_eq!(
-        probe(&tx, fixture.lock(), Some(MEMBER_KEY)).await.unwrap(),
-        Some(false)
+        probe_lock(&tx, fixture.lock(), Some(MEMBER_KEY))
+            .await
+            .unwrap(),
+        None
     );
     tx.rollback().await.unwrap();
     drop(client);
@@ -528,10 +554,10 @@ async fn assert_index_plan(lock: bool) {
     // The compiler's inner statement is explained under the same profile and
     // marker as the helper. PL/pgSQL PERFORM spells SQL SELECT without a result.
     let scan = if lock {
-        body.split_once("PERFORM 1 FROM")
+        body.split_once("RETURN QUERY SELECT membership.record_id, membership.record_revision FROM")
             .unwrap()
             .1
-            .split_once("; authorized")
+            .split_once("; PERFORM set_config")
             .unwrap()
             .0
     } else {

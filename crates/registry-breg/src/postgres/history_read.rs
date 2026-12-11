@@ -287,6 +287,19 @@ impl PostgresSnapshotReadService {
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
         let transaction = guarded.transaction();
+        if let Some(party) = claims.acting_for() {
+            let held = super::verify_record_acting_for_held(
+                transaction,
+                &plan.entity,
+                claims.access_profile(),
+                party,
+            )
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
+            if !held {
+                return Err(ReadServiceError::ActingForNotHeld);
+            }
+        }
         #[cfg(feature = "postgres-test")]
         if matches!(
             self.fault,
@@ -557,6 +570,8 @@ impl PostgresSnapshotReadService {
                     record_revision: None,
                     result_count: Some(result_count),
                     field_set_reference: Some(field_set_reference),
+                    acting_for: claims.acting_for(),
+                    memberships: Vec::new(),
                     correlation: request.correlation.clone(),
                 },
                 query_reference: binding.map(|binding| binding.query_reference.clone()),
@@ -598,6 +613,7 @@ impl SnapshotReadService for PostgresSnapshotReadService {
                     caller_issuer: request.caller_issuer.as_deref(),
                     selected_access_profile: request.selected_access_profile.as_deref(),
                     purpose_present: request.purpose_present,
+                    acting_for: request.acting_for,
                     correlation: &request.correlation,
                 },
             )
@@ -2090,6 +2106,7 @@ fn cursor_binding(
         selected_profile: request.context.selected_profile().to_owned(),
         principal_reference: references.principal,
         purpose_reference: references.purpose,
+        acting_for_reference: references.acting_for,
         row_boundary_reference: references.row_boundary,
         projection_reference: references.projection,
         query_reference: references.query,

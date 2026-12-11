@@ -7,7 +7,7 @@ use crate::model::CompiledMembershipBoundary;
 pub(super) type LockKey = (String, Uuid);
 
 #[derive(Default)]
-pub(super) struct MembershipLocks(BTreeMap<LockKey, bool>);
+pub(super) struct MembershipLocks(BTreeMap<LockKey, Option<(Uuid, i64)>>);
 
 impl MembershipLocks {
     pub(super) fn collect(
@@ -30,7 +30,7 @@ impl MembershipLocks {
     ) -> Result<Self, MutationError> {
         let mut answers = BTreeMap::new();
         for (helper, key) in keys {
-            let answer = probe(transaction, &helper, key).await?;
+            let answer = probe_lock(transaction, &helper, key).await?;
             answers.insert((helper, key), answer);
         }
         Ok(Self(answers))
@@ -42,12 +42,90 @@ impl MembershipLocks {
         boundary: &CompiledMembershipBoundary,
         key: Option<Uuid>,
     ) -> bool {
-        key.is_some_and(|key| {
-            self.0.get(&(
+        self.locked_row(profile, boundary, key).is_some()
+    }
+
+    pub(super) fn locked_row(
+        &self,
+        profile: &str,
+        boundary: &CompiledMembershipBoundary,
+        key: Option<Uuid>,
+    ) -> Option<crate::audit::AuditedMembershipRow> {
+        let key = key?;
+        let (record_id, record_revision) = self
+            .0
+            .get(&(
                 lock_function_name(profile, &boundary.membership_entity),
                 key,
-            )) == Some(&true)
+            ))?
+            .as_ref()
+            .copied()?;
+        Some(crate::audit::AuditedMembershipRow {
+            record_type: boundary.membership_entity.clone(),
+            record_id,
+            record_revision,
         })
+    }
+}
+
+pub(super) async fn probe_lock(
+    transaction: &Transaction<'_>,
+    helper: &str,
+    key: Uuid,
+) -> Result<Option<(Uuid, i64)>, MutationError> {
+    let row = transaction
+        .query_opt(
+            &format!(
+                "SELECT record_id, record_revision FROM registry_context.{}($1) LIMIT 1",
+                quote_identifier(helper)
+            ),
+            &[&key],
+        )
+        .await
+        .map_err(map_database_error)?;
+    match row {
+        Some(row) => Ok(Some((
+            row.try_get(0).map_err(map_database_error)?,
+            row.try_get(1).map_err(map_database_error)?,
+        ))),
+        None => Ok(None),
+    }
+}
+
+pub(crate) async fn verify_record_acting_for_held(
+    transaction: &Transaction<'_>,
+    entity: &CompiledEntity,
+    profile: &str,
+    party: Uuid,
+) -> Result<(), MutationError> {
+    let held = crate::postgres::verify_record_acting_for_held(transaction, entity, profile, party)
+        .await
+        .map_err(map_database_error)?;
+    if held {
+        Ok(())
+    } else {
+        Err(MutationError::ActingForNotHeld)
+    }
+}
+
+pub(crate) async fn verify_target_acting_for_held(
+    transaction: &Transaction<'_>,
+    profile: &str,
+    target_memberships: &BTreeMap<String, Vec<CompiledMembershipBoundary>>,
+    party: Uuid,
+) -> Result<(), MutationError> {
+    let held = crate::postgres::verify_target_acting_for_held(
+        transaction,
+        profile,
+        target_memberships,
+        party,
+    )
+    .await
+    .map_err(map_database_error)?;
+    if held {
+        Ok(())
+    } else {
+        Err(MutationError::ActingForNotHeld)
     }
 }
 
@@ -283,6 +361,25 @@ impl<'a> RecordMembership<'a> {
             .iter()
             .zip(keys)
             .all(|(boundary, key)| self.locks.allows(self.profile, boundary, *key))
+    }
+
+    pub(super) fn audited_memberships(&self) -> Vec<crate::audit::AuditedMembershipRow> {
+        let mut rows = BTreeSet::new();
+        for boundary in self.boundaries {
+            let helper = lock_function_name(self.profile, &boundary.membership_entity);
+            for ((locked_helper, _), locked) in &self.locks.0 {
+                if locked_helper == &helper {
+                    if let Some((record_id, record_revision)) = *locked {
+                        rows.insert(crate::audit::AuditedMembershipRow {
+                            record_type: boundary.membership_entity.clone(),
+                            record_id,
+                            record_revision,
+                        });
+                    }
+                }
+            }
+        }
+        rows.into_iter().collect()
     }
 }
 

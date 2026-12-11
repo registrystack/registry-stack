@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 pub(crate) struct CursorBindingReferences {
     pub(crate) principal: Option<String>,
     pub(crate) purpose: Option<String>,
+    pub(crate) acting_for: Option<String>,
     pub(crate) row_boundary: String,
     pub(crate) projection: String,
     pub(crate) spatial: Option<String>,
@@ -60,6 +61,12 @@ pub(crate) fn references(
     let purpose_reference = context
         .purpose()
         .map(|purpose| cursors.binding_digest_bytes(b"breg-cursor-purpose-v3", purpose.as_bytes()))
+        .transpose()?;
+    let acting_for_reference = context
+        .acting_for()
+        .map(|party| {
+            cursors.binding_digest_bytes(b"breg-cursor-acting-for-v3", party.to_string().as_bytes())
+        })
         .transpose()?;
     let row_boundary_reference = cursors.binding_digest(
         b"breg-cursor-row-boundary-v3",
@@ -124,6 +131,7 @@ pub(crate) fn references(
     Ok(CursorBindingReferences {
         principal: principal_reference,
         purpose: purpose_reference,
+        acting_for: acting_for_reference,
         row_boundary: row_boundary_reference,
         projection: projection_reference,
         spatial: spatial_reference,

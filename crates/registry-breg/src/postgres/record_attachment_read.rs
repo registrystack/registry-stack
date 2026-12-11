@@ -84,6 +84,19 @@ impl PostgresRecordReadService {
             #[cfg(feature = "postgres-test")]
             self.outrun_request_deadline_for_test(transaction.transaction())
                 .await?;
+            if let Some(party) = claims.acting_for() {
+                let held = super::super::verify_record_acting_for_held(
+                    transaction.transaction(),
+                    &plan.entity,
+                    claims.access_profile(),
+                    party,
+                )
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+                if !held {
+                    return Err(ReadServiceError::ActingForNotHeld);
+                }
+            }
             install_evaluation_date(transaction.transaction(), &self.registry, None).await?;
             // The record's own GET source relation answers visibility, so row
             // boundaries, consent and lifecycle apply exactly as on GET.

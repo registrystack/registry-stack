@@ -201,6 +201,7 @@ struct ProposalMembershipLocks {
     candidate_refusal: Option<MutationError>,
     proofs: BTreeSet<super::membership::LockKey>,
     sources: BTreeSet<String>,
+    audited: BTreeSet<crate::audit::AuditedMembershipRow>,
 }
 
 impl ProposalMembershipLocks {
@@ -211,6 +212,10 @@ impl ProposalMembershipLocks {
             }
         }
         Ok(())
+    }
+
+    fn audited_memberships(&self) -> Vec<crate::audit::AuditedMembershipRow> {
+        self.audited.iter().cloned().collect()
     }
 }
 
@@ -596,15 +601,9 @@ impl MutationTransaction {
         let action = proposal_action(registry, input.action_id)?;
         validate_attachment_authority(action, input.authority, attachment)?;
         let id = input.proposal_id.ok_or(MutationError::InvalidRequest)?;
-        let guarded = begin_proposal_transaction(
-            client,
-            self.lock_key,
-            self.lock_timeout,
-            &self.expected,
-            input.authority,
-        )
-        .await
-        .map_err(|_| MutationError::Unavailable)?;
+        let guarded = self
+            .begin_proposal_transaction(client, input.authority)
+            .await?;
         guarded
             .set_statement_budget(deadline.saturating_duration_since(tokio::time::Instant::now()))
             .await
@@ -759,6 +758,8 @@ impl MutationTransaction {
                 // Optional review disclosures use fixed markers; their
                 // released values never reach the journal.
                 field_set_reference: disclosure.field_set_reference.map(str::to_owned),
+                acting_for: authority.common.acting_for(),
+                memberships: Vec::new(),
                 correlation: correlation.clone(),
             },
         )?;
@@ -1112,6 +1113,35 @@ impl MutationTransaction {
         ))
     }
 
+    /// Open a Proposal transaction and, when `Registry-Acting-For` is set on
+    /// `authority`, verify upfront that the caller holds an active, in-window
+    /// membership for that party under every target membership source.
+    pub(crate) async fn begin_proposal_transaction<'a>(
+        &self,
+        client: &'a mut Client,
+        authority: &ProposalAuthority,
+    ) -> Result<crate::postgres::GuardedTransaction<'a>, MutationError> {
+        let guarded = begin_proposal_transaction(
+            client,
+            self.lock_key,
+            self.lock_timeout,
+            &self.expected,
+            authority,
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+        if let Some(party) = authority.common.acting_for() {
+            super::membership::verify_target_acting_for_held(
+                guarded.transaction(),
+                authority.common.access_profile(),
+                authority.target_memberships(),
+                party,
+            )
+            .await?;
+        }
+        Ok(guarded)
+    }
+
     pub(crate) fn proposal_etag(
         &self,
         document: &ProposalDocument,
@@ -1126,6 +1156,9 @@ impl MutationTransaction {
             })).collect::<Vec<_>>()});
         if let Some(issuer) = authority.common.caller_issuer() {
             payload["callerIssuer"] = json!(issuer);
+        }
+        if let Some(party) = authority.common.acting_for() {
+            payload["actingFor"] = json!(party.to_string());
         }
         let canonical = canonicalize_json(&payload).map_err(|_| MutationError::Unavailable)?;
         let digest = self
@@ -1188,6 +1221,17 @@ impl MutationTransaction {
             },
         ) {
             return Err(MutationError::AuthorizationRefused(check));
+        }
+        if let Some(party) = authority.common.acting_for() {
+            if document
+                .header
+                .acting_for_party
+                .is_some_and(|recorded| recorded != party)
+            {
+                return Err(MutationError::AuthorizationRefused(
+                    registry_platform_authcommon::FailedCheck::RowBoundary,
+                ));
+            }
         }
         self.check_proposal_targets(tx, registry, document, authority, lock_targets)
             .await
@@ -1379,15 +1423,9 @@ impl MutationTransaction {
         let action = proposal_action(registry, input.action_id)?;
         validate_recovery_actor(action, input)?;
         let id = input.proposal_id.ok_or(MutationError::InvalidRequest)?;
-        let guarded = begin_proposal_transaction(
-            client,
-            self.lock_key,
-            self.lock_timeout,
-            &self.expected,
-            input.authority,
-        )
-        .await
-        .map_err(|_| MutationError::Unavailable)?;
+        let guarded = self
+            .begin_proposal_transaction(client, input.authority)
+            .await?;
         let tx = guarded.transaction();
         // Message receipt checks and erasure serialize on the Proposal state
         // row. Take that lock before looking up a possible Apply receipt.
@@ -1422,6 +1460,7 @@ impl MutationTransaction {
                 disclosure,
                 None,
                 None,
+                Vec::new(),
             )?;
             check_current_proposal_grant(input.authority)?;
             guarded
@@ -1547,15 +1586,9 @@ impl MutationTransaction {
     ) -> Result<MutationOutcome, MutationError> {
         let action = proposal_action(registry, input.action_id)?;
         validate_recovery_actor(action, &input)?;
-        let guarded = begin_proposal_transaction(
-            client,
-            self.lock_key,
-            self.lock_timeout,
-            &self.expected,
-            input.authority,
-        )
-        .await
-        .map_err(|_| MutationError::Unavailable)?;
+        let guarded = self
+            .begin_proposal_transaction(client, input.authority)
+            .await?;
         guarded
             .set_statement_budget(deadline.saturating_duration_since(tokio::time::Instant::now()))
             .await
@@ -1668,6 +1701,7 @@ impl MutationTransaction {
                 disclosure,
                 None,
                 None,
+                Vec::new(),
             )?;
             check_current_proposal_grant(input.authority)?;
             guarded
@@ -1708,6 +1742,7 @@ impl MutationTransaction {
                     &action.id,
                     id,
                     &self.proposal_owner_of(&input.authority.common),
+                    input.authority.common.acting_for(),
                 )
                 .await?;
                 proposal_store::save_draft_input(
@@ -2573,6 +2608,7 @@ impl MutationTransaction {
                 ProposalReadDisclosure::default(),
                 None,
                 None,
+                Vec::new(),
             )?;
             if tokio::time::Instant::now() >= deadline {
                 return Err(MutationError::Unavailable);
@@ -2714,6 +2750,9 @@ impl MutationTransaction {
             disclosure,
             bound_subject.as_deref(),
             added_form_entry,
+            membership
+                .as_ref()
+                .map_or_else(Vec::new, ProposalMembershipLocks::audited_memberships),
         )?;
         // A write records which message and which side, never its text.
         let entry = match message_id {
@@ -2815,6 +2854,7 @@ impl MutationTransaction {
         disclosure: ProposalReadDisclosure,
         bound_subject: Option<&str>,
         added_form_entry: Option<(Uuid, Vec<String>)>,
+        memberships: Vec<crate::audit::AuditedMembershipRow>,
     ) -> Result<AuditEntry, MutationError> {
         let terminal = TerminalAudit {
             context: input.authority.common.audit_context().cloned(),
@@ -2835,6 +2875,8 @@ impl MutationTransaction {
             record_revision: None,
             result_count: Some(usize::from(count)),
             field_set_reference: disclosure.field_set_reference.map(str::to_owned),
+            acting_for: input.authority.common.acting_for(),
+            memberships,
             correlation: input.correlation.clone(),
         };
         let entry = if outcome == TerminalAuditOutcome::Refused {
@@ -3167,6 +3209,7 @@ impl MutationTransaction {
         let mut observed = BTreeMap::new();
         let mut proofs = BTreeSet::new();
         let mut sources = BTreeSet::new();
+        let mut audited = BTreeSet::new();
         for ((entity_id, record_id), revision) in frozen_scope(frozen)? {
             let boundaries = authority.target_membership(&entity_id);
             if boundaries.is_empty() {
@@ -3224,6 +3267,9 @@ impl MutationTransaction {
                     *key,
                 ));
                 sources.insert(boundary.membership_entity.clone());
+                if let Some(row) = locks.locked_row(profile, boundary, Some(*key)) {
+                    audited.insert(row);
+                }
             }
             true
         };
@@ -3255,6 +3301,7 @@ impl MutationTransaction {
             candidate_refusal,
             proofs,
             sources,
+            audited,
         }))
     }
 
@@ -3753,6 +3800,14 @@ impl MutationTransaction {
                 record_revision: *revision,
             })
             .collect::<Vec<_>>();
+        let change_context = crate::history_context::ChangeContext::attach_acting_for(
+            None,
+            document
+                .header
+                .acting_for_party
+                .or_else(|| authority.common.acting_for()),
+        )
+        .map_err(|_| MutationError::InvalidRequest)?;
         allocate_revision_commit(
             tx,
             CommitAllocation {
@@ -3761,7 +3816,7 @@ impl MutationTransaction {
                     actor_reference: &binding.principal_reference,
                     request_reference: &binding.request_reference,
                 },
-                change_context: None,
+                change_context: change_context.as_ref(),
                 members: &members,
             },
         )
@@ -4345,6 +4400,9 @@ impl MutationTransaction {
             "createdAt":document.created_at,"links":{}});
         if let Some(title) = &document.action_title {
             value["title"] = json!(title);
+        }
+        if let Some(party) = document.header.acting_for_party {
+            value["actingFor"] = json!(party.to_string());
         }
         // The party whose entry admitted the caller; staff reads carry none.
         if let Some(party) = current.party {
@@ -5885,6 +5943,7 @@ mod disclosure_tests {
                 applier_reference: None,
                 application_reason_present: false,
                 subject_reference: None,
+                acting_for_party: None,
             },
         };
         let authority_for = |issuer: Option<&str>| {

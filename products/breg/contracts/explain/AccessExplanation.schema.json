@@ -356,6 +356,26 @@
           "membershipBoundaries": {
             "$ref": "#/$defs/MembershipBoundaries"
           },
+          "actingFor": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "keyRecordTypes",
+              "usable"
+            ],
+            "properties": {
+              "keyRecordTypes": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/LocalId"
+                }
+              },
+              "usable": {
+                "type": "boolean"
+              }
+            }
+          },
           "rowBoundaries": {
             "type": "array",
             "x-registry-passthrough": "The inspector retains the direct boundary list. Membership restrictions appear in membershipBoundaries."

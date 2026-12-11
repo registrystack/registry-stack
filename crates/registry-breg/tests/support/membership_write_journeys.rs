@@ -3416,6 +3416,10 @@ async fn automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lo
         "permissions":{"proposals":[{"action":"propose-facility","operations":["apply"],
             "party":"owner","targets":targets}]}
     });
+    project["recordTypes"]["membership"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("human-recovery"));
     let fixture = Fixture::configured(Duration::from_secs(10), project, Vec::new(), |service| {
         service
     })
@@ -4468,14 +4472,31 @@ async fn every_membership_helper_restores_the_probe_marker_beside_the_steward_po
         .unwrap();
         let mut granted = 0;
         for helper in &helpers {
-            let answer: bool = tx
-                .query_one(
+            let answer: bool = if helper.starts_with("membership_parties_") {
+                !tx.query(
+                    &format!("SELECT party FROM registry_context.\"{helper}\"()"),
+                    &[],
+                )
+                .await
+                .unwrap()
+                .is_empty()
+            } else if helper.starts_with("membership_lock_") {
+                tx.query_opt(
+                    &format!("SELECT record_id FROM registry_context.\"{helper}\"($1) LIMIT 1"),
+                    &[&allowed],
+                )
+                .await
+                .unwrap()
+                .is_some()
+            } else {
+                tx.query_one(
                     &format!("SELECT registry_context.\"{helper}\"($1)"),
                     &[&allowed],
                 )
                 .await
                 .unwrap()
-                .get(0);
+                .get(0)
+            };
             granted += usize::from(answer);
             let marker: String = tx
                 .query_one("SELECT current_setting('registry.membership_probe')", &[])
@@ -4548,14 +4569,31 @@ async fn every_membership_helper_restores_the_probe_marker_beside_the_steward_po
     .await
     .unwrap();
     for helper in &helpers {
-        let answer: bool = tx
-            .query_one(
+        let answer: bool = if helper.starts_with("membership_parties_") {
+            !tx.query(
+                &format!("SELECT party FROM registry_context.\"{helper}\"()"),
+                &[],
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        } else if helper.starts_with("membership_lock_") {
+            tx.query_opt(
+                &format!("SELECT record_id FROM registry_context.\"{helper}\"($1) LIMIT 1"),
+                &[&allowed],
+            )
+            .await
+            .unwrap()
+            .is_some()
+        } else {
+            tx.query_one(
                 &format!("SELECT registry_context.\"{helper}\"($1)"),
                 &[&allowed],
             )
             .await
             .unwrap()
-            .get(0);
+            .get(0)
+        };
         assert!(!answer, "{helper} granted through an inactive stewardship");
     }
     tx.rollback().await.unwrap();
@@ -4856,6 +4894,10 @@ async fn a_current_member_replays_a_stored_patch_and_a_create_only_create() {
             "rowBoundaries":[{"field":"id","membership":"membership"}]
         }]}
     });
+    project["recordTypes"]["membership"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("creator"));
     let fixture =
         Fixture::configured(Duration::from_secs(2), project, vec![], |service| service).await;
     let member = fixture.member();

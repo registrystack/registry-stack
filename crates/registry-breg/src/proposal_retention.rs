@@ -1767,6 +1767,8 @@ fn retention_terminal_entry(
                 usize::try_from(count).map_err(|_| ProposalRetentionError::Unavailable)?,
             ),
             field_set_reference: Some(RETENTION_REFERENCE.to_owned()),
+            acting_for: None,
+            memberships: Vec::new(),
             correlation,
         },
     )

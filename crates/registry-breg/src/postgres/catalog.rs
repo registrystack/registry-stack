@@ -1646,15 +1646,37 @@ async fn verify_closed_ambient_catalog(
                                     AND p.proisstrict
                                     AND p.provolatile = 'i'
                                     AND p.proconfig = ARRAY['search_path=pg_catalog'])
-                                OR (p.proname ~ '^membership_(target_|lock_)?[0-9a-f]{24}$'
+                                OR (p.proname ~ '^membership_(target_)?[0-9a-f]{24}$'
                                     AND ('registry_context.' || p.proname || '(uuid)') = ANY($6::text[])
                                     AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'uuid'
                                     AND p.prorettype = 'boolean'::regtype
                                     AND NOT p.proretset
                                     AND NOT p.prosecdef
-                                    AND p.provolatile::text = CASE WHEN p.proname ~ '^membership_lock_' THEN 'v' ELSE 's' END
+                                    AND p.provolatile = 's'
                                     AND p.prokind = 'f'
                                     AND p.proisstrict AND NOT p.proleakproof
+                                    AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+                                    AND p.proconfig = ARRAY['search_path=pg_catalog'])
+                                OR (p.proname ~ '^membership_lock_[0-9a-f]{24}$'
+                                    AND ('registry_context.' || p.proname || '(uuid)') = ANY($6::text[])
+                                    AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'uuid'
+                                    AND p.prorettype = 'record'::regtype
+                                    AND p.proretset
+                                    AND NOT p.prosecdef
+                                    AND p.provolatile = 'v'
+                                    AND p.prokind = 'f'
+                                    AND p.proisstrict AND NOT p.proleakproof
+                                    AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+                                    AND p.proconfig = ARRAY['search_path=pg_catalog'])
+                                OR (p.proname ~ '^membership_parties_[0-9a-f]{24}$'
+                                    AND ('registry_context.' || p.proname || '()') = ANY($6::text[])
+                                    AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''
+                                    AND p.prorettype = 'record'::regtype
+                                    AND p.proretset
+                                    AND NOT p.prosecdef
+                                    AND p.provolatile = 's'
+                                    AND p.prokind = 'f'
+                                    AND NOT p.proleakproof
                                     AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
                                     AND p.proconfig = ARRAY['search_path=pg_catalog'])
                                 OR (p.proname ~ '^consent_[0-9a-f]{24}$'

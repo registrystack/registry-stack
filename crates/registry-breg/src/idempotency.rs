@@ -659,24 +659,31 @@ fn audit_reference(
 /// binding reference digests together with the canonical request digest.
 pub(crate) fn binding_claim_context(context: &ClaimContext) -> Result<Value, IdempotencyError> {
     let principal = context.principal().ok_or(IdempotencyError::InvalidInput)?;
-    let value = json!({
+    let mut value = json!({
         "entityId": context.entity_id(),
         "principal": principal,
         "selectedAccessProfile": context.access_profile(),
         "verifiedPurpose": context.purpose(),
         "rowBoundaries": binding_boundaries(context.row_boundaries()),
     });
+    if let Some(acting_for) = context.acting_for() {
+        value["actingFor"] = json!(acting_for.to_string());
+    }
     Ok(value)
 }
 
 fn binding_action_context(context: &ActionClaimContext) -> Value {
-    json!({
+    let mut value = json!({
         "actionId": context.action_id(),
         "principal": context.principal(),
         "selectedAccessProfile": context.access_profile(),
         "verifiedPurpose": context.purpose(),
         "taskGrant": context.task_grant(),
-    })
+    });
+    if let Some(acting_for) = context.acting_for() {
+        value["actingFor"] = json!(acting_for.to_string());
+    }
+    value
 }
 
 fn binding_boundaries(boundaries: &[RowBoundaryContext]) -> Vec<Value> {
@@ -736,13 +743,19 @@ pub(crate) fn canonical_claim_context(
             }))
         })
         .collect::<Result<Vec<_>, IdempotencyError>>()?;
-    let value = json!({
+    let mut value = json!({
         "entityId": context.entity_id(),
         "principalReference": principal_reference,
         "selectedAccessProfile": context.access_profile(),
         "verifiedPurpose": context.purpose(),
         "rowBoundaries": row_boundaries,
     });
+    if let Some(acting_for) = context.acting_for() {
+        let acting_for_reference =
+            crate::audit::acting_for_reference(&key_hasher, package_revision, acting_for)
+                .map_err(|_| IdempotencyError::InvalidInput)?;
+        value["actingForReference"] = json!(acting_for_reference);
+    }
     Ok(value)
 }
 
@@ -759,12 +772,19 @@ pub(crate) fn canonical_action_context(
         context.caller_issuer(),
     )
     .map_err(|_| IdempotencyError::InvalidInput)?;
-    Ok(json!({
+    let mut value = json!({
         "actionId": context.action_id(),
         "principalReference": principal_reference,
         "selectedAccessProfile": context.access_profile(),
         "verifiedPurpose": context.purpose(),
-    }))
+    });
+    if let Some(acting_for) = context.acting_for() {
+        let acting_for_reference =
+            crate::audit::acting_for_reference(&key_hasher, package_revision, acting_for)
+                .map_err(|_| IdempotencyError::InvalidInput)?;
+        value["actingForReference"] = json!(acting_for_reference);
+    }
+    Ok(value)
 }
 
 fn canonical_boundary_references(

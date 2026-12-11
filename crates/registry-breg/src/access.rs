@@ -1018,6 +1018,11 @@ pub struct RowReachExplanation {
     pub row_boundaries: Vec<RowBoundarySource>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub membership_boundaries: Vec<ExpandedMembershipBoundarySource>,
+    /// Whether `Registry-Acting-For` can be used on this grant and which party
+    /// Record types its membership entries key on. Present when the grant has
+    /// at least one membership boundary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<ActingForExplanation>,
     pub owner_only: bool,
     /// The Proposal party the grant is bound to, for a Proposal target.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1026,6 +1031,13 @@ pub struct RowReachExplanation {
     /// It is an additional grant and never becomes ordinary Record CRUD.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_target_authority: Option<ActionTargetAuthorityExplanation>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActingForExplanation {
+    pub key_record_types: Vec<String>,
+    pub usable: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1096,6 +1108,28 @@ fn row_reach(
                    memberships: Vec<ExpandedMembershipBoundarySource>,
                    party: Option<crate::contract::ProposalParty>,
                    action_target_authority| {
+        let acting_for = if memberships.is_empty() {
+            None
+        } else {
+            let mut key_record_types = BTreeSet::new();
+            for entry in &memberships {
+                if let Some(source) = entities.get(&entry.membership_entity) {
+                    if let Some(FieldTypeSource::Reference { target, .. }) = source
+                        .fields
+                        .get(&entry.membership_key_field)
+                        .map(|field| &field.field_type)
+                    {
+                        key_record_types.insert(target.clone());
+                    }
+                }
+            }
+            let key_record_types: Vec<String> = key_record_types.into_iter().collect();
+            let usable = key_record_types.len() == 1;
+            Some(ActingForExplanation {
+                key_record_types,
+                usable,
+            })
+        };
         reach.push(RowReachExplanation {
             entity: entity.to_owned(),
             profile: profile.to_owned(),
@@ -1109,6 +1143,7 @@ fn row_reach(
             },
             row_boundaries: boundaries.to_vec(),
             membership_boundaries: memberships,
+            acting_for,
             owner_only: party == Some(crate::contract::ProposalParty::Owner),
             party,
             action_target_authority,

@@ -440,6 +440,7 @@ async fn refusal_for_operation(
             caller_issuer: claims.caller_issuer(),
             selected_access_profile: selected,
             purpose_present: claims.purpose().is_some(),
+            acting_for: None,
             correlation,
         },
     )
@@ -640,6 +641,8 @@ async fn dispatch(
                     record_revision: None,
                     result_count: Some(count),
                     field_set_reference: None,
+                    acting_for: None,
+                    memberships: Vec::new(),
                     correlation: correlation.clone(),
                 },
                 query_reference,
@@ -1128,6 +1131,7 @@ fn listing_binding(
             b"breg-statistical-purpose-v1",
             &json!(context.purpose()),
         )?),
+        acting_for_reference: None,
         row_boundary_reference: digest(
             b"breg-statistical-boundaries-v1",
             &boundary_value(context),
