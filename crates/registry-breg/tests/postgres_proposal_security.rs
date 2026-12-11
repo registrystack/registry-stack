@@ -85,6 +85,27 @@ fn source(membership: bool) -> Value {
     source
 }
 
+/// Remove a profile from the project and from the membership source that
+/// lists it, so the source keeps naming only declared profiles.
+fn remove_profile(project: &mut Value, id: &str) {
+    project["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove(id);
+    project["recordTypes"]["membership"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|profile| profile != id);
+}
+
+/// List a profile on the membership source its grants are bounded by.
+fn list_membership_profile(project: &mut Value, id: &str) {
+    project["recordTypes"]["membership"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(id));
+}
+
 /// A profile bounded through `membership` cannot also write it, so a
 /// separate administrator with the same token keeps the membership rows, and
 /// reads the organisations a row may name.
@@ -1988,6 +2009,7 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
             "operations":["get","get-task-grant-context"],"party":"owner",
             "readableContextFields":["changes","currentName","proposedName"],
             "targets":[{"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]}]}]}}));
+    list_membership_profile(&mut source, "task-context");
     let fixture =
         client_http::ClientFixture::start_with_mutations(compile(source), clerk(), |service| {
             service.with_review_result_source(review_binding())
@@ -2789,8 +2811,9 @@ async fn frozen_changes_inspection_covers_patch_and_create_without_applying_or_r
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review_context_checks_each_frozen_membership_and_saved_document() {
     let mut project = source(true);
+    remove_profile(&mut project, "task-reviewer");
+    list_membership_profile(&mut project, "member-review");
     let profiles = project["accessProfiles"].as_object_mut().unwrap();
-    profiles.remove("task-reviewer");
     let clerk_permissions = &mut profiles.get_mut("clerk").unwrap()["permissions"];
     clerk_permissions["actions"][0]["targets"]
         .as_array_mut()
@@ -3022,10 +3045,7 @@ async fn attachment_membership_accounting_requires_accepted_refusal_audit() {
     }
 
     let mut project = source(true);
-    project["accessProfiles"]
-        .as_object_mut()
-        .unwrap()
-        .remove("task-reviewer");
+    remove_profile(&mut project, "task-reviewer");
     // A submitted Create checks membership against the frozen after-image.
     // Loading an existing target can return a generic 412 before that probe.
     let action = &mut project["actions"]["correct-name"];
@@ -3170,10 +3190,7 @@ async fn attachment_membership_accounting_requires_accepted_refusal_audit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn submitted_create_membership_controls_attachments_answers_and_commands() {
     let mut project = source(true);
-    project["accessProfiles"]
-        .as_object_mut()
-        .unwrap()
-        .remove("task-reviewer");
+    remove_profile(&mut project, "task-reviewer");
     project["reviewAuthorities"] =
         json!({"casework":{"protocol":"id.registrystack.org/protocols/review/v1"}});
     let action = &mut project["actions"]["correct-name"];
@@ -3212,6 +3229,7 @@ async fn submitted_create_membership_controls_attachments_answers_and_commands()
         "permissions":{"proposals":[{"action":"correct-name","operations":["get-task-grant-context"],
             "readableContextFields":["proposedName"],"targets":targets}]}
     });
+    list_membership_profile(&mut project, "task-context");
     let fixture = client_http::ClientFixture::start_with_mutations(
         compile(project),
         human_clerk(),
