@@ -913,6 +913,7 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
       'documents-citizen': { actorKind: 'human', accessProfiles: { documents: ['citizen'] } },
       'documents-staff': { actorKind: 'human', accessProfiles: { documents: ['staff'] } },
       'documents-reader': { actorKind: 'human', accessProfiles: { documents: ['reader'] } },
+      'documents-operations': { actorKind: 'human', accessProfiles: { documents: ['operations'] } },
       'messaging-case-notices': { actorKind: 'service', accessProfiles: { messaging: ['case-notices'] } },
       'messaging-operations': { actorKind: 'human', accessProfiles: { messaging: ['operations'] } },
       'scheduling-reader': { actorKind: 'service', accessProfiles: { scheduling: ['reads'] } },
@@ -991,6 +992,11 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
         subject: 'starter-partner',
         client: 'partner-portal',
         roles: ['documents-reader'],
+      },
+      'doc-operator': {
+        subject: 'starter-operations',
+        client: 'operations-console',
+        roles: ['documents-operations'],
       },
       'case-system': {
         subject: 'case-system',
