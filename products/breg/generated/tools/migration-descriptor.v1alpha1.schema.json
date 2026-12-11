@@ -53,6 +53,7 @@
         "entity-read-paths-changed",
         "entity-change-control-changed",
         "entity-disclosure-conditions-changed",
+        "field-api-name-changed",
         "derived-field-changed",
         "record-attachment-slot-added",
         "record-attachment-slot-removed",

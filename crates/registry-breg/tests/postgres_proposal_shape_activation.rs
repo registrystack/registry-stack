@@ -202,6 +202,7 @@ async fn client_with_audit_key(
 #[derive(Clone, Copy, Debug)]
 enum Change {
     OptionalField,
+    OptionalFieldOnly,
     Pattern,
     Type,
     Classification,
@@ -313,12 +314,16 @@ async fn shape_journey(change: Change) {
         "only the first request is approved"
     );
     assert_eq!(counts.get::<_, i64>(2), 0, "neither request applied");
-    if !matches!(change, Change::DisplayOnly | Change::EventRecordOnly) {
+    if !matches!(
+        change,
+        Change::DisplayOnly | Change::EventRecordOnly | Change::OptionalFieldOnly
+    ) {
         source["actions"]["correct-name"]["execution"]["proposal"]["review"]["policy"]["digest"] =
             json!(format!("sha256:{}", "c".repeat(64)));
     }
     match change {
-        Change::OptionalField => source["recordTypes"]["target"]["fields"]
+        Change::OptionalField | Change::OptionalFieldOnly => source["recordTypes"]["target"]
+            ["fields"]
             .as_array_mut()
             .unwrap()
             .push(
@@ -348,6 +353,22 @@ async fn shape_journey(change: Change) {
     }
     use registry_platform_config::Posture;
     let candidate = shape_package::candidate(&fixture, &source, Posture::Production).await;
+    if matches!(change, Change::OptionalFieldOnly) {
+        // The change set holds one optional field and nothing else, the case
+        // the unattended answer must still send to a person, because the
+        // Action that writes `target` gets another definition revision.
+        let codes: Vec<_> = candidate
+            .manifest()
+            .migration_plan
+            .changes
+            .iter()
+            .map(|change| change.code)
+            .collect();
+        assert_eq!(
+            codes,
+            [registry_breg::package::CompiledRegistryChangeCode::FieldAddedOptional]
+        );
+    }
     if matches!(change, Change::DisplayOnly) {
         let development = shape_package::candidate(&fixture, &source, Posture::Development).await;
         let prepare = |candidate| {
@@ -643,6 +664,10 @@ async fn shape_journey(change: Change) {
 #[tokio::test]
 async fn optional_field_and_policy_change_cannot_retain_old_shape_approval() {
     shape_journey(Change::OptionalField).await;
+}
+#[tokio::test]
+async fn an_optional_field_alone_blocks_waiting_requests() {
+    shape_journey(Change::OptionalFieldOnly).await;
 }
 #[tokio::test]
 async fn tighter_pattern_and_policy_change_require_fresh_review() {

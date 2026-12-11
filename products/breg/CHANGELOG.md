@@ -10,7 +10,10 @@
   only optional fields whose column carries no check, pattern, index or
   foreign key, with widened checks on encrypted fields beside them, whose
   statements are all of a recognised safe shape and whose governed model
-  differs only by those fields. An access or disclosure change, an added or
+  differs only by those fields, on Record types no Proposal Action writes.
+  A changed Proposal Action definition revision is
+  `breg.unattended.frozen-proposals-affected`, because apply blocks the
+  Proposals frozen under the old revision and withdraws their Reviews. An access or disclosure change, an added or
   changed derived relation, a changed time zone or review authority, a new
   Record type, a lock-or-rewrite risk, an unrecognised statement, a reviewed
   migration, a database left in maintenance, a model change no listed change
@@ -22,9 +25,9 @@
 
 - `bregctl diff` and the package change set list changes to disclosure
   conditions, a mutation policy, membership, consent requirements, lookups,
-  read paths and inverse names, batch limits, a Record type's dataset and a
-  derived field's type or classification, each as an access or disclosure
-  change. Behaviour change for package authors: a reviewed successor that
+  read paths and inverse names, batch limits, a Record type's dataset, a
+  derived field's type or classification and a field's API name
+  (`field-api-name-changed`), each as an access or disclosure change. Behaviour change for package authors: a reviewed successor that
   also makes one of these changes now has to claim it in a descriptor's
   `covers` list, and `migration.review.coverage-refused` names each
   unclaimed change. An added optional field whose column carries a

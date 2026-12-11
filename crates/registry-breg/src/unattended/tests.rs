@@ -55,9 +55,20 @@ fn active_and_candidate(
     fingerprint: &str,
     active_release: Option<&str>,
 ) -> (VerifiedPredecessorPackage, VerifiedPackage) {
+    active_and_candidate_from(parent, MINIMAL, successor, fingerprint, active_release)
+}
+
+/// As [`active_and_candidate`], with `active_source` as the active package.
+fn active_and_candidate_from(
+    parent: &Path,
+    active_source: &str,
+    successor: &str,
+    fingerprint: &str,
+    active_release: Option<&str>,
+) -> (VerifiedPredecessorPackage, VerifiedPackage) {
     let active_root = parent.join("active");
     prepare_package(request(
-        MINIMAL,
+        active_source,
         FINGERPRINT,
         None,
         PackageMigrationPlanInput::InitialCompiledDdl,
@@ -124,6 +135,24 @@ fn codes(reasons: &[UnattendedReason]) -> Vec<&'static str> {
     reasons.iter().map(|reason| reason.code).collect()
 }
 
+const PROPOSAL_ACTION_START: &str = "  register-contact:\n";
+const PROPOSAL_ACTION_END: &str = "\naccessProfiles:\n";
+const PROPOSAL_START_GRANT: &str = "        - action: register-contact\n          operations: [start]\n          targets:\n            - recordType: contact\n              rowBoundaries:\n                - field: jurisdiction\n                  claim: jurisdiction\n                  operator: equals\n";
+const PROPOSAL_GRANTS: &str = "      proposals:\n";
+
+/// The minimal example without its Proposal Action, so no Proposal is frozen
+/// under a revision that hashes the contact fields.
+fn without_proposal_action(source: &str) -> String {
+    let start = source.find(PROPOSAL_ACTION_START).unwrap();
+    let end = source.find(PROPOSAL_ACTION_END).unwrap();
+    let mut source = format!("{}{}", &source[..start], &source[end + 1..]);
+    assert_eq!(source.matches(PROPOSAL_START_GRANT).count(), 1);
+    source = source.replace(PROPOSAL_START_GRANT, "");
+    let grants = source.find(PROPOSAL_GRANTS).unwrap();
+    source.truncate(grants);
+    source
+}
+
 fn with_optional_field(source: &str) -> String {
     assert_eq!(source.matches(LAST_CONTACT_FIELD).count(), 1);
     source.replace(
@@ -133,7 +162,17 @@ fn with_optional_field(source: &str) -> String {
 }
 
 #[test]
-fn an_optional_field_applies_unattended() {
+fn an_optional_field_no_proposal_action_writes_applies_unattended() {
+    let parent = tempfile::tempdir().unwrap();
+    let base = without_proposal_action(MINIMAL);
+    let reasons = successor_reasons_from(parent.path(), &base, &with_optional_field(&base));
+    assert_eq!(reasons, Vec::new());
+}
+
+#[test]
+fn an_optional_field_a_proposal_action_writes_needs_a_person() {
+    // `register-contact` creates a contact, so its revision hashes the
+    // contact fields. Apply would block its draft and submitted Proposals.
     let parent = tempfile::tempdir().unwrap();
     let (active, candidate) = active_and_candidate(
         parent.path(),
@@ -145,14 +184,32 @@ fn an_optional_field_applies_unattended() {
         candidate.manifest().migration_plan.changes[0].code,
         CompiledRegistryChangeCode::FieldAddedOptional
     );
-    // The fingerprint differs because the change adds a column, which the
-    // listed change explains within one compiler release.
     let reasons = unattended_reasons(
         &plan(PlannedActivation::Successor),
         &candidate,
         Some(&active),
     );
+    assert_eq!(codes(&reasons), [FROZEN_PROPOSALS_AFFECTED], "{reasons:?}");
+    assert!(reasons[0].message.contains("`register-contact`"));
+}
+
+#[test]
+fn a_proposal_revision_computed_differently_needs_a_person() {
+    // A rebuild with no change by a release that computes the revision
+    // another way differs only in that digest.
+    let model = |revision: &str| {
+        serde_json::json!({"actionInventory": {"actions": [
+            {"id": "register-contact", "definitionRevision": revision,
+             "execution": {"mode": "proposal", "proposal": {}}},
+            {"id": "update-contact-email", "definitionRevision": revision,
+             "execution": {"mode": "immediate"}}
+        ]}})
+    };
+    let mut reasons = Vec::new();
+    proposal_revision_reasons(&model("sha256:a"), &model("sha256:a"), &mut reasons);
     assert_eq!(reasons, Vec::new());
+    proposal_revision_reasons(&model("sha256:a"), &model("sha256:b"), &mut reasons);
+    assert_eq!(codes(&reasons), [FROZEN_PROPOSALS_AFFECTED], "{reasons:?}");
 }
 
 /// The minimal example with `field` appended to the contact record type.
@@ -324,9 +381,11 @@ fn a_change_across_compiler_releases_with_another_fingerprint_needs_a_person() {
         env!("CARGO_PKG_VERSION_MAJOR"),
         env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap() - 1
     );
-    let (active, candidate) = active_and_candidate(
+    let minimal = without_proposal_action(MINIMAL);
+    let (active, candidate) = active_and_candidate_from(
         parent.path(),
-        &with_optional_field(MINIMAL),
+        &minimal,
+        &with_optional_field(&minimal),
         OTHER_FINGERPRINT,
         Some(&previous_minor),
     );
@@ -601,11 +660,15 @@ fn with_project(source: &str, addition: &str) -> String {
 
 #[test]
 fn a_changed_timezone_beside_an_optional_field_needs_a_person() {
+    let minimal = without_proposal_action(MINIMAL);
     let parent = tempfile::tempdir().unwrap();
     let reasons = successor_reasons_from(
         parent.path(),
-        &with_project(MINIMAL, "  timezone: UTC\n"),
-        &with_optional_field(&with_project(MINIMAL, "  timezone: Asia/Colombo\n")),
+        &with_project(minimal.as_str(), "  timezone: UTC\n"),
+        &with_optional_field(&with_project(
+            minimal.as_str(),
+            "  timezone: Asia/Colombo\n",
+        )),
     );
     assert_eq!(codes(&reasons), [TIMEZONE_CHANGED], "{reasons:?}");
 }
@@ -621,12 +684,13 @@ fn with_registry(source: &str, addition: &str) -> String {
 
 #[test]
 fn a_changed_review_authority_beside_an_optional_field_needs_a_person() {
+    let minimal = without_proposal_action(MINIMAL);
     let parent = tempfile::tempdir().unwrap();
     let reasons = successor_reasons_from(
         parent.path(),
-        &with_registry(MINIMAL, REVIEW_AUTHORITY),
+        &with_registry(minimal.as_str(), REVIEW_AUTHORITY),
         &with_optional_field(&with_registry(
-            MINIMAL,
+            minimal.as_str(),
             &format!("{REVIEW_AUTHORITY}{SECOND_REVIEW_AUTHORITY}"),
         )),
     );
@@ -639,12 +703,15 @@ fn a_changed_review_authority_beside_an_optional_field_needs_a_person() {
 
 #[test]
 fn a_label_edit_beside_an_optional_field_needs_a_person() {
+    let minimal = without_proposal_action(MINIMAL);
     let parent = tempfile::tempdir().unwrap();
     let reasons = successor_reasons_from(
         parent.path(),
-        MINIMAL,
+        minimal.as_str(),
         &with_optional_field(
-            &MINIMAL.replace("    label: Contact\n", "    label: Institutional contact\n"),
+            &minimal
+                .as_str()
+                .replace("    label: Contact\n", "    label: Institutional contact\n"),
         ),
     );
     assert_eq!(codes(&reasons), [UNCLASSIFIED_CHANGE], "{reasons:?}");
@@ -654,14 +721,15 @@ const FIRST_CONTACT_FIELD: &str = "    fields:\n      - id: name\n";
 
 #[test]
 fn an_optional_field_before_existing_fields_needs_a_person() {
+    let minimal = without_proposal_action(MINIMAL);
     // The stored fields no longer extend the source view's columns, so the
     // views are dropped and recreated.
     let parent = tempfile::tempdir().unwrap();
-    assert_eq!(MINIMAL.matches(FIRST_CONTACT_FIELD).count(), 1);
+    assert_eq!(minimal.as_str().matches(FIRST_CONTACT_FIELD).count(), 1);
     let reasons = successor_reasons_from(
         parent.path(),
-        MINIMAL,
-        &MINIMAL.replace(
+        minimal.as_str(),
+        &minimal.as_str().replace(
             FIRST_CONTACT_FIELD,
             "    fields:\n      - id: phone\n        type: string\n        maximumLength: 40\n        classification: internal\n      - id: name\n",
         ),
@@ -673,12 +741,13 @@ fn an_optional_field_before_existing_fields_needs_a_person() {
 
 #[test]
 fn an_optional_field_with_a_pattern_needs_a_person() {
+    let minimal = without_proposal_action(MINIMAL);
     let parent = tempfile::tempdir().unwrap();
     let reasons = successor_reasons_from(
         parent.path(),
-        MINIMAL,
+        minimal.as_str(),
         &with_field(
-            MINIMAL,
+            minimal.as_str(),
             "      - id: code\n        type: string\n        maximumLength: 12\n        pattern: \"^[A-Z]+$\"\n        classification: internal\n",
         ),
     );
@@ -723,4 +792,157 @@ fn only_a_plain_added_column_is_recognised() {
         DdlStatementKind::Index,
         r#"CREATE INDEX "i" ON registry_data."t" ("c")"#
     )));
+}
+
+#[test]
+fn a_replaced_view_and_a_dropped_policy_are_recognised() {
+    let statement = |kind, sql: &str| DdlStatement {
+        id: "statement".to_owned(),
+        kind,
+        sql: sql.to_owned(),
+    };
+    for (kind, sql) in [
+        (
+            DdlStatementKind::View,
+            r#"CREATE OR REPLACE VIEW registry_source."contact" AS SELECT 1"#,
+        ),
+        (
+            DdlStatementKind::View,
+            r#"CREATE OR REPLACE VIEW registry_derived."summary" AS SELECT 1"#,
+        ),
+        (
+            DdlStatementKind::Policy,
+            r#"DROP POLICY IF EXISTS "registry_proposal_0a" ON registry_data."t""#,
+        ),
+        (
+            DdlStatementKind::Policy,
+            r#"DROP POLICY IF EXISTS "registry_action_rls_0a_select" ON registry_data."t""#,
+        ),
+    ] {
+        assert!(
+            recognised_unattended_statement(&statement(kind, sql)),
+            "{sql}"
+        );
+    }
+    for (kind, sql) in [
+        (
+            DdlStatementKind::View,
+            r#"CREATE OR REPLACE VIEW public."contact" AS SELECT 1"#,
+        ),
+        (
+            DdlStatementKind::Policy,
+            r#"DROP POLICY IF EXISTS "registry_proposal_0a" ON registry_data."t" CASCADE"#,
+        ),
+        (
+            DdlStatementKind::Policy,
+            r#"DROP POLICY IF EXISTS "registry_disclosure_0a" ON registry_data."t""#,
+        ),
+        (
+            DdlStatementKind::Policy,
+            r#"CREATE POLICY "p" ON registry_data."t" USING (true)"#,
+        ),
+    ] {
+        assert!(
+            !recognised_unattended_statement(&statement(kind, sql)),
+            "{sql}"
+        );
+    }
+}
+
+const SECRET_NOTE: &str =
+    "      - id: secret-note\n        apiName: secretNote\n        type: text\n        maximumLength: 40\n        classification: restricted\n        encrypted: true\n";
+
+fn with_secret_note(source: &str, note: &str) -> String {
+    with_field(source, note.trim_end_matches('\n'))
+}
+
+/// `with_secret_note`, then the optional `phone` field after it.
+fn with_secret_note_and_phone(source: &str, note: &str) -> String {
+    let with_note = with_secret_note(source, note);
+    assert_eq!(with_note.matches("encrypted: true\nactions:").count(), 1);
+    with_note.replace(
+        "encrypted: true\nactions:",
+        "encrypted: true\n      - id: phone\n        type: string\n        maximumLength: 40\n        classification: internal\n\nactions:",
+    )
+}
+
+#[test]
+fn a_widened_encrypted_field_beside_an_optional_field_applies_unattended() {
+    let parent = tempfile::tempdir().unwrap();
+    let base = with_secret_note(&without_proposal_action(MINIMAL), SECRET_NOTE);
+    let widened = SECRET_NOTE.replace("maximumLength: 40", "maximumLength: 80");
+    let candidate = with_secret_note_and_phone(&without_proposal_action(MINIMAL), &widened);
+    let reasons = successor_reasons_from(parent.path(), &base, &candidate);
+    assert_eq!(reasons, Vec::new());
+}
+
+#[test]
+fn a_renamed_api_name_on_a_widened_encrypted_field_needs_a_person() {
+    // Restoring the widened field restores only its type, so another edit
+    // to the same field stays visible.
+    let parent = tempfile::tempdir().unwrap();
+    let base = with_secret_note(&without_proposal_action(MINIMAL), SECRET_NOTE);
+    let renamed = SECRET_NOTE
+        .replace("maximumLength: 40", "maximumLength: 80")
+        .replace("apiName: secretNote", "apiName: renamedSecretNote");
+    let candidate = with_secret_note_and_phone(&without_proposal_action(MINIMAL), &renamed);
+    let reasons = successor_reasons_from(parent.path(), &base, &candidate);
+    assert_eq!(
+        codes(&reasons),
+        [ACCESS_OR_DISCLOSURE_CHANGE],
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn an_added_field_is_removed_from_the_comparison_only_when_plain() {
+    use crate::package::{
+        CompiledRegistryChange, CompiledRegistryChangeClass, CompiledRegistryChangeTarget,
+        CompiledRegistryChangeTargetKind,
+    };
+    let change = CompiledRegistryChange {
+        class: CompiledRegistryChangeClass::CompatibleAdditive,
+        code: CompiledRegistryChangeCode::FieldAddedOptional,
+        target: CompiledRegistryChangeTarget {
+            kind: CompiledRegistryChangeTargetKind::Field,
+            record_type_id: Some("contact".to_owned()),
+            member_id: Some("phone".to_owned()),
+        },
+    };
+    let active = serde_json::json!({"recordTypes": {"contact": {"fields": {}}}});
+    let with = |extra: serde_json::Value| {
+        let mut field = serde_json::json!({"id": "phone", "fieldType": {"type": "boolean"}});
+        for (key, value) in extra.as_object().unwrap() {
+            field[key] = value.clone();
+        }
+        serde_json::json!({"recordTypes": {"contact": {"fields": {"phone": field}}}})
+    };
+    let reasons = |candidate: &serde_json::Value| {
+        let mut reasons = Vec::new();
+        unexplained_model_reasons(
+            &active,
+            candidate,
+            std::slice::from_ref(&change),
+            &mut reasons,
+        );
+        codes(&reasons)
+    };
+    assert_eq!(reasons(&with(serde_json::json!({}))), Vec::<&str>::new());
+    assert_eq!(
+        reasons(&with(serde_json::json!({"encryption": {}}))),
+        Vec::<&str>::new()
+    );
+    for extra in [
+        serde_json::json!({"generate": {}}),
+        serde_json::json!({"validTimeRole": "from"}),
+        serde_json::json!({"relationship": {}}),
+        serde_json::json!({"pattern": "^a$"}),
+        serde_json::json!({"encryption": {"blindIndex": {}}}),
+    ] {
+        assert_eq!(
+            reasons(&with(extra.clone())),
+            [UNCLASSIFIED_CHANGE],
+            "{extra}"
+        );
+    }
 }

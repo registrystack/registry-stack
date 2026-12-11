@@ -1656,10 +1656,11 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                             // catalog, as startup checks it, instead of
                             // leaving that to the first start after an image
                             // change.
-                            let maintenance = connection.maintenance_snapshot().await.map(|snapshot| {
-                                snapshot.maintenance_status != "ready"
-                                    || snapshot.maintenance_target_package_digest.is_some()
-                            });
+                            let maintenance =
+                                connection.maintenance_snapshot().await.map(|snapshot| {
+                                    snapshot.maintenance_status != "ready"
+                                        || snapshot.maintenance_target_package_digest.is_some()
+                                });
                             let finding = match (current, maintenance) {
                                 (_, Err(error)) => Err(error),
                                 (_, Ok(true)) => Ok(Some(MAINTENANCE_NOT_READY_FINDING)),

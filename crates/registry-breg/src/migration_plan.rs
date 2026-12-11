@@ -3276,6 +3276,7 @@ pub fn covers_are_metadata_only(covers: &[ReviewedChangeCover]) -> bool {
         matches!(
             cover.code,
             CompiledRegistryChangeCode::EntityRouteChanged
+                | CompiledRegistryChangeCode::FieldApiNameChanged
                 | CompiledRegistryChangeCode::EntityMutationModeChanged
                 | CompiledRegistryChangeCode::EntityClassificationChanged
                 | CompiledRegistryChangeCode::EntityAccessRequirementsChanged

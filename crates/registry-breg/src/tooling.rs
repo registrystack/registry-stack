@@ -165,6 +165,9 @@ fn classify_change(
         | Code::EntityChangeControlChanged
         | Code::EntityDisclosureConditionsChanged
         | Code::DerivedFieldChanged => DiffClassification::AccessChange,
+        // A renamed field is a changed public address, as a renamed Record
+        // type is.
+        Code::FieldApiNameChanged => DiffClassification::AccessChange,
         _ => match change.class {
             BaseClass::CompatibleAdditive => DiffClassification::CompatibleAdditive,
             BaseClass::DataBackfillRequired => DiffClassification::DataBackfillRequired,

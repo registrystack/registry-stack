@@ -410,6 +410,7 @@ pub enum CompiledRegistryChangeCode {
     EntityReadPathsChanged,
     EntityChangeControlChanged,
     EntityDisclosureConditionsChanged,
+    FieldApiNameChanged,
     DerivedFieldChanged,
     RecordAttachmentSlotAdded,
     RecordAttachmentSlotRemoved,
@@ -1848,8 +1849,11 @@ fn compare_entity_authority(
         // no request, grant or table reads.
         source_module: _,
         module_origins: _,
-        // Projections of `fields` and `physical_table`, which are compared.
-        stored_fields: _,
+        // Compared here: a stored field's API name lives only here.
+        stored_fields,
+        // The order of the stored fields, which decides the source view's
+        // column order. A reorder drops and recreates that view, which the
+        // generated statements show.
         source_relation: _,
         // Presentation, excluded from every execution identity.
         display: _,
@@ -1948,6 +1952,27 @@ fn compare_entity_authority(
         *canonical_id != candidate.canonical_id,
         CompiledRegistryChangeCode::EntityClassificationChanged,
     );
+    // A stored field's API name is part of the Record type's public
+    // contract, and a reference field's relationship takes its name. A
+    // field both sides keep can be renamed with no other change.
+    for previous_field in stored_fields {
+        let renamed = candidate.stored_fields.iter().any(|candidate_field| {
+            candidate_field.logical.id == previous_field.logical.id
+                && candidate_field.logical.api_name != previous_field.logical.api_name
+        });
+        if renamed {
+            push_change(
+                changes,
+                CompiledRegistryChangeClass::AccessOrDisclosureChange,
+                CompiledRegistryChangeCode::FieldApiNameChanged,
+                target(
+                    CompiledRegistryChangeTargetKind::Field,
+                    Some(entity_id),
+                    Some(previous_field.logical.id.as_str()),
+                ),
+            );
+        }
+    }
     // A derived field arrives or leaves with its derived relation, which
     // `compare_derived_relations` lists. A field both sides keep can change
     // its type or classification without its relation changing.
@@ -7139,5 +7164,139 @@ mod spatial_projection_migration_tests {
 
     fn statement<'a>(plan: &'a MigrationPlan, id: &str) -> &'a DdlStatement {
         &plan.statements[statement_index(plan, id)]
+    }
+}
+
+#[cfg(test)]
+mod entity_authority_tests {
+    use super::*;
+    use crate::compiler::{compile_project, CompileProfile};
+    use crate::contract::{
+        parse_project_yaml, BatchSource, Classification, FieldTypeSource,
+        MembershipDeclarationSource,
+    };
+    use crate::model::{
+        CompiledConsentRequirement, CompiledDerivedField, CompiledLogicalField, CompiledReadPath,
+        CompiledSelectorProfile,
+    };
+
+    fn contact() -> CompiledEntity {
+        let project = parse_project_yaml(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../products/breg/examples/minimal/registry.yaml"
+        )))
+        .unwrap();
+        compile_project(&project, &[], CompileProfile::Authoring)
+            .unwrap()
+            .entities()["contact"]
+            .clone()
+    }
+
+    fn derived_field(classification: Classification) -> CompiledDerivedField {
+        CompiledDerivedField {
+            logical: CompiledLogicalField {
+                id: "eligible".to_owned(),
+                api_name: "eligible".to_owned(),
+                sql_name: "eligible".to_owned(),
+                field_type: FieldTypeSource::Boolean,
+                classification,
+                encryption: None,
+            },
+            display: Default::default(),
+            derivation_id: "summary".to_owned(),
+        }
+    }
+
+    fn codes(
+        previous: &CompiledEntity,
+        candidate: &CompiledEntity,
+    ) -> Vec<CompiledRegistryChangeCode> {
+        let mut changes = Vec::new();
+        compare_entity_authority("contact", previous, candidate, &mut changes);
+        assert!(changes
+            .iter()
+            .all(|change| change.class == CompiledRegistryChangeClass::AccessOrDisclosureChange));
+        changes.into_iter().map(|change| change.code).collect()
+    }
+
+    /// Each authored member the change set used to skip lists its own access
+    /// or disclosure change, so `diff` and reviewed coverage see it.
+    #[test]
+    fn each_compared_entity_member_names_its_change() {
+        use CompiledRegistryChangeCode as Code;
+        let previous = contact();
+        assert_eq!(codes(&previous, &previous), Vec::new());
+        type Mutation = (Code, fn(&mut CompiledEntity));
+        let mutations: [Mutation; 7] = [
+            (Code::EntityDatasetChanged, |entity| {
+                entity.primary_dataset = Some("archive".to_owned());
+            }),
+            (Code::EntityBatchChanged, |entity| {
+                entity.batch = Some(BatchSource {
+                    maximum_items: 7,
+                    maximum_bytes: 70_000,
+                });
+            }),
+            (Code::EntityMembershipChanged, |entity| {
+                entity.membership = Some(MembershipDeclarationSource {
+                    key: "jurisdiction".to_owned(),
+                    principal: "name".to_owned(),
+                    active: "email".to_owned(),
+                });
+            }),
+            (Code::EntityConsentRequirementsChanged, |entity| {
+                entity.consent_requirements.insert(
+                    "directory-editor".to_owned(),
+                    vec![CompiledConsentRequirement {
+                        record: "consent".to_owned(),
+                        on: "id".to_owned(),
+                    }],
+                );
+            }),
+            (Code::EntityLookupsChanged, |entity| {
+                entity.selector_profiles.insert(
+                    "by-name".to_owned(),
+                    CompiledSelectorProfile {
+                        id: "by-name".to_owned(),
+                        fields: vec!["name".to_owned()],
+                    },
+                );
+            }),
+            (Code::EntityReadPathsChanged, |entity| {
+                entity.read_paths.insert(
+                    "offices".to_owned(),
+                    CompiledReadPath {
+                        id: "offices".to_owned(),
+                        through: "office".to_owned(),
+                        to: "office".to_owned(),
+                        route: "offices".to_owned(),
+                        source_ref: "id".to_owned(),
+                        target_ref: "contact".to_owned(),
+                    },
+                );
+            }),
+            (Code::DerivedFieldChanged, |entity| {
+                entity.derived_fields.insert(
+                    "eligible".to_owned(),
+                    derived_field(Classification::Internal),
+                );
+            }),
+        ];
+        let mut renamed = previous.clone();
+        renamed.stored_fields[0].logical.api_name = "renamed".to_owned();
+        assert_eq!(codes(&previous, &renamed), [Code::FieldApiNameChanged]);
+        for (code, mutate) in mutations {
+            let mut candidate = previous.clone();
+            mutate(&mut candidate);
+            let mut previous = previous.clone();
+            if code == Code::DerivedFieldChanged {
+                // A derived field is compared where both sides keep it.
+                previous.derived_fields.insert(
+                    "eligible".to_owned(),
+                    derived_field(Classification::Restricted),
+                );
+            }
+            assert_eq!(codes(&previous, &candidate), [code], "{code:?}");
+        }
     }
 }
