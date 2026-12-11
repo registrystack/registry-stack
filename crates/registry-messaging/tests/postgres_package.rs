@@ -1297,6 +1297,156 @@ async fn a_default_trigger_grant_to_the_runtime_role_is_refused_at_plan_as_at_ap
     }
 }
 
+/// Over a settled split-role activation, `grant` gives the runtime role a
+/// default TRIGGER privilege of the migration role. The plan must refuse it
+/// with the `correction` apply names, and answer unattended once the
+/// correction runs. `cleanup` runs before any assertion, so a failing case
+/// leaves no default privilege or role behind for its neighbours.
+async fn a_default_trigger_grant_is_refused_at_plan_and_cleared_by_its_correction(
+    isolated: &Isolated,
+    migration_role: &str,
+    grant: &str,
+    correction: &str,
+    cleanup: &str,
+) {
+    let deployment = Deployment::new(isolated);
+    let config = deployment.config();
+    apply_activation(&config, &ApplyRequest::default())
+        .await
+        .expect("the initial split-role activation");
+    let granted = isolated.admin.batch_execute(grant).await;
+    let preview = activation_plan(&config).await;
+    let refused = apply_activation(&config, &ApplyRequest::default()).await;
+    let corrected = isolated.admin.batch_execute(correction).await;
+    let settled = activation_plan(&config).await;
+    let cleaned = isolated.admin.batch_execute(cleanup).await;
+    let leftover = isolated
+        .admin
+        .query_one(
+            "SELECT count(*) FROM pg_default_acl d JOIN pg_roles r ON r.oid=d.defaclrole \
+             WHERE r.rolname=$1",
+            &[&migration_role],
+        )
+        .await
+        .map(|row| row.get::<_, i64>(0));
+
+    granted.expect("a default TRIGGER grant");
+    corrected.expect("the correction the plan names");
+    cleaned.expect("remove the default privilege");
+    assert_eq!(
+        leftover.expect("count the migration role's default privileges"),
+        0,
+        "{grant}: a default privilege outlived the case"
+    );
+
+    let preview = preview.expect("a plan over a default TRIGGER grant");
+    assert_eq!(preview.change, ActivationChange::Activate, "{grant}");
+    assert!(!preview.applies_unattended, "{grant}");
+    let refusal = preview
+        .refusals
+        .iter()
+        .find(|refusal| refusal.code == "messagingctl.activation.role-mode-weakened")
+        .unwrap_or_else(|| panic!("{grant}: the plan names apply's refusal"));
+    assert!(refusal.message.contains(correction), "{}", refusal.message);
+    assert_eq!(
+        reason_codes(&preview),
+        [("messaging.unattended.apply-refused", "refusals")],
+        "{grant}"
+    );
+
+    let message = role_mode_weakened(refused.expect_err("apply refuses the default TRIGGER grant"));
+    assert!(message.contains(correction), "{message}");
+
+    let settled = settled.expect("a plan after the correction");
+    assert!(settled.refusals.is_empty(), "{:?}", settled.refusals);
+    assert_eq!(settled.change, ActivationChange::None, "{grant}");
+    assert!(
+        settled.applies_unattended,
+        "{:?}",
+        settled.unattended_reasons
+    );
+}
+
+/// A database-wide default privilege, with no `IN SCHEMA`, reaches the tables
+/// the migration role creates in the Messaging schema as well. Apply refuses
+/// it, so the plan does too. The migration role is this case's own, so the
+/// database-wide privilege touches no other test's tables.
+#[tokio::test]
+async fn a_database_wide_default_trigger_grant_is_refused_at_plan_as_at_apply() {
+    let (isolated, migration_role, runtime_role) = isolated_split_schema().await;
+    a_default_trigger_grant_is_refused_at_plan_and_cleared_by_its_correction(
+        &isolated,
+        &migration_role,
+        &format!(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} \
+             GRANT TRIGGER ON TABLES TO {runtime_role}"
+        ),
+        &format!(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} \
+             REVOKE TRIGGER ON TABLES FROM {runtime_role}"
+        ),
+        &format!(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} \
+             REVOKE ALL ON TABLES FROM {runtime_role}"
+        ),
+    )
+    .await;
+}
+
+/// A default TRIGGER privilege granted to `PUBLIC` reaches every role,
+/// the runtime role among them. Apply refuses it, so the plan does too.
+#[tokio::test]
+async fn a_default_trigger_grant_to_public_is_refused_at_plan_as_at_apply() {
+    let (isolated, migration_role, _runtime_role) = isolated_split_schema().await;
+    let schema = isolated.schema.clone();
+    a_default_trigger_grant_is_refused_at_plan_and_cleared_by_its_correction(
+        &isolated,
+        &migration_role,
+        &format!(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} \
+             GRANT TRIGGER ON TABLES TO PUBLIC"
+        ),
+        &format!(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} \
+             REVOKE TRIGGER ON TABLES FROM PUBLIC"
+        ),
+        &format!(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} \
+             REVOKE ALL ON TABLES FROM PUBLIC"
+        ),
+    )
+    .await;
+}
+
+/// A default TRIGGER privilege granted to a group role reaches the runtime
+/// role through its membership. Apply refuses it, so the plan does too.
+#[tokio::test]
+async fn a_default_trigger_grant_to_a_group_of_the_runtime_role_is_refused_at_plan_as_at_apply() {
+    let (isolated, migration_role, runtime_role) = isolated_split_schema().await;
+    let schema = isolated.schema.clone();
+    let group_role = format!("msg_group_{}", Uuid::new_v4().simple());
+    a_default_trigger_grant_is_refused_at_plan_and_cleared_by_its_correction(
+        &isolated,
+        &migration_role,
+        &format!(
+            "CREATE ROLE {group_role} NOLOGIN; \
+             GRANT {group_role} TO {runtime_role}; \
+             ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} \
+             GRANT TRIGGER ON TABLES TO {group_role}"
+        ),
+        &format!(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} \
+             REVOKE TRIGGER ON TABLES FROM {group_role}"
+        ),
+        &format!(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} \
+             REVOKE ALL ON TABLES FROM {group_role}; \
+             DROP ROLE {group_role}"
+        ),
+    )
+    .await;
+}
+
 /// A single-role activation whose runtime credential then names the
 /// separate runtime role, which still holds the grants an earlier split
 /// apply issued it. Returns the deployment that uses that credential.
