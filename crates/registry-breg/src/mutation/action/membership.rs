@@ -410,6 +410,8 @@ mod tests {
             membership_key_column: String::new(),
             principal_column: String::new(),
             active_column: String::new(),
+            valid_from_column: None,
+            valid_until_column: None,
         }
     }
 

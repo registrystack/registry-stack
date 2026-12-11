@@ -121,5 +121,7 @@ fn boundary(registry: &CompiledRegistry, field: &str) -> CompiledMembershipBound
         membership_key_column: column("organization"),
         principal_column: column("principal"),
         active_column: column("active"),
+        valid_from_column: None,
+        valid_until_column: None,
     }
 }

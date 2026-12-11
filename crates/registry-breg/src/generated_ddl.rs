@@ -504,15 +504,15 @@ pub(crate) fn generate_ddl_with_actions(
         for field_id in spatial_projection_fields(entity) {
             statements.push(spatial_projection_statements(entity, &field_id).create_index);
         }
-        for (id, _, sql) in crate::consent::index_statements(entity)
-            .into_iter()
-            .chain(crate::membership::index_statement(entity))
-        {
+        for (id, _, sql) in crate::consent::index_statements(entity) {
             statements.push(DdlStatement {
                 id,
                 kind: DdlStatementKind::Index,
                 sql,
             });
+        }
+        for (id, kind, _, sql) in crate::membership::uniqueness_statements(entity) {
+            statements.push(DdlStatement { id, kind, sql });
         }
     }
 
@@ -800,6 +800,10 @@ pub(crate) fn generate_ddl_with_actions(
                 .constraints
                 .values()
                 .any(|value| matches!(value, ConstraintSource::TemporalNonOverlap { .. }))
+                || entity
+                    .membership
+                    .as_ref()
+                    .is_some_and(|membership| membership.validity.is_some())
         }),
         requires_postgis,
         statements,

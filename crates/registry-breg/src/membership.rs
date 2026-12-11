@@ -9,7 +9,7 @@ use crate::contract::{
     MembershipRowBoundarySource, Operation, ProposalOperation, RegistryProject, RowBoundarySource,
 };
 use crate::diagnostics::Diagnostic;
-use crate::generated_ddl::{quote_identifier, quote_literal};
+use crate::generated_ddl::{quote_identifier, quote_literal, DdlStatementKind};
 use crate::model::{
     CompiledActionExecution, CompiledActionInventory, CompiledEntity, CompiledMembershipBoundary,
 };
@@ -157,6 +157,11 @@ fn plan_sets_key_unchecked(
                 && matches!(candidate.field_type, FieldTypeSource::Reference { .. })
         })
     };
+    let validity_field = |field: &str| {
+        declaration.validity.as_ref().is_some_and(|validity| {
+            validity.from.as_deref() == Some(field) || validity.until.as_deref() == Some(field)
+        })
+    };
     match &action.plan {
         ActionPlanSource::Fixed { effects } => effects
             .iter()
@@ -171,7 +176,7 @@ fn plan_sets_key_unchecked(
                             || value.from_effect.is_some())
                     } else if effect.operation == Operation::Create {
                         false
-                    } else if *field == declaration.principal {
+                    } else if *field == declaration.principal || validity_field(field) {
                         true
                     } else {
                         *field == declaration.active
@@ -189,6 +194,7 @@ fn plan_sets_key_unchecked(
                     *field == declaration.key
                         || *field == declaration.principal
                         || *field == declaration.active
+                        || validity_field(field)
                 })
             }),
     }
@@ -316,12 +322,21 @@ fn validate_source_key_writes(
 
 /// The fields a membership probe reads on its source row besides its
 /// lifecycle, which only a tombstone changes and so only removes authority.
-fn probe_fields(declaration: &MembershipDeclarationSource) -> [&str; 3] {
-    [
+fn probe_fields(declaration: &MembershipDeclarationSource) -> Vec<&str> {
+    let mut fields = vec![
         declaration.key.as_str(),
         declaration.principal.as_str(),
         declaration.active.as_str(),
-    ]
+    ];
+    if let Some(validity) = &declaration.validity {
+        if let Some(from) = &validity.from {
+            fields.push(from.as_str());
+        }
+        if let Some(until) = &validity.until {
+            fields.push(until.as_str());
+        }
+    }
+    fields
 }
 
 /// The membership sources any entry of `profile` bounds it through.
@@ -601,6 +616,50 @@ fn validate_declaration(
                 declaration.active
             ),
         ));
+    }
+    if let Some(validity) = &declaration.validity {
+        if validity.from.is_none() && validity.until.is_none() {
+            errors.push(Diagnostic::error(
+                "breg.access.membership-validity-fields",
+                &location,
+                "membership.validity must declare at least one of from or until",
+            ));
+        }
+        if let (Some(from), Some(until)) = (&validity.from, &validity.until) {
+            if from == until {
+                errors.push(Diagnostic::error(
+                    "breg.access.membership-validity-fields",
+                    &location,
+                    "membership.validity.from and membership.validity.until must name distinct fields",
+                ));
+            }
+        }
+        for (member, field_id) in [("from", &validity.from), ("until", &validity.until)] {
+            let Some(field_id) = field_id else {
+                continue;
+            };
+            let candidate = field(field_id);
+            if !candidate
+                .is_some_and(|field| matches!(field.field_type, FieldTypeSource::Timestamp))
+            {
+                errors.push(Diagnostic::error(
+                    "breg.access.membership-validity-type",
+                    &location,
+                    &format!(
+                        "membership.validity.{member} must name a stored timestamp field, found {field_id}"
+                    ),
+                ));
+            }
+            if candidate.is_some_and(|field| field.encrypted) {
+                errors.push(Diagnostic::error(
+                    "breg.access.membership-validity-encrypted",
+                    &location,
+                    &format!(
+                        "membership.validity.{member} must name a plaintext stored field, found encrypted field {field_id}"
+                    ),
+                ));
+            }
+        }
     }
     // A membership source's own RLS must never traverse back into the
     // protected root, even through an OR arm. It may be bounded one level
@@ -1059,6 +1118,34 @@ pub(crate) fn resolve_entry(
                 )
             })
     };
+    let valid_from_field = declaration
+        .validity
+        .as_ref()
+        .and_then(|validity| validity.from.clone());
+    let valid_until_field = declaration
+        .validity
+        .as_ref()
+        .and_then(|validity| validity.until.clone());
+    let valid_from_column = valid_from_field
+        .as_deref()
+        .map(|field| {
+            column(
+                "validity.from",
+                field,
+                "breg.access.membership-validity-type",
+            )
+        })
+        .transpose()?;
+    let valid_until_column = valid_until_field
+        .as_deref()
+        .map(|field| {
+            column(
+                "validity.until",
+                field,
+                "breg.access.membership-validity-type",
+            )
+        })
+        .transpose()?;
     Ok((
         CompiledMembershipBoundary {
             field: entry.field.clone(),
@@ -1079,6 +1166,8 @@ pub(crate) fn resolve_entry(
                 &declaration.active,
                 "breg.access.membership-active-type",
             )?,
+            valid_from_column,
+            valid_until_column,
         },
         ExpandedMembershipBoundarySource {
             field: entry.field.clone(),
@@ -1086,6 +1175,8 @@ pub(crate) fn resolve_entry(
             membership_key_field: declaration.key.clone(),
             principal_field: declaration.principal.clone(),
             active_field: declaration.active.clone(),
+            valid_from_field,
+            valid_until_field,
         },
     ))
 }
@@ -1229,11 +1320,26 @@ pub(crate) fn predicate(
 }
 
 pub(crate) fn source_predicate(boundary: &CompiledMembershipBoundary, alias: &str) -> String {
-    format!(
-        "{alias}.record_lifecycle = 'active' AND {alias}.{} = NULLIF(current_setting('registry.principal', true), '') AND {alias}.{} IS TRUE",
-        quote_identifier(&boundary.principal_column),
-        quote_identifier(&boundary.active_column)
-    )
+    let mut clauses = vec![
+        format!("{alias}.record_lifecycle = 'active'"),
+        format!(
+            "{alias}.{} = NULLIF(current_setting('registry.principal', true), '')",
+            quote_identifier(&boundary.principal_column)
+        ),
+        format!(
+            "{alias}.{} IS TRUE",
+            quote_identifier(&boundary.active_column)
+        ),
+    ];
+    if let Some(valid_from) = &boundary.valid_from_column {
+        let col = quote_identifier(valid_from);
+        clauses.push(format!("({alias}.{col} IS NULL OR {alias}.{col} <= now())"));
+    }
+    if let Some(valid_until) = &boundary.valid_until_column {
+        let col = quote_identifier(valid_until);
+        clauses.push(format!("({alias}.{col} IS NULL OR now() < {alias}.{col})"));
+    }
+    clauses.join(" AND ")
 }
 
 pub(crate) fn source_guard(name: &str, profile: &str) -> String {
@@ -1426,24 +1532,130 @@ pub(super) fn append_target_probes(
     }
 }
 
-pub(crate) fn index_statement(entity: &CompiledEntity) -> Option<(String, String, String)> {
-    let declaration = entity.membership.as_ref()?;
+/// The live-row uniqueness statements of a membership source.
+///
+/// Without `validity`, one partial unique index keeps at most one active row
+/// per key and principal. With `validity`, a GiST exclusion constraint over
+/// `tstzrange(from, until, '[)')` prevents overlapping live windows while
+/// allowing staged successors and expired history; when both bounds are
+/// declared, a check constraint rejects inverted or empty windows.
+pub(crate) fn uniqueness_statements(
+    entity: &CompiledEntity,
+) -> Vec<(String, DdlStatementKind, String, String)> {
+    let Some(declaration) = entity.membership.as_ref() else {
+        return Vec::new();
+    };
     let column = |field: &str| quote_identifier(&entity.fields[field].physical_name);
-    let digest = Sha256::digest(format!("breg/membership-index/v1/{}/key", entity.id).as_bytes());
-    let name = format!("breg_membership_key_{}", hex_prefix(&digest, 5));
-    // Unique: one live row per key and principal, so a removal that
-    // deactivates one row always ends that person's access through the key.
+    let table = quote_identifier(&entity.physical_table);
+    let Some(validity) = &declaration.validity else {
+        let digest =
+            Sha256::digest(format!("breg/membership-index/v1/{}/key", entity.id).as_bytes());
+        let name = format!("breg_membership_key_{}", hex_prefix(&digest, 5));
+        // Unique: one live row per key and principal, so a removal that
+        // deactivates one row always ends that person's access through the key.
+        let sql = format!(
+            "CREATE UNIQUE INDEX {} ON registry_data.{table} ({}, {}) WHERE {} IS TRUE AND record_lifecycle = 'active'",
+            quote_identifier(&name),
+            column(&declaration.key),
+            column(&declaration.principal),
+            column(&declaration.active)
+        );
+        return vec![(
+            format!("entity.{}.membership.key-index", entity.id),
+            DdlStatementKind::Index,
+            name,
+            sql,
+        )];
+    };
+
+    let from_expr = validity
+        .from
+        .as_deref()
+        .map(&column)
+        .unwrap_or_else(|| "NULL::timestamptz".to_owned());
+    let until_expr = validity
+        .until
+        .as_deref()
+        .map(&column)
+        .unwrap_or_else(|| "NULL::timestamptz".to_owned());
+    let mut statements = Vec::new();
+    if let (Some(from), Some(until)) = (&validity.from, &validity.until) {
+        let digest = Sha256::digest(
+            format!("breg/membership-index/v1/{}/validity-order", entity.id).as_bytes(),
+        );
+        let name = format!("breg_membership_order_{}", hex_prefix(&digest, 5));
+        let from_col = column(from);
+        let until_col = column(until);
+        let sql = format!(
+            "ALTER TABLE registry_data.{table} ADD CONSTRAINT {} CHECK ({from_col} IS NULL OR {until_col} IS NULL OR {from_col} < {until_col})",
+            quote_identifier(&name),
+        );
+        statements.push((
+            format!("entity.{}.membership.validity-order", entity.id),
+            DdlStatementKind::Constraint,
+            name,
+            sql,
+        ));
+    }
+    let digest =
+        Sha256::digest(format!("breg/membership-index/v1/{}/validity", entity.id).as_bytes());
+    let name = format!("breg_membership_window_{}", hex_prefix(&digest, 5));
     let sql = format!(
-        "CREATE UNIQUE INDEX {} ON registry_data.{} ({}, {}) WHERE {} IS TRUE AND record_lifecycle = 'active'",
+        "ALTER TABLE registry_data.{table} ADD CONSTRAINT {} EXCLUDE USING gist ({} WITH =, {} WITH =, tstzrange({from_expr}, {until_expr}, '[)') WITH &&) WHERE ({} IS TRUE AND record_lifecycle = 'active')",
         quote_identifier(&name),
-        quote_identifier(&entity.physical_table),
         column(&declaration.key),
         column(&declaration.principal),
         column(&declaration.active)
     );
-    Some((
-        format!("entity.{}.membership.key-index", entity.id),
+    statements.push((
+        format!("entity.{}.membership.validity-exclusion", entity.id),
+        DdlStatementKind::Constraint,
         name,
         sql,
-    ))
+    ));
+    statements
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::contract::{parse_project_yaml, EntitySource, MembershipValiditySource};
+
+    /// The authoring grammar already refuses `encrypted` on timestamp fields,
+    /// so the validator check is verified directly when a source bypasses it.
+    #[test]
+    fn encrypted_timestamp_validity_field_is_refused() {
+        let project = parse_project_yaml(include_bytes!(
+            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        ))
+        .expect("membership fixture parses");
+        let mut entities = project
+            .entities
+            .iter()
+            .cloned()
+            .map(|entity| (entity.id.clone(), entity))
+            .collect::<BTreeMap<String, EntitySource>>();
+        let membership = entities.get_mut("membership").expect("membership entity");
+        let mut field = membership.fields[0].clone();
+        field.id = "valid-until".to_owned();
+        field.api_name = None;
+        field.field_type = crate::contract::FieldTypeSource::Timestamp;
+        field.required = false;
+        field.encrypted = true;
+        membership.fields.push(field);
+        membership.membership.as_mut().expect("membership").validity =
+            Some(MembershipValiditySource {
+                from: None,
+                until: Some("valid-until".to_owned()),
+            });
+        let mut errors = Vec::new();
+        super::validate_declaration(&project, &entities["membership"], &entities, &mut errors);
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.code == "breg.access.membership-validity-encrypted"),
+            "expected membership-validity-encrypted, got {errors:?}"
+        );
+    }
 }

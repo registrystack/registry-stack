@@ -1140,3 +1140,93 @@ fn a_function_create_ceiling_and_a_function_proposal_are_refused() {
         failure.diagnostics()
     );
 }
+
+#[test]
+fn validity_window_fields_are_protected_like_principal_on_bounded_grants() {
+    let with_validity = |mut project: Value| {
+        let fields = project["recordTypes"]["membership"]["fields"]
+            .as_array_mut()
+            .unwrap();
+        fields.push(json!({"id":"valid-from","type":"timestamp","classification":"internal"}));
+        fields.push(json!({"id":"valid-until","type":"timestamp","classification":"internal"}));
+        project["recordTypes"]["membership"]["membership"]["validity"] =
+            json!({"from":"valid-from","until":"valid-until"});
+        project
+    };
+
+    // Claim-bounded clerk cannot patch valid-from or valid-until.
+    for field in ["valid-from", "valid-until"] {
+        let mut project = with_validity(with_clerk(json!({
+            "operations": ["get", "patch"],
+            "writableFields": [field]
+        })));
+        project["accessProfiles"][CLERK]["permissions"]["records"][0]["readableFields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(field));
+        assert_refused_at(
+            &project,
+            KEY_WRITE,
+            &format!("recordTypes[id=membership].accessProfiles[id={CLERK}].writableFields"),
+        );
+    }
+
+    // Action create with key from bounded reference input CAN set valid-from and valid-until.
+    let mut create_project = with_validity(clerk_action(
+        json!({"id":"membership","target":{"recordType":"membership"},"operation":"create",
+               "set":{"organization":{"fromInput":"organization"},
+                      "principal":{"fromInput":"principal"},
+                      "valid-from":{"fromInput":"valid-from"},
+                      "valid-until":{"fromInput":"valid-until"},
+                      "active":{"value":true}}}),
+        "immediate",
+    ));
+    create_project["actions"]["change-membership"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"id":"valid-from","type":"timestamp","required":false,"classification":"internal"}),
+            json!({"id":"valid-until","type":"timestamp","required":false,"classification":"internal"}),
+        ]);
+    assert_compiles(&create_project);
+
+    // Action patch of valid-from or valid-until on an existing row is refused for bounded grants.
+    for field in ["valid-from", "valid-until"] {
+        let mut patch_project = with_validity(clerk_action(
+            json!({"id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+                   "set":{field:{"fromInput":field}}}),
+            "immediate",
+        ));
+        patch_project["actions"]["change-membership"]["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"id":field,"type":"timestamp","required":false,"classification":"internal"}),
+            );
+        assert_refused_at(
+            &patch_project,
+            KEY_WRITE,
+            "accessProfiles[id=membership-clerk].permissions.actions[action=change-membership].targets[recordType=membership]",
+        );
+    }
+
+    // A profile bounded by the source cannot patch valid-from or valid-until on that source.
+    for field in ["valid-from", "valid-until"] {
+        let mut member_project = with_validity(member_with_membership_action(
+            json!([{"id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+                   "set":{field:{"fromInput":field}}}]),
+            "immediate",
+        ));
+        member_project["actions"]["change-membership"]["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"id":field,"type":"timestamp","required":false,"classification":"internal"}),
+            );
+        assert_refused_at(
+            &member_project,
+            PROTECTED,
+            "accessProfiles[id=member].permissions.actions[action=change-membership].targets[recordType=membership]",
+        );
+    }
+}

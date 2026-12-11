@@ -4868,6 +4868,8 @@ mod tests {
                 membership_key_column: "key".into(),
                 principal_column: "principal".into(),
                 active_column: "active".into(),
+                valid_from_column: None,
+                valid_until_column: None,
             });
         assert!(hook_target_authority(&grant).is_none());
     }

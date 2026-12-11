@@ -392,8 +392,8 @@ pub(crate) async fn execute_compiled_ddl_statement(
     }
 }
 
-/// The membership source whose generated live-row index `statement_id`
-/// builds.
+/// The membership source whose generated live-row uniqueness statement
+/// `statement_id` builds.
 pub(crate) fn compiled_membership_source<'a>(
     registry: &'a CompiledRegistry,
     statement_id: &str,
@@ -402,24 +402,33 @@ pub(crate) fn compiled_membership_source<'a>(
         .entities()
         .values()
         .filter(|entity| entity.membership.is_some())
-        .find(|entity| statement_id == format!("entity.{}.membership.key-index", entity.id))
+        .find(|entity| {
+            statement_id == format!("entity.{}.membership.key-index", entity.id)
+                || statement_id == format!("entity.{}.membership.validity-exclusion", entity.id)
+        })
         .map(|entity| entity.id.as_str())
 }
 
-/// Existing active rows that repeat a key and principal stop the unique
-/// live-row index from building. Name the source, never the values.
+/// Existing active rows that repeat a key and principal (or overlap in window)
+/// stop the live-row index or exclusion constraint from building. Name the
+/// source, never the values.
 fn map_membership_index_error(
     error: &tokio_postgres::Error,
     membership_source: Option<&str>,
 ) -> Option<PostgresKernelError> {
-    (error.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION))
-        .then_some(membership_source)
-        .flatten()
-        .map(
-            |entity_id| PostgresKernelError::MembershipDuplicateLiveRows {
-                entity_id: entity_id.to_owned(),
-            },
-        )
+    matches!(
+        error.code(),
+        Some(code)
+            if code == &tokio_postgres::error::SqlState::UNIQUE_VIOLATION
+                || code == &tokio_postgres::error::SqlState::EXCLUSION_VIOLATION
+    )
+    .then_some(membership_source)
+    .flatten()
+    .map(
+        |entity_id| PostgresKernelError::MembershipDuplicateLiveRows {
+            entity_id: entity_id.to_owned(),
+        },
+    )
 }
 
 pub(crate) fn compiled_pattern_field<'a>(
