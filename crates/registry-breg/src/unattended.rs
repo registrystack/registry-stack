@@ -7,10 +7,16 @@
 //! verified candidate, the verified active package and the plan the database
 //! checks produced, never from a caller's flag. It is "yes" only when no
 //! reason is found, and every compiler change code has to be decided here
-//! before it can answer "yes".
+//! before it can answer "yes". A successor that no listed change sends to a
+//! person still answers "yes" only when every generated statement has a shape
+//! this module recognises as safe and every governed model difference is one
+//! an unattended change makes. Anything else is not recognised and needs a
+//! person.
 
 use serde::Serialize;
+use serde_json::Value;
 
+use crate::generated_ddl::{DdlStatement, DdlStatementKind};
 use crate::migration::{ActivationPlan, PlannedActivation};
 use crate::package::{
     CompiledRegistryChange, CompiledRegistryChangeClass, CompiledRegistryChangeCode,
@@ -54,6 +60,8 @@ const TIMER_CHANGE: &str = "breg.unattended.timer-change";
 const STATISTICAL_RELEASE_HIDDEN: &str = "breg.unattended.statistical-release-hidden";
 const UNCLASSIFIED_CHANGE: &str = "breg.unattended.unclassified-change";
 const DERIVED_SQL_CHANGED: &str = "breg.unattended.derived-sql-changed";
+const TIMEZONE_CHANGED: &str = "breg.unattended.timezone-changed";
+const UNRECOGNISED_STATEMENT: &str = "breg.unattended.unrecognised-statement";
 
 /// The reasons the activation `plan` describes needs a person, in a stable
 /// order without duplicates. An empty list means it applies unattended.
@@ -91,7 +99,7 @@ pub fn unattended_reasons(
                     PACKAGE_NOT_SERVABLE,
                     "activePackageDigest",
                     format!(
-                        "the database catalog differs from what this release expects for the active package ({finding}), so this release would not serve it; run `bregctl doctor` to name the objects"
+                        "the database is not in the state this release serves the active package from ({finding}); run `bregctl doctor` to name the cause"
                     ),
                 ));
             }
@@ -111,6 +119,7 @@ fn successor_reasons(
     active: Option<&VerifiedPredecessorPackage>,
     reasons: &mut Vec<UnattendedReason>,
 ) {
+    let found_before = reasons.len();
     let migration_plan = &candidate.manifest().migration_plan;
     if !migration_plan.reviewed_descriptors.is_empty()
         || candidate.reviewed_migration_plan().is_some()
@@ -137,16 +146,7 @@ fn successor_reasons(
     let candidate_fingerprint = &candidate.manifest().schema_fingerprint;
     match active {
         Some(active) => {
-            // The listed changes compare what the migration baseline holds.
-            // A model difference they do not name, such as a label edit or a
-            // registry-level setting outside the baseline, is not decided.
-            if migration_plan.changes.is_empty() && !active.governs_the_same_model(candidate) {
-                reasons.push(UnattendedReason::new(
-                    UNCLASSIFIED_CHANGE,
-                    "migration.changeCounts",
-                    "the candidate's model differs from the active package's in a way no listed change names",
-                ));
-            }
+            registry_setting_reasons(active.governed_model(), candidate.governed_model(), reasons);
             // Within one compiler release the engine's own tables are the
             // same, so a different fingerprint comes from the listed changes,
             // each decided above. With no listed change, or across compiler
@@ -184,6 +184,270 @@ fn successor_reasons(
             "the package changes a statistical dataset definition and hides its retained releases",
         ));
     }
+    // Nothing above needs a person, so every listed change is one this module
+    // lets through. The answer is still "yes" only if the statements and the
+    // model differences are exactly what such changes produce.
+    if reasons.len() == found_before {
+        for statement in &migration_plan.statements {
+            if !recognised_unattended_statement(statement) {
+                reasons.push(UnattendedReason::new(
+                    UNRECOGNISED_STATEMENT,
+                    "migration.generatedStatementCount",
+                    format!(
+                        "the package generates the statement `{}`, which is not one this release recognises as safe to run with no person present; it may scan, rewrite or lock a table",
+                        statement.id
+                    ),
+                ));
+            }
+        }
+        if let Some(active) = active {
+            if !active.governs_the_same_model(candidate) {
+                unexplained_model_reasons(
+                    active.governed_model(),
+                    candidate.governed_model(),
+                    &migration_plan.changes,
+                    reasons,
+                );
+            }
+        }
+    }
+}
+
+/// Registry-level settings the change set does not compare, decided here
+/// whatever else the package changes. They are read from both governed
+/// models, so the sealed migration baseline stays as it is.
+fn registry_setting_reasons(
+    active: &Value,
+    candidate: &Value,
+    reasons: &mut Vec<UnattendedReason>,
+) {
+    if active.get("reviewAuthorities") != candidate.get("reviewAuthorities") {
+        reasons.push(UnattendedReason::new(
+            ACCESS_OR_DISCLOSURE_CHANGE,
+            "reviewAuthorities",
+            "the package changes the registry's review authorities, which decide who may review a Proposal",
+        ));
+    }
+    if active.get("timezone") != candidate.get("timezone") {
+        reasons.push(UnattendedReason::new(
+            TIMEZONE_CHANGED,
+            "timezone",
+            "the package changes the registry timezone, which moves the dates timers, actions, statistics and derived relations evaluate",
+        ));
+    }
+}
+
+/// A generated statement whose shape is known not to scan, rewrite or hold a
+/// table for long: a plain added column with no check, default, generation
+/// or requiredness, a replaced source or derived view, or a dropped Record
+/// type policy that activation reinstalls from the candidate's catalog.
+fn recognised_unattended_statement(statement: &DdlStatement) -> bool {
+    let sql = statement.sql.as_str();
+    match statement.kind {
+        DdlStatementKind::Column => plain_added_column(sql),
+        DdlStatementKind::View => {
+            sql.starts_with("CREATE OR REPLACE VIEW registry_source.")
+                || sql.starts_with("CREATE OR REPLACE VIEW registry_derived.")
+        }
+        DdlStatementKind::Policy => {
+            sql.starts_with("DROP POLICY IF EXISTS ")
+                && sql.contains(" ON registry_data.")
+                && !sql.contains("CASCADE")
+        }
+        DdlStatementKind::Schema
+        | DdlStatementKind::Table
+        | DdlStatementKind::Function
+        | DdlStatementKind::Reference
+        | DdlStatementKind::Constraint
+        | DdlStatementKind::Index
+        | DdlStatementKind::RowSecurity
+        | DdlStatementKind::Grant => false,
+    }
+}
+
+/// `ALTER TABLE registry_data."t" ADD COLUMN "c" <type>`, optionally with the
+/// generated text collation, and nothing else.
+fn plain_added_column(sql: &str) -> bool {
+    fn quoted(rest: &str) -> Option<&str> {
+        let rest = rest.strip_prefix('"')?;
+        let end = rest.find('"')?;
+        let (name, rest) = rest.split_at(end);
+        let rest = &rest[1..];
+        (!name.is_empty() && !rest.starts_with('"')).then_some(rest)
+    }
+    let column = sql
+        .strip_prefix("ALTER TABLE registry_data.")
+        .and_then(quoted)
+        .and_then(|rest| rest.strip_prefix(" ADD COLUMN "))
+        .and_then(quoted)
+        .and_then(|rest| rest.strip_prefix(' '));
+    let Some(column) = column else {
+        return false;
+    };
+    let column_type = column
+        .strip_suffix(" COLLATE pg_catalog.pg_c_utf8")
+        .unwrap_or(column);
+    let bounded = |name: &str, arity: usize| {
+        column_type
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('('))
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|arguments| {
+                let arguments: Vec<&str> = arguments.split(',').collect();
+                arguments.len() == arity
+                    && arguments.iter().all(|argument| {
+                        !argument.is_empty() && argument.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+            })
+    };
+    matches!(
+        column_type,
+        "boolean" | "text" | "bigint" | "date" | "timestamptz" | "uuid" | "jsonb" | "bytea"
+    ) || bounded("varchar", 1)
+        || bounded("numeric", 2)
+}
+
+/// Compare both governed models once the differences the listed unattended
+/// changes make are taken out: an added optional field leaves its entry, its
+/// stored field and its physical name, a widened encrypted field its new
+/// type, and every content digest moves with them. Whatever still differs no
+/// listed change accounts for.
+fn unexplained_model_reasons(
+    active: &Value,
+    candidate: &Value,
+    changes: &[CompiledRegistryChange],
+    reasons: &mut Vec<UnattendedReason>,
+) {
+    let mut active = active.clone();
+    let mut candidate = candidate.clone();
+    for change in changes {
+        let (Some(record_type), Some(field)) = (
+            change.target.record_type_id.as_deref(),
+            change.target.member_id.as_deref(),
+        ) else {
+            continue;
+        };
+        match change.code {
+            CompiledRegistryChangeCode::FieldAddedOptional => {
+                remove_added_field(&mut candidate, record_type, field);
+            }
+            CompiledRegistryChangeCode::FieldVocabularyCodesAdded
+            | CompiledRegistryChangeCode::FieldLengthWidened => {
+                restore_field(&active, &mut candidate, record_type, field);
+            }
+            _ => {}
+        }
+    }
+    strip_content_digests(&mut active);
+    strip_content_digests(&mut candidate);
+    let (Some(active), Some(candidate)) = (active.as_object(), candidate.as_object()) else {
+        reasons.push(UnattendedReason::new(
+            UNCLASSIFIED_CHANGE,
+            "activePackageDigest",
+            "the active package's governed model could not be compared with the candidate's",
+        ));
+        return;
+    };
+    let members: std::collections::BTreeSet<&String> =
+        active.keys().chain(candidate.keys()).collect();
+    for member in members {
+        if active.get(member) != candidate.get(member) {
+            reasons.push(UnattendedReason::new(
+                UNCLASSIFIED_CHANGE,
+                "migration.changeCounts",
+                format!(
+                    "the candidate's governed model changes `{member}` in a way no listed change accounts for"
+                ),
+            ));
+        }
+    }
+}
+
+fn remove_added_field(model: &mut Value, record_type: &str, field: &str) {
+    if let Some(entity) = model
+        .get_mut("recordTypes")
+        .and_then(|types| types.get_mut(record_type))
+    {
+        if let Some(fields) = entity.get_mut("fields").and_then(Value::as_object_mut) {
+            fields.remove(field);
+        }
+        if let Some(stored) = entity.get_mut("storedFields").and_then(Value::as_array_mut) {
+            stored.retain(|stored| stored.get("id").and_then(Value::as_str) != Some(field));
+        }
+        if let Some(stored) = entity
+            .pointer_mut("/sourceRelation/storedFields")
+            .and_then(Value::as_array_mut)
+        {
+            stored.retain(|stored| stored.as_str() != Some(field));
+        }
+    }
+    if let Some(names) = model
+        .pointer_mut(&format!(
+            "/physicalNames/entities/{}/fields",
+            pointer_token(record_type)
+        ))
+        .and_then(Value::as_object_mut)
+    {
+        names.remove(field);
+    }
+}
+
+fn restore_field(active: &Value, candidate: &mut Value, record_type: &str, field: &str) {
+    let entity = format!("/recordTypes/{}", pointer_token(record_type));
+    let field_pointer = format!("{entity}/fields/{}", pointer_token(field));
+    if let (Some(before), Some(after)) = (
+        active.pointer(&field_pointer).cloned(),
+        candidate.pointer_mut(&field_pointer),
+    ) {
+        *after = before;
+    }
+    let stored_before = active
+        .pointer(&format!("{entity}/storedFields"))
+        .and_then(Value::as_array)
+        .and_then(|stored| {
+            stored
+                .iter()
+                .find(|stored| stored.get("id").and_then(Value::as_str) == Some(field))
+        })
+        .cloned();
+    if let (Some(before), Some(stored)) = (
+        stored_before,
+        candidate
+            .pointer_mut(&format!("{entity}/storedFields"))
+            .and_then(Value::as_array_mut),
+    ) {
+        for after in stored {
+            if after.get("id").and_then(Value::as_str) == Some(field) {
+                *after = before.clone();
+            }
+        }
+    }
+}
+
+/// Content digests are derived from the definitions they name, so they move
+/// with any accounted difference and prove nothing on their own: a
+/// definition's `definitionRevision`, and the action and grant revisions a
+/// Proposal's system apply grant pins.
+fn strip_content_digests(value: &mut Value) {
+    match value {
+        Value::Object(members) => {
+            members.remove("definitionRevision");
+            if let Some(grant) = members
+                .get_mut("systemApplyGrant")
+                .and_then(Value::as_object_mut)
+            {
+                grant.remove("actionRevision");
+                grant.remove("revision");
+            }
+            members.values_mut().for_each(strip_content_digests);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_content_digests),
+        _ => {}
+    }
+}
+
+fn pointer_token(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
 }
 
 /// The reason one compiler change needs a person, or `None` when it applies
@@ -237,9 +501,14 @@ fn change_reason(
     }
     let additive = "migration.changeCounts.compatibleAdditive";
     match change.code {
-        Code::DerivedRelationAdded => None,
         // Derived SQL may read any column its reader's row security admits,
-        // so new SQL behind an unchanged field can disclose other data.
+        // so new SQL, behind a new or an unchanged field, can disclose other
+        // data, and its cardinality decides whether reads still succeed.
+        Code::DerivedRelationAdded => Some(UnattendedReason::new(
+            DERIVED_SQL_CHANGED,
+            additive,
+            "the package adds a derived relation, whose SQL decides what its derived fields disclose",
+        )),
         Code::DerivedRelationChanged => Some(UnattendedReason::new(
             DERIVED_SQL_CHANGED,
             additive,

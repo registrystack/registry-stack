@@ -447,6 +447,55 @@ fn reviewed_descriptor_reformatted_by_hand_keeps_its_rehearsal_binding() {
 }
 
 #[test]
+fn reviewed_migration_plan_names_a_disclosure_change_no_descriptor_claims() {
+    let previous = compile_variant(Variant::Base);
+    let base = source_for_variant(Variant::RequiredField);
+    let site = r#""site":{"primaryDataset":"neutral-registry","route":"sites","#;
+    let module_text = String::from_utf8(base.module_bytes.clone()).unwrap();
+    assert_eq!(module_text.matches(site).count(), 1);
+    let module_bytes = module_text
+        .replace(
+            site,
+            &format!(
+                r#"{site}"disclosureConditions":{{"hide-history":{{"when":[{{"type":"field-equals","field":"code","value":"sealed"}}],"withhold":"history","exemptProfiles":["reader"]}}}},"#
+            ),
+        )
+        .into_bytes();
+    let digest_of = |bytes: &[u8]| module_digest(&parse_module_yaml(bytes).unwrap());
+    let project_bytes = String::from_utf8(base.project_bytes)
+        .unwrap()
+        .replace(&digest_of(&base.module_bytes), &digest_of(&module_bytes))
+        .into_bytes();
+    let source = SourceFixture {
+        project_bytes,
+        module_bytes,
+    };
+    let candidate = compile_source(&source);
+    let reviewed = backfill_artifacts("required-field", &previous, &candidate);
+
+    let refused = prepare_reviewed_package_from_source(source, previous, vec![reviewed.source()]);
+
+    let Err(PackageError::ReviewedMigration(ReviewedMigrationError::Unclaimed { changes })) =
+        refused
+    else {
+        panic!(
+            "an unclaimed disclosure change was not named: {:?}",
+            refused.err()
+        );
+    };
+    assert_eq!(
+        changes
+            .iter()
+            .map(|change| (change.code, change.target.record_type_id.as_deref()))
+            .collect::<Vec<_>>(),
+        [(
+            CompiledRegistryChangeCode::EntityDisclosureConditionsChanged,
+            Some("site")
+        )]
+    );
+}
+
+#[test]
 fn reviewed_migration_plan_rejects_uncovered_changes_forbidden_sql_and_unbound_evidence() {
     let previous = compile_variant(Variant::Base);
     let candidate = compile_variant(Variant::RequiredField);

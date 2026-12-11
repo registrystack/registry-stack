@@ -1153,14 +1153,21 @@ pub async fn plan_verified_package(
     }
 }
 
+/// The finding a plan of the active package reports when the database is in
+/// maintenance: an earlier apply stopped before it finished, and startup
+/// refuses to serve until a person settles it.
+const MAINTENANCE_NOT_READY_FINDING: &str =
+    "the database is in maintenance after an apply that did not finish";
+
 fn already_active_plan(
     role_mode: RoleMode,
+    resumes_activation_id: Option<String>,
     active_catalog_finding: Option<&'static str>,
 ) -> ActivationPlan {
     ActivationPlan {
         activation: PlannedActivation::AlreadyActive,
         role_mode: role_mode.as_str(),
-        resumes_activation_id: None,
+        resumes_activation_id,
         required_backups: Vec::new(),
         timer_previews: Vec::new(),
         statistical_release_impacts: Vec::new(),
@@ -1649,8 +1656,14 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                             // catalog, as startup checks it, instead of
                             // leaving that to the first start after an image
                             // change.
-                            let finding = match current {
-                                Some(current) => {
+                            let maintenance = connection.maintenance_snapshot().await.map(|snapshot| {
+                                snapshot.maintenance_status != "ready"
+                                    || snapshot.maintenance_target_package_digest.is_some()
+                            });
+                            let finding = match (current, maintenance) {
+                                (_, Err(error)) => Err(error),
+                                (_, Ok(true)) => Ok(Some(MAINTENANCE_NOT_READY_FINDING)),
+                                (Some(current), Ok(false)) => {
                                     connection
                                         .managed_catalog_finding(
                                             current,
@@ -1662,9 +1675,11 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                                         )
                                         .await
                                 }
-                                None => Err(crate::postgres::PostgresKernelError::Configuration(
-                                    "a role change names the active identity",
-                                )),
+                                (None, Ok(false)) => {
+                                    Err(crate::postgres::PostgresKernelError::Configuration(
+                                        "a role change names the active identity",
+                                    ))
+                                }
                             };
                             let _ = connection.release().await;
                             return match finding {
@@ -1673,6 +1688,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                                         request.roles.migration,
                                         request.roles.runtime,
                                     ),
+                                    resumes_activation_id,
                                     finding,
                                 ))),
                                 Err(error) => Err(refusal_before_maintenance(error)),
