@@ -151,7 +151,7 @@ test('a function gets the request as the gateway sent it, with any method, its p
     for (const [name, value] of Object.entries({ ...platform, ...sent })) {
       if (name === 'registry-call-timeout') {
         const left = Number(seen.get(name))
-        assert.ok(Number.isInteger(left) && left > 0 && left <= Number(value), `${method} ${name}`)
+        assert.ok(Number.isInteger(left) && left > Number(value) - 1000 && left <= Number(value), `${method} ${name}`)
       } else {
         assert.equal(seen.get(name), value, `${method} ${name}`)
       }
@@ -464,7 +464,7 @@ test('a Coordinator call preserves the platform headers from Session without a p
     // The host forwards the budget left after the time it already spent, so it may be lower.
     if (name === 'registry-call-timeout') {
       const left = Number(seen.get(name))
-      assert.ok(Number.isInteger(left) && left > 0 && left <= Number(value), name)
+      assert.ok(Number.isInteger(left) && left > Number(value) - 1000 && left <= Number(value), name)
     } else {
       assert.equal(seen.get(name), value, name)
     }

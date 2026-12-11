@@ -792,7 +792,7 @@ test('the page listener hands a function every header as it was sent', async t =
     // The host forwards the budget left after the time it already spent, so it may be lower.
     if (name === 'registry-call-timeout') {
       const left = Number(page.headers[name])
-      assert.ok(Number.isInteger(left) && left > 0 && left <= Number(value), name)
+      assert.ok(Number.isInteger(left) && left > Number(value) - 1000 && left <= Number(value), name)
     } else {
       assert.equal(page.headers[name], value, name)
     }
