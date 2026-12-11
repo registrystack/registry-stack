@@ -1252,4 +1252,24 @@ pub(crate) mod tests {
         dev.authenticate(&marked).await.unwrap();
         dev.authenticate(&exchanged).await.unwrap();
     }
+
+    #[tokio::test]
+    async fn a_delegated_token_is_refused() {
+        let auth = authenticator();
+        auth.authenticate(&token(sender_claims()))
+            .await
+            .expect("a direct token is admitted");
+        for (claim, value) in [
+            ("act", json!({"sub": "assistant-actor"})),
+            ("may_act", json!({"sub": "assistant-actor"})),
+        ] {
+            assert_eq!(
+                auth.authenticate(&token(with(sender_claims(), claim, value)))
+                    .await
+                    .unwrap_err(),
+                AuthenticationError::Refused(FailedCheck::Delegation),
+                "{claim}"
+            );
+        }
+    }
 }

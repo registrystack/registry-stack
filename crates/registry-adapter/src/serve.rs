@@ -2032,6 +2032,40 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_delegated_token_is_refused() {
+        use serde_json::json;
+        let (auth, staff, _partner) = issuer_fixture(json!({}), true).await;
+        let direct = issuer_token(
+            &staff,
+            "at+jwt",
+            STAFF_ISSUER,
+            json!({"scp": "records.read"}),
+        );
+        auth.authenticate(&direct)
+            .await
+            .expect("a direct token is admitted");
+        for (claim, value) in [
+            ("act", json!({"sub": "assistant-actor"})),
+            ("may_act", json!({"sub": "assistant-actor"})),
+        ] {
+            let token = issuer_token(
+                &staff,
+                "at+jwt",
+                STAFF_ISSUER,
+                json!({ (claim): value, "scp": "records.read" }),
+            );
+            assert_eq!(
+                auth.authenticate(&token)
+                    .await
+                    .err()
+                    .map(CallerRefusal::failed_check),
+                Some(FailedCheck::Delegation),
+                "{claim}"
+            );
+        }
+    }
+
     const STARTUP_PREFIX: &str = "\
 apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
 kind: AdapterRuntimeConfig
