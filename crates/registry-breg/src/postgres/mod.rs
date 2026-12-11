@@ -75,8 +75,8 @@ pub(crate) use context::{
     verify_registry_transaction_identity, RegistryLockFailure, RegistryTransactionError,
 };
 pub(crate) use context::{
-    install_spatial_bbox_context, validate_field_value, verify_record_acting_for_held,
-    verify_target_acting_for_held, SpatialBboxContext,
+    install_spatial_bbox_context, validate_field_value, verify_boundaries_acting_for_held,
+    verify_record_acting_for_held, verify_target_acting_for_held, SpatialBboxContext,
 };
 pub use failure::PostgresFailure;
 pub use history_read::PostgresSnapshotReadService;
@@ -92,6 +92,32 @@ pub async fn set_force_row_security_for_test(
     forced: bool,
 ) -> Result<()> {
     interlock::set_force_row_security(client, tables, forced).await
+}
+#[cfg(feature = "postgres-test")]
+pub fn compiled_membership_source_for_test<'a>(
+    registry: &'a crate::model::CompiledRegistry,
+    statement_id: &str,
+) -> Option<&'a str> {
+    schema::compiled_membership_source(registry, statement_id)
+}
+#[cfg(feature = "postgres-test")]
+pub async fn execute_compiled_ddl_statement_for_test(
+    client: &impl tokio_postgres::GenericClient,
+    sql: &str,
+    kind: crate::generated_ddl::DdlStatementKind,
+    pattern_field: Option<(&str, &str)>,
+    membership_source: Option<&str>,
+    runtime_role: &SqlIdentifier,
+) -> Result<()> {
+    schema::execute_compiled_ddl_statement(
+        client,
+        sql,
+        kind,
+        pattern_field,
+        membership_source,
+        runtime_role,
+    )
+    .await
 }
 pub(crate) use interlock::{
     covered_field_encryption_fields, field_plaintext_string, lock_wait_ended,
@@ -417,6 +443,9 @@ pub enum PostgresKernelError {
     /// boundary.
     #[error("existing active membership rows repeat a key and principal")]
     MembershipDuplicateLiveRows { entity_id: String },
+    /// Authored identifiers only; timestamp values never cross this boundary.
+    #[error("existing active membership rows have a validity start at or after validity end")]
+    MembershipInvalidValidityWindow { entity_id: String },
     /// Authored record identifiers only; field values never cross this boundary.
     #[error("field-encryption backfill would collide blind indexes of existing records")]
     FieldEncryptionBlindCollision {

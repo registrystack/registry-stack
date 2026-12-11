@@ -3721,36 +3721,23 @@ pub(crate) fn append_acting_for_parties_openapi(
                 "responses": {
                     "200": {
                         "description": "Parties the caller currently holds an active, in-window membership for.",
+                        "headers": {
+                            "traceparent": traceparent_header("Trace context for this response."),
+                            "Cache-Control": no_store_header()
+                        },
                         "content": {
                             "application/json": {
                                 "schema": {"$ref": "#/components/schemas/BRegActingForPartiesPageV1"}
                             }
                         }
                     },
-                    "400": {
-                        "description": "Invalid query parameter, cursor, or acting-for header.",
-                        "content": {
-                            "application/problem+json": {
-                                "schema": {"$ref": "#/components/schemas/ProblemDetails"}
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "Authentication is required.",
-                        "content": {
-                            "application/problem+json": {
-                                "schema": {"$ref": "#/components/schemas/ProblemDetails"}
-                            }
-                        }
-                    },
-                    "403": {
-                        "description": "Delegated or non-person tokens may not list acting-for parties.",
-                        "content": {
-                            "application/problem+json": {
-                                "schema": {"$ref": "#/components/schemas/ProblemDetails"}
-                            }
-                        }
-                    }
+                    "400": record_detail_problem_response(
+                        "Invalid query parameter, cursor, or acting-for header."
+                    ),
+                    "401": record_detail_problem_response("Authentication is required."),
+                    "403": record_detail_problem_response(
+                        "Delegated or non-person tokens may not list acting-for parties."
+                    )
                 }
             }
         }),

@@ -6277,7 +6277,7 @@ pub struct MembershipDeclarationSource {
     #[serde(default, deserialize_with = "unique_local_id_set")]
     #[cfg_attr(
         feature = "schema",
-        schemars(required, schema_with = "membership_profiles_schema")
+        schemars(required, !default, schema_with = "membership_profiles_schema")
     )]
     pub profiles: UniqueSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7112,7 +7112,7 @@ const RETIRED_ACTION_PLAN_KEYS: [RemovedKey<'static>; 2] = [
 
 /// Members `registry.yaml` no longer accepts, each with the member that
 /// replaced it.
-const MEMBERSHIP_BOUNDARIES_REPLACEMENT: &str = "Declare membership: {key, principal, active} on the membership Record type and write each boundary as a rowBoundaries entry {field, membership}.";
+const MEMBERSHIP_BOUNDARIES_REPLACEMENT: &str = "Declare membership: {key, principal, active, profiles} on the membership Record type and write each boundary as a rowBoundaries entry {field, membership}.";
 
 const RETIRED_PROPOSAL_OWNERSHIP: RemovedKey<'static> = RemovedKey {
     pointer: "/accessProfiles/*/permissions/proposals/*/ownership",

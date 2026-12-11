@@ -187,6 +187,12 @@ pub enum MigrationError {
     /// Authored identifiers only.
     #[error("existing active rows of membership source `{entity_id}` repeat a key and principal")]
     MembershipDuplicateLiveRows { entity_id: String },
+    /// Existing active rows of a membership source have `from >= until`, so its
+    /// validity-order check constraint cannot build. Authored identifiers only.
+    #[error(
+        "existing active rows of membership source `{entity_id}` have invalid validity bounds"
+    )]
+    MembershipInvalidValidityWindow { entity_id: String },
     /// Authored record identifiers only; field values never cross this boundary.
     #[error("field-encryption backfill would collide blind indexes of existing records")]
     FieldEncryptionLookupCollision {
@@ -2468,6 +2474,9 @@ async fn fail_with_error_and_release<T>(
         },
         crate::postgres::PostgresKernelError::MembershipDuplicateLiveRows { entity_id } => {
             MigrationError::MembershipDuplicateLiveRows { entity_id }
+        }
+        crate::postgres::PostgresKernelError::MembershipInvalidValidityWindow { entity_id } => {
+            MigrationError::MembershipInvalidValidityWindow { entity_id }
         }
         crate::postgres::PostgresKernelError::FieldEncryptionBlindCollision {
             entity_id,

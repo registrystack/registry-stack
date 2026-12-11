@@ -8190,7 +8190,21 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     diagnostic(
                         "breg.membership.duplicate-live-rows",
                         &format!("recordTypes[{entity_id}].membership"),
-                        "Existing active rows of this membership source repeat a key and principal, so its unique live-row index could not build. The exact target remains pinned in maintenance; deactivate or tombstone all but one active row for each key and principal through operator recovery and retry the exact pinned target.",
+                        "Existing active rows of this membership source repeat a key and principal or have overlapping validity windows, so its live-row uniqueness constraint could not build. The exact target remains pinned in maintenance; end, deactivate, or tombstone the conflicting active rows through operator recovery and retry the exact pinned target.",
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::ReconcileFailedMigration,
+                );
+            }
+            registry_breg::migration::MigrationError::MembershipInvalidValidityWindow {
+                entity_id,
+            } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "breg.membership.invalid-validity-window",
+                        &format!("recordTypes[{entity_id}].membership.validity"),
+                        "Existing active rows of this membership source have a validity start timestamp at or after its end timestamp, so the validity-order check constraint could not build. The exact target remains pinned in maintenance; repair or tombstone the invalid active rows through operator recovery and retry the exact pinned target.",
                     ),
                     DiagnosticArtifact::DatabaseMigration,
                     SuggestedAction::ReconcileFailedMigration,

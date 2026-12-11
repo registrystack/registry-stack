@@ -1538,7 +1538,7 @@ fn target_boundaries(
                         (
                             grant.profile_id.as_str(),
                             boundary,
-                            action_operation == Operation::Invoke,
+                            matches!(action_operation, Operation::Invoke | Operation::Start),
                         )
                     })
                 })
@@ -1548,8 +1548,22 @@ fn target_boundaries(
             CompiledActionExecution::Immediate => &[],
         };
         action_targets.chain(proposal_targets.iter().flat_map(move |grant| {
-            // Caller Apply also includes an authorized external recovery actor.
-            let locks = grant.operations.contains(&ProposalOperation::Apply);
+            // Every Proposal write locks and audits its admitting membership rows.
+            let locks = grant.operations.iter().any(|operation| {
+                matches!(
+                    operation,
+                    ProposalOperation::Answer
+                        | ProposalOperation::Edit
+                        | ProposalOperation::Add
+                        | ProposalOperation::Submit
+                        | ProposalOperation::Revise
+                        | ProposalOperation::Cancel
+                        | ProposalOperation::Apply
+                        | ProposalOperation::Rebase
+                        | ProposalOperation::Retry
+                        | ProposalOperation::Message
+                )
+            });
             grant.targets.iter().flat_map(move |target| {
                 target
                     .membership_boundaries
@@ -1693,7 +1707,7 @@ pub(crate) fn uniqueness_statements(
         let from_col = column(from);
         let until_col = column(until);
         let sql = format!(
-            "ALTER TABLE registry_data.{table} ADD CONSTRAINT {} CHECK ({from_col} IS NULL OR {until_col} IS NULL OR {from_col} < {until_col})",
+            "ALTER TABLE registry_data.{table} ADD CONSTRAINT {} CHECK (record_lifecycle <> 'active' OR {from_col} IS NULL OR {until_col} IS NULL OR {from_col} < {until_col})",
             quote_identifier(&name),
         );
         statements.push((
