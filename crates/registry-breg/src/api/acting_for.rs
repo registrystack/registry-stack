@@ -439,13 +439,11 @@ fn matches_person_profile_requirements(
         return false;
     }
     match actor_kind {
-        Some(ActorKindSource::Human) => {
-            if claims.actor_kind() != Some(ActorKind::Human) {
-                return false;
-            }
+        Some(ActorKindSource::Human) if claims.actor_kind() != Some(ActorKind::Human) => {
+            return false;
         }
         Some(ActorKindSource::Agent | ActorKindSource::Service) => return false,
-        None => {}
+        Some(ActorKindSource::Human) | None => {}
     }
     if !requester_clients.is_empty()
         && !claims

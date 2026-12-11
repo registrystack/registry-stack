@@ -331,6 +331,144 @@ fn the_organisation_stewardship_example_and_its_journey_validate_for_production(
     assert_eq!(suite.journey_ids(), ["organisation-steward"]);
 }
 
+#[test]
+fn acting_for_worked_examples_validate_for_production_and_enforce_documented_limits() {
+    let examples_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/breg/examples");
+    for (example, journey_id) in [
+        ("guardian-for-child", "guardian-manages-child-enrolment"),
+        ("household-head", "household-head-manages-applications"),
+        ("service-agent", "tax-agent-limited-to-tax-service"),
+        (
+            "delegated-access",
+            "read-only-and-acting-delegates-of-same-party",
+        ),
+        ("single-record-delegation", "delegate-one-case-instance"),
+    ] {
+        let dir = examples_root.join(example);
+        let yaml = std::fs::read(dir.join("registry.yaml")).expect("example registry.yaml");
+        let source = parse_project_yaml(&yaml).expect("example parses");
+        let registry = compile_project(&source, &[], CompileProfile::Production)
+            .unwrap_or_else(|failure| panic!("{example}: {:?}", failure.diagnostics()));
+        assert!(
+            registry
+                .ddl()
+                .statements
+                .iter()
+                .any(|statement| statement.sql.contains("USING gist")),
+            "{example} declares validity windows and emits a btree_gist exclusion constraint"
+        );
+        let journeys = std::fs::read(dir.join("tests/journeys.yaml")).expect("journeys.yaml");
+        let suite = registry_breg::fixtures::validate_fixture_journeys(&journeys, &registry)
+            .unwrap_or_else(|error| panic!("{example}: {error}"));
+        assert_eq!(suite.journey_ids(), [journey_id]);
+    }
+
+    let codes_of = |value: &Value| -> std::collections::BTreeSet<String> {
+        let bytes = serde_json::to_vec(value).unwrap();
+        let parsed = registry_breg::parse_project_json(&bytes).unwrap();
+        compile_project(&parsed, &[], CompileProfile::Authoring)
+            .expect_err("limit case must be refused")
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.code.clone())
+            .collect()
+    };
+
+    let load_json = |example: &str| -> Value {
+        let bytes = std::fs::read(examples_root.join(example).join("registry.yaml")).unwrap();
+        registry_platform_yaml::Reader::new("registry.yaml")
+            .scan(&bytes)
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    };
+
+    // Limit 1: guardian cannot patch the child's own person record via an id boundary.
+    let mut guardian = load_json("guardian-for-child");
+    guardian["accessProfiles"]["guardian"]["permissions"]["records"][0]["operations"] =
+        json!(["get", "list", "patch"]);
+    guardian["accessProfiles"]["guardian"]["permissions"]["records"][0]["writableFields"] =
+        json!(["full-name"]);
+    let codes = codes_of(&guardian);
+    assert!(
+        codes.contains("breg.access.membership-key-type"),
+        "expected membership-key-type: {codes:?}"
+    );
+
+    // Limit 2: household head cannot directly patch household-headship.
+    let mut household = load_json("household-head");
+    household["accessProfiles"]["household-head"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "recordType": "household-headship",
+            "rowBoundaries": [{"field": "household", "membership": "household-headship"}],
+            "operations": ["get", "patch"],
+            "readableFields": ["valid-until"],
+            "writableFields": ["valid-until"]
+        }));
+    let codes = codes_of(&household);
+    assert!(
+        codes.contains("breg.access.membership-source-write")
+            || codes.contains("breg.access.membership-source-recursive"),
+        "expected source write/recursive refusal: {codes:?}"
+    );
+
+    // Limit 3: licensing-agent cannot reference tax-mandate (unlisted profile).
+    let mut agent = load_json("service-agent");
+    agent["accessProfiles"]["licensing-agent"]["permissions"]["records"][1]["rowBoundaries"][0]
+        ["membership"] = json!("tax-mandate");
+    let codes = codes_of(&agent);
+    assert!(
+        codes.contains("breg.access.membership-profile-not-listed"),
+        "expected profile-not-listed: {codes:?}"
+    );
+
+    // Limit 4: acting-delegate cannot reference read-only-mandate.
+    let mut delegated = load_json("delegated-access");
+    delegated["accessProfiles"]["acting-delegate"]["permissions"]["records"][1]["rowBoundaries"]
+        [0]["membership"] = json!("read-only-mandate");
+    let codes = codes_of(&delegated);
+    assert!(
+        codes.contains("breg.access.membership-profile-not-listed"),
+        "expected profile-not-listed: {codes:?}"
+    );
+
+    // Limit 5: single-record delegate cannot invoke an Action that writes the delegated case itself.
+    let mut single = load_json("single-record-delegation");
+    single["actions"]["rename-case"] = json!({
+        "execution": {"mode": "immediate"},
+        "inputs": [
+            {"id": "case", "type": "reference", "target": "case", "required": true, "classification": "internal"},
+            {"id": "summary", "type": "string", "required": true, "minimumLength": 1, "maximumLength": 240, "classification": "internal"}
+        ],
+        "plan": {
+            "type": "fixed",
+            "effects": [{
+                "id": "updated",
+                "target": {"fromInput": "case"},
+                "operation": "patch",
+                "set": {"summary": {"fromInput": "summary"}}
+            }]
+        }
+    });
+    single["accessProfiles"]["case-delegate"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "action": "rename-case",
+            "operations": ["invoke"],
+            "targets": [{"recordType": "case", "rowBoundaries": [{"field": "id", "membership": "case-delegation"}]}],
+            "results": ["updated"]
+        }));
+    let codes = codes_of(&single);
+    assert!(
+        codes.contains("breg.access.membership-key-type"),
+        "expected membership-key-type on Action writing id-bounded case: {codes:?}"
+    );
+}
+
 // Chains through targets. Each removes one arm of the leaf check.
 
 /// A third membership source, keyed like the other two.

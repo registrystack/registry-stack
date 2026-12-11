@@ -1,0 +1,234 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: service-agent
+  canonicalBaseIri: https://mandates.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  label: Professional agent acting for one service only
+  description: One mandate source per service lets an agent act for many organisations in tax filings without reaching licensing.
+
+package:
+  sourceRevision: service-agent-0.1.0
+
+datasets:
+  mandates:
+    label: Service mandates
+    description: Organisations, separate service mandates, tax filings, and licence applications.
+
+recordTypes:
+  organization:
+    route: organizations
+    primaryDataset: mandates
+    mutationMode: mutable
+    label: Organisation
+    description: A registered organisation.
+    fields:
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+
+  tax-mandate:
+    route: tax-mandates
+    primaryDataset: mandates
+    mutationMode: mutable
+    classification: restricted
+    label: Tax mandate
+    description: A dated mandate authorising an agent to file taxes for one organisation.
+    membership:
+      key: organization
+      principal: agent-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - tax-agent
+    fields:
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: agent-principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 120
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: valid-from
+        type: timestamp
+        classification: internal
+      - id: valid-until
+        type: timestamp
+        classification: internal
+
+  licensing-mandate:
+    route: licensing-mandates
+    primaryDataset: mandates
+    mutationMode: mutable
+    classification: restricted
+    label: Licensing mandate
+    description: A dated mandate authorising an agent to manage licences for one organisation.
+    membership:
+      key: organization
+      principal: agent-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - licensing-agent
+    fields:
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: agent-principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 120
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: valid-from
+        type: timestamp
+        classification: internal
+      - id: valid-until
+        type: timestamp
+        classification: internal
+
+  tax-filing:
+    route: tax-filings
+    primaryDataset: mandates
+    mutationMode: mutable
+    label: Tax filing
+    description: An annual tax filing for one organisation.
+    fields:
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: tax-year
+        type: string
+        required: true
+        minimumLength: 4
+        maximumLength: 10
+        classification: internal
+      - id: status
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+
+  licence-application:
+    route: licence-applications
+    primaryDataset: mandates
+    mutationMode: mutable
+    label: Licence application
+    description: A licence application for one organisation.
+    fields:
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: licence-kind
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 80
+        classification: internal
+      - id: status
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+
+accessProfiles:
+  registrar:
+    label: Registrar
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:mandates:register
+    permissions:
+      records:
+        - recordType: organization
+          rowBoundaries: unrestricted
+          operations: [create, get, list]
+          readableFields: [name]
+          writableFields: [name]
+        - recordType: tax-mandate
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [organization, agent-principal, active, valid-from, valid-until]
+          writableFields: [organization, agent-principal, active, valid-from, valid-until]
+        - recordType: licensing-mandate
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [organization, agent-principal, active, valid-from, valid-until]
+          writableFields: [organization, agent-principal, active, valid-from, valid-until]
+
+  tax-agent:
+    label: Tax agent
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:tax:act
+    permissions:
+      records:
+        - recordType: organization
+          rowBoundaries:
+            - field: id
+              membership: tax-mandate
+          operations: [get, list]
+          readableFields: [name]
+        - recordType: tax-filing
+          rowBoundaries:
+            - field: organization
+              membership: tax-mandate
+          operations: [get, list, create, patch, revisions]
+          readableFields: [organization, tax-year, status]
+          writableFields: [organization, tax-year, status]
+          revisionAccess: true
+          provenanceFields: [actingFor]
+
+  licensing-agent:
+    label: Licensing agent
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:licensing:act
+    permissions:
+      records:
+        - recordType: organization
+          rowBoundaries:
+            - field: id
+              membership: licensing-mandate
+          operations: [get, list]
+          readableFields: [name]
+        - recordType: licence-application
+          rowBoundaries:
+            - field: organization
+              membership: licensing-mandate
+          operations: [get, list, create, patch, revisions]
+          readableFields: [organization, licence-kind, status]
+          writableFields: [organization, licence-kind, status]
+          revisionAccess: true
+          provenanceFields: [actingFor]

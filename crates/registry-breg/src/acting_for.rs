@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Request-scoped acting-for party header parsing and applicability checks.
 
+#[cfg(any(feature = "runtime", feature = "tooling"))]
 use std::collections::BTreeSet;
 
+#[cfg(feature = "runtime")]
 use uuid::Uuid;
 
+#[cfg(any(feature = "runtime", feature = "tooling"))]
 use crate::contract::FieldTypeSource;
+#[cfg(any(feature = "runtime", feature = "tooling"))]
 use crate::model::{CompiledMembershipBoundary, CompiledRegistry};
 
 /// Request header naming the party (`recordId` UUID) the caller acts for.
+#[cfg(feature = "runtime")]
 pub const ACTING_FOR_HEADER: &str = "registry-acting-for";
 
 #[cfg(feature = "runtime")]
@@ -48,6 +53,7 @@ pub(crate) fn parse_acting_for_header(
 
 /// The distinct target Record types referenced by `membership.key` across a
 /// grant's membership boundaries.
+#[cfg(any(feature = "runtime", feature = "tooling"))]
 pub(crate) fn key_record_types<'a>(
     registry: &CompiledRegistry,
     boundaries: impl IntoIterator<Item = &'a CompiledMembershipBoundary>,

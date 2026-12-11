@@ -26,6 +26,18 @@ deployment.
 [`organisation-stewardship/`](organisation-stewardship/README.md) shows stewards
 who manage an organisation's members through two Actions, with the organisation
 each person stewards or belongs to held as a record in the registry.
+[`guardian-for-child/`](guardian-for-child/README.md) shows a dated guardianship
+keyed on `person`, where a guardian reads the child record and manages linked
+enrolments while `validity` holds.
+[`household-head/`](household-head/README.md) shows a household head acting for
+a household's benefit applications and Proposals under `Registry-Acting-For`.
+[`service-agent/`](service-agent/README.md) shows a professional agent acting
+for many organisations in one service only, with one mandate source per kind of
+mandate.
+[`delegated-access/`](delegated-access/README.md) separates a read-only delegate
+and an acting delegate of the same party with two membership sources.
+[`single-record-delegation/`](single-record-delegation/README.md) delegates one
+`case` Record instance for reads and for Actions that do not write that Record.
 
 The `minimal/` and `facility/` shipped starters include their own development
 plans, local callers and authored journeys.
@@ -42,6 +54,11 @@ cargo run --locked -p registry-bregctl -- check products/breg/examples/reviewed-
 cargo run --locked -p registry-bregctl -- check products/breg/examples/facility
 cargo run --locked -p registry-bregctl -- check products/breg/examples/future-activation --production
 cargo run --locked -p registry-bregctl -- check products/breg/examples/organisation-stewardship --production
+cargo run --locked -p registry-bregctl -- check products/breg/examples/guardian-for-child --production
+cargo run --locked -p registry-bregctl -- check products/breg/examples/household-head --production
+cargo run --locked -p registry-bregctl -- check products/breg/examples/service-agent --production
+cargo run --locked -p registry-bregctl -- check products/breg/examples/delegated-access --production
+cargo run --locked -p registry-bregctl -- check products/breg/examples/single-record-delegation --production
 cargo run --locked -p registry-bregctl -- --format json explain actions products/breg/examples/facility
 cargo run --locked -p registry-bregctl -- --format json explain proposals products/breg/examples/facility
 ```

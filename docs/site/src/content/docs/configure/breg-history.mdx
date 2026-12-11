@@ -192,7 +192,9 @@ Refetch the Records, review the change and submit a fresh request.
 Reusing an idempotency key with different items or context conflicts.
 
 Context is absent from snapshot responses and default revision output.
-A `revisions` grant can explicitly allow `provenanceFields` from `kind`, `reasonCode`, `reasonText` and `sourceReferences`.
+A `revisions` grant can explicitly allow `provenanceFields` from `kind`, `reasonCode`, `reasonText`, `sourceReferences` and `actingFor`.
+When a write runs with `Registry-Acting-For`, BReg stores the party UUID as `changeContext.actingFor` and never stores the actor's principal there.
+Callers cannot pass `actingFor` inside a request `changeContext` body.
 Shared context is omitted unless every affected revision is currently visible to that caller.
 
 {/* Evidence: crates/registry-breg/tests/postgres_temporal_corrections.rs real_postgres_temporal_correction_batches_validate_only_completed_intervals;

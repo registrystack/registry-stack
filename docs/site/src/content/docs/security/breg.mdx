@@ -482,7 +482,7 @@ Operators remain responsible for who holds a write on a membership source throug
     a_steward_cannot_reactivate_or_change_any_stewardship_or_membership_directly,
     a_removed_member_cannot_replay_a_stored_record_write_or_batch,
     two_concurrent_appointments_of_one_person_leave_one_live_row;
-    crates/registry-breg/src/membership.rs, validate_source_writes, index_statement;
+    crates/registry-breg/src/membership.rs, validate_source_writes, uniqueness_statements;
     crates/registry-breg/tests/steward_authoring.rs,
     a_chain_of_two_membership_levels_stays_refused,
     a_two_level_chain_through_an_action_target_is_refused,

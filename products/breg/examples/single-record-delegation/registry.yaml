@@ -1,0 +1,189 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: single-record-delegation
+  canonicalBaseIri: https://cases.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  label: Delegation of one Record instance
+  description: A dated delegation keyed directly on one case Record admits reads of that case and Actions that add notes without writing the case itself.
+
+package:
+  sourceRevision: single-record-delegation-0.1.0
+
+datasets:
+  cases:
+    label: Cases
+    description: Case records, per-case delegations, and case notes.
+
+recordTypes:
+  case:
+    route: cases
+    primaryDataset: cases
+    mutationMode: mutable
+    label: Case
+    description: A single case record that can be delegated by identifier.
+    fields:
+      - id: case-number
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: summary
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 240
+        classification: internal
+
+  case-delegation:
+    route: case-delegations
+    primaryDataset: cases
+    mutationMode: mutable
+    classification: restricted
+    label: Case delegation
+    description: A dated delegation naming a delegate for one specific case record.
+    membership:
+      key: case
+      principal: delegate-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - case-delegate
+    fields:
+      - id: case
+        type: reference
+        target: case
+        required: true
+        classification: internal
+      - id: delegate-principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 120
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: valid-from
+        type: timestamp
+        classification: internal
+      - id: valid-until
+        type: timestamp
+        classification: internal
+
+  case-note:
+    route: case-notes
+    primaryDataset: cases
+    mutationMode: mutable
+    label: Case note
+    description: A note attached to one case.
+    fields:
+      - id: case
+        type: reference
+        target: case
+        required: true
+        classification: internal
+      - id: body
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 400
+        classification: internal
+
+actions:
+  add-case-note:
+    label: Add case note
+    description: Append a note to a delegated case without writing the case record itself.
+    execution:
+      mode: immediate
+    inputs:
+      - id: case
+        apiName: caseId
+        type: reference
+        target: case
+        required: true
+        classification: internal
+      - id: body
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 400
+        classification: internal
+    plan:
+      type: fixed
+      effects:
+        - id: note
+          target:
+            recordType: case-note
+          operation: create
+          set:
+            case:
+              fromInput: case
+            body:
+              fromInput: body
+
+accessProfiles:
+  registrar:
+    label: Registrar
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:cases:register
+    permissions:
+      records:
+        - recordType: case
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [case-number, summary]
+          writableFields: [case-number, summary]
+        - recordType: case-delegation
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [case, delegate-principal, active, valid-from, valid-until]
+          writableFields: [case, delegate-principal, active, valid-from, valid-until]
+        - recordType: case-note
+          rowBoundaries: unrestricted
+          operations: [get, list]
+          readableFields: [case, body]
+
+  case-delegate:
+    label: Case delegate
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:cases:delegate
+    permissions:
+      records:
+        - recordType: case
+          rowBoundaries:
+            - field: id
+              membership: case-delegation
+          operations: [get, list]
+          readableFields: [case-number, summary]
+        - recordType: case-note
+          rowBoundaries:
+            - field: case
+              membership: case-delegation
+          operations: [get, list, revisions]
+          readableFields: [case, body]
+          revisionAccess: true
+          provenanceFields: [actingFor]
+      actions:
+        - action: add-case-note
+          operations: [invoke]
+          targets:
+            - recordType: case
+              rowBoundaries:
+                - field: id
+                  membership: case-delegation
+            - recordType: case-note
+              rowBoundaries:
+                - field: case
+                  membership: case-delegation
+          results: [note]

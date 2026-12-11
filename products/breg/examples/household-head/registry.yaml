@@ -1,0 +1,218 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: household-head
+  canonicalBaseIri: https://households.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  label: Household head acting for a household
+  description: A household head reads their household and manages household applications while a dated headship holds.
+
+package:
+  sourceRevision: household-head-0.1.0
+
+datasets:
+  households:
+    label: Households
+    description: Registered households, dated headships, and household benefit applications.
+
+recordTypes:
+  household:
+    route: households
+    primaryDataset: households
+    mutationMode: mutable
+    label: Household
+    description: A registered household.
+    fields:
+      - id: household-code
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: address
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 200
+        classification: restricted
+
+  household-headship:
+    route: household-headships
+    primaryDataset: households
+    mutationMode: mutable
+    classification: restricted
+    label: Household headship
+    description: A dated authority naming the head of one household.
+    membership:
+      key: household
+      principal: principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - household-head
+    fields:
+      - id: household
+        type: reference
+        target: household
+        required: true
+        classification: internal
+      - id: principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 120
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: valid-from
+        type: timestamp
+        classification: internal
+      - id: valid-until
+        type: timestamp
+        classification: internal
+
+  benefit-application:
+    route: benefit-applications
+    primaryDataset: households
+    mutationMode: mutable
+    label: Benefit application
+    description: A household application for a public programme.
+    fields:
+      - id: household
+        type: reference
+        target: household
+        required: true
+        classification: internal
+      - id: programme
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 80
+        classification: internal
+      - id: status
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+
+actions:
+  propose-application:
+    label: Propose benefit application
+    description: Draft and apply a household benefit application.
+    execution:
+      mode: proposal
+      proposal:
+        review:
+          type: none
+        application:
+          mode: manual
+        retention:
+          mode: operator-erase
+    inputs:
+      - id: household
+        apiName: householdId
+        type: reference
+        target: household
+        required: true
+        classification: internal
+      - id: programme
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 80
+        classification: internal
+    plan:
+      type: fixed
+      effects:
+        - id: application
+          target:
+            recordType: benefit-application
+          operation: create
+          set:
+            household:
+              fromInput: household
+            programme:
+              fromInput: programme
+            status:
+              value: submitted
+
+accessProfiles:
+  registrar:
+    label: Registrar
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:households:register
+    permissions:
+      records:
+        - recordType: household
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [household-code, address]
+          writableFields: [household-code, address]
+        - recordType: household-headship
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [household, principal, active, valid-from, valid-until]
+          writableFields: [household, principal, active, valid-from, valid-until]
+        - recordType: benefit-application
+          rowBoundaries: unrestricted
+          operations: [get, list]
+          readableFields: [household, programme, status]
+
+  household-head:
+    label: Household head
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:households:act
+    permissions:
+      records:
+        - recordType: household
+          rowBoundaries:
+            - field: id
+              membership: household-headship
+          operations: [get, list]
+          readableFields: [household-code, address]
+        - recordType: benefit-application
+          rowBoundaries:
+            - field: household
+              membership: household-headship
+          operations: [get, list, create, patch, revisions]
+          readableFields: [household, programme, status]
+          writableFields: [household, programme, status]
+          revisionAccess: true
+          provenanceFields: [actingFor]
+      actions:
+        - action: propose-application
+          operations: [start]
+          targets:
+            - recordType: household
+              rowBoundaries:
+                - field: id
+                  membership: household-headship
+            - recordType: benefit-application
+              rowBoundaries:
+                - field: household
+                  membership: household-headship
+      proposals:
+        - action: propose-application
+          operations: [get, list, edit, submit, cancel, apply]
+          party: owner
+          readableInputs: [household, programme]
+          targets:
+            - recordType: household
+              rowBoundaries:
+                - field: id
+                  membership: household-headship
+            - recordType: benefit-application
+              rowBoundaries:
+                - field: household
+                  membership: household-headship

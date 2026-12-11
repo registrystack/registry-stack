@@ -71,11 +71,11 @@ impl ChangeContext {
     ) -> Result<Self, ChangeContextError> {
         let object = value.as_object().ok_or(ChangeContextError::Invalid)?;
         for key in object.keys() {
-            if !matches!(
+            let allowed = matches!(
                 key.as_str(),
                 "kind" | "reasonCode" | "reasonText" | "sourceReferences"
-            ) && !(allow_acting_for && key.as_str() == "actingFor")
-            {
+            ) || (allow_acting_for && key.as_str() == "actingFor");
+            if !allowed {
                 return Err(ChangeContextError::Invalid);
             }
         }

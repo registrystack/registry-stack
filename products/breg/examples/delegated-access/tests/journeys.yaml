@@ -1,0 +1,114 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: read-only-and-acting-delegates-of-same-party
+    steps:
+      - id: register-organisation
+        actor: registrar
+        recordType: organization
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:delegates:register]
+        request:
+          type: create
+          data:
+            name: Harbour Cooperative
+        expect:
+          outcome: success
+          status: 201
+        capture: organisation
+      - id: grant-read-only-mandate
+        actor: registrar
+        recordType: read-only-mandate
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:delegates:register]
+        request:
+          type: create
+          data:
+            organization:
+              recordCapture: organisation
+            delegatePrincipal: synthetic-observer
+            active: true
+            validFrom: "2020-01-01T00:00:00Z"
+            validUntil: "2099-01-01T00:00:00Z"
+        expect:
+          outcome: success
+          status: 201
+      - id: grant-acting-mandate
+        actor: registrar
+        recordType: acting-mandate
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:delegates:register]
+        request:
+          type: create
+          data:
+            organization:
+              recordCapture: organisation
+            delegatePrincipal: synthetic-actor
+            active: true
+            validFrom: "2020-01-01T00:00:00Z"
+            validUntil: "2099-01-01T00:00:00Z"
+        expect:
+          outcome: success
+          status: 201
+      - id: acting-delegate-creates-filing
+        actor: actor
+        recordType: filing
+        accessProfile: acting-delegate
+        claims:
+          actorKind: human
+          principal: synthetic-actor
+          scopes: [registry:delegates:act]
+        request:
+          type: create
+          data:
+            organization:
+              recordCapture: organisation
+            referenceCode: FIL-001
+            status: submitted
+        expect:
+          outcome: success
+          status: 201
+        capture: filing
+      - id: observer-reads-filing
+        actor: observer
+        recordType: filing
+        accessProfile: observer-delegate
+        claims:
+          actorKind: human
+          principal: synthetic-observer
+          scopes: [registry:delegates:read]
+        request:
+          type: get
+          recordCapture: filing
+        expect:
+          outcome: success
+          status: 200
+      - id: observer-cannot-write-under-acting-delegate
+        actor: observer
+        recordType: filing
+        accessProfile: acting-delegate
+        claims:
+          actorKind: human
+          principal: synthetic-observer
+          scopes: [registry:delegates:act]
+        request:
+          type: create
+          data:
+            organization:
+              recordCapture: organisation
+            referenceCode: FIL-002
+            status: submitted
+        expect:
+          outcome: refusal
+          status: 403
+          problemCode: write.outside-boundary

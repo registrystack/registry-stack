@@ -523,10 +523,40 @@ recordTypes:
       key: organization
       principal: principal
       active: active
+      profiles:
+        - member
 ```
 
 `key` names the stored reference. `principal` names a stored plaintext string or text field.
-`active` names a stored Boolean field. Add an entry to `rowBoundaries` on each grant you
+`active` names a stored Boolean field.
+`profiles` is required and lists every access profile this membership source admits.
+The profile decides the rights, the membership decides the party, and the source lists the profiles.
+Omitting `profiles` or leaving it empty fails `bregctl check` with `breg.access.membership-profiles-required`.
+Any Record, Action, or Proposal grant that references a membership source whose `profiles` list omits that grant's profile fails with `breg.access.membership-profile-not-listed`.
+Full project checks also refuse unknown profile IDs with `breg.access-profile.unknown`, while standalone module checks allow forward references.
+
+Add an optional `validity` block when a mandate starts or ends on a date:
+
+```yaml
+    membership:
+      key: organization
+      principal: principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - member
+```
+
+Declare `from`, `until`, or both, naming unencrypted `timestamp` fields on the membership Record type.
+The compiler refuses missing or duplicate field names (`breg.access.membership-validity-fields`), non-timestamp fields (`breg.access.membership-validity-type`), and encrypted fields (`breg.access.membership-validity-encrypted`).
+A row admits access only while `active` is `true`, `from` is null or at or before `now()`, and `until` is null or after `now()`.
+A row outside `[from, until)` admits nobody on the next request.
+When `validity` is declared, BReg protects the source with a `btree_gist` exclusion constraint instead of a plain unique index, so a person can hold non-overlapping historical or scheduled windows for the same party while overlapping active windows answer `409 mutation.conflict`.
+Databases activating a package that declares `validity` require the PostgreSQL `btree_gist` extension.
+
+Add an entry to `rowBoundaries` on each grant you
 want to restrict. The entry's `field` names the protected Record's reference, and
 `membership` names the Record type with the declaration.
 
@@ -608,18 +638,21 @@ BReg refuses it with `breg.access.membership-source-key-write`. Set the key thro
 whose reference target grant you scope, or use an unrestricted grant. An unrestricted grant
 can still reactivate any row, so give it only to administrators.
 
-BReg keeps at most one active row per key and principal in each membership source. A second
-active row for the same person and key answers `409 conflict`. A successor package that meets
-existing duplicates is refused with `breg.membership.duplicate-live-rows` until all but one are
-deactivated.
+BReg keeps at most one active row per key and principal in each membership source, or one active row at any instant when `validity` is declared. A second
+overlapping active row for the same person and key answers `409 mutation.conflict`. A successor package that meets
+existing duplicates is refused with `breg.membership.duplicate-live-rows` until the overlap is cleared.
 
-{/* Evidence: crates/registry-breg/src/contract.rs, MembershipDeclarationSource, MembershipRowBoundarySource;
+{/* Evidence: crates/registry-breg/src/contract.rs, MembershipDeclarationSource, MembershipValiditySource, MembershipRowBoundarySource;
     crates/registry-breg/src/membership.rs, validate_declaration, validate_entries, validate_write_admission, source_predicate;
     crates/registry-breg/tests/membership_authoring.rs, claim_and_membership_entries_share_one_row_boundaries_list,
     membership_entries_are_limited_and_unique_after_set_expansion, open_profiles_with_membership_must_use_sub,
     a_scopeless_profile_with_requester_clients_cannot_write_membership_records,
-    a_membership_entry_in_access_requirements_is_refused;
+    a_membership_entry_in_access_requirements_is_refused,
+    membership_validity_compiles_with_from_until_or_both_and_emits_exclusion_ddl,
+    membership_profiles_list_is_required_and_non_empty,
+    a_reader_only_membership_source_does_not_admit_an_unlisted_editor_profile;
     crates/registry-breg/tests/membership_access.rs, membership_boundaries_is_refused_with_its_replacement_named;
+    crates/registry-breg/tests/support/postgres_membership_validity.rs;
     products/breg/fixtures/organization-membership-access/registry.yaml. */}
 
 You can use membership with these grants:
@@ -646,6 +679,325 @@ Use a direct read of that Record type.
     production_admits_a_membership_bound_immediate_action_target,
     production_admits_membership_on_proposal_start_and_lifecycle_targets,
     a_hook_cannot_use_an_action_grant_with_membership, a_timer_cannot_use_an_action_grant_with_membership. */}
+
+### Act for a named party
+
+A caller who holds memberships for several parties can name one party on each request by sending the `Registry-Acting-For: <uuid>` header.
+The value is the canonical lowercase UUID of the party Record that the membership source's `key` points at.
+BReg sets `registry.acting_for` inside the PostgreSQL transaction so every membership predicate narrows to that single party.
+
+Refusals are explicit:
+
+- A repeated header or a value that is not a canonical lowercase UUID returns `400 request.acting-for-invalid`.
+- Sending the header on a grant with no membership boundary, on a grant whose membership sources key on more than one Record type, on a delegated actor token, or on `GET /v1/acting-for/parties` returns `400 request.acting-for-not-applicable`. A named party on a non-membership grant is refused, never ignored.
+- Naming a party for which the caller holds no active, in-window membership under the selected profile returns `403 acting-for.not-held`.
+
+When `Registry-Acting-For` is present:
+
+- Reads, lists, lookups, snapshots, revision reads, direct writes, batches, immediate Actions, and Proposals are narrowed to that party.
+- List cursors, `Idempotency-Key` records, and Proposal `ETag` values are bound to the party, so replaying them under a different party or without the header is refused.
+- Immediate Action receipts and Proposal documents carry `actingFor` with the party UUID.
+- Committed Record revisions store the party UUID as `changeContext.actingFor`, never the human actor's principal. Disclose it on history reads by listing `actingFor` in `provenanceFields`. Callers cannot supply `actingFor` in a request body.
+- Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals. Committed membership writes also record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`). Refusals never record `memberships`.
+
+To build a party switcher before making requests, call `GET /v1/acting-for/parties` with a verified non-delegated person token.
+BReg returns a paged list (`parties` and `pageInfo` with `limit` and `cursor`) of the parties for which the caller holds an active, in-window membership under at least one profile the token can reach.
+Each entry lists the party UUID, its `recordType`, and each matching membership source with its reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
+The route returns no display label.
+To show a party's name, read that party Record through the normal read route under the caller's own grants, keeping field disclosure in one place.
+
+{/* Evidence: crates/registry-breg/src/acting_for.rs;
+    crates/registry-breg/src/api/acting_for.rs;
+    crates/registry-breg/src/audit.rs, acting_for_reference and terminal_record;
+    crates/registry-breg/src/history_context.rs, ChangeContext::attach_acting_for;
+    crates/registry-breg/tests/support/postgres_acting_for.rs. */}
+
+### Act as guardian for a child
+
+A membership source can key on `person` so a legal guardian acts for a child while a dated guardianship holds.
+
+```yaml
+recordTypes:
+  guardianship:
+    route: guardianships
+    primaryDataset: guardianship
+    mutationMode: mutable
+    classification: restricted
+    membership:
+      key: person
+      principal: guardian-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - guardian
+    fields:
+      - id: person
+        type: reference
+        target: person
+        required: true
+        classification: internal
+      - id: guardian-principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 120
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: valid-from
+        type: timestamp
+        classification: internal
+      - id: valid-until
+        type: timestamp
+        classification: internal
+
+accessProfiles:
+  guardian:
+    principalClaim: sub
+    actorKind: human
+    requiredScopes: [registry:guardianship:act]
+    permissions:
+      records:
+        - recordType: person
+          rowBoundaries:
+            - field: id
+              membership: guardianship
+          operations: [get, list]
+          readableFields: [full-name, birth-date]
+        - recordType: enrolment
+          rowBoundaries:
+            - field: person
+              membership: guardianship
+          operations: [get, list, create, patch, revisions]
+          readableFields: [person, school-name, status]
+          writableFields: [person, school-name, status]
+          revisionAccess: true
+          provenanceFields: [actingFor]
+```
+
+Limits of this pattern:
+
+- A guardian cannot directly patch or tombstone the child's own `person` Record, because an `id` membership entry cannot bound a write (`breg.access.membership-key-type`). Changing the child's own `person` Record needs a separate authority such as a registrar grant or a reviewed Proposal.
+- A guardian cannot extend or reactivate their own `guardianship` row (`breg.access.membership-source-write`).
+- Once `valid-until` passes, the guardian loses access on the next request.
+
+See the [guardian-for-child example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/guardian-for-child).
+
+### Act as head of a household
+
+A membership source keyed on `household` lets a household head manage the household's linked Records and Proposals under `Registry-Acting-For`.
+
+```yaml
+recordTypes:
+  household-headship:
+    route: household-headships
+    primaryDataset: households
+    mutationMode: mutable
+    classification: restricted
+    membership:
+      key: household
+      principal: principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - household-head
+
+accessProfiles:
+  household-head:
+    principalClaim: sub
+    actorKind: human
+    requiredScopes: [registry:households:act]
+    permissions:
+      records:
+        - recordType: household
+          rowBoundaries:
+            - field: id
+              membership: household-headship
+          operations: [get, list]
+          readableFields: [household-code, address]
+        - recordType: benefit-application
+          rowBoundaries:
+            - field: household
+              membership: household-headship
+          operations: [get, list, create, patch, revisions]
+          readableFields: [household, programme, status]
+          writableFields: [household, programme, status]
+          revisionAccess: true
+          provenanceFields: [actingFor]
+```
+
+Limits of this pattern:
+
+- The headship source binds the caller to the `household` Record, not directly to each household member's own `person` Record.
+- The head cannot patch the `household` Record itself through an `id` boundary (`breg.access.membership-key-type`), and cannot edit or transfer `household-headship` (`breg.access.membership-source-write`).
+
+See the [household-head example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/household-head).
+
+### Act as a professional agent for one service only
+
+When an accountant or representative acts for many organisations in one service only, declare one membership source per kind of mandate and list only that service's profile on each source.
+
+```yaml
+recordTypes:
+  tax-mandate:
+    route: tax-mandates
+    primaryDataset: mandates
+    mutationMode: mutable
+    classification: restricted
+    membership:
+      key: organization
+      principal: agent-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - tax-agent
+
+  licensing-mandate:
+    route: licensing-mandates
+    primaryDataset: mandates
+    mutationMode: mutable
+    classification: restricted
+    membership:
+      key: organization
+      principal: agent-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - licensing-agent
+```
+
+Even if the agent's token carries scopes for both `tax-agent` and `licensing-agent`, holding a `tax-mandate` for an organisation never admits them under `licensing-agent`.
+Sending `Registry-Acting-For: <org-id>` restricts every filing to one client organisation at a time.
+
+Limits of this pattern:
+
+- Each kind of mandate needs its own membership source. There is no wildcard mandate across services.
+- Pointing `licensing-agent` at `tax-mandate` fails `bregctl check` with `breg.access.membership-profile-not-listed`.
+- An agent cannot patch the client's `organization` Record itself through an `id` boundary (`breg.access.membership-key-type`).
+
+See the [service-agent example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/service-agent).
+
+### Separate a read-only delegate from an acting delegate
+
+To separate a read-only observer from an acting delegate of the same party, declare two membership sources keyed on that party, each listing one profile.
+
+```yaml
+recordTypes:
+  read-only-mandate:
+    route: read-only-mandates
+    primaryDataset: delegations
+    mutationMode: mutable
+    classification: restricted
+    membership:
+      key: organization
+      principal: delegate-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - observer-delegate
+
+  acting-mandate:
+    route: acting-mandates
+    primaryDataset: delegations
+    mutationMode: mutable
+    classification: restricted
+    membership:
+      key: organization
+      principal: delegate-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - acting-delegate
+```
+
+`observer-delegate` grants only `get` and `list`.
+`acting-delegate` grants `get`, `list`, `create`, `patch`, and `revisions`.
+A holder of `read-only-mandate` cannot write under `acting-delegate` even if their token carries both scopes.
+
+Limits of this pattern:
+
+- Do not list both `observer-delegate` and `acting-delegate` on the same source if you want separate read-only and acting authority per person. Every holder of a source can use every profile that source lists.
+- Neither profile can patch the party's own `organization` Record through an `id` boundary (`breg.access.membership-key-type`).
+
+See the [delegated-access example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/delegated-access).
+
+### Delegate one Record instance
+
+A membership source can key directly on a single Record type (such as `case`) to delegate one Record instance for reads and for Actions that reference that Record without writing it.
+
+```yaml
+recordTypes:
+  case-delegation:
+    route: case-delegations
+    primaryDataset: cases
+    mutationMode: mutable
+    classification: restricted
+    membership:
+      key: case
+      principal: delegate-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - case-delegate
+
+accessProfiles:
+  case-delegate:
+    principalClaim: sub
+    actorKind: human
+    requiredScopes: [registry:cases:delegate]
+    permissions:
+      records:
+        - recordType: case
+          rowBoundaries:
+            - field: id
+              membership: case-delegation
+          operations: [get, list]
+          readableFields: [case-number, summary]
+      actions:
+        - action: add-case-note
+          operations: [invoke]
+          targets:
+            - recordType: case
+              rowBoundaries:
+                - field: id
+                  membership: case-delegation
+            - recordType: case-note
+              rowBoundaries:
+                - field: case
+                  membership: case-delegation
+          results: [note]
+```
+
+Limits of this pattern:
+
+- The delegate can read the delegated `case` and invoke Actions that reference `case` without modifying it (such as appending a `case-note`).
+- The delegate cannot directly patch or tombstone `case`, and cannot invoke an Action or Proposal whose plan writes `case`, because an `id` membership entry cannot bound a write (`breg.access.membership-key-type`).
+
+See the [single-record-delegation example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/single-record-delegation).
+
+{/* Evidence: products/breg/examples/guardian-for-child/registry.yaml;
+    products/breg/examples/household-head/registry.yaml;
+    products/breg/examples/service-agent/registry.yaml;
+    products/breg/examples/delegated-access/registry.yaml;
+    products/breg/examples/single-record-delegation/registry.yaml;
+    crates/registry-breg/tests/steward_authoring.rs, acting_for_worked_examples_validate_for_production_and_enforce_documented_limits;
+    crates/registry-breg/tests/postgres_acting_for_examples.rs. */}
 
 ### Steward an organisation
 
@@ -721,27 +1073,33 @@ current Record authority and membership for each frozen subject.
 ### How PostgreSQL enforces it
 
 PostgreSQL enforces the read predicate through generated `SECURITY INVOKER` functions and
-forced row-level security. Each function temporarily enables only the matching membership probe
-and restores the prior authorisation context. The check grants no direct access to membership
+forced row-level security. Each function temporarily enables only the matching membership probe,
+checks the caller's principal, `active`, optional `validity` window, and optional `registry.acting_for`
+setting, and restores the prior authorisation context. The check grants no direct access to membership
 Records or their private fields. Source views use `security_invoker`. BReg generates a partial
-index on key and principal for active membership rows. PostgreSQL 17 remains the minimum
+unique index on key and principal for active membership rows without `validity`, and a `btree_gist`
+exclusion constraint when `validity` is declared. PostgreSQL 17 remains the minimum
 for this surface.
 
 For membership-bounded Record writes, immediate Actions, and caller Apply, BReg takes shared
-locks on the matching membership rows and checks the required keys in the write transaction.
+locks on the matching membership rows, captures their `record_id` and `record_revision` for the
+committed audit entry, and checks the required keys in the write transaction.
 When a write moves a Record between keys, the caller needs membership for both the stored and
 proposed keys. If deactivation wins the lock first, the write can lose admission. If the write
 locks the membership first, deactivation waits. A lock timeout returns `503 service.unavailable`.
 Membership refusal uses the same concealment or generic precondition response as the equivalent
-claim boundary. System Apply uses the pinned system grant for the frozen submission and has
-no caller membership to lock.
+claim boundary, except when a caller sends `Registry-Acting-For` for a party they do not hold,
+which returns `403 acting-for.not-held`. System Apply uses the pinned system grant for the frozen
+submission and has no caller membership to lock.
 
-Use `bregctl explain access` to inspect the expanded predicate. Its output retains the
+Use `bregctl explain access` to inspect the expanded predicate, `membershipSources` (each source's
+admitted `profiles`, appointing Actions, and optional `validity` fields), and `rowReach[].actingFor`
+(`keyRecordTypes` and whether `Registry-Acting-For` is `usable` on that grant). Its output retains the
 `membershipBoundaries` property and can show an empty claim-boundary array for a
 membership-only grant.
 
 {/* Evidence: crates/registry-breg/src/generated_ddl.rs, security_invoker;
-    crates/registry-breg/src/membership.rs, source_guard, source_predicate, index_statement;
+    crates/registry-breg/src/membership.rs, source_guard, source_predicate, uniqueness_statements;
     crates/registry-breg/src/mutation/membership.rs, verify_locked, authorize_proposed;
     crates/registry-breg/src/postgres/proposal_context.rs, locks_membership, SystemApplyAuthority;
     crates/registry-breg/tests/support/membership_write_journeys.rs,
