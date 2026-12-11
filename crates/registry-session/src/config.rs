@@ -24,9 +24,9 @@ use registry_platform_audit::{
     MIN_AUDIT_ROTATE_BYTES,
 };
 pub use registry_platform_config::describe_secret_failure;
-pub(crate) use registry_platform_config::session_functions::prefix_holds;
-use registry_platform_config::session_functions::PageMatch;
 pub use registry_platform_config::session_functions::SESSION_PREFIX;
+pub(crate) use registry_platform_config::session_functions::{clean_prefix, prefix_holds};
+use registry_platform_config::session_functions::{PageMatch, MAXIMUM_PREFIX_BYTES};
 pub use registry_platform_config::session_scopes::ScopeToken;
 use registry_platform_config::session_scopes::{ProductTokenScopes, ScopeList};
 use registry_platform_config::{
@@ -64,8 +64,6 @@ const PERSON_AUDIENCE: &str = "person";
 
 /// The most ID-token claims who-am-I may return.
 const MAXIMUM_CLAIMS: usize = 32;
-/// The longest module or page path prefix, in bytes.
-const MAXIMUM_PREFIX_BYTES: usize = 256;
 /// The most sessions, or sign-ins in progress, the service may hold.
 const MAXIMUM_STORE_ENTRIES: u32 = 1_000_000;
 /// The shortest and longest absolute session lifetime: five minutes to a day.
@@ -2025,20 +2023,6 @@ fn endpoint_findings(
             "Write the scheme, host, and port the browser reaches the gateway at, with no path.",
         ));
     }
-}
-
-/// Whether `prefix` is a path prefix the check can match exactly: it starts
-/// with `/`, holds only visible ASCII, and has no empty segment, dot segment,
-/// percent sign, backslash, query, or fragment.
-pub(crate) fn clean_prefix(prefix: &str) -> bool {
-    prefix.len() <= MAXIMUM_PREFIX_BYTES
-        && prefix.starts_with('/')
-        && prefix.bytes().all(|byte| byte.is_ascii_graphic())
-        && !prefix.contains(['%', '\\', '?', '#'])
-        && !prefix.contains("//")
-        && prefix
-            .split('/')
-            .all(|segment| segment != "." && segment != "..")
 }
 
 /// Prefix rules for modules and pages: clean, outside the service's own

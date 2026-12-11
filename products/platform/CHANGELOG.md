@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `rstack service check` now reads the Session file named by `session` in
+  `service.yaml` through `SessionView` (`PlatformSessionRuntimeConfig`),
+  validates page modes (`public` vs `signIn`) and route prefixes (cleanliness,
+  reserved Session/function/release paths, exact-match root rule, and duplicate
+  canonical prefixes), and reports declared public pages in `publicPages[]`
+  (`prefix`, `match`, `public: true`, `reachable`: `full` or `partial`, and
+  `shadowedBy` naming any longer module or signed page under that prefix) with
+  matching human summary lines.
+- Behavior change: `rstack service check` now refuses an empty or pages-only
+  Session file named in `service.yaml` with `config.missing-envelope` (matching
+  `registry-session check` and `rstack service session-functions`), and refuses
+  invalid page modes, environment expressions, retired keys, or conflicting
+  route prefixes in that file. Previously `rstack service check` did not read
+  the Session file.
+
 ## 0.57.0
 
 - BREAKING: Require a `sessionExchangeClients` entry (`id`, `identityProvider`,

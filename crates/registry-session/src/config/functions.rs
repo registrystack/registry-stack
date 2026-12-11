@@ -14,6 +14,7 @@
 //! may call it and how long a call may last. The gateway block says where the
 //! function host is and where its internal door listens.
 
+pub use registry_platform_config::session_functions::RELEASE_PATH;
 use registry_platform_config::{
     session_functions::{
         PageMatch, PassCaps, ProductModule, SessionFunction, SessionFunctionsBlock,
@@ -29,10 +30,6 @@ use super::{
     block_finding, clean_prefix, prefix_holds, Finding, GatewayAddress, ModuleProduct,
     RuntimeConfig, SESSION_PREFIX,
 };
-
-/// The path on the internal door at which a function host gives back a pass
-/// before its deadline.
-pub const RELEASE_PATH: &str = "/registry-call-pass";
 
 /// The longest a page function call may last, in seconds.
 const MAXIMUM_PAGE_FUNCTION_SECONDS: u32 = 60;

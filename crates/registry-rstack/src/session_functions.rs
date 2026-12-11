@@ -14,10 +14,11 @@ use registry_platform_config::service_compiler::{
 };
 use registry_platform_config::service_roles::{roles_from_document, ServiceRoles};
 use registry_platform_config::session_functions::{
-    CoordinatorCaller, FunctionCallers, MachineCaller, PageCaller, PageMatch, PassCaps,
-    ProductModule, PublicCaller, ResourceUri, ServiceAuthority, ServiceCallsPerPerson,
-    ServiceIdentity, SessionFunction, SessionFunctionsBlock, SessionModule, SessionView,
-    FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, SESSION_PREFIX, SESSION_RUNTIME_FORMAT,
+    clean_prefix, prefix_holds, CoordinatorCaller, FunctionCallers, MachineCaller, PageCaller,
+    PageMatch, PassCaps, ProductModule, PublicCaller, ResourceUri, ServiceAuthority,
+    ServiceCallsPerPerson, ServiceIdentity, SessionFunction, SessionFunctionsBlock, SessionModule,
+    SessionView, FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, RELEASE_PATH, SESSION_PREFIX,
+    SESSION_RUNTIME_FORMAT,
 };
 use registry_platform_config::{AuthoredExpressions, SecretProvider};
 use registry_platform_yaml::{
@@ -73,7 +74,7 @@ pub(super) fn run(
     if check && !public.is_empty() && matches!(format, ReportFormat::Json) {
         return write_stdout(format_args!(
             "{}",
-            public_functions::check_report(&warnings, &public)
+            public_functions::check_report(&warnings, &public, &[])
         ));
     }
     if !warnings.diagnostics().is_empty() {
@@ -104,11 +105,7 @@ fn prepare(
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<(SessionFunctionsBlock, Report, Vec<PublicFunction>), Report> {
     let compiled = service_compiler::plan(service, Default::default())?;
-    let session_bytes = read(session)?;
-    let session = Reader::new(session.display().to_string())
-        .with_hook(&mut AuthoredExpressions)
-        .read(&session_bytes, &Expect::one(&SESSION_INPUT_FORMAT))?;
-    let view = session.decode::<SessionView>()?;
+    let (session, view) = read_session_view(session)?;
     let caps = override_at(&session, "/functions/passes")?;
     let rate = override_at(&session, "/functions/serviceCallsPerPerson")?;
     let identity_bytes = read(identity)?;
@@ -157,6 +154,15 @@ fn override_at<T: Default + serde::de::DeserializeOwned>(
     } else {
         Ok(T::default())
     }
+}
+
+pub(super) fn read_session_view(session: &Path) -> Result<(Document, SessionView), Report> {
+    let session_bytes = read(session)?;
+    let document = Reader::new(session.display().to_string())
+        .with_hook(&mut AuthoredExpressions)
+        .read(&session_bytes, &Expect::one(&SESSION_INPUT_FORMAT))?;
+    let view = document.decode::<SessionView>()?;
+    Ok((document, view))
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, Report> {
@@ -276,7 +282,7 @@ pub(crate) fn session_functions_block(
         ));
     }
     machine_wiring(session_doc, has_machine)?;
-    check_route_prefixes(session, session_doc, has_machine)?;
+    check_route_prefixes(session, session_doc, true, has_machine)?;
     if let Some(audience) = &machine_audience {
         check_machine_audience(session, session_doc, audience)?;
     }
@@ -1014,9 +1020,10 @@ impl Generation<'_> {
     }
 }
 
-fn check_route_prefixes(
+pub(super) fn check_route_prefixes(
     session: &SessionView,
     document: &Document,
+    has_functions: bool,
     machine_enabled: bool,
 ) -> Result<(), Report> {
     let routes = session
@@ -1038,8 +1045,18 @@ fn check_route_prefixes(
             )
         }));
     let mut seen: BTreeMap<&str, String> = BTreeMap::new();
+    let functions_bare = FUNCTIONS_PREFIX.trim_end_matches('/');
     for (base, route, mode) in routes {
         let pointer = format!("{base}/prefix");
+        if !clean_prefix(route) {
+            return Err(problem(
+                document,
+                "invalid-prefix",
+                &pointer,
+                "the prefix is not a path that starts with / and holds no empty or dot segment, percent sign, backslash, query, or fragment",
+                "Write the prefix as an exact path such as /public/ or /api/registry/.",
+            ));
+        }
         if !mode.valid_for_prefix(route) {
             return Err(problem(
                 document,
@@ -1050,7 +1067,11 @@ fn check_route_prefixes(
             ));
         }
         let overlaps = |namespace| mode.overlaps_namespace(route, namespace);
-        if overlaps(FUNCTIONS_PREFIX) || (machine_enabled && overlaps(MACHINE_FUNCTIONS_PREFIX)) {
+        let under_functions = prefix_holds(functions_bare, route.trim_end_matches('/'));
+        if under_functions
+            || (has_functions && overlaps(FUNCTIONS_PREFIX))
+            || (machine_enabled && overlaps(MACHINE_FUNCTIONS_PREFIX))
+        {
             let remedy = if route == "/" && base.starts_with("/pages/") {
                 "Set match: exact to serve only /, or move the page outside the function paths."
             } else {
@@ -1065,12 +1086,26 @@ fn check_route_prefixes(
             ));
         }
         if overlaps(SESSION_PREFIX) {
+            let remedy = if route == "/" && base.starts_with("/pages/") {
+                "Set match: exact to serve only /, or choose a prefix outside /session/."
+            } else {
+                "Choose a prefix outside /session/ that does not contain it."
+            };
             return Err(problem(
                 document,
                 "session-prefix-overlap",
                 &pointer,
                 "the route overlaps the paths reserved for Session",
-                "Choose a prefix outside /session/ that does not contain it.",
+                remedy,
+            ));
+        }
+        if mode.holds(route, RELEASE_PATH) {
+            return Err(problem(
+                document,
+                "release-path-overlap",
+                &pointer,
+                "the route holds /registry-call-pass, the path at which a function host gives back a call pass",
+                "Choose a prefix that does not hold /registry-call-pass.",
             ));
         }
         let canonical = route.trim_end_matches('/');
@@ -1093,6 +1128,17 @@ fn check_route_prefixes(
             return Err(document.report_with([diagnostic]));
         }
         seen.insert(canonical, pointer);
+    }
+    for (index, page) in session.pages.iter().enumerate() {
+        if page.public == page.sign_in.is_some() {
+            return Err(problem(
+                document,
+                "page-mode",
+                &format!("/pages/{index}"),
+                "a page requires exactly one mode",
+                "Declare signIn or set public to true.",
+            ));
+        }
     }
     Ok(())
 }

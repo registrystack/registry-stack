@@ -12,6 +12,9 @@ use registry_platform_config::service_compiler::{
     CompiledFunction, ProductKind, PublicBrowseApproval, ServicePlan,
 };
 use registry_platform_config::service_roles::roles_from_document;
+use registry_platform_config::session_functions::{
+    PageMatch, PublicPage, PublicPageReachability, ShadowRouteKind,
+};
 use registry_platform_config::sha256_uri;
 use registry_platform_yaml::{
     Diagnostic, Document, LocalId, Report, Severity, MAXIMUM_DOCUMENT_BYTES,
@@ -27,7 +30,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use crate::cli::{write_stdout, CliFailure};
+use crate::cli::{session_functions, write_stdout, CliFailure};
 
 #[derive(Serialize)]
 pub(super) struct PublicFunction {
@@ -46,12 +49,83 @@ struct PublicProduct {
     lists: Vec<BregPublicList>,
 }
 
-pub(super) fn check_report(warnings: &Report, functions: &[PublicFunction]) -> Value {
+pub(super) fn check_report(
+    warnings: &Report,
+    functions: &[PublicFunction],
+    pages: &[PublicPage],
+) -> Value {
     let mut report = json!({"ok": true, "diagnostics": warnings.to_json_value()});
     if !functions.is_empty() {
         report["publicFunctions"] = json!(functions);
     }
+    if !pages.is_empty() {
+        report["publicPages"] = json!(pages);
+    }
     report
+}
+
+pub(super) fn check_pages(plan: &ServicePlan) -> Result<Vec<PublicPage>, Report> {
+    let Some(session_path) = plan.session.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let (document, view) = session_functions::read_session_view(session_path)?;
+    let session_json = document.to_json_value();
+    let session_entries = session_json
+        .pointer("/functions/entries")
+        .and_then(Value::as_object);
+    let has_functions = !plan.compiled_functions.is_empty()
+        || session_entries.is_some_and(|entries| !entries.is_empty());
+    let machine_enabled = plan
+        .compiled_functions
+        .iter()
+        .any(|function| function.callers.machine.is_some() || function.callers.coordinator)
+        || session_entries.is_some_and(|entries| {
+            entries.values().any(|entry| {
+                entry.pointer("/callers/machine").is_some()
+                    || entry.pointer("/callers/coordinator").is_some()
+            })
+        });
+    session_functions::check_route_prefixes(&view, &document, has_functions, machine_enabled)?;
+    Ok(view.public_pages())
+}
+
+pub(super) fn print_pages(pages: &[PublicPage]) -> Result<(), CliFailure> {
+    for page in pages {
+        let mode = match page.match_mode {
+            PageMatch::Prefix => "prefix",
+            PageMatch::Exact => "exact",
+        };
+        match page.reachable {
+            PublicPageReachability::Full => write_stdout(format_args!(
+                "Public page {} ({mode}) is reachable without sign-in.",
+                page.prefix,
+            ))?,
+            PublicPageReachability::Partial => {
+                let shadows = page
+                    .shadowed_by
+                    .iter()
+                    .map(|shadow| match shadow.kind {
+                        ShadowRouteKind::Module => format!(
+                            "module {} at {}",
+                            shadow.id.as_ref().map_or("", LocalId::as_str),
+                            shadow.prefix
+                        ),
+                        ShadowRouteKind::Page => format!(
+                            "signed page {} for signIn {}",
+                            shadow.prefix,
+                            shadow.sign_in.as_ref().map_or("", LocalId::as_str)
+                        ),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                write_stdout(format_args!(
+                    "Public page {} ({mode}) is partially reachable without sign-in (shadowed by {shadows}).",
+                    page.prefix,
+                ))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn print_functions(functions: &[PublicFunction]) -> Result<(), CliFailure> {

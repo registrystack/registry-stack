@@ -117,7 +117,12 @@ affirms an empty scope set. Regenerate the identity receipt when it lacks
 service-role bindings or the deployment changes.
 
 `rstack service check` lists each public function with its service role,
-products and checked access profiles. Use a matching `bregctl` for public
+products and checked access profiles. When `service.yaml` names a `session`
+file, it also validates that Session file's `PlatformSessionRuntimeConfig`
+envelope, page modes and route prefixes, and lists each public page with its
+longest-prefix reachability without sign-in (`publicPages` in JSON output,
+including `shadowedBy` when a longer module or signed page takes part of a
+public prefix). Use a matching `bregctl` for public
 Record functions. For public Scheduling availability, pass `--facts FILE` with
 the Scheduling identity facts generated from the deployed runtime. Pass the
 same facts to `rstack service session-functions` and its `--check` form. They
