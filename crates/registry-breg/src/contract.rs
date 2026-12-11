@@ -6233,6 +6233,30 @@ impl RowBoundarySource {
     }
 }
 
+/// Validity window fields on a membership source. At least one of `from` or
+/// `until` must be declared. Both name plaintext `timestamp` fields and may be
+/// nullable.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(extend("minProperties" = 1)))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MembershipValiditySource {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_local_id"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
+    pub from: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_local_id"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
+    pub until: Option<String>,
+}
+
 /// Stored fields that establish a current membership fact.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -6247,6 +6271,8 @@ pub struct MembershipDeclarationSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub active: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validity: Option<MembershipValiditySource>,
 }
 
 /// A membership check on one field of the protected Record type.
@@ -6302,6 +6328,10 @@ pub struct ExpandedMembershipBoundarySource {
     pub membership_key_field: String,
     pub principal_field: String,
     pub active_field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until_field: Option<String>,
 }
 
 impl MembershipBoundarySource {

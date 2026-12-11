@@ -1189,6 +1189,10 @@ pub struct CompiledMembershipBoundary {
     pub membership_key_column: String,
     pub principal_column: String,
     pub active_column: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from_column: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until_column: Option<String>,
 }
 
 /// Member-id prefix of the compiler-owned index on a reference column in

@@ -869,6 +869,12 @@
           },
           "activeField": {
             "$ref": "#/$defs/LocalId"
+          },
+          "validFromField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "validUntilField": {
+            "$ref": "#/$defs/LocalId"
           }
         }
       }

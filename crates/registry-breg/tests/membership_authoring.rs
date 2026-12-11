@@ -649,3 +649,135 @@ fn admission_diagnostics_do_not_render_malformed_target_references() {
     let failure = compile(&project).unwrap_err();
     assert!(!format!("{failure:?}").contains("CANARY SECRET VALUE"));
 }
+
+fn project_with_validity(validity: Value) -> Value {
+    let mut project = project();
+    let fields = project["recordTypes"]["membership"]["fields"]
+        .as_array_mut()
+        .unwrap();
+    fields.push(json!({"id": "valid-from", "type": "timestamp", "classification": "internal"}));
+    fields.push(json!({"id": "valid-until", "type": "timestamp", "classification": "internal"}));
+    project.pointer_mut(DECLARATION).unwrap()["validity"] = validity;
+    project
+}
+
+#[test]
+fn membership_validity_compiles_with_from_until_or_both_and_emits_exclusion_ddl() {
+    for (validity, expect_from, expect_until, expect_order) in [
+        (
+            json!({"from": "valid-from", "until": "valid-until"}),
+            true,
+            true,
+            true,
+        ),
+        (json!({"from": "valid-from"}), true, false, false),
+        (json!({"until": "valid-until"}), false, true, false),
+    ] {
+        let project = project_with_validity(validity);
+        let registry = compile(&project).expect("valid membership validity window compiles");
+        assert!(
+            registry.ddl().requires_btree_gist,
+            "validity window requires btree_gist"
+        );
+        let boundary = &registry.entities()["facility"].membership_boundaries["member"][0];
+        assert_eq!(boundary.valid_from_column.is_some(), expect_from);
+        assert_eq!(boundary.valid_until_column.is_some(), expect_until);
+        let exclusion = registry
+            .ddl()
+            .statements
+            .iter()
+            .find(|s| s.id == "entity.membership.membership.validity-exclusion")
+            .expect("validity exclusion constraint emitted");
+        assert!(exclusion.sql.contains("EXCLUDE USING gist"));
+        assert!(exclusion.sql.contains("tstzrange("));
+        assert!(
+            !registry
+                .ddl()
+                .statements
+                .iter()
+                .any(|s| s.id == "entity.membership.membership.key-index"),
+            "unique index is replaced by exclusion constraint"
+        );
+        assert_eq!(
+            registry
+                .ddl()
+                .statements
+                .iter()
+                .any(|s| s.id == "entity.membership.membership.validity-order"),
+            expect_order
+        );
+        let probe_sql = registry
+            .ddl()
+            .statements
+            .iter()
+            .find(|s| s.id.starts_with("registry_context.membership_"))
+            .expect("membership probe function emitted")
+            .sql
+            .as_str();
+        assert_eq!(probe_sql.contains("<= now()"), expect_from);
+        assert_eq!(probe_sql.contains("now() <"), expect_until);
+    }
+}
+
+#[test]
+fn membership_validity_refuses_empty_or_duplicate_fields() {
+    assert_refusal(
+        &project_with_validity(json!({})),
+        "breg.access.membership-validity-fields",
+        "recordTypes[id=membership].membership",
+    );
+    assert_refusal(
+        &project_with_validity(json!({"from": "valid-from", "until": "valid-from"})),
+        "breg.access.membership-validity-fields",
+        "recordTypes[id=membership].membership",
+    );
+}
+
+#[test]
+fn membership_validity_refuses_wrong_field_types_and_missing_fields() {
+    for validity in [
+        json!({"from": "missing"}),
+        json!({"until": "missing"}),
+        json!({"from": "principal"}),
+        json!({"until": "active"}),
+    ] {
+        assert_refusal(
+            &project_with_validity(validity),
+            "breg.access.membership-validity-type",
+            "recordTypes[id=membership].membership",
+        );
+    }
+    // Date is not timestamp.
+    let mut with_date = project();
+    with_date["recordTypes"]["membership"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "valid-until", "type": "date", "classification": "internal"}));
+    with_date.pointer_mut(DECLARATION).unwrap()["validity"] = json!({"until": "valid-until"});
+    assert_refusal(
+        &with_date,
+        "breg.access.membership-validity-type",
+        "recordTypes[id=membership].membership",
+    );
+}
+
+#[test]
+fn membership_validity_refuses_encrypted_fields() {
+    let mut project = project();
+    project["recordTypes"]["membership"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "secret-until",
+            "type": "string",
+            "maximumLength": 64,
+            "encrypted": true,
+            "classification": "restricted"
+        }));
+    project.pointer_mut(DECLARATION).unwrap()["validity"] = json!({"until": "secret-until"});
+    assert_refusal(
+        &project,
+        "breg.access.membership-validity-encrypted",
+        "recordTypes[id=membership].membership",
+    );
+}

@@ -1055,6 +1055,14 @@ fn row_reach(
                     membership_key_field: declaration.key.clone(),
                     principal_field: declaration.principal.clone(),
                     active_field: declaration.active.clone(),
+                    valid_from_field: declaration
+                        .validity
+                        .as_ref()
+                        .and_then(|validity| validity.from.clone()),
+                    valid_until_field: declaration
+                        .validity
+                        .as_ref()
+                        .and_then(|validity| validity.until.clone()),
                 })
             })
             .collect()
