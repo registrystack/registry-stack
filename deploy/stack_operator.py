@@ -54,6 +54,9 @@ MAX_OPERATOR_REFERENCE_BYTES = 256
 # The operator Lease expires this long after its holder last renewed it, so a
 # run that crashed or lost the API server stops blocking the next one.
 LEASE_SECONDS = 60
+# The Lease verbs the operator's Role needs: to create the Lease, and to hold, renew and release it.
+CREATE_VERBS = "create, get, update and delete"
+HOLD_VERBS = "get, update and delete"
 # A Lease kept for a Job whose outcome nobody read names that Job and never
 # expires. A person inspects the Job and ledger, then deletes it.
 HELD_FOR_JOB = "registrystack.org/held-for-job"
@@ -401,6 +404,11 @@ def command_output(args, label, data=None, timeout=60):
     return result.stdout
 
 
+def forbidden(error):
+    """Whether the API server refused a command because the caller's Role lacks a permission."""
+    return isinstance(error, CommandFailed) and "(Forbidden)" in (error.stderr or "")
+
+
 def unreachable(error):
     """Whether a failed command could not reach the API server, so repeating a read may succeed."""
     return isinstance(error, CommandTimedOut) or (
@@ -653,8 +661,15 @@ class Installation:
         return body
 
     def lease_is_mine(self, lease):
-        return (lease is not None and (lease.get("spec") or {}).get("holderIdentity") == self.holder
-                and lease["metadata"].get("uid") == self.lease["metadata"].get("uid"))
+        uid = lease["metadata"].get("uid") if lease is not None else None
+        return (isinstance(uid, str) and uid != "" and (lease.get("spec") or {}).get("holderIdentity") == self.holder
+                and uid == self.lease["metadata"].get("uid"))
+
+    @staticmethod
+    def lease_refusal(refusal, verbs, *errors):
+        """The refusal with every kubectl error, naming the Role's Lease verbs when one was Forbidden."""
+        role = f" The operator's Role needs {verbs} on Leases." if any(map(forbidden, errors)) else ""
+        return OperationError(" ".join([f"{refusal}{role}", *map(str, errors)]))
 
     def acquire_lease(self):
         name = self.lease_name
@@ -677,10 +692,10 @@ class Installation:
             # reached the API server or another operation holds the Lease.
             try:
                 existing = self.read_lease(once=True)
-            except OperationError:
-                raise OperationError(f"{refusal} {error}") from error
+            except OperationError as read_error:
+                raise self.lease_refusal(refusal, CREATE_VERBS, error, read_error) from error
             if existing is None:
-                raise OperationError(f"{refusal} {error}") from error
+                raise self.lease_refusal(refusal, CREATE_VERBS, error) from error
             if (existing.get("spec") or {}).get("holderIdentity") == self.holder:
                 self.lease = existing
             else:
@@ -696,8 +711,7 @@ class Installation:
             renewed = self.renew_lease(once=True)
         except OperationError as error:
             self.release_lease(failed=True)
-            forbidden = isinstance(error, CommandFailed) and "(Forbidden)" in (error.stderr or "")
-            role = " The operator's Role needs get, update and delete on Leases." if forbidden else ""
+            role = f" The operator's Role needs {HOLD_VERBS} on Leases." if forbidden(error) else ""
             raise OperationError(f"{refusal} Lease {name} could not be renewed.{role} {error}") from error
         if not renewed:
             raise OperationError(f"{refusal} Lease {name} {self.lease_lost}.")
@@ -724,7 +738,7 @@ class Installation:
         try:
             current = self.read_lease()
         except OperationError as error:
-            raise OperationError(f"{refusal} {error}") from error
+            raise self.lease_refusal(refusal, HOLD_VERBS, error) from error
         if current is None:
             document = self.lease_body(lease, **spec)
             document["metadata"] = {"name": name, "namespace": self.args.namespace}
@@ -746,9 +760,9 @@ class Installation:
             try:
                 taken = self.read_lease()
             except OperationError as read_error:
-                raise OperationError(f"{refusal} {error} {read_error}") from error
+                raise self.lease_refusal(refusal, HOLD_VERBS, error, read_error) from error
             if taken is None or (taken.get("spec") or {}).get("holderIdentity") != self.holder:
-                raise OperationError(f"{refusal} {error}") from error
+                raise self.lease_refusal(refusal, HOLD_VERBS, error) from error
         print(f"registry-stack: Lease {name} taken over from a holder that stopped renewing it.", file=sys.stderr)
         return taken
 
@@ -764,9 +778,9 @@ class Installation:
             try:
                 created = self.read_lease()
             except OperationError as read_error:
-                raise OperationError(f"{refusal} {error} {read_error}") from error
+                raise self.lease_refusal(refusal, CREATE_VERBS, error, read_error) from error
             if created is None or (created.get("spec") or {}).get("holderIdentity") != self.holder:
-                raise OperationError(f"{refusal} {error}") from error
+                raise self.lease_refusal(refusal, CREATE_VERBS, error) from error
             return created
 
     def renew_lease(self, once=False):
@@ -966,7 +980,12 @@ class Installation:
 
     @contextlib.contextmanager
     def lock(self):
-        self.acquire_lease()
+        try:
+            self.acquire_lease()
+        except BaseException:
+            # A run without the Lease must not fence as its holder.
+            self.holder = None
+            raise
         failed = False
         try:
             self.start_renewal()
