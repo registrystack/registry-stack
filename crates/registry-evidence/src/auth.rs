@@ -2029,15 +2029,28 @@ mod tests {
             .await
             .expect("a direct token is admitted");
 
-        for (claim, value) in [
-            ("act", serde_json::json!({"sub": "assistant-actor"})),
-            ("may_act", serde_json::json!({"sub": "assistant-actor"})),
+        for (claim, value, expected) in [
+            (
+                "act",
+                serde_json::json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "may_act",
+                serde_json::json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "cnf",
+                serde_json::json!({"jkt": "thumbprint"}),
+                FailedCheck::SenderConstraint,
+            ),
         ] {
             let error = authenticator
                 .authenticate(&sign(serde_json::json!({ claim: value })))
                 .await
-                .expect_err("a delegated token is refused");
-            assert_eq!(error.failed_check(), FailedCheck::Delegation, "{claim}");
+                .expect_err("a delegated or sender-constrained token is refused");
+            assert_eq!(error.failed_check(), expected, "{claim}");
         }
     }
 
@@ -2122,15 +2135,30 @@ mod tests {
             .await
             .expect("a direct token is admitted");
 
-        for (claim, value) in [
-            ("act", serde_json::json!({"sub": "assistant-actor"})),
-            ("may_act", serde_json::json!({"sub": "assistant-actor"})),
+        for (claim, value, expected) in [
+            (
+                "act",
+                serde_json::json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "may_act",
+                serde_json::json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "cnf",
+                serde_json::json!({"jkt": "thumbprint"}),
+                FailedCheck::SenderConstraint,
+            ),
         ] {
             let error = authenticator
                 .authenticate(&sign(serde_json::json!({ claim: value })))
                 .await
-                .expect_err("Authenticator::new must refuse a delegated token");
-            assert_eq!(error.failed_check(), FailedCheck::Delegation, "{claim}");
+                .expect_err(
+                    "Authenticator::new must refuse delegated and sender-constrained tokens",
+                );
+            assert_eq!(error.failed_check(), expected, "{claim}");
         }
     }
 }

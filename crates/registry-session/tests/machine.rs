@@ -767,6 +767,7 @@ async fn a_delegated_token_is_refused() {
     for (claim, value) in [
         ("act", json!({"sub": "assistant-actor"})),
         ("may_act", json!({"sub": "assistant-actor"})),
+        ("cnf", json!({"jkt": "thumbprint"})),
     ] {
         let mut delegated = claims(&harness, "scheduler-client", "renew");
         delegated[claim] = value;

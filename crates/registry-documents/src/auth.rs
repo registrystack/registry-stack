@@ -714,6 +714,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// The Document Store declares no delegation and checks no proof of
+    /// possession, so a token carrying `act`, `may_act`, or `cnf` is refused
+    /// as a credential with the operator remedy naming the claim.
+    #[tokio::test]
+    async fn a_delegated_or_sender_constrained_token_is_refused_as_a_credential() {
+        for (claim, value, check) in [
+            ("act", json!({"sub": "assistant"}), FailedCheck::Delegation),
+            (
+                "may_act",
+                json!({"sub": "assistant"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "cnf",
+                json!({"jkt": "thumbprint"}),
+                FailedCheck::SenderConstraint,
+            ),
+        ] {
+            let refusal = authenticator()
+                .authenticate_declaring(&token(with(citizen_claims(), claim, value)))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refusal.error,
+                AuthenticationError::Refused(check),
+                "{claim}"
+            );
+            assert!(
+                refusal.remedy.is_some_and(|remedy| remedy.contains(claim)),
+                "{claim}"
+            );
+        }
+    }
+
     #[test]
     fn a_key_set_outage_is_not_a_credential_refusal() {
         assert_eq!(

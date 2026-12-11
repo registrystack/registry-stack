@@ -360,21 +360,24 @@ impl CaseworkAuthenticator {
                     ) {
                         AuthenticationError::DevelopmentAssertion
                     } else {
-                        if matches!(error, OidcError::DelegationNotAccepted) {
+                        if matches!(
+                            error,
+                            OidcError::DelegationNotAccepted | OidcError::SenderConstrained
+                        ) {
                             declare_caller_remedy(error.remedy(false));
                         }
                         AuthenticationError::Refused(error.failed_check())
                     }
                 })?,
-            None => source_verifier
-                .verify(source)
-                .await
-                .map_err(|error| {
-                    if matches!(error, OidcError::DelegationNotAccepted) {
-                        declare_caller_remedy(error.remedy(false));
-                    }
-                    AuthenticationError::Refused(error.failed_check())
-                })?,
+            None => source_verifier.verify(source).await.map_err(|error| {
+                if matches!(
+                    error,
+                    OidcError::DelegationNotAccepted | OidcError::SenderConstrained
+                ) {
+                    declare_caller_remedy(error.remedy(false));
+                }
+                AuthenticationError::Refused(error.failed_check())
+            })?,
         };
         self.check_peer_posture(&secondary)?;
         // The source token comes from the same issuer, so its kind is
@@ -1413,6 +1416,10 @@ mod tests {
             (json!({"act":{"sub":"agent"}}), FailedCheck::Delegation),
             (json!({"may_act":{"sub":"agent"}}), FailedCheck::Delegation),
             (
+                json!({"cnf":{"jkt":"thumbprint"}}),
+                FailedCheck::SenderConstraint,
+            ),
+            (
                 json!({"registry_grant_id":"grant"}),
                 FailedCheck::TaskGrantClaims,
             ),
@@ -1437,6 +1444,12 @@ mod tests {
                     remedy,
                     OidcError::DelegationNotAccepted.remedy(false),
                     "delegated source token must record the shared delegation remedy: {patch}"
+                );
+            } else if expected == FailedCheck::SenderConstraint {
+                assert_eq!(
+                    remedy,
+                    OidcError::SenderConstrained.remedy(false),
+                    "sender-constrained source token must record the shared cnf remedy: {patch}"
                 );
             }
         }
@@ -1958,6 +1971,23 @@ mod tests {
             auth.authenticate(&bound, "staff").await.unwrap_err(),
             AuthenticationError::Refused(FailedCheck::Delegation)
         );
+
+        // Sender-constrained tokens carrying `cnf` are refused on both
+        // delegated staff reads and ordinary routes.
+        let cnf_bound = delegated_token(json!({
+            "act": {"iss": ISSUER, "sub": "registry-mcp"},
+            "cnf": {"jkt": "thumbprint"},
+        }));
+        assert_eq!(
+            auth.authenticate_staff_read(&cnf_bound, "staff-mcp", Some("review-agent"))
+                .await
+                .unwrap_err(),
+            AuthenticationError::Refused(FailedCheck::SenderConstraint)
+        );
+        assert_eq!(
+            auth.authenticate(&cnf_bound, "staff").await.unwrap_err(),
+            AuthenticationError::Refused(FailedCheck::SenderConstraint)
+        );
     }
 
     #[tokio::test]
@@ -2328,9 +2358,22 @@ mod tests {
         auth.authenticate(&direct, "requester")
             .await
             .expect("a direct requester token is admitted");
-        for (claim, value) in [
-            ("act", json!({"sub": "assistant-actor"})),
-            ("may_act", json!({"sub": "assistant-actor"})),
+        for (claim, value, expected) in [
+            (
+                "act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "may_act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "cnf",
+                json!({"jkt": "thumbprint"}),
+                FailedCheck::SenderConstraint,
+            ),
         ] {
             let delegated = token(json!({
                 "client_id": CLIENT,
@@ -2343,7 +2386,7 @@ mod tests {
                 auth.authenticate(&delegated, "requester")
                     .await
                     .unwrap_err(),
-                AuthenticationError::Refused(FailedCheck::Delegation),
+                AuthenticationError::Refused(expected),
                 "ordinary requester profile must refuse {claim}"
             );
         }

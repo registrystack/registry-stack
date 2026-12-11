@@ -1424,17 +1424,30 @@ mod tests {
             .await
             .expect("a direct token is admitted");
 
-        for (claim, value) in [
-            ("act", json!({"sub": "assistant-actor"})),
-            ("may_act", json!({"sub": "assistant-actor"})),
+        for (claim, value, expected) in [
+            (
+                "act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "may_act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "cnf",
+                json!({"jkt": "thumbprint"}),
+                FailedCheck::SenderConstraint,
+            ),
         ] {
             let error = auth
                 .authenticate(&sign(json!({ claim: value })))
                 .await
                 .err()
-                .expect("a delegated token is refused");
+                .expect("a delegated or sender-constrained token is refused");
             assert_eq!(error.code, "access.unauthenticated", "{claim}");
-            assert_eq!(error.check, Some(FailedCheck::Delegation), "{claim}");
+            assert_eq!(error.check, Some(expected), "{claim}");
         }
     }
 

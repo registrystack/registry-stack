@@ -874,9 +874,22 @@ async fn a_delegated_token_is_refused() {
         .authorize(&direct)
         .await
         .expect("a direct offer token is admitted");
-    for (claim, value) in [
-        ("act", json!({"sub": "assistant-actor"})),
-        ("may_act", json!({"sub": "assistant-actor"})),
+    for (claim, value, expected) in [
+        (
+            "act",
+            json!({"sub": "assistant-actor"}),
+            FailedCheck::Delegation,
+        ),
+        (
+            "may_act",
+            json!({"sub": "assistant-actor"}),
+            FailedCheck::Delegation,
+        ),
+        (
+            "cnf",
+            json!({"jkt": "thumbprint"}),
+            FailedCheck::SenderConstraint,
+        ),
     ] {
         let token = caller_token(
             7,
@@ -890,7 +903,7 @@ async fn a_delegated_token_is_refused() {
                 .await
                 .unwrap_err()
                 .failed_check(),
-            FailedCheck::Delegation,
+            expected,
             "{claim}"
         );
     }
@@ -904,9 +917,22 @@ async fn direct_mint_resource_server_new_refuses_delegated_tokens() {
         .authorize(&direct)
         .await
         .expect("a direct offer token is admitted");
-    for (claim, value) in [
-        ("act", json!({"sub": "assistant-actor"})),
-        ("may_act", json!({"sub": "assistant-actor"})),
+    for (claim, value, expected) in [
+        (
+            "act",
+            json!({"sub": "assistant-actor"}),
+            FailedCheck::Delegation,
+        ),
+        (
+            "may_act",
+            json!({"sub": "assistant-actor"}),
+            FailedCheck::Delegation,
+        ),
+        (
+            "cnf",
+            json!({"jkt": "thumbprint"}),
+            FailedCheck::SenderConstraint,
+        ),
     ] {
         let (delegated, keys) = signed_offer_fixture(json!({ (claim): value }));
         assert_eq!(
@@ -915,7 +941,7 @@ async fn direct_mint_resource_server_new_refuses_delegated_tokens() {
                 .await
                 .unwrap_err()
                 .failed_check(),
-            FailedCheck::Delegation,
+            expected,
             "MintResourceServer::new must refuse {claim}"
         );
     }

@@ -415,15 +415,28 @@ mod verifier_key_source_status_tests {
             .await
             .expect("a direct token is admitted");
 
-        for (claim, value) in [
-            ("act", json!({"sub": "assistant-actor"})),
-            ("may_act", json!({"sub": "assistant-actor"})),
+        for (claim, value, expected) in [
+            (
+                "act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "may_act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "cnf",
+                json!({"jkt": "thumbprint"}),
+                FailedCheck::SenderConstraint,
+            ),
         ] {
             let error = auth
                 .authenticate(Some(&sign(json!({ claim: value }))))
                 .await
                 .unwrap_err();
-            assert_eq!(error.failed_check(), FailedCheck::Delegation, "{claim}");
+            assert_eq!(error.failed_check(), expected, "{claim}");
         }
     }
 }

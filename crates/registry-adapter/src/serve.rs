@@ -2032,10 +2032,13 @@ pub(crate) mod tests {
         }
     }
 
+    /// The record facade declares no delegation and checks no proof of
+    /// possession, so a token from either issuer carrying `act`, `may_act`, or
+    /// `cnf` is refused as unauthenticated with the remedy naming the claim.
     #[tokio::test]
     async fn a_delegated_token_is_refused() {
         use serde_json::json;
-        let (auth, staff, _partner) = issuer_fixture(json!({}), true).await;
+        let (auth, staff, partner) = issuer_fixture(json!({}), true).await;
         let direct = issuer_token(
             &staff,
             "at+jwt",
@@ -2045,24 +2048,37 @@ pub(crate) mod tests {
         auth.authenticate(&direct)
             .await
             .expect("a direct token is admitted");
-        for (claim, value) in [
-            ("act", json!({"sub": "assistant-actor"})),
-            ("may_act", json!({"sub": "assistant-actor"})),
-        ] {
-            let token = issuer_token(
-                &staff,
-                "at+jwt",
-                STAFF_ISSUER,
-                json!({ (claim): value, "scp": "records.read" }),
-            );
-            assert_eq!(
-                auth.authenticate(&token)
-                    .await
-                    .err()
-                    .map(CallerRefusal::failed_check),
-                Some(FailedCheck::Delegation),
-                "{claim}"
-            );
+        for (key, issuer) in [(&staff, STAFF_ISSUER), (&partner, PARTNER_ISSUER)] {
+            for (claim, value, expected) in [
+                (
+                    "act",
+                    json!({"sub": "assistant-actor"}),
+                    FailedCheck::Delegation,
+                ),
+                (
+                    "may_act",
+                    json!({"sub": "assistant-actor"}),
+                    FailedCheck::Delegation,
+                ),
+                (
+                    "cnf",
+                    json!({"jkt": "thumbprint"}),
+                    FailedCheck::SenderConstraint,
+                ),
+            ] {
+                let mut overrides = json!({"scp": "records.read"});
+                overrides[claim] = value;
+                let token = issuer_token(key, "at+jwt", issuer, overrides);
+                let refused = auth.authenticate(&token).await.err();
+                let Some(CallerRefusal::Unauthenticated(note)) = refused else {
+                    panic!("{issuer} {claim}: {refused:?}");
+                };
+                assert_eq!(note.check, expected, "{issuer} {claim}");
+                assert!(
+                    note.remedy.is_some_and(|remedy| remedy.contains(claim)),
+                    "{issuer} {claim}"
+                );
+            }
         }
     }
 

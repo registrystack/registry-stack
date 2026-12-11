@@ -612,6 +612,109 @@ fn every_refusal_is_counted_logged_once_by_its_check_and_answered_as_before() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Evidence declares no delegation and checks no proof of possession, so its
+/// configured issuers refuse a token carrying `act`, `may_act`, or `cnf`. The
+/// caller receives the same answer as any other refused credential, the refusal
+/// is counted and logged once under `delegation` or `sender-constraint`, and
+/// the operator's line names the claim.
+#[test]
+fn a_delegated_token_is_refused_as_a_credential_and_counted_under_delegation() {
+    let credential = |name: &'static str, claims: Value, check: FailedCheck| {
+        evidence(
+            name,
+            Credential::Token(signed_access_token(claims_without(&[], claims))),
+            adult_request(),
+            StatusCode::UNAUTHORIZED,
+            check,
+        )
+    };
+    let (cnf_observed, cnf_emitted) = serve_capturing(&credential(
+        "sender-constrained-token",
+        json!({"cnf": {"jkt": "thumbprint"}}),
+        FailedCheck::SenderConstraint,
+    ));
+    assert_eq!(
+        counted(&cnf_observed.exposition, FailedCheck::SenderConstraint),
+        1,
+        "sender-constrained-token"
+    );
+    let cnf_refused: Vec<&Value> = cnf_emitted
+        .iter()
+        .filter(|record| record["fields"]["decision"] == json!("refused"))
+        .collect();
+    assert_eq!(
+        cnf_refused.len(),
+        1,
+        "sender-constrained-token: {cnf_refused:?}"
+    );
+    assert_eq!(
+        cnf_refused[0]["fields"]["failed_check"],
+        json!(FailedCheck::SenderConstraint.as_str()),
+        "sender-constrained-token"
+    );
+    let cnf_remedy = cnf_refused[0]["fields"]["remedy"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        cnf_remedy.contains("cnf"),
+        "sender-constrained-token: {cnf_remedy}"
+    );
+
+    for scenario in [
+        credential(
+            "actor-token",
+            json!({"act": {"sub": "assistant"}}),
+            FailedCheck::Delegation,
+        ),
+        credential(
+            "may-act-token",
+            json!({"may_act": {"sub": "assistant"}}),
+            FailedCheck::Delegation,
+        ),
+    ] {
+        let (observed, emitted) = serve_capturing(&scenario);
+        assert_eq!(observed.answer, cnf_observed.answer, "{}", scenario.name);
+        assert_eq!(
+            counted(&observed.exposition, FailedCheck::Delegation),
+            1,
+            "{}",
+            scenario.name
+        );
+        let refused: Vec<&Value> = emitted
+            .iter()
+            .filter(|record| record["fields"]["decision"] == json!("refused"))
+            .collect();
+        assert_eq!(refused.len(), 1, "{}: {refused:?}", scenario.name);
+        assert_eq!(
+            refused[0]["fields"]["failed_check"],
+            json!(FailedCheck::Delegation.as_str()),
+            "{}",
+            scenario.name
+        );
+        let remedy = refused[0]["fields"]["remedy"].as_str().unwrap_or_default();
+        assert!(
+            remedy.contains("act") && remedy.contains("may_act"),
+            "{}: {remedy}",
+            scenario.name
+        );
+    }
+}
+
+/// Serve one scenario as [`serve`] does, with the log records it emitted.
+fn serve_capturing(scenario: &Scenario) -> (Observed, Vec<Value>) {
+    let slot: Arc<Mutex<Option<Observed>>> = Arc::new(Mutex::new(None));
+    let sink = Arc::clone(&slot);
+    let emitted = capture_evidence_logs(|| async {
+        *sink.lock().expect("observation slot") = Some(serve(scenario).await);
+    });
+    let observed = slot
+        .lock()
+        .expect("observation slot")
+        .take()
+        .expect("the scenario ran");
+    (observed, emitted)
+}
+
 /// A request over the per-principal budget is a `429` counted under
 /// `rate-limit`, with its `Retry-After` unchanged.
 #[tokio::test]
