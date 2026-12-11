@@ -289,6 +289,10 @@
       },
       "type": "object"
     },
+    "declaresDelegation": {
+      "description": "True when the product declares that it accepts delegated tokens\ncarrying an `act` claim. Built-in per product kind, never written by\nthe adopter.",
+      "type": "boolean"
+    },
     "issuer": {
       "$ref": "#/$defs/Url"
     },

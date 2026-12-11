@@ -12,6 +12,7 @@ kind: PlatformIdentityFacts
 product: breg
 issuer: https://issuer.example.invalid
 audience: urn:example:generic-registry
+declaresDelegation: true
 allowedClients:
 - generic-registry-client
 claims:

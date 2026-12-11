@@ -1671,6 +1671,43 @@ fn generate_with_function_keys(
                 .or_default()
                 .push(client.id.clone());
         }
+        let is_agent = assignment
+            .as_ref()
+            .is_some_and(|role| role.actor_kind == ActorKind::Agent);
+        if token_exchange.is_some() && is_agent {
+            for (product_name, product_facts) in &facts.products {
+                let listed = matches!(
+                    &product_facts.allowed_clients,
+                    Admission::Clients(clients) if clients.contains(&client.id)
+                );
+                if !listed || product_facts.declares_delegation {
+                    continue;
+                }
+                let institutional_grant_on_product =
+                    granted.iter().any(|(granted_product, profile)| {
+                        *granted_product == product_name
+                            && profile.exchange.as_ref().is_some_and(|exchange| {
+                                facts
+                                    .assertion_issuers
+                                    .get(&exchange.assertion_issuer_id)
+                                    .is_some_and(|issuer| {
+                                        issuer.mapping == AssertionMapping::InstitutionalGrant
+                                    })
+                            })
+                    });
+                if !institutional_grant_on_product {
+                    findings.error(
+                        &pointer,
+                        "identity.deployment.delegating-client-not-allowed",
+                        &format!(
+                            "delegating client {} is listed in allowedClients of {}, which does not declare delegation",
+                            client.id, product_name
+                        ),
+                        "Remove the client from that product's allowedClients, or use a client that is not an agent.",
+                    );
+                }
+            }
+        }
         let Some(public_jwks) = jwks else { continue };
         description.roles.push(Role {
             id: local::derived_uuid(&format!("{sid}:role:machine:{}", client.id)),

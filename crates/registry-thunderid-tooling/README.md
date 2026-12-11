@@ -338,7 +338,12 @@ resolves no secret.
   holding the token-exchange grant can re-audience any live person token, so
   an omitted `side` counts as `host`. A browser or session application is
   never granted an exchange profile
-  (`identity.deployment.exchange-not-interactive`).
+  (`identity.deployment.exchange-not-interactive`). A delegating machine client
+  (an agent client holding a token-exchange grant) is refused when listed in
+  `allowedClients` of any product whose identity facts do not declare
+  delegation (`declaresDelegation: true`), unless that client holds an
+  institutional-grant exchange profile on that product
+  (`identity.deployment.delegating-client-not-allowed`).
 - The receipt gains two members when the deployment declares a person
   audience or session applications: `personAudience` is
   `{"audience": "...", "products": [...]}` (the member products, sorted), and

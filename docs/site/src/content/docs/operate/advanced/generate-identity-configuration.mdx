@@ -96,6 +96,11 @@ file, and renders the result.
   value the product refuses at runtime, such as an empty tag list, still passes. A profile reached
   by token exchange is not checked, because the exchanged token takes its claims from the
   assertion, not from the client that presents it.
+- **Delegating clients stay out of non-delegating products.** A delegating machine client (an agent
+  client holding a token-exchange grant) listed in `allowedClients` of any product that does not
+  declare delegation is refused with `identity.deployment.delegating-client-not-allowed`, unless
+  the client holds an institutional-grant exchange profile on that product. Remove the client from
+  that product's `allowedClients`, or use a client that is not an agent.
 - **Lists are sets.** A repeated item in a list of either file, such as a scope, a required claim, a
   granted profile or a redirect URI, is refused with `config.duplicate-item` at the repeat.
 - **Secrets** are not read. Client secrets and passwords render as `{{.NAME}}` placeholders that

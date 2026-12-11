@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- BREAKING: Resource servers now refuse delegated access tokens (tokens
+  carrying an `act` or `may_act` claim) by default in `IssuerSet::verify` with
+  `OidcError::DelegationNotAccepted`, surfaced as HTTP 401 `invalid_token`
+  (`failedCheck: delegation` in development refusal bodies and refusal
+  counters). Only products that declare delegation admit tokens carrying `act`
+  through `IssuerSet::verify_with_delegation`: Base Registry Engine (BReg) and
+  Registry Casework's delegated staff reader. Nested `act` claims and `may_act`
+  claims are always refused, and the decision keys on `act`/`may_act` rather
+  than `registry_actor_kind`. `IdentityFacts` adds `declaresDelegation`
+  (boolean, omitted when `false`, emitted by `bregctl` and by `caseworkctl`
+  when `delegatedStaffReaders` admits a client), and `rstack identity generate`
+  refuses a delegating machine client (an agent client holding a token-exchange
+  grant) listed in `allowedClients` of any product that does not declare
+  delegation (`identity.deployment.delegating-client-not-allowed`), unless that
+  client holds an institutional-grant exchange profile on that product.
+  Upgrade note: any caller that previously reached Document Store, Messaging,
+  Scheduling, Render, Adapter, Evidence (including OID4VCI and OID4VP),
+  Coordinator, or Registry Session's machine door with a delegated token now
+  receives HTTP 401 `invalid_token`. Remove delegating agent clients from
+  `allowedClients` on products that do not declare delegation, or move those
+  callers to a non-delegating client or direct token, and re-run
+  `rstack identity generate` to confirm no client fails
+  `identity.deployment.delegating-client-not-allowed`.
+
 ## 0.58.0
 
 - `rstack service check` now reads the Session file named by `session` in

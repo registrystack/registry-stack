@@ -246,6 +246,9 @@ Choose one and repeat the request with that ID.
 | 503 | The verifier could not reach a verdict, for example because its signing-key source was unavailable. |
 
 For a 401, check that you sent a bearer access token for the configured issuer and audience.
+Resource servers refuse delegated tokens (tokens carrying an `act` or `may_act` claim) with 401
+(`failedCheck: delegation` in development) unless the product declares delegation (BReg and
+Casework's delegated staff reader). Nested `act` claims and `may_act` claims are always refused.
 For a 403, check the admitted client, actor kind, scopes and route profile.
 
 For authentication refusals, production problem bodies omit the credential and its claim values.
@@ -253,6 +256,8 @@ In development, products that expose `failedCheck` in the problem body name the 
 refused the call.
 
 {/* Evidence: crates/registry-platform-authcommon/src/refusal.rs, RefusalClass;
+    crates/registry-platform-oidc/src/issuer_set.rs, verify, verify_with_delegation;
+    crates/registry-platform-oidc/src/diagnostics.rs, DelegationNotAccepted;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/tests/concealment_refusals.rs;
     crates/registry-coordinator/tests/refusal_golden.rs;
