@@ -3,28 +3,37 @@
 ## Unreleased
 
 - BREAKING: Resource servers now refuse delegated access tokens (tokens
-  carrying an `act` or `may_act` claim) by default in `IssuerSet::verify` with
-  `OidcError::DelegationNotAccepted`, surfaced as HTTP 401 `invalid_token`
-  (`failedCheck: delegation` in development refusal bodies and refusal
-  counters). Only products that declare delegation admit tokens carrying `act`
-  through `IssuerSet::verify_with_delegation`: Base Registry Engine (BReg) and
-  Registry Casework's delegated staff reader. Nested `act` claims and `may_act`
-  claims are always refused, and the decision keys on `act`/`may_act` rather
-  than `registry_actor_kind`. `IdentityFacts` adds `declaresDelegation`
-  (boolean, omitted when `false`, emitted by `bregctl` and by `caseworkctl`
-  when `delegatedStaffReaders` admits a client), and `rstack identity generate`
-  refuses a delegating machine client (an agent client holding a token-exchange
-  grant) listed in `allowedClients` of any product that does not declare
-  delegation (`identity.deployment.delegating-client-not-allowed`), unless that
-  client holds an institutional-grant exchange profile on that product.
+  carrying an `act` or `may_act` claim) by default with
+  `OidcError::DelegationNotAccepted` through `IssuerSet::verify` and the shared
+  `refuse_delegated_token` helper used by direct `TokenVerifier` callers.
+  Products answer HTTP 401 with their own existing credential-refusal code (not
+  always `invalid_token`), and record `failedCheck: delegation` in development
+  refusal bodies and refusal counters. Only products that declare delegation
+  admit tokens carrying `act` through `IssuerSet::verify_with_delegation`: Base
+  Registry Engine (BReg) when `trustedActors` is configured and Registry
+  Casework's delegated staff reader when `delegatedStaffReaders` is configured.
+  Non-object `act`, empty `{}` `act`, nested `act`, and `may_act` claims are
+  always refused before any product predicate runs, and the decision keys on
+  `act`/`may_act` rather than `registry_actor_kind`. `IdentityFacts` adds
+  `declaresDelegation` (boolean, omitted when `false`, derived by `bregctl`
+  when `trustedActors` admits a client and by `caseworkctl` when
+  `delegatedStaffReaders` admits a client, and refused at read time for every
+  other product with `identity.facts.delegation-unsupported`). `rstack identity
+  generate` refuses any machine client holding a token-exchange grant admitted
+  by `allowedClients` (including `allowedClients: unrestricted`) of any product
+  that does not declare delegation (`identity.deployment.delegating-client-not-allowed`),
+  except where the product itself declares that exchange (its session exchange
+  clients, an institutional-grant exchange profile on that product, or the
+  product being that exchange's bootstrap audience).
   Upgrade note: any caller that previously reached Document Store, Messaging,
   Scheduling, Render, Adapter, Evidence (including OID4VCI and OID4VP),
-  Coordinator, or Registry Session's machine door with a delegated token now
-  receives HTTP 401 `invalid_token`. Remove delegating agent clients from
-  `allowedClients` on products that do not declare delegation, or move those
-  callers to a non-delegating client or direct token, and re-run
-  `rstack identity generate` to confirm no client fails
-  `identity.deployment.delegating-client-not-allowed`.
+  Coordinator, Casework ordinary profiles or source pairs, or Registry
+  Session's machine door with a delegated token now receives HTTP 401. BReg and
+  Casework also now refuse `may_act`. Remove exchange-capable clients from
+  `allowedClients` (or list explicit clients instead of `unrestricted`) on
+  products that do not declare delegation, or move those callers to a client
+  without a token-exchange grant, and re-run `rstack identity generate` to
+  confirm no client fails `identity.deployment.delegating-client-not-allowed`.
 
 ## 0.58.0
 
