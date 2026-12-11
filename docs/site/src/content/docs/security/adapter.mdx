@@ -20,6 +20,7 @@ The facade checks the OIDC bearer token against the issuer's configured audience
 `oidc.issuers.<id>.allowedClients` list. For data operations, a project access profile checks the
 token's scopes for the requested operation and record type. An admitted client can reach every record the configured source access
 exposes through that operation. The facade has no per-record authorisation or personal delegation.
+It refuses a token that carries `act`, `may_act` or `cnf` with 401.
 Review each client's access against the full source reach before adding it to the allowlist.
 Use a narrower source credential or a restricted source view when the client needs fewer records.
 

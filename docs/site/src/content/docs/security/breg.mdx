@@ -267,6 +267,8 @@ A profile can require the actor kind verified from the token and the entry's `ac
 `clientActorKinds`. An eligible profile is selected by the caller or by the route's selection rules.
 BReg refuses a token whose principal claim is empty or whitespace-only with
 `401 authentication.refused`.
+BReg admits a token carrying `act` only when `act` names the actor configured for the verified client (see [BReg task grants](../../reference/breg-task-grants/)).
+It refuses a nested `act`, any `may_act`, and any token carrying `cnf` with 401.
 
 Production refuses a task assertion issued in development with
 `401 platform.task-grant.development-assertion` and a Bearer challenge.

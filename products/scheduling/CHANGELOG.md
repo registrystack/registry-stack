@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- BREAKING: Scheduling refuses an access token that carries `act`, `may_act`,
+  or `cnf` with HTTP 401 under the `delegation` or `sender-constraint` check,
+  because it declares no delegation and checks no proof of possession.
+
 - `authentication.oidc.availabilityScope` admits `GET /v1/availability`
   only, for a public Registry Session function. The scope reaches every
   published offering in the deployment, so restrict at the issuer which

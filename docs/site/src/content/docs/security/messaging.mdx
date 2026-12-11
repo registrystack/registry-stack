@@ -30,10 +30,13 @@ Every `/v1` route except the provider callback routes resolves its caller first.
 Messaging verifies a bearer access token against the matching entry in `authentication.oidc.issuers`.
 The client must be in that entry's `allowedClients`. When a profile requires an actor kind, the
 verified kind must match it. Declare the kind with `actorKind` or `clientActorKinds` in the entry.
+Messaging declares no delegation, so it refuses a token that carries `act` or `may_act`.
+It also refuses a token that carries `cnf`, because it checks no proof of possession.
 See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
 
 {/* Evidence: crates/registry-messaging/src/config.rs, IssuerConfig;
-    crates/registry-messaging/src/http/token_characterisation.rs. */}
+    crates/registry-messaging/src/http/token_characterisation.rs;
+    crates/registry-messaging/src/auth.rs, a_delegated_token_is_refused. */}
 An exchanged token is refused unless `assertionIssuers` declares its authority.
 Each issuer entry requires `allowedClients`, and each client can belong to only one entry.
 If you use explicit lists, they must together cover every client named by an access profile.
@@ -46,7 +49,7 @@ Use `allowedClients: from-package` on one entry to admit the full union of the p
 
 A missing, malformed or verifier-refused credential is `401 authentication.refused` with a
 `WWW-Authenticate: Bearer` challenge. This includes an exchanged token whose authority
-`assertionIssuers` does not declare for the client.
+`assertionIssuers` does not declare for the client, and a delegated or sender-constrained token.
 A verified token whose claims carry no admitted client or satisfy no usable access profile is
 `403 profile.not-authorized` without a Bearer challenge.
 

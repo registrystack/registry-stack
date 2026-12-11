@@ -32,9 +32,18 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   List the admitted clients in production. Use `actorKind` or `clientActorKinds` to declare
   the caller kind when the entry needs it. Staff routes that require a person refuse a service
   caller with 403. See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
+  Casework declares delegation only for a delegated staff reader: on that read, a token's `act`
+  must name the actor the reader policy binds to the token's client. Every other route, and any
+  other actor, a nested `act` or any `may_act`, is refused with 401. A token that carries `cnf` is
+  refused with 401 on every route, because Casework checks no proof of possession.
   {/* Evidence: crates/registry-casework/src/config/issuers.rs;
       crates/registry-casework/src/http/token_characterisation.rs;
-      crates/registry-casework/tests/access_profile_selection.rs. */}
+      crates/registry-casework/tests/access_profile_selection.rs;
+      crates/registry-casework/src/auth/delegated.rs, matches_bound_actor;
+      crates/registry-casework/src/auth.rs,
+      delegated_reader_admits_only_the_bound_actor;
+      crates/registry-casework/tests/human_identity_auth.rs,
+      delegated_or_grant_bearing_tokens_are_refused_for_officer_profiles_only. */}
   Declared issuer and key addresses are trusted on the operator's word (`CASEWORK-RES-08`).
   A key listed in `revokedKeyIds` is refused locally and revoked nowhere else (`CASEWORK-RES-09`).
   {/* Evidence: crates/registry-casework/src/config.rs, allow_insecure_http, revoked_key_ids,

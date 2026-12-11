@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- BREAKING: Delegated access tokens carrying an `act` or `may_act` claim are
-  now refused with HTTP 401 `authentication.refused` (`failedCheck: delegation`)
-  by the shared OIDC verifier, even when an exchange client is listed in
-  `allowedClients`. See the Platform changelog for upgrade steps.
+- BREAKING: Document Store refuses an access token that carries `act`,
+  `may_act`, or `cnf` with HTTP 401 `authentication.refused` under the
+  `delegation` or `sender-constraint` check, even when an exchange client is
+  listed in `allowedClients`, because it declares no delegation and checks no
+  proof of possession. See the Platform changelog for upgrade steps.
 
 ## 0.57.0
 

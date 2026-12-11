@@ -434,7 +434,7 @@ Whoever holds an admitted token chooses the records, subjects, and recipients a 
 Give each producer client with its own service-account subject a separate `actsAs: requester` profile.
 An `actsAs: operator` profile lists the named people who operate the deployment. Each requester client in the profile can present any of those subjects.
 A verified token from a listed client whose `sub` is not listed is refused with 403 `operation.not-authorized`, the same as a missing scope, and no run is created.
-A token that carries an `act` or `may_act` claim receives 401 `authentication.refused` because it represents a delegated identity.
+A token that carries an `act`, `may_act`, or `cnf` claim receives 401 `authentication.refused`.
 There is no `unrestricted` form.
 
 To find a client's service-account subject, request a token with that client's own credentials (the client credentials grant, as the client will in production) and read the `sub` claim of the access token.
@@ -455,7 +455,7 @@ Workflows and the deployment name the access profiles allowed on them, and every
 Because each client belongs to one profile and each profile has one `actsAs` role, a backend that both starts and recovers runs needs two separate clients and profiles.
 A run's owner cannot inspect, cancel, retry, or reconcile its own run.
 Offline checks refuse an unknown profile ID, a role mismatch, or a recovery profile omitted from the matching `operatorProfiles` list, and warn on a declared profile that no list names.
-A task-exchanged inbound token also requires the matching declared assertion issuer for that client, and like any other token it is admitted only when its `sub` is listed and it carries no `act` or `may_act`.
+A task-exchanged inbound token also requires the matching declared assertion issuer for that client, and like any other token it is admitted only when its `sub` is listed and it carries no `act`, `may_act`, or `cnf`.
 
 A run belongs to its starting token's exact verified `iss`, `sub`, and client identifier. Admission idempotency uses the same identity.
 The subject decides who owns the run, never which record the start input names.
