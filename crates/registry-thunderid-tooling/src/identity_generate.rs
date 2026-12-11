@@ -54,6 +54,16 @@ const RECEIPT_FILE: &str = "identity-receipt.json";
 /// The largest input file the generator reads, in bytes.
 pub const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
 
+/// True when an assertion mapping cannot emit `act` or `may_act` claims.
+/// `InstitutionalGrant` maps fixed grant and provenance claims, and
+/// `FirstParty` maps only `registry_assertion_issuer` plus `projectedClaims`
+/// validated against `RESERVED_CLAIM_NAMES` (which forbids `act` and `may_act`).
+fn mapping_emits_no_delegation(mapping: AssertionMapping) -> bool {
+    match mapping {
+        AssertionMapping::InstitutionalGrant | AssertionMapping::FirstParty => true,
+    }
+}
+
 /// One input's bytes and the name diagnostics call it.
 #[derive(Debug, Clone, Copy)]
 pub struct Source<'a> {
@@ -1678,7 +1688,7 @@ fn generate_with_function_keys(
                 {
                     continue;
                 }
-                let institutional_grant_on_product =
+                let declared_exchange_on_product =
                     granted.iter().any(|(granted_product, profile)| {
                         *granted_product == product_name
                             && profile.exchange.as_ref().is_some_and(|exchange| {
@@ -1686,14 +1696,14 @@ fn generate_with_function_keys(
                                     .assertion_issuers
                                     .get(&exchange.assertion_issuer_id)
                                     .is_some_and(|issuer| {
-                                        issuer.mapping == AssertionMapping::InstitutionalGrant
+                                        mapping_emits_no_delegation(issuer.mapping)
                                     })
                             })
                     });
                 let is_bootstrap_audience = exchanges
                     .iter()
                     .any(|exchange| exchange.bootstrap_audience == product_facts.audience);
-                if !institutional_grant_on_product && !is_bootstrap_audience {
+                if !declared_exchange_on_product && !is_bootstrap_audience {
                     findings.error(
                         &pointer,
                         "identity.deployment.delegating-client-not-allowed",

@@ -1381,22 +1381,33 @@ impl TokenVerifier {
         &self.fetcher
     }
 
+    /// Verify an access token and refuse any token carrying `act` or `may_act`
+    /// with [`OidcError::DelegationNotAccepted`].
     pub async fn verify(&self, token: &str) -> Result<VerifiedToken, OidcError> {
-        self.verify_access_token(token, true, None).await
+        let verified = self.verify_access_token(token, true, None).await?;
+        refuse_delegated_token(&verified)?;
+        Ok(verified)
     }
 
-    /// Verify an access token and enforce `peer_policy` against the development
+    /// Verify an access token, enforce `peer_policy` against the development
     /// posture mark after cryptographic, issuer, audience, time, type, and
-    /// trust checks succeed, and before client admission.
+    /// trust checks succeed and before client admission, and refuse any token
+    /// carrying `act` or `may_act` with [`OidcError::DelegationNotAccepted`].
     pub async fn verify_with_peer_policy(
         &self,
         token: &str,
         peer_policy: PeerPolicy,
     ) -> Result<VerifiedToken, OidcError> {
-        self.verify_access_token(token, true, Some(peer_policy))
-            .await
+        let verified = self
+            .verify_access_token(token, true, Some(peer_policy))
+            .await?;
+        refuse_delegated_token(&verified)?;
+        Ok(verified)
     }
 
+    /// Crate-private access-token verification used only by
+    /// [`IssuerSet::verify_settling`], which enforces delegation rules itself
+    /// for [`IssuerSet::verify`] and [`IssuerSet::verify_with_delegation`].
     pub(crate) async fn verify_access_token_with_optional_peer_policy(
         &self,
         token: &str,

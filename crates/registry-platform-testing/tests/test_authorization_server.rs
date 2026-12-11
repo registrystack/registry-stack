@@ -919,7 +919,38 @@ async fn token_exchange_issues_the_standing_agent_shape() {
     let token = bearer_text(&exchanged);
     assert_eq!(header_of(&token)["typ"], "at+jwt");
 
-    let verified = verified(server, REGISTRY_AUDIENCE, &token).await;
+    assert!(
+        matches!(
+            verifier(server, REGISTRY_AUDIENCE)
+                .await
+                .verify(&token)
+                .await,
+            Err(registry_platform_oidc::OidcError::DelegationNotAccepted)
+        ),
+        "a non-delegating verifier must refuse an exchanged token carrying act"
+    );
+    let set = registry_platform_oidc::IssuerSet::new(
+        vec![registry_platform_oidc::IssuerEntry::new(
+            "main",
+            verifier(server, REGISTRY_AUDIENCE).await,
+            registry_platform_oidc::DeclaredKinds::None,
+        )],
+        registry_platform_oidc::ClaimNames::default(),
+    )
+    .expect("issuer set");
+    let verified = set
+        .verify_with_delegation(&token, &|verified| {
+            verified
+                .claims
+                .extra
+                .get("act")
+                .and_then(|act| act.get("sub"))
+                .and_then(Value::as_str)
+                == Some(GATEWAY_ACTOR)
+        })
+        .await
+        .expect("a delegating resource server accepts the bound actor")
+        .token;
     assert_eq!(verified.claims.sub.as_deref(), Some(CITIZEN));
     assert_eq!(verified.matched_client_id().unwrap(), Some(GATEWAY));
     assert_eq!(verified.scopes, ["records:read"]);

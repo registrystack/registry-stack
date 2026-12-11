@@ -447,7 +447,7 @@ Both verified tokens must meet all of these conditions:
 - The Casework token names one audience as a string or a one-element array. The source token names one audience as a string.
 - They carry the same nonempty issuer and `sub`.
 - They resolve to the human actor kind. For each token, Casework uses the issuer entry's `clientActorKinds` declaration for its client when present. For an undeclared client, the issuer can supply `registry_actor_kind: human` in a token that grants an API scope.
-- They carry no delegation (`act`) or task-grant claims.
+- They carry no delegation (`act` or `may_act`) or task-grant claims.
 
 A custom Casework principal does not replace the verified subject comparison.
 Casework refuses a source audience array and multiple audiences on the Casework token.

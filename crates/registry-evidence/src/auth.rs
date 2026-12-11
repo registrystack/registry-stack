@@ -587,8 +587,6 @@ impl Authenticator {
                         }
                         AuthenticationError::Verification(error.failed_check())
                     })?;
-                registry_platform_oidc::refuse_delegated_token(&token)
-                    .map_err(|error| AuthenticationError::Verification(error.failed_check()))?;
                 let kind = actor_kind(&token.claims, &self.claims.contextual_claims)
                     .map_err(|error| AuthenticationError::Context(error.failed_check()))?;
                 (token, None, Some(kind))

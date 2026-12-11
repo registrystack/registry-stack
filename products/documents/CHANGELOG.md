@@ -6,10 +6,6 @@
   now refused with HTTP 401 `authentication.refused` (`failedCheck: delegation`)
   by the shared OIDC verifier, even when an exchange client is listed in
   `allowedClients`. See the Platform changelog for upgrade steps.
-- When a verified token has no `scope` claim and the caller's access profile
-  requires a scope, Document Store now reports `failedCheck: scope` (HTTP 403
-  `profile.not-authorized`) with the profile's declared scopes instead of
-  `failedCheck: actor-kind`.
 
 ## 0.57.0
 

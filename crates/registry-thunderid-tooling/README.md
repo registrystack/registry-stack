@@ -339,12 +339,14 @@ resolves no secret.
   an omitted `side` counts as `host`. A browser or session application is
   never granted an exchange profile
   (`identity.deployment.exchange-not-interactive`). Any machine client holding
-  a token-exchange grant is refused when admitted by `allowedClients`
-  (including `allowedClients: unrestricted`) of any product whose identity
-  facts do not declare delegation (`declaresDelegation: true`), except where
-  the product itself declares that exchange (its session exchange clients, an
-  institutional-grant exchange profile on that product, or the product being
-  that exchange's bootstrap audience)
+  a token-exchange grant (including a `sessionExchangeClients` entry for any
+  product outside its `products` list) is refused when admitted by
+  `allowedClients` (including `allowedClients: unrestricted`) of any product
+  whose identity facts do not declare delegation (`declaresDelegation: true`),
+  except where the product itself declares that exchange (its listed
+  `sessionExchangeClients`, an exchange profile declared on that product whose
+  mapping cannot emit `act` or `may_act`, namely `institutional-grant` or
+  `first-party`, or the product being that exchange's bootstrap audience)
   (`identity.deployment.delegating-client-not-allowed`). Only `breg` (when
   `trustedActors` admits a client) and `casework` (when `delegatedStaffReaders`
   admits a client) may set `declaresDelegation: true`; every other product is

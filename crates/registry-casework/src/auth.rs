@@ -360,16 +360,22 @@ impl CaseworkAuthenticator {
                     ) {
                         AuthenticationError::DevelopmentAssertion
                     } else {
+                        if matches!(error, OidcError::DelegationNotAccepted) {
+                            declare_caller_remedy(error.remedy(false));
+                        }
                         AuthenticationError::Refused(error.failed_check())
                     }
                 })?,
             None => source_verifier
                 .verify(source)
                 .await
-                .map_err(|error| AuthenticationError::Refused(error.failed_check()))?,
+                .map_err(|error| {
+                    if matches!(error, OidcError::DelegationNotAccepted) {
+                        declare_caller_remedy(error.remedy(false));
+                    }
+                    AuthenticationError::Refused(error.failed_check())
+                })?,
         };
-        registry_platform_oidc::refuse_delegated_token(&secondary)
-            .map_err(|error| AuthenticationError::Refused(error.failed_check()))?;
         self.check_peer_posture(&secondary)?;
         // The source token comes from the same issuer, so its kind is
         // settled under the same declarations.
@@ -741,8 +747,10 @@ fn check_human_source_token(
     if !is_person(kind) {
         return Err(AuthenticationError::Refused(FailedCheck::ActorKind));
     }
-    registry_platform_oidc::refuse_delegated_token(token)
-        .map_err(|error| AuthenticationError::Refused(error.failed_check()))?;
+    registry_platform_oidc::refuse_delegated_token(token).map_err(|error| {
+        declare_caller_remedy(error.remedy(false));
+        AuthenticationError::Refused(error.failed_check())
+    })?;
     if claims
         .extra
         .keys()
@@ -1414,13 +1422,23 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(patch.as_object().unwrap().clone());
-            assert_eq!(
-                auth.verify_human_source_pair(&primary, &token(claims), "registry")
-                    .await
-                    .unwrap_err(),
-                AuthenticationError::Refused(expected),
-                "{patch}"
-            );
+            let (refused, remedy) = CALLER_REMEDY
+                .scope(Cell::new(None), async {
+                    let refused = auth
+                        .verify_human_source_pair(&primary, &token(claims), "registry")
+                        .await
+                        .unwrap_err();
+                    (refused, CALLER_REMEDY.with(Cell::get))
+                })
+                .await;
+            assert_eq!(refused, AuthenticationError::Refused(expected), "{patch}");
+            if expected == FailedCheck::Delegation {
+                assert_eq!(
+                    remedy,
+                    OidcError::DelegationNotAccepted.remedy(false),
+                    "delegated source token must record the shared delegation remedy: {patch}"
+                );
+            }
         }
     }
 

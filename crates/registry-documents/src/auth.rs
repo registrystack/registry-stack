@@ -137,20 +137,11 @@ impl DocumentsAuthenticator {
     pub async fn authenticate_declaring(&self, token: &str) -> Result<Caller, DeclaredRefusal> {
         validate_compact_access_token(token)
             .map_err(|_| AuthenticationError::Refused(FailedCheck::CredentialMalformed))?;
-        let verified = match self.verify(token).await {
-            Ok(verified) => verified,
-            Err(refusal) => {
-                if matches!(refusal.error, OidcError::IdentityOnly) {
-                    if let Some(scope_refusal) = self.missing_scope_without_scope_claim(token).await
-                    {
-                        return Err(scope_refusal);
-                    }
-                }
-                let mut declared = DeclaredRefusal::from(verifier_failure(&refusal.error));
-                declared.remedy = refusal.remedy;
-                return Err(declared);
-            }
-        };
+        let verified = self.verify(token).await.map_err(|refusal| {
+            let mut declared = DeclaredRefusal::from(verifier_failure(&refusal.error));
+            declared.remedy = refusal.remedy;
+            declared
+        })?;
         // The entry that verified a token is one the set was built from, so
         // its settings exist. A set that lost one cannot vouch for the token.
         let Some(settings) = self.settings.get(&*verified.issuer_id) else {
@@ -198,54 +189,6 @@ impl DocumentsAuthenticator {
                     AuthenticationError::Claims(FailedCheck::TokenClaims).into()
                 }
             })
-    }
-
-    /// When the issuer set refused an otherwise-verified token as
-    /// `IdentityOnly`, check whether the token omitted its configured scope
-    /// claim altogether while naming a client whose access profile requires a
-    /// scope. Tokens carrying only OpenID Connect scopes keep `ActorKind`.
-    async fn missing_scope_without_scope_claim(&self, token: &str) -> Option<DeclaredRefusal> {
-        let peer_policy = self.issuers.peer_policy();
-        for entry in self.issuers.entries() {
-            let verified = match peer_policy {
-                Some(policy) => {
-                    entry
-                        .verifier()
-                        .verify_with_peer_policy(token, policy)
-                        .await
-                }
-                None => entry.verifier().verify(token).await,
-            };
-            let Ok(verified) = verified else {
-                continue;
-            };
-            registry_platform_oidc::refuse_delegated_token(&verified).ok()?;
-            let settings = self.settings.get(&*entry.id)?;
-            if !verified
-                .claims
-                .extra
-                .get(&settings.scope_claim)
-                .is_none_or(serde_json::Value::is_null)
-            {
-                return None;
-            }
-            let client_id = verified.matched_client_id().ok().flatten()?;
-            let facts = VerifiedTokenFacts {
-                issuer: verified.claims.iss.as_deref(),
-                subject: verified.claims.sub.as_deref(),
-                client_id: Some(client_id),
-                scopes: &verified.scopes,
-                actor_kind: ActorKindClaim::Absent,
-                claims: &verified.claims.extra,
-            };
-            let declared = self.declared_scope(&facts, &settings.scope_claim)?;
-            return Some(DeclaredRefusal {
-                error: AuthenticationError::Profile(FailedCheck::Scope),
-                declared: Some(declared),
-                remedy: None,
-            });
-        }
-        None
     }
 
     /// The scope claim, the scope and the access profile a scope refusal is
@@ -1017,22 +960,6 @@ pub(crate) mod tests {
                 .await,
             Err(AuthenticationError::Profile(FailedCheck::Scope))
         );
-    }
-
-    #[tokio::test]
-    async fn a_token_without_a_scope_claim_is_a_scope_refusal_with_declared_values() {
-        let refusal = authenticator()
-            .authenticate_declaring(&token(without(citizen_claims(), "scope")))
-            .await
-            .expect_err("a token with no scope claim must be refused");
-        assert_eq!(
-            refusal.error,
-            AuthenticationError::Profile(FailedCheck::Scope)
-        );
-        let declared = refusal.declared.expect("a scope refusal declares values");
-        assert_eq!(declared.scope_claim(), "scope");
-        assert_eq!(declared.required_scope(), Some("documents:own"));
-        assert_eq!(declared.access_profile(), Some("citizen"));
     }
 
     // Several issuers (P5)

@@ -1764,37 +1764,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_without_a_scope_claim_names_the_scope_check() {
-        let app =
-            authenticating_shell_with(crate::auth::tests::authenticator(), Posture::Development);
-        let mut no_scope = crate::auth::tests::citizen_claims();
-        no_scope.as_object_mut().unwrap().remove("scope");
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri(DOCUMENTS_PATH)
-                    .header(
-                        "authorization",
-                        format!("Bearer {}", crate::auth::tests::token(no_scope)),
-                    )
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert!(response.headers().get(WWW_AUTHENTICATE).is_none());
-        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["code"], ProblemCode::ProfileNotAuthorized.code());
-        assert_eq!(
-            body.get("failedCheck").and_then(serde_json::Value::as_str),
-            Some(FailedCheck::Scope.as_str()),
-            "a token with no scope claim must name the scope check: {body}"
-        );
-    }
-
-    #[tokio::test]
     async fn a_delegated_token_is_refused() {
         use registry_documents_core::{AccessProfiles, DocumentsProject};
         use registry_platform_oidc::{DeclaredKinds, ASSERTION_ISSUER_CLAIM};

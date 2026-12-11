@@ -491,6 +491,25 @@ impl Projection {
                     "List exactly the products whose audiences the kind reaches.",
                 );
             }
+            let listed_products: BTreeSet<&str> =
+                entry.products.iter().map(String::as_str).collect();
+            for (product_name, product_facts) in &facts.products {
+                if listed_products.contains(product_name.as_str())
+                    || product_facts.declares_delegation
+                    || !product_facts.allowed_clients.admits(&entry.id)
+                {
+                    continue;
+                }
+                findings.error(
+                    &pointer,
+                    "identity.deployment.delegating-client-not-allowed",
+                    &format!(
+                        "exchange-capable client {} is admitted by allowedClients of {}, which does not declare delegation",
+                        entry.id, product_name
+                    ),
+                    "Remove the client from that product's allowedClients (or list explicit allowedClients instead of unrestricted), or add the product to this session exchange client.",
+                );
+            }
 
             // Step 4: Roles (human only, no issuer-set claims, listed products,
             // admitted client, no exchange profiles).

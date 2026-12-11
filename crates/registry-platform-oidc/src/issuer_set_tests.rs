@@ -1807,3 +1807,52 @@ async fn verify_with_delegation_refuses_malformed_empty_or_nested_act_before_pre
         );
     }
 }
+
+#[tokio::test]
+async fn direct_token_verifier_refuses_act_and_may_act_by_default() {
+    let direct = verifier(
+        ISSUER_A,
+        "a-key",
+        SECRET_A,
+        "at+jwt",
+        vec!["case-portal".to_owned()],
+    )
+    .await;
+    let plain = sign("a-key", SECRET_A, Some("at+jwt"), claims(ISSUER_A, json!({})));
+    direct
+        .verify(&plain)
+        .await
+        .expect("direct TokenVerifier::verify admits a non-delegated token");
+    direct
+        .verify_with_peer_policy(&plain, PeerPolicy::RefuseDevelopmentPeer)
+        .await
+        .expect("direct TokenVerifier::verify_with_peer_policy admits a non-delegated token");
+
+    for (claim, value) in [
+        ("act", json!({"sub": "assistant-actor"})),
+        ("may_act", json!({"sub": "assistant-actor"})),
+    ] {
+        let token = sign(
+            "a-key",
+            SECRET_A,
+            Some("at+jwt"),
+            claims(ISSUER_A, json!({ claim: value })),
+        );
+        assert!(
+            matches!(
+                direct.verify(&token).await,
+                Err(OidcError::DelegationNotAccepted)
+            ),
+            "TokenVerifier::verify must refuse {claim}"
+        );
+        assert!(
+            matches!(
+                direct
+                    .verify_with_peer_policy(&token, PeerPolicy::RefuseDevelopmentPeer)
+                    .await,
+                Err(OidcError::DelegationNotAccepted)
+            ),
+            "TokenVerifier::verify_with_peer_policy must refuse {claim}"
+        );
+    }
+}
