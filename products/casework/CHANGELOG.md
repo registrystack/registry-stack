@@ -8,6 +8,11 @@
   HTTP 401 at the `delegation` check instead of 403. Any token carrying
   `may_act` or `cnf` is refused with HTTP 401 on every route.
 
+- An exact retry of a review task grant approval (same `Idempotency-Key`, body
+  and original `If-Match`) returns the stored grant after a draft save
+  advanced the task revision, instead of `412`. A different request under a
+  used key answers `409`.
+
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
   See the Platform changelog for the replacement transport and the

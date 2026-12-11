@@ -2201,6 +2201,105 @@ async fn review_task_grant_approval_recovers_a_lost_response_after_the_task_revi
 }
 
 #[tokio::test]
+async fn an_exact_approval_replay_over_http_recovers_the_grant_after_a_draft_save() {
+    let f = fixture(DEFERRED_TASK_GRANT_LIFETIME_SECONDS).await;
+    let human = token("human", "human-client", "human", "casework:staff");
+    let grants = format!("/v1/review-tasks/{}/task-grants", f.review_task);
+    let approval = json!({"templateId":"review-summary","templateVersion":"1"});
+    // The approval commits at task revision 1, but the response is lost
+    // before the caller sees it.
+    let (status, approved) = request(
+        &f,
+        "POST",
+        &grants,
+        &human,
+        true,
+        Some(approval.clone()),
+        Some("lost-response"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    // A private draft save through the router advances the task revision.
+    let (status, draft) = request(
+        &f,
+        "PUT",
+        &format!("/v1/review-tasks/{}/draft", f.review_task),
+        &human,
+        true,
+        Some(json!({"body":{"note":"synthetic"}})),
+        Some("draft-save"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    let db = f.store.client().await.unwrap();
+    let revision: i64 = db
+        .query_one(
+            "SELECT revision FROM casework_review_tasks WHERE task_id=$1",
+            &[&f.review_task],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(revision, 2, "the draft save advanced the task revision");
+
+    // The exact replay: same key, same body, original If-Match revision.
+    let (status, recovered) = request(
+        &f,
+        "POST",
+        &grants,
+        &human,
+        true,
+        Some(approval.clone()),
+        Some("lost-response"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recovered}");
+    assert_eq!(recovered, approved, "the replay returns the stored grant");
+
+    // A new approval at the stale revision is still a precondition failure.
+    let (status, stale) = request(
+        &f,
+        "POST",
+        &grants,
+        &human,
+        true,
+        Some(approval.clone()),
+        Some("fresh-key"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{stale}");
+
+    // Reusing the stored key for a different approval is a key reuse,
+    // never the stored grant.
+    let (status, reused) = request(
+        &f,
+        "POST",
+        &grants,
+        &human,
+        true,
+        Some(json!({"templateId":"summary","templateVersion":"1"})),
+        Some("lost-response"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reused}");
+
+    let approvals: i64 = db
+        .query_one(
+            "SELECT count(*) FROM casework_review_task_grants WHERE task_id=$1",
+            &[&f.review_task],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(approvals, 1, "neither retry created a second grant");
+
+    f.admin
+        .batch_execute(&format!("DROP SCHEMA {} CASCADE", f.schema))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn review_task_grants_do_not_survive_an_approver_profile_role_change() {
     let mut f = fixture(900).await;
     let human = token("human", "human-client", "human", "casework:staff");

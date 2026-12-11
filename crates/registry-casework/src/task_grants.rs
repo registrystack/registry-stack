@@ -418,6 +418,33 @@ impl PostgresStore {
         })
     }
 
+    /// Whether this approver already holds an approval stored under `key`
+    /// for the task, so a retry at an older task revision can reach the
+    /// exact-replay comparison in `approve_review_task_grant`.
+    pub(crate) async fn review_task_grant_key_used(
+        &self,
+        actor: &ActorContext,
+        task_id: Uuid,
+        key: &str,
+    ) -> Result<bool, StoreError> {
+        let client = self.client().await?;
+        Ok(client
+            .query_opt(
+                "SELECT 1 FROM casework_review_task_grants
+                 WHERE task_id=$1 AND holder_issuer=$2 AND holder_subject=$3
+                   AND approver_profile=$4 AND idempotency_key=$5",
+                &[
+                    &task_id,
+                    &actor.principal.issuer,
+                    &actor.principal.subject,
+                    &actor.profile_id,
+                    &key,
+                ],
+            )
+            .await?
+            .is_some())
+    }
+
     pub(crate) async fn review_task_grant(
         &self,
         id: Uuid,
@@ -1005,7 +1032,17 @@ impl crate::CaseworkService {
         else {
             return Err(crate::ServiceError::Forbidden(FailedCheck::AccessProfile));
         };
-        if current_revision != revision {
+        // A stale revision refuses a new approval here. A retry whose key
+        // already holds a stored approval continues at its original revision
+        // so the store can return that approval on an exact replay; the
+        // store refuses any other request under the key, and still refuses a
+        // new grant whose revision is not current.
+        if current_revision != revision
+            && !self
+                .store
+                .review_task_grant_key_used(actor, task_id, key)
+                .await?
+        {
             return Err(StoreError::Conflict.into());
         }
         self.preflight_review_grant_human(actor, task_id, source_profile, token)

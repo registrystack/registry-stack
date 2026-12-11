@@ -185,6 +185,8 @@ Configure the matching BReg `taskGrantStatus` entry for governed writes; [Task g
    The response includes the current task revision and the exact disclosed authorization to review.
 2. After explicit approval, call `POST /v1/review-tasks/{taskId}/task-grants` with only `templateId` and `templateVersion`, the current `If-Match`, and an `Idempotency-Key`.
    Casework rechecks the exact holder, eligibility, proposal identity and subject facts.
+   An exact retry (the same `Idempotency-Key`, body and original `If-Match`) returns the stored grant while the holder stays eligible, even after a draft save advanced the task revision.
+   A new key at an older revision is refused with `412`, and a different request under a used key is refused with `409`.
 3. The agent obtains its bootstrap token and calls `POST /v1/task-grants/{grantId}/assertion` with an empty body.
    This endpoint rejects human profile headers and verifies the exact agent tuple.
 4. Exchange the assertion using RFC 8693.
@@ -192,7 +194,8 @@ Configure the matching BReg `taskGrantStatus` entry for governed writes; [Task g
    Neither extends the grant deadline.
 
 {/* Evidence: crates/registry-casework/src/http.rs task-templates, casework:grants:assert;
-    crates/registry-casework/src/task_grants/http_tests.rs casework:grants:assert */}
+    crates/registry-casework/src/task_grants/http_tests.rs casework:grants:assert,
+    an_exact_approval_replay_over_http_recovers_the_grant_after_a_draft_save */}
 {/* TODO[evidence]: the 60 second assertion and 300 second access token limits are in auth.rs and config.rs but no symbol there is a named constant for them */}
 
 ### Client helpers
