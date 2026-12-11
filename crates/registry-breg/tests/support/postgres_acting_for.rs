@@ -3399,3 +3399,300 @@ async fn real_postgres_overlapping_membership_applied_through_a_proposal_answers
 
     fixture.database.cleanup().await;
 }
+
+fn open_owner_project() -> Value {
+    let mut project = acting_for_project();
+    // The same token also reaches an owner grant on propose-facility that has
+    // no membership boundary.
+    project["accessProfiles"]["open-owner"] = json!({
+        "principalClaim": "sub",
+        "actorKind": "human",
+        "requiredScopes": ["open:owner"],
+        "permissions": {
+            "records": [
+                {"recordType": "facility", "operations": ["get"], "rowBoundaries": "unrestricted",
+                 "readableFields": ["organization", "label"]}
+            ],
+            "proposals": [{
+                "action": "propose-facility",
+                "operations": ["get", "list", "edit", "submit", "apply"],
+                "party": "owner",
+                "readableInputs": ["organization", "label"],
+                "targets": [
+                    {"recordType": "organization", "rowBoundaries": "unrestricted"},
+                    {"recordType": "facility", "rowBoundaries": "unrestricted"}
+                ]
+            }]
+        }
+    });
+    project
+}
+
+#[tokio::test]
+async fn real_postgres_acting_for_owner_grant_without_membership_cannot_reach_a_party_recorded_proposal(
+) {
+    let fixture = ActingForFixture::create_with(open_owner_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-oo", "membership:use open:owner");
+    let org_a = fixture
+        .create_org_with_owner(&steward, "OO Org A", Some("member-oo"), "oo-org-a")
+        .await;
+    let org_b = fixture
+        .create_org_with_owner(&steward, "OO Org B", Some("member-oo"), "oo-org-b")
+        .await;
+    fixture
+        .create_membership(&steward, &org_a, "member-oo", true, None, None, "oo-mem-a")
+        .await;
+    let (s, headers, started) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-facility/proposals?accessProfile=member",
+            &member,
+            &[
+                ("idempotency-key", "oo-start"),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({"input": {"organization": org_a, "label": "Party A Clinic"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    assert_eq!(started["actingFor"], org_a);
+    let id = started["id"].as_str().unwrap().to_owned();
+    let start_etag = etag_of(&headers);
+
+    let (s, headers, hidden) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{id}?accessProfile=open-owner"),
+            &member,
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{hidden}");
+    assert_eq!(hidden["code"], "resource.not-found");
+    assert!(headers.get("etag").is_none());
+    let (s, _, listed) = fixture
+        .send(
+            Method::GET,
+            "/v1/proposals?accessProfile=open-owner",
+            &member,
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{listed}");
+    assert!(listed["items"].as_array().unwrap().is_empty(), "{listed}");
+    let (s, _, edit_refused) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/edit?accessProfile=open-owner"),
+            &member,
+            &[("idempotency-key", "oo-edit"), ("if-match", &start_etag)],
+            Some(json!({"input": {"organization": org_b, "label": "Moved to B"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{edit_refused}");
+    assert_eq!(edit_refused["code"], "resource.not-found");
+    let (s, _, submit_refused) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/submit?accessProfile=open-owner"),
+            &member,
+            &[("idempotency-key", "oo-submit"), ("if-match", &start_etag)],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{submit_refused}");
+    assert_eq!(submit_refused["code"], "resource.not-found");
+
+    // The membership-bounded owner grant with the recorded party still works.
+    let (s, headers, got) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{id}?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org_a)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+    let (s, _, submitted) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/submit?accessProfile=member"),
+            &member,
+            &[
+                ("idempotency-key", "oo-submit-a"),
+                ("if-match", &etag_of(&headers)),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{submitted}");
+
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn real_postgres_acting_for_headerless_write_is_concealed_before_membership_locks() {
+    let fixture = ActingForFixture::create().await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-hl", "membership:use");
+    let org1 = fixture
+        .create_org_with_owner(&steward, "HL Org 1", Some("member-hl"), "hl-org-1")
+        .await;
+    let org3 = fixture
+        .create_org_with_owner(&steward, "HL Org 3", Some("member-hl"), "hl-org-3")
+        .await;
+    fixture
+        .create_membership(&steward, &org1, "member-hl", true, None, None, "hl-mem-1")
+        .await;
+    let (s, _, facility) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/facilities?accessProfile=member",
+            &member,
+            &[("idempotency-key", "hl-fac")],
+            Some(json!({"data": {"organization": org1, "label": "open"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{facility}");
+    let facility_id = facility["data"]["recordId"].as_str().unwrap().to_owned();
+    let (s, headers, started) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-move/proposals?accessProfile=member",
+            &member,
+            &[
+                ("idempotency-key", "hl-start"),
+                ("registry-acting-for", &org1),
+            ],
+            Some(json!({"input": {"facility": facility_id, "organization": org1}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    let id = started["id"].as_str().unwrap().to_owned();
+    let start_etag = etag_of(&headers);
+
+    // The facility moves where the member holds no membership, so the
+    // admitting row can no longer be read for it.
+    let (s, headers, current) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/records/facilities/{facility_id}?accessProfile=steward"),
+            &steward,
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{current}");
+    let (s, _, moved) = fixture
+        .send(
+            Method::PATCH,
+            &format!("/v1/records/facilities/{facility_id}?accessProfile=steward"),
+            &steward,
+            &[
+                ("idempotency-key", "hl-move"),
+                ("if-match", &etag_of(&headers)),
+            ],
+            Some(json!([{"op": "replace", "path": "/data/organization", "value": org3}])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{moved}");
+
+    // Without the header the request is concealed like every other request
+    // naming the wrong party, not answered from the lock probe.
+    let (s, _, refused) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/submit?accessProfile=member"),
+            &member,
+            &[("idempotency-key", "hl-submit"), ("if-match", &start_etag)],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{refused}");
+    assert_eq!(refused["code"], "resource.not-found");
+
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn real_postgres_acting_for_etag_binds_the_party_on_a_proposal_that_records_none() {
+    let fixture = ActingForFixture::create().await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-et", "membership:use");
+    let org_a = fixture
+        .create_org_with_owner(&steward, "ET Org A", Some("member-et"), "et-org-a")
+        .await;
+    let org_b = fixture
+        .create_org_with_owner(&steward, "ET Org B", Some("member-et"), "et-org-b")
+        .await;
+    for (org, key) in [(&org_a, "et-mem-a"), (&org_b, "et-mem-b")] {
+        fixture
+            .create_membership(&steward, org, "member-et", true, None, None, key)
+            .await;
+    }
+    // Started without the header, the Proposal records no party.
+    let (s, _, started) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-facility/proposals?accessProfile=member",
+            &member,
+            &[("idempotency-key", "et-start")],
+            Some(json!({"input": {"organization": org_a, "label": "Unbound"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    assert!(started.get("actingFor").is_none(), "{started}");
+    let id = started["id"].as_str().unwrap().to_owned();
+    let (s, headers, got) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{id}?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org_a)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+    let etag_a = etag_of(&headers);
+    let edit = json!({"input": {"organization": org_a, "label": "Edited"}});
+
+    // The ETag issued under party A is refused headerless and under party B.
+    for (party, key) in [(None, "et-edit-none"), (Some(org_b.as_str()), "et-edit-b")] {
+        let mut headers = vec![("idempotency-key", key), ("if-match", etag_a.as_str())];
+        if let Some(party) = party {
+            headers.push(("registry-acting-for", party));
+        }
+        let (s, _, refused) = fixture
+            .send(
+                Method::POST,
+                &format!("/v1/proposals/{id}/edit?accessProfile=member"),
+                &member,
+                &headers,
+                Some(edit.clone()),
+            )
+            .await;
+        assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
+        assert_eq!(refused["code"], "precondition.failed");
+    }
+    let (s, _, edited) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/edit?accessProfile=member"),
+            &member,
+            &[
+                ("idempotency-key", "et-edit-a"),
+                ("if-match", &etag_a),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(edit),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{edited}");
+
+    fixture.database.cleanup().await;
+}
