@@ -10,6 +10,10 @@ use registry_platform_authcommon::FailedCheck;
 use serde_json::json;
 use std::future::Future;
 
+/// How long `plan` waits for the admission lock before it answers that it
+/// could not verify the deployment.
+const PLAN_ADMISSION_LOCK_TIMEOUT: &str = "2s";
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoctorStatus {
@@ -597,8 +601,34 @@ impl Store {
         &self,
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<Vec<HeldRun>> {
+        self.observe_runtime_bindings_waiting(runtime, None).await
+    }
+
+    /// The same observation for `plan`, which a controller may call on every
+    /// reconcile. It waits at most `PLAN_ADMISSION_LOCK_TIMEOUT` for the
+    /// admission lock and fails when another transaction holds it longer, so
+    /// the plan answers that it could not verify the deployment instead of
+    /// queueing behind an admission or an activation.
+    pub(crate) async fn observe_runtime_bindings_for_plan(
+        &self,
+        runtime: &crate::runtime::RuntimeConfig,
+    ) -> Result<Vec<HeldRun>> {
+        self.observe_runtime_bindings_waiting(runtime, Some(PLAN_ADMISSION_LOCK_TIMEOUT))
+            .await
+    }
+
+    async fn observe_runtime_bindings_waiting(
+        &self,
+        runtime: &crate::runtime::RuntimeConfig,
+        lock_timeout: Option<&str>,
+    ) -> Result<Vec<HeldRun>> {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
+        if let Some(lock_timeout) = lock_timeout {
+            tx.batch_execute(&format!("SET LOCAL lock_timeout = '{lock_timeout}'"))
+                .await
+                .map_err(unavailable)?;
+        }
         self.lock_admissions(&tx).await?;
         let refused = self.scan_live_definitions(&tx, Some(runtime), true).await?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;

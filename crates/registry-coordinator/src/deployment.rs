@@ -1430,7 +1430,7 @@ pub async fn plan(
         // The deployment check `deployment-status` runs refuses a state the
         // plan still reports, such as another database identity. The plan
         // then names that refusal as a reason instead of failing.
-        match store.observe_runtime_bindings(runtime).await {
+        match store.observe_runtime_bindings_for_plan(runtime).await {
             Ok(held) => HeldRuns::Observed(held.len()),
             Err(_) => HeldRuns::Unverified,
         }

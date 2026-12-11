@@ -957,6 +957,36 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(planned["workflows"][0]["change"], "unchanged");
     assert_eq!(planned["workflows"][0]["packageDigest"], digest);
     assert_eq!(planned["appliesUnattended"], true, "{planned:#}");
+    // Plan does not queue behind a transaction that holds the admission lock:
+    // it gives up after a short wait and names the deployment unverified.
+    let (mut locker, connection) = tokio_postgres::connect(&database, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let locker_connection = tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let lock = locker.transaction().await.unwrap();
+    lock.query_one(
+        &format!("SELECT id FROM {namespace}.admission_lock WHERE id FOR UPDATE"),
+        &[],
+    )
+    .await
+    .unwrap();
+    let started = std::time::Instant::now();
+    let blocked = local_cli(&status_path, "plan", true);
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    assert_eq!(blocked["appliesUnattended"], false, "{blocked:#}");
+    assert_eq!(
+        blocked["unattendedReasons"][0]["code"],
+        "coordinator.unattended.deployment-unverified"
+    );
+    lock.rollback().await.unwrap();
+    drop(locker);
+    locker_connection.await.unwrap();
+    assert_eq!(
+        local_cli(&status_path, "plan", true)["appliesUnattended"],
+        true
+    );
     status_doc["deployment"]["databaseId"] = json!("wrong-database");
     fs::write(&status_path, serde_norway::to_string(&status_doc).unwrap()).unwrap();
     let wrong = local_cli(&status_path, "plan", true);

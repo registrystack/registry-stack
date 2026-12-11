@@ -595,7 +595,10 @@ The service reads its runtime file from an absolute path; `coordinatorctl` also 
   `appliesUnattended` is `true` only when a deployment is active, every workflow is `unchanged`, no schema version is pending, the runtime role and its grants are current, and no live run keeps a definition this version refuses.
   A workflow is a procedure its owner signs, so installing, replacing or removing one always needs a person.
   `unattendedReasons` names why, each with the plan member that shows it as its `path`: `coordinator.unattended.initial-activation`, `workflow-installed`, `workflow-replaced`, `workflow-removed`, `schema-migration-pending`, `runtime-role-change`, when apply would grant a runtime role the activation does not record or one missing its grants, `runs-held`, whose runs `deployment-status` lists in `heldRuns`, or `deployment-unverified`, when the check `deployment-status` runs does not complete, such as for another database identity.
-  A deploy job that applies without a person applies only when `appliesUnattended` is `true`. The answer covers the packages and the database, not the runtime file.
+  To count held runs, `plan` takes the admission lock that admissions and activations take and checks every live run's retained definition under it, so admissions wait for that check.
+  It waits at most two seconds for the lock, then answers `deployment-unverified` rather than queueing behind an admission or an activation.
+  When `appliesUnattended` is `true`, every workflow is `unchanged` and nothing else is pending, so a deploy job skips apply, which would only record another activation.
+  Any other plan waits for a person who reads `unattendedReasons`. The answer covers the packages and the database, not the runtime file.
 - `apply` is the only command that reads the migration URL.
   It serialises activation with database locks, verifies each pinned package, migrates the dedicated schema, grants the runtime role, records the verified set of packages in the shared ledger, and records each workflow's active package in the control record.
 - `deployment-status` uses only the runtime credential and never migrates, activates, or changes recovery holds.
