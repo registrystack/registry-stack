@@ -1427,18 +1427,24 @@ pub async fn plan(
             .iter()
             .all(|change| change.change == Change::Unchanged)
     {
-        // The deployment check `deployment-status` runs refuses a state the
-        // plan still reports, such as another database identity. The plan
-        // then names that refusal as a reason instead of failing.
-        match store.observe_runtime_bindings_for_plan(runtime).await {
-            Ok(held) => HeldRuns::Observed(held.len()),
+        // The plan runs the deployment check `deployment-status` and serving
+        // run, which refuses states the plan still reports, such as another
+        // database identity, a connection as another role, or an activation
+        // ledger that disagrees with the control row. The plan then names
+        // that refusal as a reason instead of failing.
+        match check(store, runtime, workflows.digest()).await {
+            Ok(_) => match store.observe_runtime_bindings_for_plan(runtime).await {
+                Ok(held) => HeldRuns::Observed(held.len()),
+                Err(_) => HeldRuns::Unverified,
+            },
             Err(_) => HeldRuns::Unverified,
         }
     } else {
         HeldRuns::NotObserved
     };
-    // Apply grants the configured runtime role and records it, so a role the
-    // activation does not record, or one missing grants, is a change.
+    // Apply grants the configured runtime role, restores its narrow control
+    // grants and records it, so a role the activation does not record, or
+    // one missing grants or holding more control authority, is a change.
     let roles_current = match &active {
         None => true,
         Some(active) => {
@@ -1447,6 +1453,7 @@ pub async fn plan(
                     activation::observe_role(&*client, &l, None, &extras(&runtime.namespace)).await,
                     Ok(Some(role)) if role.mode == RoleMode::Split && role.grants_current
                 )
+                && check_control_role(&*client, &d.runtime_role).await.is_ok()
         }
     };
     let reasons = unattended_reasons(

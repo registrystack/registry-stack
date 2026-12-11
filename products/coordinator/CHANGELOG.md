@@ -16,13 +16,18 @@
 - `coordinatorctl plan` reports `appliesUnattended` and `unattendedReasons`.
   The answer is true only when a deployment is active, every workflow is
   unchanged, no schema version is pending, the runtime role and its grants
-  are current and no live run keeps a definition this version refuses.
+  are current, the check `deployment-status` runs accepts the deployment
+  and no live run keeps a definition this version refuses.
   Otherwise it names `coordinator.unattended.initial-activation`,
   `workflow-installed`, `workflow-replaced`, `workflow-removed`,
   `schema-migration-pending`, `runtime-role-change`, `runs-held`, or
-  `deployment-unverified` when the check `deployment-status` runs does not
-  complete. With every workflow unchanged and the schema current, `plan`
-  looks for held runs as `deployment-status` does, holding the admission
+  `deployment-unverified` when the check `deployment-status` runs refuses
+  the deployment or does not complete. With every workflow unchanged and
+  the schema current, `plan` runs that check, so a runtime URL that
+  connects as another role, control grants wider than the recovery holds,
+  or activation and migration ledgers that disagree with the protected
+  state never answer true. It then looks for held runs as
+  `deployment-status` does, holding the admission
   lock while it scans live runs. It waits at most two seconds for that lock
   and otherwise answers `deployment-unverified`. When the answer is true
   there is nothing to apply, so a deploy job skips apply.
