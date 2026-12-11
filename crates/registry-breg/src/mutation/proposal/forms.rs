@@ -214,7 +214,8 @@ impl MutationTransaction {
             ProposalAuthorityOperation::Lifecycle(ProposalOperation::Add),
             Some(document.proposal_id),
             self.party_selection(document, current),
-        );
+        )
+        .map(|authority| super::for_same_request(authority, current));
         let write = match write {
             Some(authority) if !permission.writable_forms.is_empty() => link_readable(
                 self.check_proposal_document(tx, registry, document, &authority, false)

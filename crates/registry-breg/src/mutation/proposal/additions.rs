@@ -31,6 +31,7 @@ impl MutationTransaction {
             Some(document.proposal_id),
             self.party_selection(document, current),
         )
+        .map(|authority| super::for_same_request(authority, current))
         .filter(|_| permission.writable_attachments.contains(&slot.id));
         let write = match write {
             Some(authority) => link_readable(
