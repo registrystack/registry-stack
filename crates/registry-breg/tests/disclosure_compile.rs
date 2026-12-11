@@ -1736,6 +1736,7 @@ fn a_membership_boundary_on_a_derived_source_grant_is_a_finding() {
         .unwrap()
         .retain(|record| record["recordType"] != "membership");
     value["accessProfiles"]["auditor"] = auditor;
+    value["recordTypes"]["membership"]["membership"]["profiles"] = json!(["member", "auditor"]);
     grant("auditor", &mut value, Some(&membership));
     assert_eq!(
         finding_paths(&withheld_source_rows(compile_with_sql(&value, sql))),
