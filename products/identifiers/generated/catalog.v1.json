@@ -7474,7 +7474,7 @@
       },
       "artifact": {
         "path": "products/platform/schemas/identity-facts.schema.json",
-        "sha256": "c347ed37907da3fbef25720354b8042c3ce8477437c4a38b81ce2aa718c0b96c",
+        "sha256": "2f9cbbedfa59de2192c85607a4ad192a270363db3bdf1fb7c837e2e707928dcf",
         "mediaType": "application/schema+json"
       }
     },

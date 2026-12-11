@@ -290,7 +290,7 @@
       "type": "object"
     },
     "declaresDelegation": {
-      "description": "True when the product declares that it accepts delegated tokens\ncarrying an `act` claim. Built-in per product kind, never written by\nthe adopter.",
+      "description": "True when the product declares that it accepts delegated tokens\ncarrying an `act` claim. Derived by `bregctl` (when `trustedActors` is\nconfigured) and `caseworkctl` (when `delegatedStaffReaders` is\nconfigured); refused for every other product.",
       "type": "boolean"
     },
     "issuer": {

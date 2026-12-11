@@ -12,7 +12,6 @@ kind: PlatformIdentityFacts
 product: breg
 issuer: https://issuer.example.invalid
 audience: urn:example:generic-registry
-declaresDelegation: true
 allowedClients:
 - generic-registry-client
 claims:
@@ -629,7 +628,12 @@ fn an_agent_profile_is_left_out_and_named() {
     assert!(ok, "{stdout}\n{stderr}");
     assert_eq!(
         std::fs::read_to_string(&output).unwrap(),
-        GOLDEN.replace(&format!("{EVIDENCE_SOURCE}{EVIDENCE_SOURCE_REQUIRED}"), "")
+        GOLDEN
+            .replace(
+                "audience: urn:example:generic-registry\n",
+                "audience: urn:example:generic-registry\ndeclaresDelegation: true\n",
+            )
+            .replace(&format!("{EVIDENCE_SOURCE}{EVIDENCE_SOURCE_REQUIRED}"), "")
     );
     let report = format!("{stdout}{stderr}");
     assert!(report.contains("evidence-source"), "{report}");
@@ -1433,4 +1437,31 @@ fn two_issuer_entries_reaching_different_profiles_state_different_facts() {
         .map(|profile| profile.id.as_str())
         .collect();
     assert_eq!(partners_ids, ["record-reader"]);
+}
+
+#[test]
+fn declares_delegation_reflects_trusted_actors() {
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = runtime(scratch.path());
+    let plain_out = scratch.path().join("plain-facts.yaml");
+    let (ok, stdout, stderr) = generate(&runtime, &plain_out);
+    assert!(ok, "{stdout}\n{stderr}");
+    assert!(
+        !read_facts(&plain_out).declares_delegation,
+        "BReg without trustedActors must not declare delegation"
+    );
+
+    let with_trusted_actors = std::fs::read_to_string(&runtime).unwrap().replace(
+        "    purpose: registry_purpose\n",
+        "    purpose: registry_purpose\n    trustedActors:\n      generic-registry-client: assistant-actor\n",
+    );
+    let delegated_runtime = scratch.path().join("delegated-runtime.yaml");
+    std::fs::write(&delegated_runtime, with_trusted_actors).unwrap();
+    let delegated_out = scratch.path().join("delegated-facts.yaml");
+    let (ok, stdout, stderr) = generate(&delegated_runtime, &delegated_out);
+    assert!(ok, "{stdout}\n{stderr}");
+    assert!(
+        read_facts(&delegated_out).declares_delegation,
+        "BReg with an admitted trustedActors client must declare delegation"
+    );
 }

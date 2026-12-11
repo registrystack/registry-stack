@@ -359,7 +359,9 @@ pub(crate) fn facts(
         Admission::Clients(verifier.allowed_clients.clone())
     };
     let mut facts = IdentityFacts::new(PRODUCT, &verifier.issuer, audience, allowed.clone());
-    facts.declares_delegation = true;
+    facts.declares_delegation = claim_names
+        .trusted_actor_clients()
+        .any(|client| allowed.admits(client));
 
     // The verifier accepts the scope claim as a space-separated string or an
     // array of strings. The facts state the array, which needs no separator.

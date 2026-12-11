@@ -4,6 +4,7 @@ kind: PlatformIdentityFacts
 product: breg
 issuer: https://id.registry.example
 audience: urn:breg:example
+declaresDelegation: true
 allowedClients:
   - case-portal
   - staff-portal

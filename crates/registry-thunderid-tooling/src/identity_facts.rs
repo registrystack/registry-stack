@@ -193,12 +193,11 @@ pub fn merge_with_person_audience(
                 }
             }
         }
-        let declares_delegation = facts.declares_delegation || facts.product == REGISTER;
         merged.products.insert(
             facts.product,
             ProductFacts {
                 audience: facts.audience,
-                declares_delegation,
+                declares_delegation: facts.declares_delegation,
                 allowed_clients: facts.allowed_clients,
                 access_profiles: facts
                     .access_profiles

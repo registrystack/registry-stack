@@ -85,6 +85,11 @@ impl AuthorityClaimConfig {
         self.purpose_claim.as_deref()
     }
 
+    /// The OAuth client identifiers that have a trusted delegated actor configured.
+    pub fn trusted_actor_clients(&self) -> impl Iterator<Item = &str> {
+        self.trusted_actors.keys().map(String::as_str)
+    }
+
     /// The claim the caller's actor kind is read from.
     #[must_use]
     pub fn actor_kind_claim(&self) -> &str {
@@ -664,7 +669,7 @@ impl RegistryAuthenticator {
     /// names the trusted actor of the client it came from. The issuer set
     /// settles such a token as an agent before the entry's kind rules, since a
     /// token exchange copies the person's kind claim into it. Any other `act`
-    /// is not delegated here, and the checks after verification refuse it.
+    /// is refused by `verify_with_delegation` with `OidcError::DelegationNotAccepted`.
     fn is_delegated(&self, token: &registry_platform_oidc::VerifiedToken) -> bool {
         let Some(issuer) = token.claims.iss.as_deref() else {
             return false;

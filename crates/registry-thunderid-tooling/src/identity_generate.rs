@@ -1671,16 +1671,11 @@ fn generate_with_function_keys(
                 .or_default()
                 .push(client.id.clone());
         }
-        let is_agent = assignment
-            .as_ref()
-            .is_some_and(|role| role.actor_kind == ActorKind::Agent);
-        if token_exchange.is_some() && is_agent {
+        if token_exchange.is_some() {
             for (product_name, product_facts) in &facts.products {
-                let listed = matches!(
-                    &product_facts.allowed_clients,
-                    Admission::Clients(clients) if clients.contains(&client.id)
-                );
-                if !listed || product_facts.declares_delegation {
+                if !product_facts.allowed_clients.admits(&client.id)
+                    || product_facts.declares_delegation
+                {
                     continue;
                 }
                 let institutional_grant_on_product =
@@ -1695,15 +1690,18 @@ fn generate_with_function_keys(
                                     })
                             })
                     });
-                if !institutional_grant_on_product {
+                let is_bootstrap_audience = exchanges
+                    .iter()
+                    .any(|exchange| exchange.bootstrap_audience == product_facts.audience);
+                if !institutional_grant_on_product && !is_bootstrap_audience {
                     findings.error(
                         &pointer,
                         "identity.deployment.delegating-client-not-allowed",
                         &format!(
-                            "delegating client {} is listed in allowedClients of {}, which does not declare delegation",
+                            "exchange-capable client {} is admitted by allowedClients of {}, which does not declare delegation",
                             client.id, product_name
                         ),
-                        "Remove the client from that product's allowedClients, or use a client that is not an agent.",
+                        "Remove the client from that product's allowedClients (or list explicit allowedClients instead of unrestricted), or use a client without a token-exchange grant.",
                     );
                 }
             }
