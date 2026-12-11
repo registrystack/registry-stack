@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- BREAKING: Delegated access tokens carrying an `act` or `may_act` claim are
+  now refused with HTTP 401 `authentication.refused` (`failedCheck: delegation`)
+  by the shared OIDC verifier, even when an exchange client is listed in
+  `allowedClients`. See the Platform changelog for upgrade steps.
+- When a verified token has no `scope` claim and the caller's access profile
+  requires a scope, Document Store now reports `failedCheck: scope` (HTTP 403
+  `profile.not-authorized`) with the profile's declared scopes instead of
+  `failedCheck: actor-kind`.
+
 ## 0.57.0
 
 First release of the Registry Document Store, in Beta. (Historical `BREAKING:` items below reflect pre-release development changes before this first Beta release.)
