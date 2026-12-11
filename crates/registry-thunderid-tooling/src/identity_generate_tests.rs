@@ -4441,6 +4441,225 @@ fn a_host_client_without_an_exchange_grant_needs_no_side() {
 }
 
 #[test]
+fn a_delegating_client_is_refused_in_allowed_clients_of_non_delegating_products() {
+    let mut c = case();
+    // task-agent holds the token-exchange grant and has actorKind: agent.
+    // Listing it in allowedClients of Document Store (which does not declare
+    // delegation and has no institutional-grant exchange profile for it) must
+    // be refused with a diagnostic naming the client, product, and fix.
+    c.facts.push((
+        "documents".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: documents
+issuer: https://id.registry.example
+audience: urn:documents:example
+allowedClients:
+  - task-agent
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: read
+    scopes: [documents:read]
+    requesterClients: [task-agent]
+"#
+        .to_owned(),
+    ));
+    let report = match c.run() {
+        Err(ToolingError::FileRefused { report, .. }) => report,
+        other => panic!("expected FileRefused, got {other:?}"),
+    };
+    let diagnostic = report
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == "identity.deployment.delegating-client-not-allowed")
+        .unwrap_or_else(|| {
+            panic!(
+                "expected identity.deployment.delegating-client-not-allowed, got {:?}",
+                report
+                    .diagnostics()
+                    .iter()
+                    .map(|d| (&d.code, &d.message))
+                    .collect::<Vec<_>>()
+            )
+        });
+    assert!(
+        diagnostic.message.contains("task-agent") && diagnostic.message.contains("documents"),
+        "message must name client and product: {}",
+        diagnostic.message
+    );
+    assert!(
+        diagnostic.suggested_action.contains("allowedClients")
+            && diagnostic.suggested_action.contains("agent"),
+        "action must explain the fix: {}",
+        diagnostic.suggested_action
+    );
+
+    // Casework without declaresDelegation: true refuses the delegating client
+    // when it is not holding an institutional-grant exchange profile there.
+    let mut cw = case();
+    cw.facts.push((
+        "casework".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: casework
+issuer: https://id.registry.example
+audience: urn:casework:review
+allowedClients:
+  - task-agent
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: staff
+    scopes: [casework:staff]
+"#
+        .to_owned(),
+    ));
+    assert!(
+        cw.refusal()
+            .contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
+        "casework without declaresDelegation must refuse a delegating client in allowedClients"
+    );
+}
+
+#[test]
+fn a_delegating_client_is_admitted_in_allowed_clients_of_delegating_products() {
+    // BReg declares delegation; Casework declares delegation when its
+    // delegated staff reader is configured.
+    let mut c = case();
+    c.facts[0].1 = c.facts[0]
+        .1
+        .replace("  - staff-portal\n", "  - staff-portal\n  - task-agent\n");
+    c.facts.push((
+        "casework".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: casework
+issuer: https://id.registry.example
+audience: urn:casework:review
+declaresDelegation: true
+allowedClients:
+  - task-agent
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: staff
+    scopes: [casework:staff]
+"#
+        .to_owned(),
+    ));
+    c.run()
+        .expect("BReg and delegating Casework admit a delegating client in allowedClients");
+}
+
+#[test]
+fn non_delegating_exchange_clients_are_not_refused() {
+    // 1. eSignet sign-in (sessionExchangeClients) for Document Store and Scheduling.
+    let mut c = session_exchange_case();
+    c.facts.push((
+        "scheduling".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: scheduling
+issuer: https://id.registry.example
+audience: urn:scheduling:example
+allowedClients:
+  - citizen-product-exchange
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: resident-booking
+    scopes: [scheduling:read]
+    requesterClients: [citizen-product-exchange]
+"#
+        .to_owned(),
+    ));
+    let runtime = SESSION_EXCHANGE_RUNTIME.replace(
+        "  - audience: urn:excluded\n",
+        "  - audience: urn:scheduling:example\n    signIns: [citizen]\n  - audience: urn:excluded\n",
+    );
+    let exchange_entry = "\nsessionExchangeClients:\n  - id: citizen-product-exchange\n    identityProvider: https://upstream.example/issuer\n    products: [breg, casework, documents, scheduling]\n    roles: []\n";
+    let facts_sources: Vec<_> = c
+        .facts
+        .iter()
+        .map(|(label, value)| Source {
+            label,
+            bytes: value.as_bytes(),
+        })
+        .collect();
+    let deployment_template = format!("{}{exchange_entry}", c.deployment);
+    let (deployment, service) = role_documents(&deployment_template, &facts_sources);
+    generate_with_session_runtime_enforcement(
+        &Inputs {
+            deployment: Source {
+                label: "deployment.yaml",
+                bytes: &deployment,
+            },
+            service: Source {
+                label: "service.yaml",
+                bytes: &service,
+            },
+            facts: &facts_sources,
+            public_jwks: &c.jwks,
+        },
+        Some(Source {
+            label: "session.yaml",
+            bytes: runtime.as_bytes(),
+        }),
+        session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
+    )
+    .expect("eSignet sign-in exchange client for Document Store and Scheduling is admitted");
+
+    // 2. Casework task grants for Evidence (with task-agent listed in Evidence's allowedClients).
+    let mut evidence_case = case();
+    evidence_case.facts[1].1 = evidence_case.facts[1].1.replace(
+        "allowedClients: unrestricted",
+        "allowedClients:\n  - field-agent\n  - task-agent",
+    );
+    evidence_case
+        .run()
+        .expect("Casework task-grant exchange client for Evidence is admitted");
+
+    // 3. Casework task grants for Scheduling (with task-agent listed in Scheduling's allowedClients).
+    let mut scheduling_case = case();
+    scheduling_case.facts.push((
+        "scheduling".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: scheduling
+issuer: https://id.registry.example
+audience: urn:scheduling:example
+allowedClients:
+  - task-agent
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: task-book
+    scopes: [scheduling:book]
+    selectedBy:
+      registry_actor_kind: [agent]
+    exchange:
+      assertionIssuerId: authority
+      bootstrapAudience: urn:casework:example
+      bootstrapScope: casework:grants:assert
+assertionIssuers:
+  - id: authority
+    issuer: https://authority.example
+    jwksUrl: https://authority.example/jwks
+    mapping: institutional-grant
+"#
+        .to_owned(),
+    ));
+    scheduling_case.deployment = scheduling_case.deployment.replace(
+        "      - product: evidence\n        accessProfiles: [task-invoke]\n",
+        "      - product: evidence\n        accessProfiles: [task-invoke]\n      - product: scheduling\n        accessProfiles: [task-book]\n",
+    );
+    scheduling_case
+        .run()
+        .expect("Casework task-grant exchange client for Scheduling is admitted");
+}
+
+#[test]
 fn a_browser_application_is_never_granted_an_exchange_profile() {
     let mut case = case();
     case.deployment = case.deployment.replace(

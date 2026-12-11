@@ -316,6 +316,11 @@ pub struct IdentityFacts {
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
     pub issuer: String,
     pub audience: String,
+    /// True when the product declares that it accepts delegated tokens
+    /// carrying an `act` claim. Built-in per product kind, never written by
+    /// the adopter.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub declares_delegation: bool,
     pub allowed_clients: Admission,
     /// The claims the product reads from a token, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -335,6 +340,7 @@ impl IdentityFacts {
             product: product.to_owned(),
             issuer: issuer.to_owned(),
             audience: audience.to_owned(),
+            declares_delegation: false,
             allowed_clients,
             claims: BTreeMap::new(),
             access_profiles: Vec::new(),
@@ -346,6 +352,10 @@ impl IdentityFacts {
     pub fn to_yaml(&self) -> Result<String, EncodeError> {
         serde_norway::to_string(self).map_err(|_| EncodeError)
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Whether `text` could open or close a template expression. Deployment

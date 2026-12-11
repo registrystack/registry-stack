@@ -99,6 +99,7 @@ pub(crate) struct Inputs<'a> {
     /// when `allowed_clients` is `Admission::Unrestricted`.
     pub human_clients: Option<Vec<String>>,
     pub authority: Option<Authority>,
+    pub declares_delegation: bool,
 }
 
 /// The profiles trusted producers name as their initiator. The runtime admits
@@ -119,6 +120,7 @@ pub(crate) fn facts(inputs: &Inputs<'_>) -> IdentityFacts {
         inputs.audience,
         unique(inputs.allowed_clients.clone()),
     );
+    facts.declares_delegation = inputs.declares_delegation;
     facts
         .claims
         .insert(inputs.human_claim.to_owned(), ClaimType::String);
@@ -357,6 +359,16 @@ fn deployed(
             exchange_clients,
         })
     });
+    let declares_delegation = runtime
+        .authentication
+        .oidc
+        .delegated_staff_readers
+        .as_ref()
+        .is_some_and(|readers| {
+            readers
+                .values()
+                .any(|reader| allowed_clients.admits(&reader.client))
+        });
     let inputs = Inputs {
         issuer: selected_issuer,
         audience: &entry.core.provider.audience,
@@ -366,6 +378,7 @@ fn deployed(
         initiator_profiles: initiators,
         human_clients,
         authority,
+        declares_delegation,
     };
     facts(&inputs)
 }
@@ -592,6 +605,7 @@ mod tests {
             initiator_profiles: initiator_profiles(&project),
             human_clients: None,
             authority: None,
+            declares_delegation: false,
         });
         let requester = facts
             .access_profiles
@@ -618,6 +632,7 @@ mod tests {
             initiator_profiles: initiator_profiles(&project),
             human_clients: None,
             authority: None,
+            declares_delegation: false,
         });
         let required: BTreeMap<_, _> = facts
             .access_profiles
@@ -825,6 +840,42 @@ mod tests {
         assert!(
             facts_b.assertion_issuers.is_empty(),
             "issuer-b must not emit assertionIssuers when no template or assertionIssuers entry belongs to it"
+        );
+    }
+
+    #[test]
+    fn declares_delegation_reflects_delegated_staff_readers() {
+        let project = crate::project::load_and_check_policy(&manifest(EXAMPLE)).unwrap();
+        let base = fs::read_to_string(manifest(
+            "tests/fixtures/identity/runtime-task-authority.yaml",
+        ))
+        .unwrap();
+        let load = |yaml: &str| {
+            RuntimeConfig::loader(DeclaredPosture {
+                posture: registry_platform_config::Posture::Development,
+                source: registry_platform_config::PostureSource::Flag,
+            })
+            .parse_str::<RuntimeConfig>(yaml, |_| None)
+            .expect("runtime parses")
+            .config
+        };
+
+        let plain_runtime = load(&base);
+        let plain_entry = selected(&plain_runtime, None).expect("single issuer");
+        assert!(
+            !deployed(&plain_runtime, plain_entry, &project).declares_delegation,
+            "casework without delegatedStaffReaders must not declare delegation"
+        );
+
+        let with_reader_yaml = base.replace(
+            "        allowedClients:\n          - casework-staff\n          - task-agent\n          - task-status\n        assertionIssuers:\n          task-agent:\n            - https://casework.example.test\n",
+            "        allowedClients:\n          - casework-staff\n          - task-agent\n          - task-status\n          - registry-mcp\n        assertionIssuers:\n          task-agent:\n            - https://casework.example.test\n    delegatedStaffReaders:\n      assistant-reader:\n        profile: staff\n        client: registry-mcp\n        actorSubject: registry-mcp\n        representedHuman:\n          claim: registry_subject_actor_kind\n          value: human\n        assertionIssuer: https://people.example.test\n        requiredScope: casework:staff:delegated-read\n        maximumTokenLifetimeSeconds: 300\n",
+        );
+        let with_reader_runtime = load(&with_reader_yaml);
+        let with_reader_entry = selected(&with_reader_runtime, None).expect("single issuer");
+        assert!(
+            deployed(&with_reader_runtime, with_reader_entry, &project).declares_delegation,
+            "casework with an admitted delegatedStaffReaders client must declare delegation"
         );
     }
 }
