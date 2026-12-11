@@ -27,6 +27,25 @@ pub const SESSION_RUNTIME_FORMAT: FormatSpec<'static> = FormatSpec {
 pub const SESSION_PREFIX: &str = "/session/";
 pub const FUNCTIONS_PREFIX: &str = "/api/functions/";
 pub const MACHINE_FUNCTIONS_PREFIX: &str = "/api/machine/functions/";
+/// The path on the internal door at which a function host gives back a pass
+/// before its deadline.
+pub const RELEASE_PATH: &str = "/registry-call-pass";
+/// The longest module or page path prefix, in bytes.
+pub const MAXIMUM_PREFIX_BYTES: usize = 256;
+
+/// Whether `prefix` is a path prefix Session can match exactly: it starts
+/// with `/`, holds only visible ASCII, and has no empty segment, dot segment,
+/// percent sign, backslash, query, or fragment.
+pub fn clean_prefix(prefix: &str) -> bool {
+    prefix.len() <= MAXIMUM_PREFIX_BYTES
+        && prefix.starts_with('/')
+        && prefix.bytes().all(|byte| byte.is_ascii_graphic())
+        && !prefix.contains(['%', '\\', '?', '#'])
+        && !prefix.contains("//")
+        && prefix
+            .split('/')
+            .all(|segment| segment != "." && segment != "..")
+}
 
 /// Whether `prefix` holds a path. A trailing slash requires that slash,
 /// while a prefix without one holds its own path and paths below it at a
@@ -539,12 +558,64 @@ pub struct SessionModule {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionPage {
     pub prefix: String,
     #[serde(default, rename = "match")]
     pub match_mode: PageMatch,
+    pub sign_in: Option<LocalId>,
+    #[serde(default)]
+    pub public: bool,
     #[serde(flatten)]
     _other: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+/// Reachability of a declared public page without sign-in under Session's
+/// longest-prefix routing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PublicPageReachability {
+    /// Every path matched by the page prefix reaches this page without sign-in.
+    Full,
+    /// Paths outside the listed longer non-public prefixes reach this page
+    /// without sign-in; paths under `shadowedBy` are taken by a module or
+    /// signed page.
+    Partial,
+}
+
+/// Kind of non-public route that shadows part of a public page prefix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShadowRouteKind {
+    Module,
+    Page,
+}
+
+/// A longer non-public module or signed page whose prefix lies under a public
+/// page prefix and intercepts requests that would otherwise reach the public
+/// page.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicPageShadow {
+    pub kind: ShadowRouteKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<LocalId>,
+    pub prefix: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<LocalId>,
+}
+
+/// A declared public page and its longest-prefix reachability without sign-in.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicPage {
+    pub prefix: String,
+    #[serde(rename = "match")]
+    pub match_mode: PageMatch,
+    pub public: bool,
+    pub reachable: PublicPageReachability,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shadowed_by: Vec<PublicPageShadow>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -580,5 +651,167 @@ impl SessionView {
         } else {
             Some(&module.audience)
         }
+    }
+
+    /// Return every declared `public: true` page sorted by prefix, together
+    /// with any longer non-public module or signed page that shadows part of
+    /// its prefix under Session's longest-prefix routing.
+    ///
+    /// Callers validate route prefix cleanliness, uniqueness, reserved
+    /// namespaces, and page mode exclusivity before calling this method.
+    pub fn public_pages(&self) -> Vec<PublicPage> {
+        let mut pages = Vec::new();
+        for page in self.pages.iter().filter(|page| page.public) {
+            let mut shadowed_by = Vec::new();
+            if page.match_mode == PageMatch::Prefix {
+                for module in &self.modules {
+                    if module.prefix.len() > page.prefix.len()
+                        && prefix_holds(&page.prefix, &module.prefix)
+                    {
+                        shadowed_by.push(PublicPageShadow {
+                            kind: ShadowRouteKind::Module,
+                            id: Some(module.id.clone()),
+                            prefix: module.prefix.clone(),
+                            sign_in: None,
+                        });
+                    }
+                }
+                for other in &self.pages {
+                    if !other.public
+                        && other.sign_in.is_some()
+                        && other.prefix.len() > page.prefix.len()
+                        && prefix_holds(&page.prefix, &other.prefix)
+                    {
+                        shadowed_by.push(PublicPageShadow {
+                            kind: ShadowRouteKind::Page,
+                            id: None,
+                            prefix: other.prefix.clone(),
+                            sign_in: other.sign_in.clone(),
+                        });
+                    }
+                }
+                shadowed_by.sort_by(|left, right| {
+                    left.prefix
+                        .cmp(&right.prefix)
+                        .then_with(|| left.kind.cmp(&right.kind))
+                });
+            }
+            let reachable = if shadowed_by.is_empty() {
+                PublicPageReachability::Full
+            } else {
+                PublicPageReachability::Partial
+            };
+            pages.push(PublicPage {
+                prefix: page.prefix.clone(),
+                match_mode: page.match_mode,
+                public: true,
+                reachable,
+                shadowed_by,
+            });
+        }
+        pages.sort_by(|left, right| left.prefix.cmp(&right.prefix));
+        pages
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(yaml: &str) -> SessionView {
+        let full = format!(
+            "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\nkind: PlatformSessionRuntimeConfig\n{yaml}"
+        );
+        registry_platform_yaml::Reader::new("session.yaml")
+            .read(
+                full.as_bytes(),
+                &registry_platform_yaml::Expect::one(&SESSION_RUNTIME_FORMAT),
+            )
+            .expect("valid SessionView fixture")
+            .decode()
+            .expect("decodes SessionView")
+    }
+
+    #[test]
+    fn public_pages_detects_longer_non_public_shadowing_and_ignores_shorter_or_sibling_routes() {
+        let view = decode(
+            r#"
+modules:
+  - id: shorter-mod
+    prefix: /app/
+    audience: urn:example:app
+  - id: nested-mod
+    prefix: /public/api/
+    audience: urn:example:api
+pages:
+  - prefix: /public/
+    public: true
+  - prefix: /public/staff/
+    signIn: staff
+  - prefix: /public/docs/
+    public: true
+  - prefix: /app/open/
+    public: true
+  - prefix: /
+    match: exact
+    public: true
+  - prefix: /pub
+    public: true
+  - prefix: /public-only/
+    signIn: staff
+"#,
+        );
+        let pages = view.public_pages();
+        assert_eq!(pages.len(), 5);
+        assert_eq!(pages[0].prefix, "/");
+        assert_eq!(pages[0].match_mode, PageMatch::Exact);
+        assert_eq!(pages[0].reachable, PublicPageReachability::Full);
+        assert!(pages[0].shadowed_by.is_empty());
+
+        assert_eq!(pages[1].prefix, "/app/open/");
+        assert_eq!(pages[1].reachable, PublicPageReachability::Full);
+
+        assert_eq!(pages[2].prefix, "/pub");
+        assert_eq!(pages[2].reachable, PublicPageReachability::Full);
+
+        assert_eq!(pages[3].prefix, "/public/");
+        assert_eq!(pages[3].reachable, PublicPageReachability::Partial);
+        assert_eq!(pages[3].shadowed_by.len(), 2);
+        assert_eq!(pages[3].shadowed_by[0].kind, ShadowRouteKind::Module);
+        assert_eq!(
+            pages[3].shadowed_by[0].id.as_ref().map(LocalId::as_str),
+            Some("nested-mod")
+        );
+        assert_eq!(pages[3].shadowed_by[0].prefix, "/public/api/");
+        assert_eq!(pages[3].shadowed_by[1].kind, ShadowRouteKind::Page);
+        assert_eq!(pages[3].shadowed_by[1].prefix, "/public/staff/");
+        assert_eq!(
+            pages[3].shadowed_by[1]
+                .sign_in
+                .as_ref()
+                .map(LocalId::as_str),
+            Some("staff")
+        );
+
+        assert_eq!(pages[4].prefix, "/public/docs/");
+        assert_eq!(pages[4].reachable, PublicPageReachability::Full);
+    }
+
+    #[test]
+    fn clean_prefix_enforces_length_and_path_rules() {
+        assert!(clean_prefix("/"));
+        assert!(clean_prefix("/public/"));
+        assert!(clean_prefix("/public"));
+        assert!(!clean_prefix("public/"));
+        assert!(!clean_prefix("/public//sub/"));
+        assert!(!clean_prefix("/public/../secret/"));
+        assert!(!clean_prefix("/public/./sub/"));
+        assert!(!clean_prefix("/public?a=1"));
+        assert!(!clean_prefix("/public#top"));
+        assert!(!clean_prefix("/public%20x"));
+        assert!(!clean_prefix(&format!(
+            "/{}",
+            "a".repeat(MAXIMUM_PREFIX_BYTES)
+        )));
     }
 }

@@ -20,6 +20,10 @@ functions: {renew: {asCaller: [medical-licences]}}
 session: session.yaml
 "#;
 
+const MINIMAL_SESSION: &str = r#"apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+"#;
+
 const DEVELOPMENT: &str = r#"apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://issuer.example.test
@@ -48,11 +52,11 @@ impl Fixture {
             "registry/registry.yaml",
             "functions/renew/index.ts",
             "manifest.yaml",
-            "session.yaml",
             "checked-routes.json",
         ] {
             fs::write(root.join(file), "").unwrap();
         }
+        fs::write(root.join("session.yaml"), MINIMAL_SESSION).unwrap();
         fs::write(root.join("service.yaml"), SERVICE).unwrap();
         fs::write(root.join("dev.settings.yaml"), DEVELOPMENT).unwrap();
         Self {
@@ -2611,4 +2615,375 @@ fn plans_a_role_free_public_service_without_inventory() {
     assert_eq!(plan["products"], json!([]));
     assert!(plan.get("roles").is_none());
     assert!(plan.get("clientArguments").is_none());
+}
+
+#[test]
+fn checks_public_pages_with_reachability_and_shadowing() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.join("service.yaml"),
+        SERVICE.replace(
+            "functions: {renew: {asCaller: [medical-licences]}}\n",
+            "functions: {renew: {asCaller: [medical-licences], callers: {page: {roles: [holder]}}}}\nroles: {holder: {actorKind: human, accessProfiles: {breg: [licence-holder]}}}\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        fixture.root.join("session.yaml"),
+        r#"apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+modules:
+  - id: portal-api
+    product: breg
+    prefix: /portal/api/
+    audience: urn:example:licences
+  - id: nested-module
+    product: breg
+    prefix: /registry/
+    audience: urn:example:licences
+pages:
+  - prefix: /portal/
+    public: true
+  - prefix: /portal/staff/
+    signIn: staff
+  - prefix: /portal/docs/
+    public: true
+  - prefix: /
+    match: exact
+    public: true
+  - prefix: /app/
+    signIn: staff
+  - prefix: /app/public/
+    public: true
+  - prefix: /registry/guide/
+    public: true
+  - prefix: /pub
+    public: true
+  - prefix: /public-staff/
+    signIn: staff
+"#,
+    )
+    .unwrap();
+
+    let run_check = |format: &str| {
+        Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .current_dir(&fixture.root)
+            .args(["service", "check", "service.yaml", "--format", format])
+            .output()
+            .unwrap()
+    };
+
+    let output = run_check("json");
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(
+        report["publicPages"],
+        json!([
+            {
+                "prefix": "/",
+                "match": "exact",
+                "public": true,
+                "reachable": "full"
+            },
+            {
+                "prefix": "/app/public/",
+                "match": "prefix",
+                "public": true,
+                "reachable": "full"
+            },
+            {
+                "prefix": "/portal/",
+                "match": "prefix",
+                "public": true,
+                "reachable": "partial",
+                "shadowedBy": [
+                    {
+                        "kind": "module",
+                        "id": "portal-api",
+                        "prefix": "/portal/api/"
+                    },
+                    {
+                        "kind": "page",
+                        "prefix": "/portal/staff/",
+                        "signIn": "staff"
+                    }
+                ]
+            },
+            {
+                "prefix": "/portal/docs/",
+                "match": "prefix",
+                "public": true,
+                "reachable": "full"
+            },
+            {
+                "prefix": "/pub",
+                "match": "prefix",
+                "public": true,
+                "reachable": "full"
+            },
+            {
+                "prefix": "/registry/guide/",
+                "match": "prefix",
+                "public": true,
+                "reachable": "full"
+            }
+        ])
+    );
+
+    let human = run_check("human");
+    assert!(human.status.success(), "{human:?}");
+    assert!(human.stderr.is_empty(), "{human:?}");
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "Public page / (exact) is reachable without sign-in."),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "Public page /app/public/ (prefix) is reachable without sign-in."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line
+            == "Public page /portal/ (prefix) is partially reachable without sign-in (shadowed by module portal-api at /portal/api/ and signed page /portal/staff/ for signIn staff)."),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn omits_public_pages_when_session_has_only_signed_pages_or_is_absent() {
+    let fixture = Fixture::new();
+    let clean_service = SERVICE.replace(
+        "functions: {renew: {asCaller: [medical-licences]}}\n",
+        "functions: {renew: {asCaller: [medical-licences], callers: {page: {roles: [holder]}}}}\nroles: {holder: {actorKind: human, accessProfiles: {breg: [licence-holder]}}}\n",
+    );
+    fs::write(fixture.root.join("service.yaml"), &clean_service).unwrap();
+    fs::write(
+        fixture.root.join("session.yaml"),
+        r#"apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+pages:
+  - prefix: /staff/
+    signIn: staff
+"#,
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .current_dir(&fixture.root)
+        .args(["service", "check", "service.yaml", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report, json!({"ok": true, "diagnostics": []}));
+
+    fs::write(
+        fixture.root.join("service.yaml"),
+        clean_service.replace("session: session.yaml\n", ""),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .current_dir(&fixture.root)
+        .args(["service", "check", "service.yaml", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report, json!({"ok": true, "diagnostics": []}));
+}
+
+#[test]
+fn refuses_pages_only_empty_or_invalid_session_files_in_service_check() {
+    let fixture = Fixture::new();
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .current_dir(&fixture.root)
+            .args(["service", "check", "service.yaml", "--format", "json"])
+            .output()
+            .unwrap()
+    };
+
+    // Empty session file is refused (missing PlatformSessionRuntimeConfig envelope).
+    fs::write(fixture.root.join("session.yaml"), "").unwrap();
+    assert_refusal(check(), "config.missing-envelope", "");
+
+    // Pages-only session file (no envelope) is refused.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        "pages:\n  - prefix: /public/\n    public: true\n",
+    )
+    .unwrap();
+    assert_refusal(check(), "config.missing-envelope", "");
+
+    let envelope = "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\nkind: PlatformSessionRuntimeConfig\n";
+
+    // Page with both public: true and signIn is refused.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /public/\n    public: true\n    signIn: staff\n"),
+    )
+    .unwrap();
+    assert_refusal(check(), "rstack.service.page-mode", "/pages/0");
+
+    // Page with neither public: true nor signIn is refused.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /public/\n"),
+    )
+    .unwrap();
+    assert_refusal(check(), "rstack.service.page-mode", "/pages/0");
+
+    // Exact match on non-root prefix is refused.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /public/\n    match: exact\n    public: true\n"),
+    )
+    .unwrap();
+    assert_refusal(
+        check(),
+        "rstack.service.exact-page-requires-root",
+        "/pages/0/match",
+    );
+
+    // Root prefix without match: exact overlaps reserved function paths when functions are declared.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /\n    public: true\n"),
+    )
+    .unwrap();
+    let refused = assert_refusal(
+        check(),
+        "rstack.service.function-prefix-overlap",
+        "/pages/0/prefix",
+    );
+    assert!(refused.to_string().contains("match: exact"), "{refused}");
+
+    // Page under /session/ is refused.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /session/me\n    public: true\n"),
+    )
+    .unwrap();
+    assert_refusal(
+        check(),
+        "rstack.service.session-prefix-overlap",
+        "/pages/0/prefix",
+    );
+
+    // Duplicate canonical prefix across module and page is refused.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!(
+            "{envelope}modules:\n  - id: pub\n    prefix: /public\n    audience: urn:example:pub\npages:\n  - prefix: /public/\n    public: true\n"
+        ),
+    )
+    .unwrap();
+    assert_refusal(
+        check(),
+        "rstack.service.duplicate-prefix",
+        "/pages/0/prefix",
+    );
+
+    // Page under /api/functions/ is refused even without declared functions.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /api/functions/search\n    public: true\n"),
+    )
+    .unwrap();
+    assert_refusal(
+        check(),
+        "rstack.service.function-prefix-overlap",
+        "/pages/0/prefix",
+    );
+
+    // Page above /api/functions/ is refused when the service declares functions.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /api/\n    public: true\n"),
+    )
+    .unwrap();
+    assert_refusal(
+        check(),
+        "rstack.service.function-prefix-overlap",
+        "/pages/0/prefix",
+    );
+
+    // Page holding /registry-call-pass is refused.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /registry-call-pass\n    public: true\n"),
+    )
+    .unwrap();
+    assert_refusal(
+        check(),
+        "rstack.service.release-path-overlap",
+        "/pages/0/prefix",
+    );
+
+    // Invalid prefix syntax is refused.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /public/../secret/\n    public: true\n"),
+    )
+    .unwrap();
+    assert_refusal(check(), "rstack.service.invalid-prefix", "/pages/0/prefix");
+
+    // Environment expression in session.yaml is refused.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /${{PREFIX}}/\n    public: true\n"),
+    )
+    .unwrap();
+    assert_refusal(
+        check(),
+        "config.substitution-not-allowed",
+        "/pages/0/prefix",
+    );
+
+    // Retired key is refused.
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}senderListener: 127.0.0.1:8122\n"),
+    )
+    .unwrap();
+    assert_refusal(check(), "config.removed-key", "/senderListener");
+
+    // In a service without functions, a root prefix page without match: exact
+    // is refused for overlapping /session/, and a session-declared functions
+    // block still blocks pages above /api/functions/.
+    fs::write(
+        fixture.root.join("service.yaml"),
+        SERVICE.replace("functions: {renew: {asCaller: [medical-licences]}}\n", ""),
+    )
+    .unwrap();
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!("{envelope}pages:\n  - prefix: /\n    public: true\n"),
+    )
+    .unwrap();
+    let refused = assert_refusal(
+        check(),
+        "rstack.service.session-prefix-overlap",
+        "/pages/0/prefix",
+    );
+    assert!(refused.to_string().contains("match: exact"), "{refused}");
+
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!(
+            "{envelope}pages:\n  - prefix: /api/\n    public: true\nfunctions:\n  entries:\n    search:\n      prefix: /api/functions/search\n"
+        ),
+    )
+    .unwrap();
+    assert_refusal(
+        check(),
+        "rstack.service.function-prefix-overlap",
+        "/pages/0/prefix",
+    );
 }

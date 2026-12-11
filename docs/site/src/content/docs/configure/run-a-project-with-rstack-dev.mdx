@@ -903,6 +903,15 @@ when checking the service or generating or checking the Session functions block.
 
 Run `rstack service check service.yaml` to see the products, profiles, list modes (`search` or
 `browse`), required filter fields, and `minimumLength` values checked for each public role.
+When `service.yaml` names a `session` file, `rstack service check` reads it as a
+`PlatformSessionRuntimeConfig` document.
+It refuses empty or pages-only files (`config.missing-envelope`), invalid page modes, and
+conflicting route prefixes.
+It also prints each declared public page with its longest-prefix reachability without sign-in.
+In `--format json`, `publicPages` lists each public page with `prefix`, `match` (`prefix` or
+`exact`), `public: true`, and `reachable` (`full` or `partial`).
+When a longer module or signed page overrides part of a public prefix, `shadowedBy` names those
+routes.
 Re-run `rstack service check service.yaml` and
 `rstack service session-functions --service service.yaml --session session.yaml --identity identity-receipt.json --check`
 (adding `--facts` for Scheduling) on the project revision the package is built from before
@@ -913,10 +922,11 @@ application address. The `staff` page on that address uses its own sign-in.
 See the [Session public admission and audit rules](../../security/session/#public-functions-and-pages).
 
 {/* Evidence: crates/registry-platform-config/src/public_function_access.rs check_breg_profiles, check_public_browse, scheduling_availability_scope;
+    crates/registry-platform-config/src/session_functions.rs SessionView, PublicPage, PublicPageReachability, PublicPageShadow;
     crates/registry-rstack/src/cli.rs;
-    crates/registry-rstack/src/public_functions.rs check, print_functions;
-    crates/registry-rstack/src/session_functions.rs;
-    crates/registry-rstack/tests/service_plan.rs public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together;
+    crates/registry-rstack/src/public_functions.rs check, check_pages, check_report, print_functions, print_pages;
+    crates/registry-rstack/src/session_functions.rs read_session_view, check_route_prefixes;
+    crates/registry-rstack/tests/service_plan.rs public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together, checks_public_pages_with_reachability_and_shadowing, refuses_pages_only_empty_or_invalid_session_files_in_service_check;
     crates/registry-thunderid-tooling/src/identity_generate/functions.rs bind;
     crates/registry-breg/tests/http_read_only.rs;
     products/platform/scripts/service-preview-public-functions.mjs stagePublicFunctionsPreview, publicFunctionsPreview. */}

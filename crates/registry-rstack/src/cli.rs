@@ -1290,6 +1290,10 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     Ok(functions) => functions,
                     Err(report) => return refuse_service(report, format),
                 };
+                let pages = match public_functions::check_pages(&plan) {
+                    Ok(pages) => pages,
+                    Err(report) => return refuse_service(report, format),
+                };
                 let warnings = Report::new(plan.warnings);
                 if *deny_warnings
                     && registry_platform_config::has_denied_warnings(warnings.diagnostics())
@@ -1307,9 +1311,13 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                         }
                         reportln!("Checked service declaration {}", file.display());
                         public_functions::print_functions(&functions)?;
+                        public_functions::print_pages(&pages)?;
                     }
                     ReportFormat::Json => {
-                        reportln!("{}", public_functions::check_report(&warnings, &functions))
+                        reportln!(
+                            "{}",
+                            public_functions::check_report(&warnings, &functions, &pages)
+                        )
                     }
                 }
             }
