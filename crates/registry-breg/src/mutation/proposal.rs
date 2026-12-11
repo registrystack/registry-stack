@@ -167,15 +167,9 @@ async fn require_proposal_target_snapshot(
     .await
 }
 
-/// Whether the request names a different party than the one the Proposal
-/// records. A caller under a membership-bounded grant must name the recorded
-/// party on every request, so an absent `Registry-Acting-For` header counts as
-/// a different party: without it the union of the caller's memberships would
-/// admit targets of a party the history attributes to no one. Grants without
-/// membership boundaries (reviewer, steward) and system Apply do not take the
-/// header, so only a header they do send is compared.
-/// An authority derived for the same request (a Get gate, a link, a thread)
-/// names the same party as the request's own authority.
+/// An authority derived for the same request (a Get gate, a link, a thread,
+/// an Answer or Add admission) names the same party as the request's own
+/// authority.
 pub(crate) fn for_same_request(
     mut derived: ProposalAuthority,
     current: &ProposalAuthority,
@@ -184,13 +178,20 @@ pub(crate) fn for_same_request(
     derived
 }
 
+/// Whether the request names a different party than the one the Proposal
+/// records. An owner-role request must name the recorded party on every
+/// request, so an absent `Registry-Acting-For` header counts as a different
+/// party: without it the caller's memberships, or an owner grant with no
+/// membership boundary, would reach targets of a party the history attributes
+/// to someone else. Non-owner roles (reviewer, steward, subject) and system
+/// Apply act in their own right, so only a header they do send is compared.
 fn proposal_party_mismatch(document: &ProposalDocument, authority: &ProposalAuthority) -> bool {
     let Some(recorded) = document.header.acting_for_party else {
         return false;
     };
     match authority.common.acting_for() {
         Some(party) => party != recorded,
-        None => !authority.is_system() && !authority.target_memberships().is_empty(),
+        None => !authority.is_system() && authority.party == Some(ProposalParty::Owner),
     }
 }
 
@@ -3356,6 +3357,20 @@ impl MutationTransaction {
             ),
             None => None,
         };
+        // A request naming another party than the Proposal records is refused
+        // the same concealed way as the document check, before any lock probe
+        // can answer for a target it may not read.
+        if document
+            .as_ref()
+            .is_some_and(|document| proposal_party_mismatch(document, input.authority))
+        {
+            return Err(proposal_mutation_target_error(
+                input.operation,
+                MutationError::AuthorizationRefused(
+                    registry_platform_authcommon::FailedCheck::RowBoundary,
+                ),
+            ));
+        }
         let values = input
             .input
             .as_ref()
