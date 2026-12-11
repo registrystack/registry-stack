@@ -910,6 +910,112 @@ async fn split_role_runtime_cannot_write_the_ledgers_but_still_serves() {
     fixture.drop_runtime_role().await;
 }
 
+fn reason_codes(plan: &registry_casework::ActivationPlan) -> Vec<(&str, &str)> {
+    plan.unattended_reasons
+        .iter()
+        .map(|reason| (reason.code.as_str(), reason.path.as_str()))
+        .collect()
+}
+
+/// Under the active package and a current schema, a plan whose effects
+/// change a task template, or that cannot read the effects, names that
+/// cause rather than a role-mode change.
+#[tokio::test]
+async fn a_plan_under_the_active_package_names_template_changes_and_unread_effects() {
+    let fixture = Fixture::split("effects_reason").await;
+    let mut project = project();
+    let first = digest('a');
+    fixture
+        .apply(&candidate(&project, &first, &[]))
+        .await
+        .expect("split-role apply");
+    let runtime = fixture.runtime();
+    project
+        .task_templates
+        .push(template("summary", "1", "prepare-summary"));
+    let plan = runtime
+        .plan_activation(&candidate(&project, &first, &[]))
+        .await
+        .expect("plan with a task template the database does not hold");
+    assert_eq!(plan.runtime_role_mode, Some(RoleMode::Split));
+    assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+    assert!(!plan.applies_unattended);
+    assert_eq!(
+        reason_codes(&plan),
+        [("casework.unattended.task-template-change", "effects")]
+    );
+
+    fixture
+        .client
+        .batch_execute(&format!(
+            "REVOKE SELECT ON casework_task_templates FROM {}",
+            fixture.runtime_user
+        ))
+        .await
+        .expect("take SELECT on a Casework table from the runtime role");
+    let plan = runtime
+        .plan_activation(&candidate(&project, &first, &[]))
+        .await
+        .expect("plan without readable effects");
+    assert!(plan.effects.is_none());
+    assert!(!plan.applies_unattended);
+    assert_eq!(
+        reason_codes(&plan),
+        [("casework.unattended.effects-unobserved", "effects")]
+    );
+    drop(runtime);
+    fixture.drop_runtime_role().await;
+}
+
+/// Apply refuses a split runtime role that a default privilege of the
+/// migration role grants TRIGGER on tables it creates, so the plan does not
+/// answer that nothing needs applying.
+#[tokio::test]
+async fn a_default_trigger_grant_to_the_runtime_role_is_refused_at_plan_as_at_apply() {
+    let fixture = Fixture::split("default_trigger").await;
+    let project = project();
+    let first = digest('a');
+    fixture
+        .apply(&candidate(&project, &first, &[]))
+        .await
+        .expect("split-role apply");
+    fixture
+        .client
+        .batch_execute(&format!(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA {} GRANT TRIGGER ON TABLES TO {}",
+            fixture.schema, fixture.runtime_user
+        ))
+        .await
+        .expect("a default TRIGGER grant to the runtime role");
+    let runtime = fixture.runtime();
+    let plan = runtime
+        .plan_activation(&candidate(&project, &first, &[]))
+        .await
+        .expect("plan over a default TRIGGER grant");
+    assert!(!plan.applies_unattended, "{:?}", plan.refusals);
+    let refusal = plan
+        .refusals
+        .iter()
+        .find(|refusal| refusal.code == "casework.activation.role-mode-weakened")
+        .expect("the plan names apply's refusal");
+    assert!(
+        refusal.message.contains("ALTER DEFAULT PRIVILEGES"),
+        "{}",
+        refusal.message
+    );
+    assert!(reason_codes(&plan).contains(&("casework.unattended.apply-refused", "refusals")));
+    let error = fixture
+        .apply(&candidate(&project, &first, &[]))
+        .await
+        .expect_err("apply refuses the default TRIGGER grant");
+    assert_eq!(
+        refusal_codes(&error),
+        ["casework.activation.role-mode-weakened"]
+    );
+    drop(runtime);
+    fixture.drop_runtime_role().await;
+}
+
 #[tokio::test]
 async fn single_role_status_reports_what_the_ledger_cannot_catch() {
     let fixture = Fixture::single("single").await;
