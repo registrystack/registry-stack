@@ -1048,6 +1048,116 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     );
     admin.batch_execute(&format!("UPDATE {namespace}.coordinator_activations SET runtime_role='{role}' WHERE apply_order=(SELECT max(apply_order) FROM {namespace}.coordinator_activations)")).await.unwrap();
     local_cli(&status_path, "deployment-status", true);
+    // Plan answers that it applies unattended only when the deployment check
+    // `deployment-status` and serving run accepts the deployment. Each state
+    // below keeps every workflow unchanged, the schema current and the
+    // runtime role recorded, and that check refuses it.
+    let connected_role = format!("coord_connected_{suffix}");
+    admin.batch_execute(&format!("CREATE ROLE {connected_role} LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOBYPASSRLS; GRANT {role} TO {connected_role}")).await.unwrap();
+    let mut connected_url = runtime_url.clone();
+    connected_url.set_username(&connected_role).unwrap();
+    private(
+        &root_path.join("connected-runtime-url"),
+        connected_url.as_str().as_bytes(),
+    );
+    let latest_activation =
+        format!("apply_order=(SELECT max(apply_order) FROM {namespace}.coordinator_activations)");
+    let mut observed = Vec::new();
+    for (drift, runtime_url_ref, setup, revert, reason, refusal) in [
+        (
+            "runtime URL connects as another role than runtimeRole",
+            "secret:file/connected-runtime-url",
+            String::new(),
+            String::new(),
+            "coordinator.unattended.deployment-unverified",
+            "runtimeRole",
+        ),
+        (
+            "runtime role may update an immutable control column",
+            "secret:file/runtime-url",
+            format!("GRANT UPDATE(active_flows) ON {namespace}.control TO {role}"),
+            format!("REVOKE UPDATE(active_flows) ON {namespace}.control FROM {role}"),
+            "coordinator.unattended.runtime-role-change",
+            "immutable control write authority",
+        ),
+        (
+            "migration ledger records a schema version this version does not know",
+            "secret:file/runtime-url",
+            format!("INSERT INTO {namespace}.coordinator_migrations VALUES (9999)"),
+            format!("DELETE FROM {namespace}.coordinator_migrations WHERE version=9999"),
+            "coordinator.unattended.deployment-unverified",
+            "supported schema version",
+        ),
+        (
+            "activation ledger records another package than the control row",
+            "secret:file/runtime-url",
+            format!("UPDATE {namespace}.coordinator_activations SET package_digest='sha256:{}' WHERE {latest_activation}", "0".repeat(64)),
+            format!("UPDATE {namespace}.coordinator_activations SET package_digest='{workflows_digest}' WHERE {latest_activation}"),
+            "coordinator.unattended.deployment-unverified",
+            "correct database identity and packages",
+        ),
+    ] {
+        status_doc["database"]["runtimeUrlRef"] = json!(runtime_url_ref);
+        fs::write(&status_path, serde_norway::to_string(&status_doc).unwrap()).unwrap();
+        if !setup.is_empty() {
+            admin.batch_execute(&setup).await.unwrap();
+        }
+        let planned = local_cli(&status_path, "plan", true);
+        assert!(
+            planned["workflows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|workflow| workflow["change"] == "unchanged"),
+            "{drift}: {planned:#}"
+        );
+        assert_eq!(planned["schema"]["pending"], json!([]), "{drift}");
+        let reasons = planned["unattendedReasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|reason| reason["code"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let status = local_cli(&status_path, "deployment-status", false);
+        observed.push((
+            drift,
+            planned["appliesUnattended"].clone(),
+            reasons.iter().any(|code| code == reason),
+            status["diagnostics"][0]["code"].clone(),
+            status["diagnostics"][0]["suggestedAction"]
+                .as_str()
+                .unwrap()
+                .contains(refusal),
+        ));
+        if !revert.is_empty() {
+            admin.batch_execute(&revert).await.unwrap();
+        }
+        status_doc["database"]["runtimeUrlRef"] = json!("secret:file/runtime-url");
+        fs::write(&status_path, serde_norway::to_string(&status_doc).unwrap()).unwrap();
+        local_cli(&status_path, "deployment-status", true);
+    }
+    admin
+        .batch_execute(&format!("DROP ROLE {connected_role}"))
+        .await
+        .unwrap();
+    assert_eq!(
+        observed,
+        observed
+            .iter()
+            .map(|(drift, ..)| (
+                *drift,
+                json!(false),
+                true,
+                json!("coordinator.deployment.refused"),
+                true,
+            ))
+            .collect::<Vec<_>>(),
+        "plan must not apply unattended a deployment that deployment-status refuses"
+    );
+    assert_eq!(
+        local_cli(&status_path, "plan", true)["appliesUnattended"],
+        true
+    );
     // Key custody that differs from what apply registered is refused by name,
     // with its fix, and never with a key or its commitment.
     let mut next_key = [74; 32];
