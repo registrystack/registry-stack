@@ -192,7 +192,7 @@ are lowercase.
 
 ## Live counts and releases
 
-A live value is computed on request from current data. It is exact, and filtered by the same rules as the profile's ordinary list query, so a live count is one the profile could already obtain by listing records. A live sum, mean, distinct count, ratio, or percentile is exact and can reveal one record's value in a small cell, so it is granted only to a profile that can read the records and the field, and it is not disclosure-controlled. Under `minimum-count-and-rounding`, releases carry counts, distinct counts, and sums.
+A live value is computed on request from current data. It is exact, and it covers the records the profile's ordinary list query sees, with no `$filter`. A profile whose `list` grant on the unit Record type declares `requiredFilters` cannot list without its pinned criteria, so `bregctl check` refuses it `read-live` (`breg.statistical-dataset.read-live-required-filters`). Remove `read-live` or `requiredFilters`, or give the profile `read-releases`, whose values are disclosure-controlled. A live count is therefore one the profile could already obtain by listing records. A live sum, mean, distinct count, ratio, or percentile is exact and can reveal one record's value in a small cell, so it is granted only to a profile that can read the records and the field, and it is not disclosure-controlled. Under `minimum-count-and-rounding`, releases carry counts, distinct counts, and sums.
 
 A release is a stored, numbered version of one ended period, computed against one snapshot and transformed for disclosure.
 A final release can be corrected by a later final release, and a provisional release is refused once a final exists.
@@ -201,7 +201,11 @@ Changing who may read a dataset keeps the series.
 Changing what it counts starts another one, and so does adding a measure or changing the disclosure method.
 
 {/* Evidence: crates/registry-breg/src/postgres/statistics.rs;
-    crates/registry-breg/src/compiler/statistics.rs, definition_digest. */}
+    crates/registry-breg/src/compiler/statistics.rs, definition_digest,
+    breg.statistical-dataset.read-live-required-filters;
+    crates/registry-breg/tests/compiler_statistics.rs,
+    a_live_reader_whose_list_grant_requires_filters_is_refused,
+    a_publisher_whose_list_grant_requires_filters_still_compiles. */}
 
 Publication computes under one source snapshot and records the shared history head with that
 computation.

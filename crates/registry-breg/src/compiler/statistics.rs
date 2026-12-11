@@ -247,6 +247,7 @@ pub(super) fn compile(
             &mut errors,
         );
         for profile in &live_profiles {
+            validate_live_reader_lists_unfiltered(source, unit, profile, &mut errors);
             validate_count_grant(
                 source,
                 unit,
@@ -1446,6 +1447,39 @@ fn validate_referenced_fields(
             ));
         }
     }
+}
+
+/// A live read authorizes through the unit's list route but carries no
+/// `$filter`: it computes over every record the profile can see. A list grant
+/// that pins search criteria (`requiredFilters`) would refuse that listing, so
+/// a live reader may not hold one. Releases are disclosure-controlled. An exact
+/// read also computes without `$filter`, but it serves a named consumer under
+/// `exactReads`, a disclosure decision the institution makes (`BREG-RES-25`).
+/// Neither is refused here.
+fn validate_live_reader_lists_unfiltered(
+    source: &crate::contract::StatisticalDatasetSource,
+    unit: &CompiledEntity,
+    profile_id: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let Some(grant) = unit.access_profiles.get(profile_id) else {
+        return;
+    };
+    if grant.required_filters.is_empty() {
+        return;
+    }
+    errors.push(error(
+        "breg.statistical-dataset.read-live-required-filters",
+        &format!(
+            "recordTypes[id={}].accessProfiles[id={profile_id}].requiredFilters",
+            unit.id
+        ),
+        &source.id,
+        &format!(
+            "access profile `{profile_id}` holds read-live, which computes over every `{unit}` record the profile can see without a $filter, but its list grant on `{unit}` declares requiredFilters, so it cannot list those records unfiltered: remove read-live from the profile's permission on the dataset, remove requiredFilters from its `{unit}` grant, or read the dataset through read-releases, whose values are disclosure-controlled",
+            unit = unit.id
+        ),
+    ));
 }
 
 fn validate_count_grant(

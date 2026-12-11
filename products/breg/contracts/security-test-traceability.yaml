@@ -360,3 +360,4 @@ traceability:
   - {id: BREG-SEC-293, state: enforced, negativeId: BREG-NEG-293, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_subject.rs, name: an_attesting_profile_is_reached_by_at_most_one_of_multiple_issuers}}
   - {id: BREG-SEC-294, state: enforced, negativeId: BREG-NEG-294, negativeTest: {path: crates/registry-breg/tests/postgres_required_filters.rs, name: a_public_read_profile_keeps_its_filter_projection_and_row_ceiling}}
   - {id: BREG-SEC-295, state: enforced, negativeId: BREG-NEG-295, negativeTest: {path: crates/registry-breg/tests/http_read_only.rs, name: bounded_equality_terms_are_checked_on_first_pages_and_continuations}}
+  - {id: BREG-SEC-296, state: enforced, negativeId: BREG-NEG-296, negativeTest: {path: crates/registry-breg/tests/compiler_statistics.rs, name: a_live_reader_whose_list_grant_requires_filters_is_refused}}

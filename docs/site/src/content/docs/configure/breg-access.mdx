@@ -443,6 +443,10 @@ returns `400 query.filter-required` before executing the query. Review the confi
 - sits on a grant with `allowDataExport: true`
   (`breg.access-profile.required-filters-export-unsupported`). A bulk export lists its pages
   without a filter, so it could never read its first page;
+- sits on the unit Record type's grant of a profile that holds `read-live` on a statistical dataset
+  (`breg.statistical-dataset.read-live-required-filters`). A live value is computed over every
+  record the profile can see, with no filter, so remove `read-live` or `requiredFilters`, or grant
+  `read-releases`, whose values are disclosure-controlled;
 - has an empty alternative, repeats an alternative, has more than eight alternatives, or has an
   alternative of more than 32 fields, the most predicates one `$filter` may carry
   (`breg.access-profile.required-filters-empty`, `breg.access-profile.required-filters-duplicate`,
@@ -496,6 +500,8 @@ least one scope that no non-selected profile in the project requires, enforced b
     crates/registry-breg/tests/http_read_only.rs, a_list_that_pins_no_alternative_is_refused_before_any_query;
     crates/registry-breg/tests/http_read_only.rs, each_equality_term_in_a_bounded_alternative_needs_enough_characters;
     crates/registry-breg/tests/required_filters_compile.rs;
+    crates/registry-breg/src/compiler/statistics.rs, validate_live_reader_lists_unfiltered();
+    crates/registry-breg/tests/compiler_statistics.rs, a_live_reader_whose_list_grant_requires_filters_is_refused;
     crates/registry-breg/src/odrl_export.rs, omission_reasons();
     crates/registry-breg/tests/odrl_export.rs, a_grant_with_required_filters_omits_its_list_grant_only;
     crates/registry-platform-config/src/public_function_access.rs, check_breg_profiles() and check_public_browse();

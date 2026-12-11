@@ -9,6 +9,19 @@
   under the `delegation` check, before the `trustedActors` match is asked.
   An `act` naming a client's trusted actor is admitted as before.
 
+- BREAKING: `bregctl check` refuses `read-live` on a statistical dataset for
+  an access profile whose `list` grant on the dataset's Record type declares
+  `requiredFilters` (`breg.statistical-dataset.read-live-required-filters`). A
+  live value is computed with no `$filter`, and such a profile lists only with
+  its pinned criteria. Remove `read-live` or `requiredFilters`, or grant
+  `read-releases`, whose values are disclosure-controlled.
+
+- The citizen MCP gateway (`breg-mcp`) refuses an Action contract that
+  declares a record-reference input besides the target input. It logs the
+  Action and the input, and its registry tools answer `service-unavailable`
+  until the Action is changed. The gateway fills the target from the citizen's
+  own linked record and offers the model no other record reference.
+
 ## 0.58.0
 
 - `recordTypes.<id>.accessLog.subjectField` may name an optional

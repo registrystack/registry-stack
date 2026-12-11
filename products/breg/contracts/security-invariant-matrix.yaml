@@ -353,3 +353,11 @@ invariants:
     refusal: Return query.filter-required when no alternative qualifies or query.cursor-invalid for an inadmissible continuation.
     negativeId: BREG-NEG-295
     negativeTest: {path: crates/registry-breg/tests/http_read_only.rs, name: bounded_equality_terms_are_checked_on_first_pages_and_continuations}
+  - id: BREG-SEC-296
+    state: enforced
+    targetWave: W5
+    threat: A profile whose list grant pins search criteria reads exact whole-population statistics through a live statistical read, which runs without a filter.
+    enforcementPoint: Compiler statistical dataset validation of every read-live profile against its list grant on the dataset's unit Record type.
+    refusal: Refuse the package with breg.statistical-dataset.read-live-required-filters at the grant's requiredFilters; remove read-live or requiredFilters, or grant read-releases, whose values are disclosure-controlled.
+    negativeId: BREG-NEG-296
+    negativeTest: {path: crates/registry-breg/tests/compiler_statistics.rs, name: a_live_reader_whose_list_grant_requires_filters_is_refused}
