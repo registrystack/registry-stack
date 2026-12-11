@@ -4033,10 +4033,26 @@ async fn real_postgres_acting_for_headerless_rebase_cannot_move_a_party_recorded
     assert_eq!(s, StatusCode::NOT_FOUND, "{refused}");
     assert_eq!(refused["code"], "resource.not-found");
 
-    // A membership-bounded entry with the header for A rebases onto A's
-    // records only.
+    // The owner-role entry is membership-bounded on facility but bounded by
+    // a claim on organization, so the header does not narrow the
+    // organization reference: Start for A accepts B's organization, and so
+    // does a Rebase with the header for A. The Proposal keeps party A.
+    let (s, _, started_b) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-facility/proposals?accessProfile=member",
+            &member,
+            &[
+                ("idempotency-key", "rb-start-b"),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({"input": {"organization": org_b, "label": "Party A Clinic"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{started_b}");
+    assert_eq!(started_b["actingFor"], org_a.as_str(), "{started_b}");
     let owned = start("rb-start-owned", "member").await;
-    let (s, _, refused) = rebase_as(
+    let (s, _, moved) = rebase_as(
         "member",
         owned.clone(),
         "rb-owned-b",
@@ -4044,7 +4060,8 @@ async fn real_postgres_acting_for_headerless_rebase_cannot_move_a_party_recorded
         Some(org_a.clone()),
     )
     .await;
-    assert_ne!(s, StatusCode::OK, "{refused}");
+    assert_eq!(s, StatusCode::OK, "{moved}");
+    assert_eq!(moved["actingFor"], org_a.as_str(), "{moved}");
     let (s, _, rebased) = rebase_as(
         "member",
         owned.clone(),
