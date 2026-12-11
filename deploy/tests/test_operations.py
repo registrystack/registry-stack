@@ -2990,6 +2990,19 @@ class LeaseTest(unittest.TestCase):
                     installation.fence()
         self.assertEqual(slept, [])
 
+    def test_fence_refuses_after_a_failed_acquisition(self):
+        # A caller that catches the acquisition error must not write unfenced.
+        self.store.fail("create", CommandFailed(f"kubectl create failed with exit 1.\nLast error output:\n{TRANSIENT}", TRANSIENT))
+        self.store.fail("get", CommandFailed("kubectl get failed", TRANSIENT))
+        installation = self.installation()
+        clock, _ = clock_with()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaises(OperationError):
+                with installation.lock():
+                    self.fail("The run entered without the Lease.")
+            with self.assertRaisesRegex(OperationError, "was not acquired"):
+                installation.fence()
+
     def test_fence_names_the_last_renewal_error(self):
         installation = self.installation()
         clock, _ = clock_with()
@@ -3605,9 +3618,11 @@ class LeaseTest(unittest.TestCase):
                 clock, _ = setup()
                 installation = self.installation()
                 with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
-                    with self.assertRaisesRegex(OperationError, r"(?s)^Cannot acquire Lease .*synthetic read refusal"):
+                    with self.assertRaisesRegex(OperationError, r"(?s)^Cannot acquire Lease .*synthetic read refusal") as raised:
                         with installation.lock():
                             self.fail("The Lease was taken without reading it.")
+                # A refused read names the verbs the Role lacks.
+                self.assertIn("The operator's Role needs get, update and delete on Leases.", str(raised.exception))
 
     def test_a_takeover_refused_for_a_missing_permission_names_the_refusal(self):
         forbidden = ('Error from server (Forbidden): leases.coordination.k8s.io "directory-operator-lock" is forbidden: '
