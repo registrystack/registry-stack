@@ -30,7 +30,14 @@
   `deployment-status` does, holding the admission
   lock while it scans live runs. It waits at most two seconds for that lock
   and otherwise answers `deployment-unverified`. When the answer is true
-  there is nothing to apply, so a deploy job skips apply.
+  no workflow or schema change is pending, so a deploy job may skip apply.
+  Apply would still record another activation, reissue the runtime role's
+  grants, and permanently register any configured state key version that
+  is not registered yet.
+  `plan` also names `coordinator.unattended.default-trigger-grant` when a
+  default privilege of the migration role grants the runtime role TRIGGER
+  on the tables it creates, which apply refuses, with the statement that
+  removes it.
 
 - `coordinatorctl apply --initial-only` refuses a database that already has
   an activation, including one committed after planning, inside the same

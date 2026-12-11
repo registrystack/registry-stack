@@ -4043,6 +4043,98 @@ async fn initial_only_apply_refuses_an_activation_since_plan_and_keeps_ordinary_
     f.stop().await;
 }
 
+/// Apply refuses a default privilege of the migration role that grants the
+/// runtime role TRIGGER on the tables it creates, so a plan whose workflows
+/// are all unchanged needs a person exactly there. The migration role's
+/// other default privileges, its own TRIGGER included, need no person.
+#[tokio::test]
+async fn a_default_trigger_grant_to_the_runtime_role_needs_a_person_at_plan_as_apply_refuses() {
+    let f = TwoFlowFixture::start().await;
+    let pin = f.pin(&f.delayed_project, "delayed");
+    let (path, _, _) = f.runtime("trigger.yaml", json!([pin]));
+    local_cli(&path, "apply", true);
+    let healthy = local_cli(&path, "plan", true);
+    assert_eq!(healthy["appliesUnattended"], true, "{healthy:#}");
+    let migration_role: String = f
+        .admin
+        .query_one("SELECT quote_ident(current_user::text)", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let (namespace, role) = (&f.namespace, &f.role);
+    let default_privileges =
+        format!("ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {namespace}");
+    // Each grant is scoped to this test's schema so parallel tests that
+    // share the migration role keep their own default privileges.
+    for grantee in [role.as_str(), "PUBLIC"] {
+        f.admin
+            .batch_execute(&format!(
+                "{default_privileges} GRANT TRIGGER ON TABLES TO {grantee}"
+            ))
+            .await
+            .unwrap();
+        let correction = format!("{default_privileges} REVOKE TRIGGER ON TABLES FROM {grantee}");
+        let planned = local_cli(&path, "plan", true);
+        assert!(
+            planned["workflows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|workflow| workflow["change"] == "unchanged"),
+            "{grantee}: {planned:#}"
+        );
+        assert_eq!(
+            planned["appliesUnattended"], false,
+            "{grantee}: {planned:#}"
+        );
+        let reason = planned["unattendedReasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|reason| reason["code"] == "coordinator.unattended.default-trigger-grant")
+            .unwrap_or_else(|| panic!("{grantee}: {planned:#}"));
+        assert_eq!(reason["path"], "runtimeRole");
+        assert!(
+            reason["message"].as_str().unwrap().contains(&correction),
+            "{grantee}: {reason:#}"
+        );
+        let activations = f.activations().await;
+        let refused = local_cli(&path, "apply", false);
+        assert_eq!(
+            refused["diagnostics"][0]["suggestedAction"],
+            "remove default TRIGGER grants to the runtime role",
+            "{grantee}: {refused:#}"
+        );
+        assert_eq!(f.activations().await, activations);
+        f.admin.batch_execute(&correction).await.unwrap();
+        let restored = local_cli(&path, "plan", true);
+        assert_eq!(
+            restored["appliesUnattended"], true,
+            "{grantee}: {restored:#}"
+        );
+    }
+    // The migration role's own TRIGGER, and a default privilege without
+    // TRIGGER for the runtime role, are not what apply refuses.
+    f.admin
+        .batch_execute(&format!(
+            "{default_privileges} GRANT TRIGGER ON TABLES TO {migration_role}; \
+             {default_privileges} GRANT SELECT ON TABLES TO {role}"
+        ))
+        .await
+        .unwrap();
+    let planned = local_cli(&path, "plan", true);
+    assert_eq!(planned["appliesUnattended"], true, "{planned:#}");
+    assert_eq!(planned["unattendedReasons"], json!([]));
+    local_cli(&path, "apply", true);
+    f.admin
+        .batch_execute(&format!(
+            "{default_privileges} REVOKE SELECT ON TABLES FROM {role}"
+        ))
+        .await
+        .unwrap();
+    f.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_initial_only_applies_record_one_activation() {
     let f = TwoFlowFixture::start().await;
