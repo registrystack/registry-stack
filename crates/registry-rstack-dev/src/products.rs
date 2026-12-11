@@ -296,12 +296,25 @@ pub(super) struct SessionPreviewUpdate<'a> {
 struct ExternalPreviewSession {
     providers: Vec<BrowserServer>,
     provider_bindings: BTreeMap<String, ProviderBinding>,
+    /// External exchange clients and stand-in provider issuers by target product key.
+    product_exchanges: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
     secret_references: BTreeMap<String, String>,
     routes: Vec<ModuleRoute>,
     service_only_module_ids: BTreeSet<String>,
     facts: Vec<ExternalKindFact>,
     caller_actors: Vec<Value>,
     sign_in_subjects: super::journey::SignInSubjects,
+}
+
+impl ExternalPreviewSession {
+    fn assertion_issuers_for(
+        &self,
+        product_key: &str,
+    ) -> Option<&BTreeMap<String, BTreeSet<String>>> {
+        self.product_exchanges
+            .get(product_key)
+            .filter(|exchanges| !exchanges.is_empty())
+    }
 }
 
 pub(super) struct RunningPreview {
@@ -1512,6 +1525,8 @@ impl<'a> ProductRunner<'a> {
                 .collect::<Result<Vec<_>>>()?;
             let mut caller_actors = Vec::new();
             let mut sign_in_subjects = super::journey::SignInSubjects::new();
+            let mut product_exchanges: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> =
+                BTreeMap::new();
             for exchange in &exchanges {
                 caller_actors.extend(exchange.subjects.iter().map(|(subject, alias)| {
                     json!([exchange.kind, exchange.provider_issuer, subject, alias])
@@ -1524,6 +1539,14 @@ impl<'a> ProductRunner<'a> {
                         .map(|(subject, alias)| (alias.clone(), subject.clone()))
                         .collect(),
                 );
+                for product_key in exchange.product_scopes.keys() {
+                    product_exchanges
+                        .entry(product_key.clone())
+                        .or_default()
+                        .entry(exchange.client_id.clone())
+                        .or_default()
+                        .insert(exchange.provider_issuer.clone());
+                }
             }
             let clients =
                 native_clients
@@ -1550,6 +1573,7 @@ impl<'a> ProductRunner<'a> {
             self.external_preview_session = Some(ExternalPreviewSession {
                 providers,
                 provider_bindings,
+                product_exchanges,
                 secret_references,
                 routes: modules.routes,
                 service_only_module_ids: modules.service_only_module_ids,
@@ -3479,15 +3503,29 @@ impl<'a> ProductRunner<'a> {
         let product = entry.product;
         let name = &entry.resource_name();
         let identity = self.database_identity(name);
+        let documents_exchanges = (product == Product::Documents)
+            .then(|| {
+                self.external_preview_session
+                    .as_ref()
+                    .and_then(|session| session.assertion_issuers_for(entry.key()))
+            })
+            .flatten();
+        let extra_clients: BTreeSet<String> = documents_exchanges
+            .into_iter()
+            .flat_map(|exchanges| exchanges.keys().cloned())
+            .collect();
         let (mut config, mut oidc) = shared_project_config(
             &self.input.plan,
             entry,
             name,
             self.root,
             package,
-            &BTreeSet::new(),
+            &extra_clients,
             urls.map_or(DatabaseTransport::VerifiedTls, |urls| urls.transport),
         );
+        if let Some(exchanges) = documents_exchanges {
+            oidc["assertionIssuers"] = json!(exchanges);
+        }
         config["audit"]["path"] = json!(self.audit_path(name));
         config["apiVersion"] = json!(product.runtime_api_version());
         config["listener"] = json!({"bind": bind, "tlsTermination": "loopback-plaintext"});
@@ -10666,6 +10704,245 @@ exit 1
                 assert!(config.get("authentication").is_none());
             }
         }
+    }
+
+    #[test]
+    fn documents_runtime_configuration_binds_external_exchange_clients_and_assertion_issuers() {
+        let scratch = tempfile::tempdir().unwrap();
+        let package = scratch.path().join("package");
+        fs::create_dir(&package).unwrap();
+        let database = DatabaseUrls {
+            runtime: "postgresql://runtime@localhost/database".to_owned(),
+            migration: "postgresql://migration@localhost/database".to_owned(),
+            transport: DatabaseTransport::VerifiedTls,
+        };
+        let terminate = AtomicBool::new(false);
+        fn start_case<'a>(
+            root: &'a Path,
+            terminate: &'a AtomicBool,
+            session_yaml: &str,
+            extra_products: Value,
+            extra_route_products: Value,
+            function_products: Value,
+            citizen_grants: Value,
+        ) -> (ProductRunner<'a>, BrowserServer) {
+            super::super::private_directory(root).unwrap();
+            let session_path = root.join("session.yaml");
+            fs::write(&session_path, session_yaml).unwrap();
+            let session_digest = registry_platform_config::sha256_uri(session_yaml.as_bytes());
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let issuer_origin = format!("http://{}", listener.local_addr().unwrap());
+
+            let mut products = vec![json!({
+                "product": "breg", "project": ".", "audience": "urn:example:registry"
+            })];
+            products.extend(extra_products.as_array().unwrap().iter().cloned());
+
+            let mut input = breg_input(false);
+            input.plan = serde_json::from_value(json!({
+                "issuer": issuer_origin,
+                "products": products,
+                "people": {
+                    "citizen": {
+                        "subject": "synthetic-citizen",
+                        "client": "console",
+                        "grants": citizen_grants,
+                    }
+                },
+                "journeyFile": "dev-journeys.yaml",
+                "preview": {
+                    "page": "/",
+                    "actors": {
+                        "citizen": {
+                            "breg": {"get": ["/v1/records/items"]}
+                        }
+                    }
+                }
+            }))
+            .unwrap();
+            input.preview = Some(super::super::preview::Build {
+                helper: root.join("helper.mjs"),
+                plan: serde_json::from_value(json!({
+                    "file": root.join("service.yaml"),
+                    "workspaceRoot": root,
+                    "ui": {"project": root.join("web"), "output": "dist"},
+                    "functions": {"list-docs": root.join("functions/list-docs/index.ts")},
+                    "functionProducts": function_products,
+                    "preview": {"functions": ["list-docs"]},
+                    "machineFunctions": [],
+                    "product": {
+                        "id": "registry",
+                        "member": "registry",
+                        "project": root,
+                        "audience": "urn:example:registry"
+                    },
+                    "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+                    "authoredSession": {
+                        "file": session_path,
+                        "digest": session_digest
+                    },
+                    "routeProducts": extra_route_products,
+                    "manifestFunctions": [{
+                        "id": "list-docs",
+                        "entry": "functions/list-docs.mjs",
+                        "secrets": [],
+                        "timeoutSeconds": 10,
+                        "bodyBytes": 65536,
+                        "concurrency": {"perCaller": 4, "total": 16}
+                    }]
+                }))
+                .unwrap(),
+            });
+            let issuer = Arc::new(Issuer::create(root).unwrap());
+            let mut runner = ProductRunner::new(Arc::new(input), root, terminate).unwrap();
+            let browser = runner.prepare_preview_browser(listener, issuer).unwrap();
+            (runner, browser)
+        }
+
+        // Case 1: external-docs targets documents; external-breg targets only breg.
+        let session_targeting_documents = concat!(
+            "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\n",
+            "kind: PlatformSessionRuntimeConfig\n",
+            "personAudience: urn:example:registry\n",
+            "modules:\n",
+            "  - id: registry-records\n",
+            "    product: breg\n",
+            "    prefix: /records/\n",
+            "    audience: person\n",
+            "    signIns: [external-breg]\n",
+            "  - id: citizen-docs\n",
+            "    product: documents\n",
+            "    prefix: /docs/\n",
+            "    audience: urn:example:documents\n",
+            "    signIns: [external-docs]\n",
+            "pages:\n",
+            "  - prefix: /\n",
+            "    signIn: external-docs\n",
+            "signIns:\n",
+            "  external-breg:\n",
+            "    clientId: breg-pages\n",
+            "    clientSigningKeyRef: secret:file/breg-idp-key\n",
+            "    scopes: []\n",
+            "    identityProvider:\n",
+            "      id: https://breg-idp.example.invalid\n",
+            "      authorization: https://breg-idp.example.invalid/authorize\n",
+            "      token: https://breg-idp.example.invalid/token\n",
+            "      jwks: https://breg-idp.example.invalid/jwks\n",
+            "    productTokens:\n",
+            "      clientId: breg-exchange\n",
+            "      signingKeyRef: secret:file/breg-exchange-key\n",
+            "      scopes: [registry:read]\n",
+            "  external-docs:\n",
+            "    clientId: docs-pages\n",
+            "    clientSigningKeyRef: secret:file/docs-idp-key\n",
+            "    scopes: []\n",
+            "    identityProvider:\n",
+            "      id: https://docs-idp.example.invalid\n",
+            "      authorization: https://docs-idp.example.invalid/authorize\n",
+            "      token: https://docs-idp.example.invalid/token\n",
+            "      jwks: https://docs-idp.example.invalid/jwks\n",
+            "    productTokens:\n",
+            "      clientId: documents-exchange\n",
+            "      signingKeyRef: secret:file/docs-exchange-key\n",
+            "      scopes: [documents:own]\n",
+        );
+        let root_targets_docs = scratch.path().join("targets-documents");
+        let (runner, _browser) = start_case(
+            &root_targets_docs,
+            &terminate,
+            session_targeting_documents,
+            json!([{"product": "documents", "project": ".", "audience": "urn:example:documents"}]),
+            json!([{"id": "documents", "kind": "documents", "audience": "urn:example:documents"}]),
+            json!({"list-docs": ["documents"]}),
+            json!({
+                "breg": {"profile": "reader", "scopes": ["registry:read"], "claims": {"registry_actor_kind": "human"}},
+                "documents": {"profile": "citizen", "scopes": ["documents:own"], "claims": {"registry_actor_kind": "human"}}
+            }),
+        );
+        let stand_in_issuer = runner
+            .external_preview_session
+            .as_ref()
+            .expect("external preview session")
+            .provider_bindings["external-docs"]
+            .issuer
+            .clone();
+        let config = runner
+            .additional_config(
+                Product::Documents,
+                scratch.path(),
+                "127.0.0.1:34567",
+                &package,
+                Some(&database),
+            )
+            .unwrap();
+        assert_eq!(config["kind"], "DocumentsRuntimeConfig");
+        let auth = &config["authentication"]["oidc"]["issuers"]["main"];
+        assert_eq!(
+            auth["allowedClients"],
+            json!(["console", "documents-exchange"])
+        );
+        assert_eq!(
+            auth["assertionIssuers"],
+            json!({"documents-exchange": [stand_in_issuer]}),
+        );
+
+        // Case 2: external exchange targets only breg; documents runtime config is unchanged.
+        let session_targeting_breg_only = concat!(
+            "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\n",
+            "kind: PlatformSessionRuntimeConfig\n",
+            "personAudience: urn:example:registry\n",
+            "modules:\n",
+            "  - id: registry-records\n",
+            "    product: breg\n",
+            "    prefix: /records/\n",
+            "    audience: person\n",
+            "    signIns: [external-breg]\n",
+            "pages:\n",
+            "  - prefix: /\n",
+            "    signIn: external-breg\n",
+            "signIns:\n",
+            "  external-breg:\n",
+            "    clientId: breg-pages\n",
+            "    clientSigningKeyRef: secret:file/breg-idp-key\n",
+            "    scopes: []\n",
+            "    identityProvider:\n",
+            "      id: https://breg-idp.example.invalid\n",
+            "      authorization: https://breg-idp.example.invalid/authorize\n",
+            "      token: https://breg-idp.example.invalid/token\n",
+            "      jwks: https://breg-idp.example.invalid/jwks\n",
+            "    productTokens:\n",
+            "      clientId: breg-exchange\n",
+            "      signingKeyRef: secret:file/breg-exchange-key\n",
+            "      scopes: [registry:read]\n",
+        );
+        let root_breg_only = scratch.path().join("targets-breg-only");
+        let (runner_breg_only, _browser_breg_only) = start_case(
+            &root_breg_only,
+            &terminate,
+            session_targeting_breg_only,
+            json!([{"product": "documents", "project": ".", "audience": "urn:example:documents"}]),
+            json!([{"id": "documents", "kind": "documents", "audience": "urn:example:documents"}]),
+            json!({"list-docs": ["documents"]}),
+            json!({
+                "breg": {"profile": "reader", "scopes": ["registry:read"], "claims": {"registry_actor_kind": "human"}},
+                "documents": {"profile": "citizen", "scopes": ["documents:own"], "claims": {"registry_actor_kind": "human"}}
+            }),
+        );
+        let unchanged = runner_breg_only
+            .additional_config(
+                Product::Documents,
+                scratch.path(),
+                "127.0.0.1:34567",
+                &package,
+                Some(&database),
+            )
+            .unwrap();
+        let unchanged_auth = &unchanged["authentication"]["oidc"]["issuers"]["main"];
+        assert_eq!(unchanged_auth["allowedClients"], json!(["console"]));
+        assert!(
+            unchanged_auth.get("assertionIssuers").is_none(),
+            "unexpected assertionIssuers when no exchange targets documents: {unchanged_auth}"
+        );
     }
 
     fn breg_input(encrypts_fields: bool) -> RunInput {

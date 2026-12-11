@@ -21,7 +21,12 @@ import {
   currentSourceReview,
   stageCurrentSourcePreview,
 } from './service-preview-current-source.mjs'
-import { esignetPreview, stageEsignetPreview } from './service-preview-esignet.mjs'
+import {
+  documentsEsignetPreview,
+  esignetPreview,
+  stageDocumentsEsignetPreview,
+  stageEsignetPreview,
+} from './service-preview-esignet.mjs'
 import { publicFunctionsPreview, stagePublicFunctionsPreview } from './service-preview-public-functions.mjs'
 
 const execute = promisify(execFile)
@@ -1851,7 +1856,7 @@ async function main() {
   delete env.RSTACK_DEV_DATABASE_URL
   delete env.RSTACK_DEV_DATABASE_CA
   if (managed) {
-    for (const name of ['BREG', 'BREGCTL', 'CASEWORK', 'CASEWORKCTL', 'COORDINATOR', 'COORDINATORCTL', 'SESSION']) {
+    for (const name of ['BREG', 'BREGCTL', 'CASEWORK', 'CASEWORKCTL', 'COORDINATOR', 'COORDINATORCTL', 'DOCUMENTS', 'DOCUMENTSCTL', 'SESSION']) {
       delete env[`RSTACK_${name}_BIN`]
     }
   }
@@ -2205,8 +2210,12 @@ document.documentElement.dataset.previewLoaded = 'true'
         ['--posture', 'production', '--runtime-config', runtimeConfig, 'check', '--format', 'json'], { env }),
         error => Number.isInteger(error.code) && error.code !== 0 && /platform\.posture\./u.test(error.stdout + error.stderr))
     })
+    const documentsProject = await installProject('business-registration', 'esignet-business-documents')
+    await stageDocumentsEsignetPreview(documentsProject, replaceIn)
+    keepScratch = true
+    const documentsResult = await documentsEsignetPreview(browser, documentsProject, dev)
     keepScratch = false
-    return { name: 'esignet-business-registration', ...result }
+    return { name: 'esignet-business-registration', ...result, ...documentsResult }
   }
 
   try {
