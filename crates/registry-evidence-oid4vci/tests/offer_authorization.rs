@@ -895,3 +895,28 @@ async fn a_delegated_token_is_refused() {
         );
     }
 }
+
+#[tokio::test]
+async fn direct_mint_resource_server_new_refuses_delegated_tokens() {
+    let config = offer_config(FIXTURE_ISSUER, OFFER_AUDIENCE, AccessTokenAlgorithm::ES256);
+    let (direct, keys) = signed_offer_fixture(json!({}));
+    resource_server(&config, &keys)
+        .authorize(&direct)
+        .await
+        .expect("a direct offer token is admitted");
+    for (claim, value) in [
+        ("act", json!({"sub": "assistant-actor"})),
+        ("may_act", json!({"sub": "assistant-actor"})),
+    ] {
+        let (delegated, keys) = signed_offer_fixture(json!({ (claim): value }));
+        assert_eq!(
+            resource_server(&config, &keys)
+                .authorize(&delegated)
+                .await
+                .unwrap_err()
+                .failed_check(),
+            FailedCheck::Delegation,
+            "MintResourceServer::new must refuse {claim}"
+        );
+    }
+}

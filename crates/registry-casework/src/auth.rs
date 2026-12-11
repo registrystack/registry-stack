@@ -368,6 +368,8 @@ impl CaseworkAuthenticator {
                 .await
                 .map_err(|error| AuthenticationError::Refused(error.failed_check()))?,
         };
+        registry_platform_oidc::refuse_delegated_token(&secondary)
+            .map_err(|error| AuthenticationError::Refused(error.failed_check()))?;
         self.check_peer_posture(&secondary)?;
         // The source token comes from the same issuer, so its kind is
         // settled under the same declarations.
@@ -739,9 +741,8 @@ fn check_human_source_token(
     if !is_person(kind) {
         return Err(AuthenticationError::Refused(FailedCheck::ActorKind));
     }
-    if claims.extra.contains_key("act") {
-        return Err(AuthenticationError::Refused(FailedCheck::Delegation));
-    }
+    registry_platform_oidc::refuse_delegated_token(token)
+        .map_err(|error| AuthenticationError::Refused(error.failed_check()))?;
     if claims
         .extra
         .keys()
@@ -1402,6 +1403,7 @@ mod tests {
             ),
             (json!({"registry_actor_kind":null}), FailedCheck::ActorKind),
             (json!({"act":{"sub":"agent"}}), FailedCheck::Delegation),
+            (json!({"may_act":{"sub":"agent"}}), FailedCheck::Delegation),
             (
                 json!({"registry_grant_id":"grant"}),
                 FailedCheck::TaskGrantClaims,
@@ -2276,5 +2278,56 @@ mod tests {
         dev.verify_human_source_pair(&primary, &marked_source, "registry")
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ordinary_requester_profile_refuses_delegated_token() {
+        let mut project = project();
+        project.access_profiles.push(AccessProfile {
+            id: "requester".into(),
+            label: None,
+            description: None,
+            principal_claim: "sub".into(),
+            required_scopes: vec!["casework:requester".into()],
+            acts_as: CaseworkActsAs::Requester,
+            default: false,
+        });
+        let verifier = TokenVerifierConfig::access_token_profile(
+            ISSUER,
+            vec![AUDIENCE.to_owned()],
+            vec![Algorithm::HS256],
+            vec!["at+jwt".to_owned()],
+        )
+        .with_scope_claim("scope")
+        .with_allowed_clients(vec![CLIENT.to_owned()]);
+        let auth = build(&project, verifier, keys());
+        let direct = token(json!({
+            "client_id": CLIENT,
+            "sub": "service-caller",
+            "scope": "casework:requester",
+            "registry_actor_kind": "service",
+        }));
+        auth.authenticate(&direct, "requester")
+            .await
+            .expect("a direct requester token is admitted");
+        for (claim, value) in [
+            ("act", json!({"sub": "assistant-actor"})),
+            ("may_act", json!({"sub": "assistant-actor"})),
+        ] {
+            let delegated = token(json!({
+                "client_id": CLIENT,
+                "sub": "service-caller",
+                "scope": "casework:requester",
+                "registry_actor_kind": "service",
+                claim: value,
+            }));
+            assert_eq!(
+                auth.authenticate(&delegated, "requester")
+                    .await
+                    .unwrap_err(),
+                AuthenticationError::Refused(FailedCheck::Delegation),
+                "ordinary requester profile must refuse {claim}"
+            );
+        }
     }
 }

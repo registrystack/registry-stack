@@ -219,6 +219,7 @@ impl DocumentsAuthenticator {
             let Ok(verified) = verified else {
                 continue;
             };
+            registry_platform_oidc::refuse_delegated_token(&verified).ok()?;
             let settings = self.settings.get(&*entry.id)?;
             if !verified
                 .claims

@@ -336,6 +336,8 @@ impl OfferAuthorizer for MintResourceServer {
                             AuthorizationError::Refused(error.failed_check())
                         }
                     })?;
+                registry_platform_oidc::refuse_delegated_token(&verified)
+                    .map_err(|error| AuthorizationError::Refused(error.failed_check()))?;
                 (verified, self.scope_claim.as_str(), None)
             }
         };
