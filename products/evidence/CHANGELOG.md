@@ -2,13 +2,23 @@
 
 ## Unreleased
 
+- BREAKING: Evidence, `evidence-oid4vci`, and `evidence-oid4vp` refuse an
+  access token that carries `act` or `may_act` with HTTP 401 under the
+  `delegation` check, because none declares delegation. `evidence-oid4vci`
+  and `evidence-oid4vp` also refuse an access token that carries `cnf` with
+  HTTP 401 under the `sender-constraint` check, as Evidence already did,
+  because none checks a proof of possession. A standalone portal opens
+  OpenID4VP sessions with a token whose `sub` is the resident and that carries
+  no `act`.
+
 - BREAKING: `evidence-oid4vp` refuses `POST /v1/sessions` when the verified
   applicant token has a missing or empty `sub` claim, answering HTTP 403
   `forbidden` under the `token-subject` refusal check
   (`evidence_oid4vp_request_refusals_total{check="token-subject"}`) instead of
   opening an unreadable 201 session. Migration: ensure every applicant token
-  (per-resident via Session `asCaller` for native sign-in kinds, RFC 8693
-  delegated, or shared service actor) carries a non-empty `sub` claim.
+  (per-resident via Session `asCaller` for native sign-in kinds, an `act`-free
+  token from a standalone portal, or shared service actor) carries a non-empty
+  `sub` claim.
 
 - BREAKING (attribute-match subject linking): `holderPresented` definitions
   using `wallet-presentation-v1` with `subjectLink: attribute-match` must now

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Coordinator also refuses an access token that carries `may_act` or `cnf`
+  with HTTP 401 `authentication.refused`.
+
 - BREAKING: Replace Coordinator's per-profile `workflows`, `actions`, and `operator` keys with `actsAs` (`requester` or `operator`), replace `deployment.packages` with `deployment.workflows.<workflowId>` plus deployment-level profile lists, replace free-text recovery reasons and `recoveryReference` with structured `reasonCode` and `operatorReference`, move the audit journal to `registry-coordinator/audit/v2`, and bump the protected state schema to version 8 (#3226, #3224).
   - Access profiles under `deployment.authentication.accessProfiles` now declare `actsAs: requester` or `actsAs: operator` beside `requesterClients`, `subjects`, and `requiredScopes`. The removed `workflows`, `actions`, `operator`, and `deployment.packages` keys are refused with `config.removed-key` naming their replacements.
   - Served workflows are declared as an ID-keyed map under `deployment.workflows.<workflowId>` (using `LocalId` keys matching each package's workflow ID), with `package` (`root`, `expectedDigest`), `startingProfiles` (requesters that may start runs, discover the contract, and read or list their own runs), `operatorProfiles` (operators that may read, list, inspect, and check runs), and `recoveryProfiles` (operators that may retry, cancel, and reconcile runs, required to be a subset of `operatorProfiles`). Deployment-wide operations are governed by `deployment.operatorProfiles` (`doctor`) and `deployment.recoveryProfiles` (`restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, and `retain`, required to be a subset of `deployment.operatorProfiles`). All five lists are required, and `[]` grants nobody. A run's owner no longer inspects, cancels, retries, or reconciles its own run.

@@ -25,9 +25,21 @@ to assign kinds by OAuth client. A declaration and a token's kind claim must agr
 When neither supplies a kind, a caller with API scopes can remain `unspecified`. A profile
 that requires a kind refuses that caller.
 
+A token that carries `act` or `may_act` is a delegated token: it lets one party act for another.
+The runtime refuses it with 401 unless the product declares that delegation for the request:
+Base Registry Engine (BReg) through `trustedActors`, and Casework through `delegatedStaffReaders`. Even then, only a
+single `act` naming the declared actor is admitted. A nested `act` and any `may_act` are refused.
+The product runtimes and the MCP edge also refuse a token that carries `cnf` with 401, because
+none of them checks a proof of possession. Ask your provider for a plain bearer access token for
+the client.
+
 {/* Evidence: products/platform/generated/runtime-config-blocks.schema.json;
     crates/registry-platform-config/src/caller_issuers.rs, CallerIssuers::check;
-    crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify;
+    crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify, IssuerSet::verify_with_delegation;
+    crates/registry-platform-oidc/src/issuer_set_tests.rs,
+    verify_refuses_a_token_carrying_act,
+    verify_with_delegation_refuses_malformed_empty_or_nested_act_before_predicate,
+    both_paths_refuse_a_token_that_carries_cnf;
     crates/registry-breg/tests/http_auth.rs, a_human_only_profile_refuses_an_unspecified_kind. */}
 
 ## People from one issuer, services from another
@@ -249,6 +261,8 @@ For a 401, check that you sent a bearer access token for the configured issuer a
 Resource servers refuse delegated tokens (tokens carrying an `act` or `may_act` claim) with 401
 (`failedCheck: delegation` in development) unless the product declares delegation (BReg and
 Casework's delegated staff reader). Nested `act` claims and `may_act` claims are always refused.
+A 401 at the `sender-constraint` check (`failedCheck: sender-constraint` in development) means
+the token carries `cnf`, which is refused because no product checks a proof of possession.
 For a 403, check the admitted client, actor kind, scopes and route profile.
 
 For authentication refusals, production problem bodies omit the credential and its claim values.
@@ -257,7 +271,7 @@ refused the call.
 
 {/* Evidence: crates/registry-platform-authcommon/src/refusal.rs, RefusalClass;
     crates/registry-platform-oidc/src/issuer_set.rs, verify, verify_with_delegation;
-    crates/registry-platform-oidc/src/diagnostics.rs, DelegationNotAccepted;
+    crates/registry-platform-oidc/src/diagnostics.rs, DelegationNotAccepted, SenderConstrained;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/tests/concealment_refusals.rs;
     crates/registry-coordinator/tests/refusal_golden.rs;

@@ -25,10 +25,15 @@ and `developmentSettings`.
 Evidence verifies the bearer access token against the matching entry under
 `authentication.oidc.issuers`. List the admitted clients with `allowedClients` and declare
 the kind with `actorKind` or `clientActorKinds` when a caller must have that kind.
+Evidence declares no delegation, so it refuses a token that carries `act` or `may_act` with 401.
+It also refuses a token that carries `cnf`, because it checks no proof of possession.
 See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
 
 {/* Evidence: crates/registry-evidence/src/config.rs, OidcAuthenticationConfig, EvidenceCallerIssuer;
-    crates/registry-evidence/src/runtime/token_characterisation.rs. */}
+    crates/registry-evidence/src/runtime/token_characterisation.rs;
+    crates/registry-evidence/src/refusal_recording_tests.rs,
+    a_delegated_token_is_refused_as_a_credential_and_counted_under_delegation;
+    crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify. */}
 
 The OIDC issuer and its configured JWKS endpoint can use loopback HTTP without
 `allowInsecureHttp` in every assurance profile. Use HTTPS beyond loopback.

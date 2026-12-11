@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Registry Render refuses an access token that carries `act`,
+  `may_act`, or `cnf` with HTTP 401 under the `delegation` or
+  `sender-constraint` check, because it declares no delegation and checks no
+  proof of possession.
+
 - BREAKING: Production `check`, `serve`, `healthcheck`, and `generate identity-facts` refuse
   `authentication.apiKeyRef` with `render.posture.shared-api-key`. Shared keys require explicit
   development posture and a loopback API listener. An otherwise permitted non-loopback

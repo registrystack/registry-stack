@@ -32,10 +32,15 @@ and the restore drill is in
   Document Store selects the exact match in `authentication.oidc.issuers`.
   Each profile requires a human or service kind. Use `actorKind` or `clientActorKinds` in the issuer
   entry to declare the kind. A caller without the required kind receives 403.
+  The Document Store declares no delegation, so it refuses a token that carries `act` or `may_act`
+  with 401. It also refuses a token that carries `cnf` with 401, because it checks no proof of
+  possession.
   See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
   {/* Evidence: crates/registry-documents/src/config.rs, IssuerConfig;
       crates/registry-documents/src/http/token_characterisation.rs;
-      crates/registry-documents/tests/refusal_golden.rs. */}
+      crates/registry-documents/tests/refusal_golden.rs;
+      crates/registry-documents/src/auth.rs,
+      a_delegated_or_sender_constrained_token_is_refused_as_a_credential. */}
   Each issuer entry requires `allowedClients`, and each client can belong to only one entry.
   If you use explicit lists, they must together cover every client named by an access profile.
   An uncovered client triggers `documents.runtime.profile-client-not-allowed` at startup.

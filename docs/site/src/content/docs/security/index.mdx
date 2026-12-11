@@ -249,10 +249,12 @@ Payment-only deployments use the refusal log. See the
 
 </DocsetProduct>
 
-The shared token verifier refuses delegated access tokens carrying an `act` or `may_act` claim by
-default with HTTP 401 (`failedCheck: delegation`). Only products that declare delegation (BReg and
-Casework's delegated staff reader) admit an `act` token after matching the bound actor, and nested
-`act` claims and `may_act` claims are always refused.
+The shared token verifier refuses sender-constrained access tokens carrying a `cnf` claim with
+HTTP 401 (`failedCheck: sender-constraint`), because no product checks a proof of possession, and
+refuses delegated access tokens carrying an `act` or `may_act` claim by default with HTTP 401
+(`failedCheck: delegation`). Only products that declare delegation (BReg and Casework's delegated
+staff reader) admit an `act` token after matching the bound actor, and nested `act` claims and
+`may_act` claims are always refused.
 
 The shared MCP edge records host and origin refusals. It also records authentication and scope
 refusals, key-source unavailability and rate-limit refusals. The delegation check records rejected
@@ -268,7 +270,7 @@ Public read-only `discovery`, browser sign-in (`breg-review`), and the browser s
 
 {/* Evidence: crates/registry-platform-authcommon/src/refusal.rs;
     crates/registry-platform-oidc/src/issuer_set.rs, verify, verify_with_delegation;
-    crates/registry-platform-oidc/src/diagnostics.rs, DelegationNotAccepted;
+    crates/registry-platform-oidc/src/diagnostics.rs, DelegationNotAccepted, SenderConstrained;
     crates/registry-casework/src/auth.rs, verify_delegated_caller;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/tests/golden/authentication_refusals.json;

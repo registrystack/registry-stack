@@ -627,7 +627,9 @@ values, each at most 512 bytes without control characters.
 A producer profile lists its client's own service-account subject; an operator profile lists the
 named people who operate the deployment.
 The list has no unrestricted form.
-Coordinator verifies the token, refuses any token carrying an `act` or `may_act` claim, and admits a run start
+Coordinator declares no delegation, so the shared token check refuses any token carrying `act` or
+`may_act`. It also refuses any token carrying `cnf`, because Coordinator checks no proof of
+possession. Coordinator admits a run start
 only when its matched client's access profile declares `actsAs: requester`, is listed in that
 workflow's `startingProfiles`, lists the token's exact `sub`, and carries every required scope.
 When the runtime file is loaded, Coordinator refuses an empty, oversized or out-of-bound `subjects`
@@ -638,7 +640,7 @@ A delegated exchange puts the person in `sub` and the client in `act`, and is re
 The verified `iss`, `sub` and client remain the run owner and the admission idempotency identity.
 
 A token whose `sub` the matching profile omits receives 403 `operation.not-authorized`.
-A token carrying `act` or `may_act` receives 401 `authentication.refused`. Both are refused before run
+A token carrying `act`, `may_act` or `cnf` receives 401 `authentication.refused`. Both are refused before run
 admission. Startup refuses a profile without `subjects`.
 
 {/* Evidence: crates/registry-coordinator/src/access.rs admitted_subject;

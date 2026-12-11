@@ -71,7 +71,7 @@ authentication:
 The access token keeps the citizen in `sub`.
 Its `act.sub` must equal the configured actor for the verified `azp` or `client_id`; BReg does not accept a caller-supplied actor alias.
 `act` is exactly `{sub}` or exactly `{sub, iss}`, and `iss`, when present, must be a string equal to the verified token issuer.
-Any other member, a different issuer, a nested `act`, or a `may_act` claim refuses the token.
+Any other member, a different issuer, a nested `act`, any `may_act`, or a token carrying `cnf` refuses the token.
 A token carrying a verified trusted actor is an agent token whatever its `registry_actor_kind` claim says, because a token exchange copies that claim from the subject token, so it describes the citizen, not the caller.
 Such a token is admitted only by an access profile, or an immediate-action permission, that declares `actorKind: agent`; a profile that declares another kind or no `actorKind` refuses it.
 A token without `act` is unaffected: a profile without `actorKind` still accepts every kind of direct token.

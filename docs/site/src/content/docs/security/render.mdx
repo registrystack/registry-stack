@@ -247,11 +247,13 @@ service alone under one runtime identity.
 For OIDC bearer requests, Render matches the exact entry in `authentication.oidc.issuers`.
 List the admitted OAuth clients in the entry with `allowedClients`. The verifier applies any
 `actorKind` or `clientActorKinds` declaration and refuses conflicts with the token.
+Render declares no delegation, so a token that carries `act` or `may_act` is an invalid
+credential. So is a token that carries `cnf`, because Render checks no proof of possession.
 Missing or invalid credentials return 401. A denied caller returns 403. An unavailable key source
 returns 503. See [Diagnose a refused call](../../operate/advanced/connect-an-oidc-issuer/#diagnose-a-refused-call).
 
 {/* Evidence: products/render/schemas/runtime.schema.json;
-    crates/registry-render/src/auth.rs, verifier_failure;
+    crates/registry-render/src/auth.rs, verifier_failure, a_delegated_token_is_refused;
     crates/registry-render/src/auth/token_characterisation.rs. */}
 
 Render counts every refused request by the check that refused it, in

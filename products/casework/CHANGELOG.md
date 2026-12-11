@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- BREAKING: Only a delegated staff read admits a token that carries `act`, and
+  only when `act` names the actor the reader policy binds to the client. Other
+  routes, and a delegated read under an unknown or unconfigured policy, answer
+  HTTP 401 at the `delegation` check instead of 403. Any token carrying
+  `may_act` or `cnf` is refused with HTTP 401 on every route.
+
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
   See the Platform changelog for the replacement transport and the

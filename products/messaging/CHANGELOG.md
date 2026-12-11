@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- BREAKING: Messaging refuses an access token that carries `act`, `may_act`, or
+  `cnf` with HTTP 401 under the `delegation` or `sender-constraint` check,
+  because it declares no delegation and checks no proof of possession.
+
 - Update `lettre` to `0.11.26` to address `RUSTSEC-2026-0665` through
   `RUSTSEC-2026-0669`.
 
