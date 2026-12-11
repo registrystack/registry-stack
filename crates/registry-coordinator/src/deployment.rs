@@ -1456,11 +1456,18 @@ pub async fn plan(
                 && check_control_role(&*client, &d.runtime_role).await.is_ok()
         }
     };
+    // Apply refuses a default privilege of the migration role that grants the
+    // runtime role TRIGGER on the tables it creates. The plan connects as the
+    // runtime role, so it reads that grant from the runtime role's side.
+    let default_trigger_grant = activation::default_trigger_grant_to_current_user(&*client, &l)
+        .await
+        .map_err(|_| fail("inspect migration default grants"))?;
     let reasons = unattended_reasons(
         active.is_some(),
         &changes,
         &schema.pending,
         roles_current,
+        default_trigger_grant.as_ref(),
         held_runs,
     );
     Ok(
@@ -1493,6 +1500,7 @@ fn unattended_reasons(
     changes: &[WorkflowChange],
     pending_schema_versions: &[i64],
     roles_current: bool,
+    default_trigger_grant: Option<&activation::DefaultTriggerGrant>,
     held_runs: HeldRuns,
 ) -> Vec<UnattendedReason> {
     let mut reasons = Vec::new();
@@ -1534,6 +1542,16 @@ fn unattended_reasons(
             path: "runtimeRole",
             message: "apply would grant the configured runtime role, which the active activation does not record or which lacks its grants"
                 .to_owned(),
+        });
+    }
+    if let Some(grant) = default_trigger_grant {
+        reasons.push(UnattendedReason {
+            code: "coordinator.unattended.default-trigger-grant",
+            path: "runtimeRole",
+            message: format!(
+                "apply refuses a default privilege of the migration role that grants the runtime role TRIGGER on the tables it creates; a person removes it with `{}`",
+                grant.statement()
+            ),
         });
     }
     match held_runs {
