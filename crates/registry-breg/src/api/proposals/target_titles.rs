@@ -11,6 +11,62 @@ pub(crate) struct ProposalTargetRead<'a> {
 }
 
 impl ProposalTargetRead<'_> {
+    /// A named party binds the title reads too. A title is read through the
+    /// caller's own Get grant on the target Record type; when that grant
+    /// cannot be narrowed to the party, the titled list is refused with
+    /// `400 request.acting-for-not-applicable` rather than read unnarrowed.
+    pub(crate) fn acting_for_refusal(&self, authorities: &[ProposalAuthority]) -> Option<Response> {
+        for authority in authorities {
+            if authority.common.acting_for().is_none() {
+                continue;
+            }
+            let Some(action) = self
+                .service
+                .registry
+                .actions()
+                .actions
+                .iter()
+                .find(|action| action.id == authority.common.action_id())
+            else {
+                continue;
+            };
+            for input in &action.inputs {
+                let FieldTypeSource::Reference { target, .. } = &input.field_type else {
+                    continue;
+                };
+                if self.title_read_narrowable(target, authority.common.access_profile())
+                    == Some(false)
+                {
+                    return Some(super::super::acting_for::acting_for_not_applicable());
+                }
+            }
+        }
+        None
+    }
+
+    /// `None` when no title read of `entity` runs under `profile`; otherwise
+    /// whether that read's Get grant can be narrowed to a named party.
+    fn title_read_narrowable(&self, entity: &str, profile: &str) -> Option<bool> {
+        let route = self
+            .service
+            .registry
+            .routes()
+            .routes
+            .iter()
+            .find(|route| route.entity_id == entity && route.batch_get_path().is_some())?;
+        let options =
+            QueryOptions::for_admission(Some(&format!("accessProfile={profile}"))).ok()?;
+        let surface =
+            authorize_route_with_reason(self.service, route, self.claims, &options).ok()?;
+        super::super::metadata::title_fields(self.service, &surface)
+            .into_iter()
+            .next()?;
+        Some(crate::acting_for::grant_supports_acting_for(
+            &self.service.registry,
+            crate::membership::boundaries(surface.entity, surface.context.selected_profile()),
+        ))
+    }
+
     pub(crate) async fn add_to_page(
         &self,
         page: &mut Value,
@@ -159,12 +215,15 @@ impl ProposalTargetRead<'_> {
         let mut surface =
             authorize_route_with_reason(self.service, route, self.claims, &options).ok()?;
         if let Some(party) = acting_for {
-            if crate::acting_for::grant_supports_acting_for(
+            // `acting_for_refusal` refuses the list before any title is read
+            // through a grant that cannot be narrowed; never read one unnarrowed.
+            if !crate::acting_for::grant_supports_acting_for(
                 &self.service.registry,
                 crate::membership::boundaries(surface.entity, surface.context.selected_profile()),
             ) {
-                surface.context = surface.context.with_acting_for(Some(party));
+                return None;
             }
+            surface.context = surface.context.with_acting_for(Some(party));
         }
         surface
             .context

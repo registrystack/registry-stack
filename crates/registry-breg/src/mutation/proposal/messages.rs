@@ -415,7 +415,8 @@ impl MutationTransaction {
             ProposalAuthorityOperation::Lifecycle(ProposalOperation::Message),
             Some(document.proposal_id),
             self.party_selection(document, current),
-        ) else {
+        )
+        .map(|authority| super::for_same_request(authority, current)) else {
             return Ok(None);
         };
         if !link_readable(
