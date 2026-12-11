@@ -2808,13 +2808,28 @@ pages:
         .unwrap();
     assert!(combined.status.success(), "{combined:?}");
     let combined_report: Value = serde_json::from_slice(&combined.stdout).unwrap();
+    assert_eq!(combined_report["publicFunctions"][0]["function"], "renew");
+    assert_eq!(combined_report["publicPages"][0]["prefix"], "/");
+    assert_eq!(combined_report["publicPages"][2]["reachable"], "partial");
+
+    let combined_human = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .current_dir(&fixture.root)
+        .env("RSTACK_BREGCTL_BIN", fixture.root.join("bregctl"))
+        .args(["service", "check", "service.yaml", "--format", "human"])
+        .output()
+        .unwrap();
+    assert!(combined_human.status.success(), "{combined_human:?}");
+    let combined_stdout = String::from_utf8(combined_human.stdout).unwrap();
     assert!(
-        combined_report["publicFunctions"].is_array(),
-        "{combined_report}"
+        combined_stdout.lines().any(|line| line
+            == "Public function renew uses role reader with medical-licences profiles read."),
+        "{combined_stdout}"
     );
     assert!(
-        combined_report["publicPages"].is_array(),
-        "{combined_report}"
+        combined_stdout
+            .lines()
+            .any(|line| line == "Public page / (exact) is reachable without sign-in."),
+        "{combined_stdout}"
     );
 }
 
@@ -2887,13 +2902,20 @@ fn refuses_pages_only_empty_or_invalid_session_files_in_service_check() {
     .unwrap();
     assert_refusal(check(), "config.missing-envelope", "");
 
-    // Oversize session file (> 1 MiB) is refused at /session with rstack.service.session-input.
+    // Oversize session file (> 1 MiB) is refused at /session with a value-free message (CFG-SEC-3).
     fs::write(
         fixture.root.join("session.yaml"),
         vec![b' '; 1024 * 1024 + 1],
     )
     .unwrap();
-    assert_refusal(check(), "rstack.service.session-input", "/session");
+    let oversize = assert_refusal(check(), "rstack.service.session-input", "/session");
+    assert!(
+        !oversize["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&fixture.root.display().to_string()),
+        "{oversize}"
+    );
 
     let envelope = "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\nkind: PlatformSessionRuntimeConfig\n";
 
@@ -2982,7 +3004,7 @@ fn refuses_pages_only_empty_or_invalid_session_files_in_service_check() {
         "/pages/0/prefix",
     );
 
-    // Gateway route name collision across distinct page prefixes is refused.
+    // Gateway route name collision across distinct page prefixes is refused with a value-free message (CFG-SEC-3).
     fs::write(
         fixture.root.join("session.yaml"),
         format!(
@@ -2990,11 +3012,49 @@ fn refuses_pages_only_empty_or_invalid_session_files_in_service_check() {
         ),
     )
     .unwrap();
-    assert_refusal(
+    let collision = assert_refusal(
         check(),
         "rstack.service.route-name-collision",
         "/pages/1/prefix",
     );
+    let collision_message = collision["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        !collision_message.contains("/public/docs/")
+            && !collision_message.contains("/public-docs/")
+            && !collision_message.contains("page-public-docs"),
+        "{collision}"
+    );
+
+    // Unclean prefixes never trigger spurious route-name collisions or echo raw values (CFG-SEC-3).
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!(
+            "{envelope}pages:\n  - prefix: public/docs\n    public: true\n  - prefix: /public/docs/\n    public: true\n"
+        ),
+    )
+    .unwrap();
+    let unclean_pair = check();
+    assert_eq!(unclean_pair.status.code(), Some(1), "{unclean_pair:?}");
+    let unclean_report: Value = serde_json::from_slice(&unclean_pair.stdout).unwrap();
+    let unclean_codes: Vec<&str> = unclean_report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|diagnostic| diagnostic["code"].as_str())
+        .collect();
+    assert_eq!(unclean_codes, vec!["rstack.service.invalid-prefix"]);
+
+    fs::write(
+        fixture.root.join("session.yaml"),
+        format!(
+            "{envelope}pages:\n  - prefix: /a/b?token=CANARY\n    public: true\n  - prefix: /a-b?token=CANARY\n    public: true\n"
+        ),
+    )
+    .unwrap();
+    let canary_out = check();
+    assert_eq!(canary_out.status.code(), Some(1), "{canary_out:?}");
+    let canary_stdout = String::from_utf8(canary_out.stdout).unwrap();
+    assert!(!canary_stdout.contains("CANARY"), "{canary_stdout}");
 
     // Page above /api/functions/ is refused when the service declares functions.
     fs::write(

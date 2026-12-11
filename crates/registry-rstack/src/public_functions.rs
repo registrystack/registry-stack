@@ -68,26 +68,15 @@ pub(super) fn check_pages(plan: &ServicePlan) -> Result<Option<Vec<PublicPage>>,
     let Some(session_path) = plan.session.as_deref() else {
         return Ok(None);
     };
-    let mut bytes = Vec::new();
-    let read_ok = File::open(session_path)
-        .and_then(|file| {
-            file.take(session_functions::MAXIMUM_INPUT_BYTES + 1)
-                .read_to_end(&mut bytes)
-        })
-        .ok()
-        .is_some_and(|length| length as u64 <= session_functions::MAXIMUM_INPUT_BYTES);
-    if !read_ok {
+    let Some(bytes) = session_functions::read_bounded(session_path) else {
         return Err(Report::new(vec![plan.document().diagnostic_at_value(
             Severity::Error,
             "rstack.service.session-input",
             "/session",
-            &format!(
-                "Cannot read a Session runtime file of at most 1 MiB at {}",
-                session_path.display()
-            ),
+            "Cannot read the Session runtime file named in service.yaml, or it exceeds 1 MiB.",
             "Name a readable Session runtime file of at most 1 MiB.",
         )]));
-    }
+    };
     let (document, view) = session_functions::read_session_view_bytes(session_path, &bytes)?;
     let session_json = document.to_json_value();
     // Session's development preview root (`cookieNamespace`) unconditionally

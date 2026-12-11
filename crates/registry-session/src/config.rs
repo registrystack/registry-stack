@@ -4571,7 +4571,8 @@ audit:
         use registry_platform_config::session_functions::{SessionView, SESSION_RUNTIME_FORMAT};
         use registry_platform_yaml::{Expect, Reader};
 
-        let yaml = document()
+        let base = document();
+        let yaml = base
             .replace(
                 "modules:\n  - id: breg\n    product: breg\n    prefix: /api/registry/\n    audience: person\n",
                 "modules:\n  - id: breg\n    product: breg\n    prefix: /api/registry/\n    audience: person\n  - id: portal-api\n    product: breg\n    prefix: /portal/api/\n    audience: person\n  - id: pub-api\n    product: breg\n    prefix: /pub/api\n    audience: person\n",
@@ -4580,6 +4581,7 @@ audit:
                 "pages:\n  - prefix: /apply/\n    signIn: citizen\n",
                 "pages:\n  - prefix: /\n    match: exact\n    public: true\n  - prefix: /apply/\n    signIn: citizen\n  - prefix: /apply/public/\n    public: true\n  - prefix: /portal/\n    public: true\n  - prefix: /portal/staff/\n    signIn: citizen\n  - prefix: /portal/staff/help/\n    public: true\n  - prefix: /portal/docs/\n    public: true\n  - prefix: /pub\n    public: true\n  - prefix: /pub/staff\n    signIn: citizen\n  - prefix: /public-only/\n    signIn: citizen\n",
             );
+        assert!(yaml.contains("portal-api") && yaml.contains("/portal/staff/help/"));
         let config = load(&yaml).expect("valid Session RuntimeConfig");
         let view: SessionView = Reader::new("session.yaml")
             .read(yaml.as_bytes(), &Expect::one(&SESSION_RUNTIME_FORMAT))
@@ -4587,6 +4589,7 @@ audit:
             .decode()
             .expect("decodes SessionView");
         let public_pages = view.public_pages();
+        assert_eq!(public_pages.len(), 6);
 
         let probes = [
             "/",
@@ -4617,9 +4620,16 @@ audit:
             "/api/registry/records",
         ];
 
+        let mut public_hits = 0usize;
+        let mut non_public_hits = 0usize;
         for path in probes {
             let runtime_public =
                 matches!(config.route(path), Some(Route::Page(page)) if page.public);
+            if runtime_public {
+                public_hits += 1;
+            } else {
+                non_public_hits += 1;
+            }
             // Resolve longest matching public page and longest matching shadow
             // reported in publicPages[], matching the documented consumer rule.
             let best_public = public_pages
@@ -4641,5 +4651,6 @@ audit:
                 "mismatch on {path}: runtime_public={runtime_public}, best_public={best_public:?}, best_shadow={best_shadow:?}"
             );
         }
+        assert!(public_hits > 0 && non_public_hits > 0);
     }
 }
