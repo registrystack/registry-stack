@@ -264,6 +264,31 @@ direct writes, stored with each subject access log entry, and carried by a `read
 type with `accessLog`, a direct Create, Patch, Batch item or Tombstone stores one entry with
 `accessKind: write` and the reason. A Record type without `accessLog` stores neither.
 
+### Acting for another party
+
+Send `Registry-Acting-For: <uuid>` when a signed-in person acts for one specific party.
+The value is the canonical lowercase UUID of the party Record that the membership source keys on.
+BReg checks the caller's active, in-window membership for that party in the same PostgreSQL transaction as the request.
+When the header is present, every read, write, snapshot, revision query, Action, Proposal, cursor, idempotency key, and Proposal ETag is bound to that one party.
+
+A malformed or repeated header returns `400 request.acting-for-invalid`.
+Sending the header on a grant with no membership boundary, on a grant whose membership sources key on more than one Record type, on a delegated token, or on `GET /v1/acting-for/parties` returns `400 request.acting-for-not-applicable`.
+A party for which the caller holds no active, in-window membership under the selected profile returns `403 acting-for.not-held`.
+
+Call `GET /v1/acting-for/parties` with a non-delegated person token to list the parties the caller may act for now.
+Each entry returns the party UUID, its Record type, and the matching membership sources with the caller's reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
+The route returns no display label.
+To display a party's name, read that party Record through the normal read route under the caller's own grants, so field disclosure stays in one place.
+
+Immediate Action receipts and Proposal documents carry `actingFor` when created under `Registry-Acting-For`.
+Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals, and committed membership writes record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`).
+Refusals never record `memberships`.
+
+{/* Evidence: crates/registry-breg/src/acting_for.rs;
+    crates/registry-breg/src/api/acting_for.rs;
+    crates/registry-breg/src/audit.rs, acting_for_reference and terminal_record;
+    crates/registry-breg/tests/support/postgres_acting_for.rs. */}
+
 ### Withheld records and fields
 
 A `disclosureConditions` entry on a Record type withholds a record, its history or named fields from
@@ -546,10 +571,9 @@ audit stay.
 
 `GET /v1/records/{route}/{record_id}/revisions` returns a collection of the record's revisions,
 at most 100 per read, and `.../revisions/{revision}` returns one. Revisions show stored field
-values only; derived fields and read paths are not evaluated over history. Correction context from
-a batch appears only when the `revisions` grant lists `provenanceFields` (from `kind`,
-`reasonCode`, `reasonText`, `sourceReferences`) and every revision that batch produced is visible
-to the caller.
+values only; derived fields and read paths are not evaluated over history. Correction context from a batch, and `actingFor` from `Registry-Acting-For` writes, appear only when the `revisions` grant lists `provenanceFields` (from `kind`, `reasonCode`, `reasonText`, `sourceReferences`, `actingFor`).
+For a batch correction, every revision that batch produced must also be visible to the caller.
+History records the party UUID in `changeContext.actingFor`, never the human actor's principal, and callers cannot supply `actingFor` in a request body.
 
 A revision written by applying a Proposal carries an optional `proposal` member,
 `{"actionId", "proposalId", "submissionVersion"}`, on list items and on revision detail. It names the

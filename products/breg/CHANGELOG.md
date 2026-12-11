@@ -67,6 +67,45 @@
   Action and the input, and its registry tools answer `service-unavailable`
   until the Action is changed. The gateway fills the target from the citizen's
   own linked record and offers the model no other record reference.
+- BREAKING: Every `membership` declaration on a Record type now requires
+  `profiles`, a non-empty list of distinct access profile IDs that the source
+  admits. A declaration without `profiles` fails `bregctl check` with
+  `breg.access.membership-profiles-required`. Any record, Action, or Proposal
+  grant that references a membership source whose `profiles` list omits that
+  grant's profile fails with `breg.access.membership-profile-not-listed`. Full
+  project compilation refuses unknown profile IDs with
+  `breg.access-profile.unknown`, while standalone module checks allow forward
+  references. Update every `membership:` block to list its admitted profiles.
+  `bregctl explain access` now includes `membershipSources` with each source's
+  admitted profiles, appointing Actions, and optional validity fields.
+
+- Membership sources can declare an optional `validity` block with `from`,
+  `until`, or both, naming unencrypted `timestamp` fields on the source Record
+  type (`breg.access.membership-validity-fields`, `-type`, `-encrypted`). A row
+  outside `[from, until)` admits nobody. When `validity` is declared, BReg
+  generates a `btree_gist` exclusion constraint that prevents overlapping active
+  windows for the same `(key, principal)` pair. Databases activating such a
+  package require the PostgreSQL `btree_gist` extension.
+
+- Signed-in callers acting for another party can send `Registry-Acting-For:
+  <uuid>`, naming the party Record that a membership source keys on. BReg checks
+  the active, in-window membership in PostgreSQL through `registry.acting_for`,
+  narrows reads, writes, snapshots, revisions, Actions, and Proposals to that
+  party, and binds cursors, idempotency keys, and Proposal ETags to it. Refusals
+  return `400 request.acting-for-invalid`, `400 request.acting-for-not-applicable`,
+  or `403 acting-for.not-held`. Committed writes store the party UUID as
+  `changeContext.actingFor` (disclosed under `provenanceFields: [actingFor]`),
+  Action receipts and Proposal documents carry `actingFor`, and audit records
+  carry `actingForReference` plus committed-write `memberships` rows.
+  `GET /v1/acting-for/parties` lists the parties a verified non-delegated person
+  token may act for now, paginated and without display labels.
+  `bregctl explain access` adds `actingFor: {keyRecordTypes, usable}` to
+  membership-bounded `rowReach` entries.
+
+- Added five worked acting-for examples under `products/breg/examples/` with
+  production checks, journeys, real-PostgreSQL end-to-end tests, and access
+  guide sections: `guardian-for-child`, `household-head`, `service-agent`,
+  `delegated-access`, and `single-record-delegation`.
 
 ## 0.58.0
 
