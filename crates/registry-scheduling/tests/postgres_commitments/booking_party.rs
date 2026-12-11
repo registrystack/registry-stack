@@ -491,6 +491,98 @@ async fn assisted_manager_authority_is_bound_into_idempotency_and_retention() {
 }
 
 #[tokio::test]
+async fn an_assisted_replay_under_another_managers_grant_is_refused() {
+    const OTHER_GRANT: &str = "22222222-2222-4222-8222-222222222222";
+    let manager = "case-19-scheduling-manager";
+    let other_manager = "case-19-other-scheduling-manager";
+    let response = ResponseTemplate::new(200).set_body_json(json!({
+        "active": true,
+        "grant": manager_status_grant(manager, true),
+    }));
+    let (authority, status) = activated_task_status(response).await;
+    // The same actor also holds a current grant for another manager.
+    let mut other_status = manager_status_grant(other_manager, true);
+    other_status["grantId"] = json!(OTHER_GRANT);
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/task-grants/{OTHER_GRANT}/status")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "active": true,
+            "grant": other_status,
+        })))
+        .mount(&authority)
+        .await;
+    let mut other_claims = json!({
+        "sub": "assisted-actor",
+        "azp": CLIENT,
+        "registry_scopes": "scheduling-read scheduling-explain",
+        "registry_actor_kind": "service",
+    });
+    let mut other_grant = manager_grant(other_manager, true);
+    other_grant["registry_grant_id"] = json!(OTHER_GRANT);
+    other_claims
+        .as_object_mut()
+        .expect("claims object")
+        .extend(other_grant.as_object().expect("grant object").clone());
+    let other_actor = token(other_claims);
+    let actor = manager_token(manager, true);
+    let fx = fixture_with_task_status(status).await;
+
+    let hold_start = first_slot(&fx, OFFERING, 300, 440).await;
+    let mut held = admission(&fx, OFFERING, hold_start);
+    held["manager"] = json!("schedulingManager");
+    let (status, hold) = fx
+        .post("/v1/holds", &actor, "assisted-hold", held.clone())
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{hold}");
+    let (status, replay) = fx
+        .post("/v1/holds", &actor, "assisted-hold", held.clone())
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{replay}");
+    assert_eq!(replay["holdId"], hold["holdId"]);
+    let (status, refusal) = fx
+        .post("/v1/holds", &other_actor, "assisted-hold", held)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refusal}");
+    assert_eq!(refusal["code"], "operation.not-authorized", "{refusal}");
+
+    let start = first_slot(&fx, OFFERING, 500, 660).await;
+    let mut request = admission(&fx, OFFERING, start);
+    request["manager"] = json!("schedulingManager");
+    let body = json!({"hold": null, "admission": request});
+    let (status, created) = fx
+        .post("/v1/appointments", &actor, "assisted-create", body.clone())
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (status, refusal) = fx
+        .post(
+            "/v1/appointments",
+            &other_actor,
+            "assisted-create",
+            body.clone(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refusal}");
+    assert_eq!(refusal["code"], "operation.not-authorized", "{refusal}");
+    // The refusal leaves the original receipt in place for its own manager.
+    let (status, replay) = fx
+        .post("/v1/appointments", &actor, "assisted-create", body)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{replay}");
+    assert_eq!(replay["appointmentId"], created["appointmentId"]);
+
+    let claims: i64 = fx
+        .admin
+        .query_one(
+            "SELECT count(*) FROM scheduling_claims WHERE owner_subject='assisted-actor'",
+            &[],
+        )
+        .await
+        .expect("count the assisted claims")
+        .get(0);
+    assert_eq!(claims, 2, "no replay wrote a second effect");
+}
+
+#[tokio::test]
 async fn declared_party_and_typed_references_survive_hold_confirmation_and_reschedule() {
     let fx = fixture().await;
     let reference = organization_reference("organization-17");

@@ -4396,11 +4396,15 @@ async fn replay_stored_attempt(
         None
     };
     if let Some(claim_id) = claim_id {
+        // The receipt is the verified owner's, and for an assisted claim
+        // only under the same source-bound manager: the request hash covers
+        // the manager selector, not the manager a grant signs.
         let owned = transaction
             .claim_in_transaction(claim_id)
             .await?
             .is_some_and(|claim| {
                 claim.is_owned_by(commitment.actor_issuer, commitment.actor_subject)
+                    && claim.source_manager == commitment.source_manager
             });
         if !owned {
             return Ok(Some(ReplayOutcome::Refused(CommitError::Unauthorized)));

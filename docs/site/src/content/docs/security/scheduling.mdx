@@ -62,6 +62,8 @@ callers holding bearer tokens from a configured issuer.
   Declared issuer and key addresses are trusted on the operator's word (SCHEDULING-RES-10).
   Scheduling checks a grant's status with its authority before every capacity commitment and every
   receipt replay when `taskGrantStatus` lists authorities (SCHEDULING-SEC-03).
+  An assisted replay also requires the source-bound manager the claim was written under, so a
+  receipt never passes to another manager's grant.
 - The migration credential holder is trusted to activate a package.
   The activation ledger records that an apply happened, which package, and under which role mode.
   It is not a signed approval (SCHEDULING-SEC-29 to SCHEDULING-SEC-32).
@@ -102,6 +104,9 @@ callers holding bearer tokens from a configured issuer.
     an_unreadable_clock_refuses_to_judge_an_expiry_rather_than_passing_it;
     crates/registry-scheduling/tests/postgres_commitments.rs
     configured_task_status_is_fresh_for_a_capacity_commit_and_its_replay;
+    crates/registry-scheduling/src/store.rs replay_stored_attempt;
+    crates/registry-scheduling/tests/postgres_commitments/booking_party.rs
+    an_assisted_replay_under_another_managers_grant_is_refused;
     crates/registry-schedulingctl/tests/activation_postgres.rs
     split_roles_deny_the_runtime_a_ledger_write_and_the_service_still_serves. */}
 

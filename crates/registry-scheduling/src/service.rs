@@ -1092,7 +1092,7 @@ impl SchedulingService {
             now,
             facts_revision,
         )?;
-        commitment.source_manager = source_manager;
+        commitment.source_manager = source_manager.clone();
         let (correlation, _request) = self
             .audit_request(caller, &grant, operation, now, assisted)
             .await?;
@@ -1136,6 +1136,7 @@ impl SchedulingService {
                 caller,
                 &grant,
                 &actor,
+                source_manager.as_ref(),
                 idempotency_key,
                 &request_hash,
                 "hold:create",
@@ -1185,7 +1186,7 @@ impl SchedulingService {
         // closing a hold cannot name a resource.
         let mut commitment =
             self.commitment(caller, &actor, &grant, &release_key, &request_hash, now, 0)?;
-        commitment.source_manager = source_manager;
+        commitment.source_manager = source_manager.clone();
         let (correlation, _request) = self
             .audit_named_request(
                 caller,
@@ -1202,6 +1203,7 @@ impl SchedulingService {
             caller,
             &grant,
             &actor,
+            source_manager.as_ref(),
             &release_key,
             &request_hash,
             &format!("hold:{hold_id}:release"),
@@ -1314,7 +1316,7 @@ impl SchedulingService {
             now,
             facts_revision,
         )?;
-        commitment.source_manager = source_manager;
+        commitment.source_manager = source_manager.clone();
         let (correlation, _request) = self
             .audit_named_request(caller, &grant, operation, now, assisted)
             .await?;
@@ -1364,6 +1366,7 @@ impl SchedulingService {
             caller,
             &grant,
             &actor,
+            source_manager.as_ref(),
             idempotency_key,
             &request_hash,
             &format!("hold:{hold_id}:confirm"),
@@ -1502,7 +1505,7 @@ impl SchedulingService {
             now,
             facts_revision,
         )?;
-        commitment.source_manager = source_manager;
+        commitment.source_manager = source_manager.clone();
         let (correlation, _request) = self
             .audit_request(caller, &grant, operation, now, assisted)
             .await?;
@@ -1537,6 +1540,7 @@ impl SchedulingService {
             caller,
             &grant,
             &actor,
+            source_manager.as_ref(),
             idempotency_key,
             &request_hash,
             "appointment:create",
@@ -1914,7 +1918,7 @@ impl SchedulingService {
             now,
             facts_revision,
         )?;
-        commitment.source_manager = source_manager;
+        commitment.source_manager = source_manager.clone();
         let (correlation, _request) = self
             .audit_named_request(
                 caller,
@@ -1964,6 +1968,7 @@ impl SchedulingService {
                 caller,
                 &grant,
                 &actor,
+                source_manager.as_ref(),
                 idempotency_key,
                 &request_hash,
                 &format!("appointment:{appointment_id}:reschedule"),
@@ -2038,6 +2043,7 @@ impl SchedulingService {
                 caller,
                 &grant,
                 &actor,
+                None,
                 idempotency_key,
                 &request_hash,
                 &format!("appointment:{appointment_id}:attendance"),
@@ -2111,7 +2117,7 @@ impl SchedulingService {
             now,
             0,
         )?;
-        commitment.source_manager = source_manager;
+        commitment.source_manager = source_manager.clone();
         let (correlation, _request) = self
             .audit_named_request(
                 caller,
@@ -2139,6 +2145,7 @@ impl SchedulingService {
                 caller,
                 &grant,
                 &actor,
+                source_manager.as_ref(),
                 idempotency_key,
                 &request_hash,
                 &format!("appointment:{appointment_id}:cancel"),
@@ -2937,6 +2944,7 @@ impl SchedulingService {
         caller: &Caller,
         grant: &GrantClaims,
         actor: &str,
+        source_manager: Option<&SourceBoundManager>,
         idempotency_key: &str,
         request_hash: &str,
         scope: &str,
@@ -3038,7 +3046,10 @@ impl SchedulingService {
                         facts_revision,
                     );
                     match receipt {
-                        Ok(commitment) => {
+                        Ok(mut commitment) => {
+                            // A concurrent identical winner is replayed only
+                            // under the manager this commitment presented.
+                            commitment.source_manager = source_manager.cloned();
                             match self
                                 .store
                                 .record_refused_attempt(
@@ -3072,6 +3083,16 @@ impl SchedulingService {
                                     problem = problem_of(&failure);
                                     check = None;
                                     response = Unanswered::Unfinished(key_refusal_reason(&failure));
+                                }
+                                // The key holds a receipt this caller may not
+                                // replay: one written under another source
+                                // manager, or for an owner since erased. The
+                                // refusal stands and is audited as decided;
+                                // the stored receipt stays with its owner.
+                                Err(CommitError::Unauthorized) => {
+                                    tracing::debug!(
+                                        "the refused attempt's key holds a receipt this caller may not replay"
+                                    );
                                 }
                                 Err(failure) => {
                                     tracing::error!(%failure, "the refused attempt receipt could not be recorded");

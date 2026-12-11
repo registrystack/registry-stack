@@ -6,6 +6,10 @@
   or `cnf` with HTTP 401 under the `delegation` or `sender-constraint` check,
   because it declares no delegation and checks no proof of possession.
 
+- An exact retry of an assisted hold or appointment commitment recovers its
+  receipt only under the claim's source-bound manager. The same actor retrying
+  under another manager's grant answers `operation.not-authorized`.
+
 - `authentication.oidc.availabilityScope` admits `GET /v1/availability`
   only, for a public Registry Session function. The scope reaches every
   published offering in the deployment, so restrict at the issuer which
