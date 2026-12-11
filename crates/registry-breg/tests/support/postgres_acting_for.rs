@@ -4033,10 +4033,10 @@ async fn real_postgres_acting_for_headerless_rebase_cannot_move_a_party_recorded
     assert_eq!(s, StatusCode::NOT_FOUND, "{refused}");
     assert_eq!(refused["code"], "resource.not-found");
 
-    // The owner-role entry is membership-bounded on facility but bounded by
-    // a claim on organization, so the header does not narrow the
-    // organization reference: Start for A accepts B's organization, and so
-    // does a Rebase with the header for A. The Proposal keeps party A.
+    // A draft's create key is checked at Submit, not at Start or Rebase:
+    // Start for A accepts B's organization, and so does a Rebase with the
+    // header for A. The Proposal keeps party A, and its Submit is refused
+    // (see the create-keyed test below).
     let (s, _, started_b) = fixture
         .send(
             Method::POST,
@@ -4077,6 +4077,179 @@ async fn real_postgres_acting_for_headerless_rebase_cannot_move_a_party_recorded
         "{rebased}"
     );
     assert_eq!(rebased["actingFor"], org_a.as_str(), "{rebased}");
+
+    fixture.database.cleanup().await;
+}
+
+/// A project in which the member may also rebase `propose-facility`.
+fn member_rebase_project() -> Value {
+    let mut project = acting_for_project();
+    project["accessProfiles"]["member"]["permissions"]["proposals"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|grant| grant["action"] == "propose-facility")
+        .for_each(|grant| {
+            grant["operations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("rebase"))
+        });
+    project
+}
+
+/// A membership-bounded create keyed to another party than the one named is
+/// refused at Submit, before any Apply can commit it, and at write time for
+/// an immediate Action. A draft may hold such a key until then, as a
+/// headerless draft may hold a key outside the caller's memberships.
+#[tokio::test]
+async fn real_postgres_acting_for_create_keyed_to_another_party_is_refused_before_apply() {
+    let fixture = ActingForFixture::create_with(member_rebase_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-ck", "membership:use");
+    let org_a = fixture
+        .create_org_with_owner(&steward, "CK Org A", Some("member-ck"), "ck-org-a")
+        .await;
+    let org_b = fixture
+        .create_org_with_owner(&steward, "CK Org B", Some("member-ck"), "ck-org-b")
+        .await;
+    let org_c = fixture
+        .create_org_with_owner(&steward, "CK Org C", Some("member-ck"), "ck-org-c")
+        .await;
+    for (org, key) in [(&org_a, "ck-mem-a"), (&org_b, "ck-mem-b")] {
+        fixture
+            .create_membership(&steward, org, "member-ck", true, None, None, key)
+            .await;
+    }
+    let start = |key: &'static str, organization: String, party: Option<String>| {
+        let member = member.clone();
+        let fixture = &fixture;
+        async move {
+            let mut headers = vec![("idempotency-key", key)];
+            if let Some(party) = party.as_deref() {
+                headers.push(("registry-acting-for", party));
+            }
+            let (s, h, started) = fixture
+                .send(
+                    Method::POST,
+                    "/v1/actions/propose-facility/proposals?accessProfile=member",
+                    &member,
+                    &headers,
+                    Some(json!({"input": {"organization": organization, "label": "Keyed"}})),
+                )
+                .await;
+            assert_eq!(s, StatusCode::CREATED, "{started}");
+            (started["id"].as_str().unwrap().to_owned(), etag_of(&h))
+        }
+    };
+    let member_send = |method: Method,
+                       path: String,
+                       key: &'static str,
+                       etag: Option<String>,
+                       party: Option<String>,
+                       body: Option<Value>| {
+        let member = member.clone();
+        let fixture = &fixture;
+        async move {
+            let mut headers = vec![("idempotency-key", key)];
+            if let Some(etag) = etag.as_deref() {
+                headers.push(("if-match", etag));
+            }
+            if let Some(party) = party.as_deref() {
+                headers.push(("registry-acting-for", party));
+            }
+            fixture.send(method, &path, &member, &headers, body).await
+        }
+    };
+    let member_etag = |id: String, party: Option<String>| {
+        let member = member.clone();
+        let fixture = &fixture;
+        async move {
+            let mut headers = Vec::new();
+            if let Some(party) = party.as_deref() {
+                headers.push(("registry-acting-for", party));
+            }
+            let (s, h, got) = fixture
+                .send(
+                    Method::GET,
+                    &format!("/v1/proposals/{id}?accessProfile=member"),
+                    &member,
+                    &headers,
+                    None,
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{got}");
+            etag_of(&h)
+        }
+    };
+
+    // Immediate Action: refused at write time.
+    let (s, _, refused) = member_send(
+        Method::POST,
+        "/v1/actions/register-facility?accessProfile=member".into(),
+        "ck-act",
+        None,
+        Some(org_a.clone()),
+        Some(json!({"input": {"organization": org_b, "label": "Keyed"}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(refused["code"], "precondition.failed");
+
+    // Start for A with a create keyed to B is a draft; its Submit is refused
+    // with the same answer a headerless draft keyed outside the caller's
+    // memberships gets.
+    let (id, etag) = start("ck-start-b", org_b.clone(), Some(org_a.clone())).await;
+    let (s, _, refused) = member_send(
+        Method::POST,
+        format!("/v1/proposals/{id}/submit?accessProfile=member"),
+        "ck-submit-b",
+        Some(etag),
+        Some(org_a.clone()),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(refused["code"], "precondition.failed");
+    let (unheld, etag) = start("ck-start-c", org_c.clone(), None).await;
+    let (s, _, refused) = member_send(
+        Method::POST,
+        format!("/v1/proposals/{unheld}/submit?accessProfile=member"),
+        "ck-submit-c",
+        Some(etag),
+        None,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(refused["code"], "precondition.failed");
+
+    // A submitted Proposal keyed to A is not rebased onto B. Revise and
+    // Rebase return a Proposal to draft, so any changed key meets the
+    // Submit check again before an Apply.
+    let (id, etag) = start("ck-start-a", org_a.clone(), Some(org_a.clone())).await;
+    let (s, _, submitted) = member_send(
+        Method::POST,
+        format!("/v1/proposals/{id}/submit?accessProfile=member"),
+        "ck-submit-a",
+        Some(etag),
+        Some(org_a.clone()),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{submitted}");
+    let etag = member_etag(id.clone(), Some(org_a.clone())).await;
+    let (s, _, refused) = member_send(
+        Method::POST,
+        format!("/v1/proposals/{id}/rebase?accessProfile=member"),
+        "ck-rebase-b",
+        Some(etag),
+        Some(org_a.clone()),
+        Some(json!({"input": {"organization": org_b, "label": "Keyed"}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(refused["code"], "precondition.failed");
 
     fixture.database.cleanup().await;
 }
