@@ -1462,6 +1462,35 @@ pub async fn plan(
     let default_trigger_grant = activation::default_trigger_grant_to_current_user(&*client, &l)
         .await
         .map_err(|_| fail("inspect migration default grants"))?;
+    // Apply registers every configured state key version in the control row
+    // permanently, so the plan compares the configured versions with the ones
+    // registered there. A read that fails or holds no commitment map leaves
+    // the registration unverified, never registered.
+    let state_keys = if active.is_some() {
+        match client
+            .query_one(
+                &format!(
+                    "SELECT state_key_commitments FROM {}.control WHERE id",
+                    runtime.namespace
+                ),
+                &[],
+            )
+            .await
+        {
+            Ok(row) => match row
+                .try_get::<_, serde_json::Value>(0)
+                .ok()
+                .and_then(|registered| store.unregistered_state_key_versions(&registered))
+            {
+                Some(versions) if versions.is_empty() => StateKeyRegistration::Registered,
+                Some(versions) => StateKeyRegistration::Unregistered(versions),
+                None => StateKeyRegistration::Unverified,
+            },
+            Err(_) => StateKeyRegistration::Unverified,
+        }
+    } else {
+        StateKeyRegistration::NotObserved
+    };
     let reasons = unattended_reasons(
         active.is_some(),
         &changes,
@@ -1469,6 +1498,7 @@ pub async fn plan(
         roles_current,
         default_trigger_grant.as_ref(),
         held_runs,
+        &state_keys,
     );
     Ok(
         serde_json::json!({"databaseId":d.database_id,"workflowsDigest":workflows.digest(),"workflows":changes,"active":active,"minimumObservationIntervalSeconds":runtime.minimum_observation_interval_seconds,"schema":{"applied":schema.applied,"pending":schema.pending},"runtimeRole":d.runtime_role,"appliesUnattended":reasons.is_empty(),"unattendedReasons":reasons}),
@@ -1481,6 +1511,17 @@ enum HeldRuns {
     NotObserved,
     Observed(usize),
     /// The observation `deployment-status` makes was refused.
+    Unverified,
+}
+/// What the plan learned about the state key versions apply would register.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StateKeyRegistration {
+    /// Not observed: the database has no activation, which needs a person.
+    NotObserved,
+    Registered,
+    /// Configured versions the control row does not register yet.
+    Unregistered(Vec<u32>),
+    /// The registered versions could not be read.
     Unverified,
 }
 /// One reason a plan needs a person. The path names the plan member that
@@ -1502,6 +1543,7 @@ fn unattended_reasons(
     roles_current: bool,
     default_trigger_grant: Option<&activation::DefaultTriggerGrant>,
     held_runs: HeldRuns,
+    state_keys: &StateKeyRegistration,
 ) -> Vec<UnattendedReason> {
     let mut reasons = Vec::new();
     if !active {
@@ -1569,6 +1611,40 @@ fn unattended_reasons(
             message: "the plan could not complete the deployment check `deployment-status` runs, because it refused this deployment or the database did not answer, so it could not look for runs this version holds; run `coordinatorctl deployment-status` to see why"
                 .to_owned(),
         }),
+    }
+    // Only a plan without an activation leaves the registration unobserved,
+    // and that plan already needs a person.
+    match state_keys {
+        StateKeyRegistration::Registered => {}
+        StateKeyRegistration::NotObserved if !active => {}
+        StateKeyRegistration::Unregistered(versions) => {
+            let listed = versions
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let noun = if versions.len() == 1 {
+                "version"
+            } else {
+                "versions"
+            };
+            reasons.push(UnattendedReason {
+                code: "coordinator.unattended.state-key-registration",
+                path: "deployment.stateKeys",
+                message: format!(
+                    "apply would register state key {noun} {listed} in the database permanently, so every later runtime file must carry {}; a person reviews a key custody change",
+                    if versions.len() == 1 { "it" } else { "them" }
+                ),
+            });
+        }
+        StateKeyRegistration::NotObserved | StateKeyRegistration::Unverified => {
+            reasons.push(UnattendedReason {
+                code: "coordinator.unattended.state-key-registration",
+                path: "deployment.stateKeys",
+                message: "the plan could not read the state key versions the database registers, so it cannot tell whether apply would register one; run `coordinatorctl deployment-status` to see why"
+                    .to_owned(),
+            })
+        }
     }
     reasons
 }
@@ -1727,6 +1803,54 @@ mod tests {
     };
     use crate::definition::Definition;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn unattended_reasons_need_a_person_for_an_unregistered_or_unread_state_key() {
+        use super::{unattended_reasons, HeldRuns, StateKeyRegistration};
+        let reasons = |active, state_keys| {
+            unattended_reasons(
+                active,
+                &[],
+                &[],
+                true,
+                None,
+                HeldRuns::Observed(0),
+                &state_keys,
+            )
+        };
+        assert!(reasons(true, StateKeyRegistration::Registered).is_empty());
+        let unregistered = reasons(true, StateKeyRegistration::Unregistered(vec![2]));
+        assert_eq!(unregistered.len(), 1);
+        assert_eq!(
+            unregistered[0].code,
+            "coordinator.unattended.state-key-registration"
+        );
+        assert_eq!(unregistered[0].path, "deployment.stateKeys");
+        assert!(unregistered[0]
+            .message
+            .starts_with("apply would register state key version 2 "));
+        let several = reasons(true, StateKeyRegistration::Unregistered(vec![2, 3]));
+        assert!(several[0]
+            .message
+            .starts_with("apply would register state key versions 2, 3 "));
+        // An unread registration, or an unobserved one beside an activation, is
+        // never read as registered.
+        for state_keys in [
+            StateKeyRegistration::Unverified,
+            StateKeyRegistration::NotObserved,
+        ] {
+            let unread = reasons(true, state_keys);
+            assert_eq!(unread.len(), 1);
+            assert_eq!(
+                unread[0].code,
+                "coordinator.unattended.state-key-registration"
+            );
+        }
+        // Without an activation the initial activation is the reason.
+        let initial = reasons(false, StateKeyRegistration::NotObserved);
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].code, "coordinator.unattended.initial-activation");
+    }
 
     #[test]
     fn verify_full_reaches_the_verified_tls_pool() {

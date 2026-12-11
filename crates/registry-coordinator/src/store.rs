@@ -1171,6 +1171,17 @@ impl Store {
             allow_new,
         )
     }
+    /// The configured state key versions the control row's custody does not
+    /// register yet, which apply would register. `None` when that custody is
+    /// not a commitment map.
+    pub(crate) fn unregistered_state_key_versions(
+        &self,
+        state_key_commitments: &Value,
+    ) -> Option<Vec<u32>> {
+        self.security
+            .keys
+            .unregistered_versions(&self.security.database_id, state_key_commitments)
+    }
     fn admission_key_marker(&self) -> String {
         self.security.keys.commitment(
             "admission-key-custody",

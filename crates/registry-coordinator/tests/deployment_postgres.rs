@@ -4043,6 +4043,54 @@ async fn initial_only_apply_refuses_an_activation_since_plan_and_keeps_ordinary_
     f.stop().await;
 }
 
+/// Apply registers every configured state key version in the control row,
+/// permanently, so a version the database has not registered needs a person
+/// at plan even while the active version stays registered.
+#[tokio::test]
+async fn an_unregistered_state_key_version_needs_a_person_at_plan_until_apply_registers_it() {
+    let mut f = TwoFlowFixture::start().await;
+    let pin = f.pin(&f.delayed_project, "delayed");
+    let (path, _, _) = f.runtime("state-keys.yaml", json!([pin.clone()]));
+    local_cli(&path, "apply", true);
+    let healthy = local_cli(&path, "plan", true);
+    assert_eq!(healthy["appliesUnattended"], true, "{healthy:#}");
+
+    // The operator adds version 2 and keeps version 1 active.
+    private(&f.root_path.join("state-key-2"), &ROTATED_STATE_KEY);
+    f.doc["deployment"]["stateKeys"]["2"] = json!({"keyRef":"secret:file/state-key-2"});
+    let (added, _, _) = f.runtime("state-keys-added.yaml", json!([pin]));
+    let planned = local_cli(&added, "plan", true);
+    assert!(
+        planned["workflows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|workflow| workflow["change"] == "unchanged"),
+        "{planned:#}"
+    );
+    assert_eq!(planned["appliesUnattended"], false, "{planned:#}");
+    let reasons = planned["unattendedReasons"].as_array().unwrap();
+    assert_eq!(reasons.len(), 1, "{planned:#}");
+    assert_eq!(
+        reasons[0]["code"],
+        "coordinator.unattended.state-key-registration"
+    );
+    assert_eq!(reasons[0]["path"], "deployment.stateKeys");
+    let message = reasons[0]["message"].as_str().unwrap();
+    assert!(message.contains("version 2"), "{message}");
+    assert!(!message.contains("version 1"), "{message}");
+    for secret in f.custody_secrets().await {
+        assert!(!planned.to_string().contains(&secret), "{planned:#}");
+    }
+
+    let applied = local_cli(&added, "apply", true);
+    assert_eq!(applied["workflowsDigest"], planned["workflowsDigest"]);
+    let registered = local_cli(&added, "plan", true);
+    assert_eq!(registered["appliesUnattended"], true, "{registered:#}");
+    assert_eq!(registered["unattendedReasons"], json!([]));
+    f.stop().await;
+}
+
 /// Apply refuses a default privilege of the migration role that grants the
 /// runtime role TRIGGER on the tables it creates, so a plan whose workflows
 /// are all unchanged needs a person exactly there. The migration role's
