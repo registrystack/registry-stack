@@ -1578,6 +1578,7 @@ impl MutationTransaction {
         run: &crate::ingestion_store::IngestionRunRecord,
         chunk_index: i64,
         reason: crate::ingestion_store::IngestionBlockedReason,
+        acting_for_reference: Option<&str>,
         correlation: &RequestCorrelation,
     ) -> Result<(IngestionRefusal, Option<Value>), MutationError> {
         let (outcome, refusal) = match reason {
@@ -1615,6 +1616,7 @@ impl MutationTransaction {
             &audited_run,
             &self.expected.package_digest,
             &run.created_principal_reference,
+            acting_for_reference,
             Some(&correlation.request_id().to_string()),
         );
         Ok((refusal, Some(blocked_record)))
@@ -1687,6 +1689,19 @@ impl MutationTransaction {
         // digest refuses divergent bytes, and a changed active package blocks
         // the run instead of reinterpreting the remaining source bytes.
         let mut ingestion_run = None;
+        let ingestion_acting_for_reference = request
+            .claims
+            .acting_for()
+            .filter(|_| request.ingestion.is_some())
+            .map(|party| {
+                crate::audit::acting_for_reference(
+                    &self.audit.profile().key_hasher(),
+                    &self.expected.activation_id,
+                    party,
+                )
+                .map_err(|_| MutationError::Unavailable)
+            })
+            .transpose()?;
         if let Some(chunk_binding) = request.ingestion {
             if !chunk_binding.shape_is_valid() {
                 return Err(MutationError::InvalidRequest);
@@ -1740,6 +1755,7 @@ impl MutationTransaction {
                         &run,
                         chunk_binding.chunk_index,
                         &run.created_principal_reference,
+                        ingestion_acting_for_reference.as_deref(),
                         Some(&request.correlation.request_id().to_string()),
                     )
                 });
@@ -1794,6 +1810,7 @@ impl MutationTransaction {
                         &run,
                         chunk_binding.chunk_index,
                         crate::ingestion_store::IngestionBlockedReason::ActivePackageChanged,
+                        ingestion_acting_for_reference.as_deref(),
                         &request.correlation,
                     )
                     .await?;
@@ -1841,6 +1858,7 @@ impl MutationTransaction {
                             &run,
                             chunk_binding.chunk_index,
                             crate::ingestion_store::IngestionBlockedReason::ImportAuthorityClosed,
+                            ingestion_acting_for_reference.as_deref(),
                             &request.correlation,
                         )
                         .await?;
@@ -2303,6 +2321,7 @@ impl MutationTransaction {
                 &audited_run,
                 &self.expected.package_digest,
                 &chunk_binding.created_principal_reference,
+                ingestion_acting_for_reference.as_deref(),
                 Some(&request.correlation.request_id().to_string()),
             ));
         }
@@ -2673,6 +2692,8 @@ pub enum MutationError {
     ProposalReviewResultMismatch,
     #[error("mutation conflicts with current state")]
     Conflict,
+    #[error("membership validity window overlaps an active row")]
+    MembershipValidityOverlap,
     /// A Proposal application reached a PostgreSQL unique constraint. The
     /// public problem stays the generic value-free mutation conflict, while
     /// the Proposal controller may durably close this exact Apply attempt.
@@ -2797,6 +2818,7 @@ impl MutationError {
             | Self::ProposalTargetChanged
             | Self::ProposalReviewResultMismatch
             | Self::Conflict
+            | Self::MembershipValidityOverlap
             | Self::ProposalUniqueConflict
             | Self::ProposalRejected
             | Self::ProposalSubjectChanged
@@ -5178,12 +5200,22 @@ fn map_database_error(error: tokio_postgres::Error) -> MutationError {
         {
             MutationError::RetryableConflict
         }
+        Some(code) if code == &SqlState::EXCLUSION_VIOLATION => {
+            if error
+                .as_db_error()
+                .and_then(|db| db.constraint())
+                .is_some_and(|name| name.starts_with("breg_membership_window_"))
+            {
+                MutationError::MembershipValidityOverlap
+            } else {
+                MutationError::Conflict
+            }
+        }
         Some(code)
             if code == &SqlState::UNIQUE_VIOLATION
                 || code == &SqlState::FOREIGN_KEY_VIOLATION
                 || code == &SqlState::CHECK_VIOLATION
-                || code == &SqlState::NOT_NULL_VIOLATION
-                || code == &SqlState::EXCLUSION_VIOLATION =>
+                || code == &SqlState::NOT_NULL_VIOLATION =>
         {
             MutationError::Conflict
         }

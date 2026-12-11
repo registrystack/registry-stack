@@ -54,6 +54,8 @@ use super::{
 
 const MAX_SQL_LIMIT: usize = 1000;
 const MAX_SPATIAL_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const PARTIES_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_PARTIES_LIMIT: u16 = 50;
 /// Runtime PostgreSQL implementation of the read-only record surface.
 #[derive(Clone)]
 pub struct PostgresRecordReadService {
@@ -908,7 +910,7 @@ impl PostgresRecordReadService {
         }
         .map_err(|_| ReadServiceError::Unavailable)?;
         let now = now_unix_seconds();
-        let after = if let Some(token) = request.cursor.as_deref() {
+        let (effective_limit, after) = if let Some(token) = request.cursor.as_deref() {
             let decoded = self
                 .cursors
                 .open_external::<PartiesCursor>(token)
@@ -916,14 +918,19 @@ impl PostgresRecordReadService {
             if decoded.kind != "acting-for-parties-v1"
                 || decoded.activation_id != self.expected.activation_id
                 || decoded.principal_reference != principal_reference
-                || decoded.limit != request.limit
+                || request
+                    .limit
+                    .is_some_and(|explicit| decoded.limit != explicit)
                 || decoded.expires_at_unix_seconds <= now
             {
                 return Err(ReadServiceError::CursorInvalid);
             }
-            Some((decoded.after_record_type, decoded.after_party))
+            (
+                decoded.limit,
+                Some((decoded.after_record_type, decoded.after_party)),
+            )
         } else {
-            None
+            (request.limit.unwrap_or(DEFAULT_PARTIES_LIMIT), None)
         };
 
         let _attempt = crate::audit::begin_acting_for_parties_pre_io_audit(
@@ -935,9 +942,18 @@ impl PostgresRecordReadService {
         .await
         .map_err(|_| ReadServiceError::Unavailable)?;
 
-        let mut grouped: BTreeMap<(String, Uuid), Vec<crate::api::ActingForPartySource>> =
+        let limit = usize::from(effective_limit);
+        let mut parties = Vec::with_capacity(limit);
+        let mut has_more = false;
+        let mut sources_by_key_type: BTreeMap<&str, Vec<&crate::api::ActingForSourceQuery>> =
             BTreeMap::new();
-        if !request.sources.is_empty() {
+        for source in &request.sources {
+            sources_by_key_type
+                .entry(source.key_record_type.as_str())
+                .or_default()
+                .push(source);
+        }
+        if !sources_by_key_type.is_empty() {
             let client = self
                 .pool
                 .get()
@@ -952,60 +968,113 @@ impl PostgresRecordReadService {
             )
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
+            guarded
+                .set_statement_budget(PARTIES_STATEMENT_TIMEOUT)
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
             let transaction = guarded.transaction();
-            for source in &request.sources {
-                let Some(first_profile) = source.admitted_profiles.first() else {
-                    continue;
-                };
-                transaction
-                    .execute_typed(
-                        "SELECT set_config('registry.principal', $1, true),
-                                set_config('registry.access_profile', $2, true),
-                                set_config('registry.active_package_revision', $3, true),
-                                set_config('registry.acting_for', '', true)",
-                        &[
-                            (&principal, Type::TEXT),
-                            (&first_profile.as_str(), Type::TEXT),
-                            (&self.expected.activation_id, Type::TEXT),
-                        ],
-                    )
-                    .await
+            for (key_record_type, group_sources) in sources_by_key_type {
+                if let Some((after_type, _)) = &after {
+                    if key_record_type < after_type.as_str() {
+                        continue;
+                    }
+                }
+                let after_party: Option<Uuid> = after
+                    .as_ref()
+                    .filter(|(after_type, _)| after_type.as_str() == key_record_type)
+                    .map(|(_, party)| *party);
+                let fetch_limit = i64::try_from(limit.saturating_sub(parties.len()) + 1)
                     .map_err(|_| ReadServiceError::Unavailable)?;
-                let helper = crate::membership::parties_function_name(&source.source_record_type);
-                let rows = transaction
-                    .query(
-                        &format!(
-                            "SELECT party,
-                                    to_char(valid_from AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
-                                    to_char(valid_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
-                               FROM registry_context.{}()",
-                            quote_identifier(&helper)
-                        ),
-                        &[],
-                    )
-                    .await
-                    .map_err(|_| ReadServiceError::Unavailable)?;
-                for row in rows {
-                    let party: Uuid = row.try_get(0).map_err(|_| ReadServiceError::Unavailable)?;
-                    let valid_from = row
-                        .try_get::<_, Option<String>>(1)
-                        .map_err(|_| ReadServiceError::Unavailable)?
-                        .map(|raw| normalize_rfc3339_utc(&raw))
-                        .transpose()?;
-                    let valid_until = row
-                        .try_get::<_, Option<String>>(2)
-                        .map_err(|_| ReadServiceError::Unavailable)?
-                        .map(|raw| normalize_rfc3339_utc(&raw))
-                        .transpose()?;
-                    grouped
-                        .entry((source.key_record_type.clone(), party))
-                        .or_default()
-                        .push(crate::api::ActingForPartySource {
-                            record_type: source.source_record_type.clone(),
-                            profiles: source.admitted_profiles.clone(),
-                            valid_from,
-                            valid_until,
-                        });
+                let mut grouped: BTreeMap<Uuid, Vec<crate::api::ActingForPartySource>> =
+                    BTreeMap::new();
+                for source in group_sources {
+                    let Some(first_profile) = source.admitted_profiles.first() else {
+                        continue;
+                    };
+                    transaction
+                        .execute_typed(
+                            "SELECT set_config('registry.principal', $1, true),
+                                    set_config('registry.access_profile', $2, true),
+                                    set_config('registry.active_package_revision', $3, true),
+                                    set_config('registry.acting_for', '', true)",
+                            &[
+                                (&principal, Type::TEXT),
+                                (&first_profile.as_str(), Type::TEXT),
+                                (&self.expected.activation_id, Type::TEXT),
+                            ],
+                        )
+                        .await
+                        .map_err(|_| ReadServiceError::Unavailable)?;
+                    let helper =
+                        crate::membership::parties_function_name(&source.source_record_type);
+                    let rows = transaction
+                        .query(
+                            &format!(
+                                "SELECT party,
+                                        to_char(valid_from AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
+                                        to_char(valid_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+                                   FROM registry_context.{}()
+                                  WHERE ($1::uuid IS NULL OR party > $1)
+                                  ORDER BY party ASC, valid_from ASC NULLS FIRST, valid_until ASC NULLS FIRST
+                                  LIMIT $2",
+                                quote_identifier(&helper)
+                            ),
+                            &[&after_party, &fetch_limit],
+                        )
+                        .await
+                        .map_err(|_| ReadServiceError::Unavailable)?;
+                    for row in rows {
+                        let party: Uuid =
+                            row.try_get(0).map_err(|_| ReadServiceError::Unavailable)?;
+                        let valid_from = row
+                            .try_get::<_, Option<String>>(1)
+                            .map_err(|_| ReadServiceError::Unavailable)?
+                            .map(|raw| normalize_rfc3339_utc(&raw))
+                            .transpose()?;
+                        let valid_until = row
+                            .try_get::<_, Option<String>>(2)
+                            .map_err(|_| ReadServiceError::Unavailable)?
+                            .map(|raw| normalize_rfc3339_utc(&raw))
+                            .transpose()?;
+                        grouped
+                            .entry(party)
+                            .or_default()
+                            .push(crate::api::ActingForPartySource {
+                                record_type: source.source_record_type.clone(),
+                                profiles: source.admitted_profiles.clone(),
+                                valid_from,
+                                valid_until,
+                            });
+                    }
+                }
+                for (party, mut sources) in grouped {
+                    if parties.len() == limit {
+                        has_more = true;
+                        break;
+                    }
+                    sources.sort_by(|left, right| {
+                        (
+                            &left.record_type,
+                            &left.valid_from,
+                            &left.valid_until,
+                            &left.profiles,
+                        )
+                            .cmp(&(
+                                &right.record_type,
+                                &right.valid_from,
+                                &right.valid_until,
+                                &right.profiles,
+                            ))
+                    });
+                    sources.dedup();
+                    parties.push(crate::api::ActingForParty {
+                        party,
+                        record_type: key_record_type.to_owned(),
+                        sources,
+                    });
+                }
+                if has_more {
+                    break;
                 }
             }
             guarded
@@ -1013,41 +1082,6 @@ impl PostgresRecordReadService {
                 .await
                 .map_err(|_| ReadServiceError::Unavailable)?;
             session.disarm();
-        }
-
-        let mut parties = Vec::new();
-        let limit = usize::from(request.limit);
-        let mut has_more = false;
-        for ((record_type, party), mut sources) in grouped {
-            if let Some((after_type, after_party)) = &after {
-                if (&record_type, &party) <= (after_type, after_party) {
-                    continue;
-                }
-            }
-            if parties.len() == limit {
-                has_more = true;
-                break;
-            }
-            sources.sort_by(|left, right| {
-                (
-                    &left.record_type,
-                    &left.valid_from,
-                    &left.valid_until,
-                    &left.profiles,
-                )
-                    .cmp(&(
-                        &right.record_type,
-                        &right.valid_from,
-                        &right.valid_until,
-                        &right.profiles,
-                    ))
-            });
-            sources.dedup();
-            parties.push(crate::api::ActingForParty {
-                party,
-                record_type,
-                sources,
-            });
         }
 
         let next_cursor = if has_more {
@@ -1061,7 +1095,7 @@ impl PostgresRecordReadService {
                         kind: "acting-for-parties-v1".to_owned(),
                         activation_id: self.expected.activation_id.clone(),
                         principal_reference,
-                        limit: request.limit,
+                        limit: effective_limit,
                         expires_at_unix_seconds,
                         after_record_type: last.record_type.clone(),
                         after_party: last.party,

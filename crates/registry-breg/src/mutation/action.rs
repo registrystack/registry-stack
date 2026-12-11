@@ -338,9 +338,9 @@ impl MutationTransaction {
                     | MutationError::TimerGenerationUnsupported => Ok(
                         TimerActionDisposition::Refused(TimerRefusalOutcome::DeclaredRefusal),
                     ),
-                    MutationError::Conflict => Ok(TimerActionDisposition::Refused(
-                        TimerRefusalOutcome::EffectConflict,
-                    )),
+                    MutationError::Conflict | MutationError::MembershipValidityOverlap => Ok(
+                        TimerActionDisposition::Refused(TimerRefusalOutcome::EffectConflict),
+                    ),
                     other => Err(other),
                 }
             }

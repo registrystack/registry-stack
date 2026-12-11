@@ -6,11 +6,13 @@ use super::*;
 
 /// Admit the caller to the thread of Proposal `id`, and confirm the
 /// Proposal is visible to them before any part of the request is read.
+#[allow(clippy::too_many_arguments)]
 async fn admit(
     service: &HttpService,
     id: &str,
     claims: &VerifiedRequestClaims,
     selected: Result<Option<String>, ()>,
+    headers: &HeaderMap,
     method: HttpMethod,
     correlation: &RequestCorrelation,
 ) -> Result<(Uuid, CompiledAction, ProposalAuthority), Response> {
@@ -28,6 +30,7 @@ async fn admit(
         id,
         claims,
         selected.as_deref(),
+        headers,
         ProposalOperation::Message,
         method,
         correlation,
@@ -51,6 +54,7 @@ async fn caller_view(
     action: &CompiledAction,
     id: Uuid,
     claims: &VerifiedRequestClaims,
+    headers: &HeaderMap,
     authority: &ProposalAuthority,
     correlation: &RequestCorrelation,
 ) -> Response {
@@ -69,7 +73,8 @@ async fn caller_view(
             PartySelection::Exact(authority.party),
         )
     };
-    if let Some(get) = holds(ProposalOperation::Get) {
+    if let Some(mut get) = holds(ProposalOperation::Get) {
+        get.common = get.common.with_acting_for(authority.common.acting_for());
         return match mutations
             .proposal_document(id, &get, claims, correlation)
             .await
@@ -86,6 +91,7 @@ async fn caller_view(
             id.to_string(),
             claims.clone(),
             Some(format!("accessProfile={profile}&include=messages")),
+            headers.clone(),
             ProposalOperation::GetReviewContext,
             ReviewAnswers::Omitted,
             ReviewMessages::OnRequest,
@@ -110,6 +116,7 @@ pub(in crate::api) async fn write(
         &id,
         &claims,
         selected_profile(raw_query.as_deref()),
+        &headers,
         HttpMethod::Post,
         &correlation,
     )
@@ -204,12 +211,14 @@ pub(in crate::api) async fn list(
     Extension(correlation): Extension<RequestCorrelation>,
     Authenticated(claims): Authenticated,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
     let (id, _, authority) = match admit(
         &service,
         &id,
         &claims,
         proposal_admission_profile(raw_query.as_deref()),
+        &headers,
         HttpMethod::Get,
         &correlation,
     )
@@ -330,6 +339,7 @@ pub(in crate::api) async fn mark_read(
         &id,
         &claims,
         selected_profile(raw_query.as_deref()),
+        &headers,
         HttpMethod::Post,
         &correlation,
     )
@@ -405,6 +415,7 @@ pub(in crate::api) async fn mark_read(
         &action,
         id,
         &claims,
+        &headers,
         &authority,
         &correlation,
     )

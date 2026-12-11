@@ -129,6 +129,7 @@ fn route_set(service: Arc<HttpService>) -> Router {
         .route("/openapi.json", get(openapi))
         .route("/v1/registry", get(registry_metadata))
         .route("/v1/schemas/{record_type_id}", get(record_schema))
+        .route_layer(middleware::from_fn(acting_for::refuse_not_applicable_layer))
         .route("/v1/acting-for/parties", get(acting_for::list_parties));
 
     for route in &service.registry.routes().routes {
@@ -271,6 +272,7 @@ fn route_set(service: Arc<HttpService>) -> Router {
         .merge(statistics::routes(&service))
         .merge(external_views::routes(&service.registry))
         .merge(ingestion::routes(&service))
+        .route_layer(middleware::from_fn(acting_for::enforce_acting_for_header))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&service),
             refuse_head,
@@ -339,6 +341,7 @@ pub(crate) fn authenticated_router_with_listener(
         authenticated.merge(
             Router::new()
                 .route("/v1/review-completions", post(review_completion))
+                .route_layer(middleware::from_fn(acting_for::refuse_not_applicable_layer))
                 .with_state(service),
         )
     } else {
@@ -6598,6 +6601,9 @@ fn mutation_problem_response(error: MutationError) -> Response {
         }
         MutationError::Conflict | MutationError::ProposalUniqueConflict => {
             fixed_problem(ProblemCode::MutationConflict)
+        }
+        MutationError::MembershipValidityOverlap => {
+            fixed_problem(ProblemCode::MembershipValidityOverlap)
         }
         MutationError::ProposalRejected => fixed_problem(ProblemCode::ProposalRejected),
         MutationError::ProposalSubjectNotCaller => refusal_problem(
