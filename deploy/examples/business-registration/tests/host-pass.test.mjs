@@ -460,5 +460,13 @@ test('a Coordinator call preserves the platform headers from Session without a p
   const seen = new Map(globalThis.referenceHandled[0].headers)
   assert.equal(seen.get('registry-call-pass'), undefined)
   assert.equal(seen.get('authorization'), undefined)
-  for (const [name, value] of Object.entries(headers)) assert.equal(seen.get(name), value, name)
+  for (const [name, value] of Object.entries(headers)) {
+    // The host forwards the budget left after the time it already spent, so it may be lower.
+    if (name === 'registry-call-timeout') {
+      const left = Number(seen.get(name))
+      assert.ok(Number.isInteger(left) && left > 0 && left <= Number(value), name)
+    } else {
+      assert.equal(seen.get(name), value, name)
+    }
+  }
 })

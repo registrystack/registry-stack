@@ -788,7 +788,15 @@ test('the page listener hands a function every header as it was sent', async t =
   const page = await (await fetch(host.functionsOrigin + route, { method: 'POST', body: '{}', headers })).json()
   assert.equal(page.native, true)
   assert.equal(page.runtime, false)
-  for (const [name, value] of Object.entries(headers)) assert.equal(page.headers[name], value, name)
+  for (const [name, value] of Object.entries(headers)) {
+    // The host forwards the budget left after the time it already spent, so it may be lower.
+    if (name === 'registry-call-timeout') {
+      const left = Number(page.headers[name])
+      assert.ok(Number.isInteger(left) && left > 0 && left <= Number(value), name)
+    } else {
+      assert.equal(page.headers[name], value, name)
+    }
+  }
 })
 
 test('the manifest is one JSON object of at most 1 MiB, as export-preview writes it', async t => {
