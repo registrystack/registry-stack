@@ -587,6 +587,8 @@ impl Authenticator {
                         }
                         AuthenticationError::Verification(error.failed_check())
                     })?;
+                registry_platform_oidc::refuse_delegated_token(&token)
+                    .map_err(|error| AuthenticationError::Verification(error.failed_check()))?;
                 let kind = actor_kind(&token.claims, &self.claims.contextual_claims)
                     .map_err(|error| AuthenticationError::Context(error.failed_check()))?;
                 (token, None, Some(kind))
@@ -2037,6 +2039,99 @@ mod tests {
                 .authenticate(&sign(serde_json::json!({ claim: value })))
                 .await
                 .expect_err("a delegated token is refused");
+            assert_eq!(error.failed_check(), FailedCheck::Delegation, "{claim}");
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_authenticator_new_refuses_delegated_tokens() {
+        let server = wiremock::MockServer::start().await;
+        let private = registry_platform_crypto::PrivateJwk::parse(ASSERTION_AUTHORITY_PRIVATE_JWK)
+            .expect("test key parses");
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/jwks.json"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"keys": [private.public()]})),
+            )
+            .mount(&server)
+            .await;
+
+        let issuer = server.uri();
+        let jwks_uri = format!("{issuer}/jwks.json");
+        let verifier = Arc::new(TokenVerifier::new(
+            TokenVerifierConfig::access_token_profile(
+                &issuer,
+                vec!["evidence-api".to_owned()],
+                vec![jsonwebtoken::Algorithm::ES256],
+                vec!["at+jwt".to_owned()],
+            )
+            .with_allowed_clients(vec!["task-agent".to_owned()]),
+            Arc::new(JwksFetcher::new_with_fetch_url_policy(
+                jwks_uri,
+                JwksFetcherConfig::defaults(),
+                FetchUrlPolicy::https_or_loopback(),
+            )),
+        ));
+        let authenticator = Authenticator::new(
+            verifier,
+            AuthenticationClaimsConfig {
+                principal_claim: "sub".to_owned(),
+                requester_tags_claim: "evidence_tags".to_owned(),
+                evidence_audience_claim: "evidence_audience".to_owned(),
+                contextual_claims: ClaimNames::default(),
+                actor_claim: None,
+            },
+        );
+
+        let sign = |extra: serde_json::Value| {
+            let now = chrono::Utc::now().timestamp();
+            let mut claims = serde_json::json!({
+                "iss": issuer,
+                "aud": "evidence-api",
+                "sub": "agent-one",
+                "azp": "task-agent",
+                "iat": now - 1,
+                "exp": now + 298,
+                "scope": "evidence:request",
+                "registry_actor_kind": "human",
+                "evidence_audience": "https://relying.example.test",
+                "evidence_tags": ["fixture-agency"]
+            });
+            claims
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let header = URL_SAFE_NO_PAD.encode(
+                serde_json::to_vec(&serde_json::json!({
+                    "alg": "ES256",
+                    "kid": "assertion-authority-test-key",
+                    "typ": "at+jwt"
+                }))
+                .expect("header serializes"),
+            );
+            let payload =
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims serialize"));
+            let signing_input = format!("{header}.{payload}");
+            let signature = URL_SAFE_NO_PAD.encode(
+                registry_platform_crypto::sign(signing_input.as_bytes(), &private).expect("signs"),
+            );
+            format!("{signing_input}.{signature}")
+        };
+
+        authenticator
+            .authenticate(&sign(serde_json::json!({})))
+            .await
+            .expect("a direct token is admitted");
+
+        for (claim, value) in [
+            ("act", serde_json::json!({"sub": "assistant-actor"})),
+            ("may_act", serde_json::json!({"sub": "assistant-actor"})),
+        ] {
+            let error = authenticator
+                .authenticate(&sign(serde_json::json!({ claim: value })))
+                .await
+                .expect_err("Authenticator::new must refuse a delegated token");
             assert_eq!(error.failed_check(), FailedCheck::Delegation, "{claim}");
         }
     }

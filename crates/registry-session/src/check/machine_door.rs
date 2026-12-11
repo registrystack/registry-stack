@@ -77,6 +77,7 @@ impl MachineVerifier {
             .verify_with_peer_policy(token, self.peer)
             .await
             .ok()?;
+        registry_platform_oidc::refuse_delegated_token(&verified).ok()?;
         let claims = &verified.claims;
         let expected = config.machine_audience()?;
         let audience_matches = match claims.aud.as_ref()? {
@@ -107,7 +108,7 @@ impl MachineVerifier {
             || claims
                 .extra
                 .keys()
-                .any(|key| key == "act" || key == "may_act" || key.starts_with("registry_grant_"))
+                .any(|key| key.starts_with("registry_grant_"))
         {
             return None;
         }
