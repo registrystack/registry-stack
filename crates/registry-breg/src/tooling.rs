@@ -188,9 +188,10 @@ pub(crate) fn locks_or_rewrites_a_table(
 
     match change.code {
         Code::ConstraintAdded | Code::IndexAdded => true,
-        // The column arrives empty, yet its CHECK is validated against every
-        // row, a unique lookup or a spatial projection builds its index
-        // without CONCURRENTLY, and a reference validates its foreign key.
+        // The column arrives empty, yet its CHECK or pattern constraint is
+        // validated against every row, a unique lookup or a spatial
+        // projection builds its index without CONCURRENTLY, and a reference
+        // validates its foreign key.
         Code::FieldAddedOptional => change
             .target
             .record_type_id
@@ -200,6 +201,7 @@ pub(crate) fn locks_or_rewrites_a_table(
             .and_then(|(entity, field)| entity.fields.get(field).map(|field| (entity, field)))
             .is_none_or(|(entity, field)| {
                 crate::generated_ddl::added_column_has_check(field)
+                    || field.pattern.is_some()
                     || crate::package::field_requires_unique_lookup_index(field)
                     || matches!(
                         field.field_type,

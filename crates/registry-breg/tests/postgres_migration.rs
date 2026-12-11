@@ -3779,6 +3779,44 @@ async fn real_postgres_a_plan_reports_each_pending_activation_and_writes_nothing
     .expect("the active package plans");
     assert_eq!(unchanged.activation, PlannedActivation::AlreadyActive);
     assert!(!unchanged.activation.is_pending());
+    assert_eq!(unchanged.active_catalog_finding, None);
+
+    // An apply that stopped part way leaves the database in maintenance,
+    // which startup refuses to serve. The plan of the active package says so
+    // instead of reporting nothing to do.
+    database
+        .admin
+        .batch_execute(
+            "UPDATE registry_internal.registry_state SET maintenance_status = 'failed', \
+             maintenance_target_package_digest = 'sha256:0000000000000000000000000000000000000000000000000000000000000000' \
+             WHERE singleton",
+        )
+        .await
+        .expect("the test leaves the database in maintenance");
+    let in_maintenance = plan(
+        &database,
+        &initial,
+        ApplyPrecondition::RoleChange { current: &active },
+        false,
+    )
+    .await
+    .expect("the active package plans while the database is in maintenance");
+    assert_eq!(in_maintenance.activation, PlannedActivation::AlreadyActive);
+    assert!(
+        in_maintenance
+            .active_catalog_finding
+            .is_some_and(|finding| finding.contains("maintenance")),
+        "{:?}",
+        in_maintenance.active_catalog_finding
+    );
+    database
+        .admin
+        .batch_execute(
+            "UPDATE registry_internal.registry_state SET maintenance_status = 'ready', \
+             maintenance_target_package_digest = NULL WHERE singleton",
+        )
+        .await
+        .expect("the test restores the ready state");
 
     let single = plan(
         &database,

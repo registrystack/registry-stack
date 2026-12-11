@@ -7,11 +7,14 @@
   `message`. It is true when nothing is pending and this release would
   serve the database, for a rebuild with no change, the same governed model
   and the same schema fingerprint, and for a successor whose changes are
-  only added derived relations, optional fields whose column carries no
-  check, index or foreign key, or widened checks on encrypted fields. An
-  access or disclosure change, changed derived SQL, a new Record type, a
-  lock-or-rewrite risk, a reviewed migration, a model change no listed
-  change names and any unclassified change need a person. The plan also
+  only optional fields whose column carries no check, pattern, index or
+  foreign key, with widened checks on encrypted fields beside them, whose
+  statements are all of a recognised safe shape and whose governed model
+  differs only by those fields. An access or disclosure change, an added or
+  changed derived relation, a changed time zone or review authority, a new
+  Record type, a lock-or-rewrite risk, an unrecognised statement, a reviewed
+  migration, a database left in maintenance, a model change no listed change
+  accounts for and any unclassified change need a person. The plan also
   reports the candidate's `schemaFingerprint` and the active package's
   `activeSchemaFingerprint`. A difference its listed changes do not
   explain, including across compiler releases, is
@@ -21,9 +24,11 @@
   conditions, a mutation policy, membership, consent requirements, lookups,
   read paths and inverse names, batch limits, a Record type's dataset and a
   derived field's type or classification, each as an access or disclosure
-  change. A reviewed successor that also makes one of these changes covers
-  it with a descriptor. An added optional field whose column carries a
-  check, a unique lookup, a spatial index or a foreign key is a
+  change. Behaviour change for package authors: a reviewed successor that
+  also makes one of these changes now has to claim it in a descriptor's
+  `covers` list, and `migration.review.coverage-refused` names each
+  unclaimed change. An added optional field whose column carries a
+  check, a pattern, a unique lookup, a spatial index or a foreign key is a
   lock-or-rewrite risk. With nothing pending, `plan` now
   compares the live catalog with what this release serves and reports
   `breg.unattended.package-not-servable` when they differ. A deploy job

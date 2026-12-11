@@ -740,6 +740,10 @@ pub struct VerifiedPredecessorPackage {
     manifest: PackageManifest,
     package_digest: String,
     migration_baseline: CompiledRegistryMigrationBaseline,
+    /// The archived governed model, as read. The migration baseline holds
+    /// only what the change set compares, so the unattended answer reads the
+    /// rest here without changing what the package seals.
+    governed_model: Value,
     translated_proposal_ownership_revision: Option<String>,
     history_schema_descriptor: HistorySchemaDescriptor,
     legacy_display: bool,
@@ -791,6 +795,12 @@ impl VerifiedPredecessorPackage {
     /// Whether the successor's governed model is the one this package
     /// governs, byte for byte or through the proposal-ownership translation
     /// an earlier release recorded.
+    /// The archived governed model document, as verified against the sum
+    /// file.
+    pub fn governed_model(&self) -> &Value {
+        &self.governed_model
+    }
+
     pub(crate) fn governs_the_same_model(&self, successor: &VerifiedPackage) -> bool {
         successor.manifest().files.iter().any(|file| {
             file.role == PackageFileRole::GovernedModel
@@ -834,6 +844,8 @@ pub struct VerifiedPackage {
     placeholder_identity: bool,
     manifest: PackageManifest,
     registry: CompiledRegistry,
+    /// The packaged governed model, as verified against the sum file.
+    governed_model: Value,
     package_digest: String,
     reviewed_migration_plan: Option<ValidatedReviewedMigrationPlan>,
 }
@@ -841,6 +853,12 @@ pub struct VerifiedPackage {
 impl VerifiedPackage {
     pub fn posture(&self) -> registry_platform_config::Posture {
         self.posture
+    }
+
+    /// The packaged governed model document, as verified against the sum
+    /// file.
+    pub fn governed_model(&self) -> &Value {
+        &self.governed_model
     }
 
     pub(crate) fn record_posture_settings(
@@ -4636,12 +4654,14 @@ pub(crate) fn load_verified_package_for_startup(
         .map_err(|error| {
             classify_strict_refusal(root, context, shared, &manifest, &loaded, error)
         })?;
+    let governed_model = packaged_governed_model(&manifest, &loaded)?;
 
     Ok(VerifiedPackage {
         posture: context.posture,
         placeholder_identity,
         manifest,
         registry,
+        governed_model,
         package_digest: shared.digest().to_owned(),
         reviewed_migration_plan,
     })
@@ -4949,10 +4969,13 @@ fn validate_predecessor_body(
         .history_schema_descriptor(&package_digest)
         .map_err(predecessor_model_refusal)?;
 
+    let governed_model = packaged_governed_model(&manifest, loaded)?;
+
     Ok(VerifiedPredecessorPackage {
         manifest,
         package_digest,
         migration_baseline,
+        governed_model,
         translated_proposal_ownership_revision: governed.translated_proposal_ownership_revision,
         history_schema_descriptor,
         legacy_display: sources.has_legacy_display(),
@@ -5340,6 +5363,16 @@ impl PredecessorGovernedModel {
         serialize_descriptor(&descriptor).map_err(|_| PackageError::Derivation)?;
         Ok(descriptor)
     }
+}
+
+/// The governed model document a verified closure holds.
+fn packaged_governed_model(
+    manifest: &PackageManifest,
+    loaded: &BTreeMap<String, Vec<u8>>,
+) -> Result<Value> {
+    let entry = unique_manifest_file(manifest, PackageFileRole::GovernedModel)?;
+    let bytes = loaded.get(&entry.path).ok_or(PackageError::Closure)?;
+    parse_canonical::<Value>(bytes).map_err(|_| PackageError::Derivation)
 }
 
 fn package_predecessor_governed_model(

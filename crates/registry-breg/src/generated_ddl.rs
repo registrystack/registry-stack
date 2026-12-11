@@ -3341,6 +3341,7 @@ fn derived_field_contract_error(
 /// Whether the column added for `field` carries a CHECK. PostgreSQL validates
 /// it against every row while it holds the table's exclusive lock, even
 /// though the new column is empty.
+#[cfg(all(feature = "runtime", feature = "tooling"))]
 pub(crate) fn added_column_has_check(field: &crate::model::CompiledField) -> bool {
     field.encryption.is_none() && field_check("", &field.field_type).is_some()
 }

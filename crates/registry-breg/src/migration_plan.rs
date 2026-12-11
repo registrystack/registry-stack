@@ -1064,6 +1064,13 @@ pub enum ReviewedMigrationError {
     Descriptor,
     #[error("the reviewed migration coverage is invalid")]
     Coverage,
+    /// Every claim names a real change, but these changes are claimed by no
+    /// descriptor. An access or disclosure change generates no SQL and still
+    /// needs a claim, so a person reviewing the plan sees it.
+    #[error("the reviewed migration leaves {} non-additive change(s) unclaimed", changes.len())]
+    Unclaimed {
+        changes: Vec<CompiledRegistryChange>,
+    },
     #[error("the reviewed migration SQL is outside the accepted AST")]
     Sql,
     #[error("the reviewed migration evidence is not bound")]
@@ -1323,6 +1330,18 @@ pub(crate) fn validate_reviewed_migration_plan(
             post_assertions,
             rehearsal_receipt: receipt,
         });
+    }
+    let unclaimed = non_additive
+        .iter()
+        .filter(|(cover, _)| !claimed.contains(*cover))
+        .map(|(cover, class)| CompiledRegistryChange {
+            class: *class,
+            code: cover.code,
+            target: cover.target.clone(),
+        })
+        .collect::<Vec<_>>();
+    if !unclaimed.is_empty() && claimed.iter().all(|cover| non_additive.contains_key(cover)) {
+        return Err(ReviewedMigrationError::Unclaimed { changes: unclaimed });
     }
     if claimed != non_additive.keys().cloned().collect()
         || referenced_paths != files.keys().cloned().collect()

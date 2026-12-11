@@ -544,11 +544,13 @@ fn derived_relation_change(code: CompiledRegistryChangeCode) -> CompiledRegistry
 }
 
 #[test]
-fn an_added_derived_relation_applies_unattended() {
+fn an_added_derived_relation_needs_a_person() {
     let parent = tempfile::tempdir().unwrap();
     let (_, candidate) = active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, None);
     let change = derived_relation_change(CompiledRegistryChangeCode::DerivedRelationAdded);
-    assert_eq!(change_reason(&candidate, &change), None);
+    let reason =
+        change_reason(&candidate, &change).expect("an added derived SQL body applied unattended");
+    assert_eq!(reason.code, DERIVED_SQL_CHANGED);
 }
 
 #[test]
@@ -572,4 +574,153 @@ fn a_changed_derived_relation_needs_a_person() {
     let reason =
         change_reason(&candidate, &change).expect("a changed derived SQL body applied unattended");
     assert_eq!(reason.code, DERIVED_SQL_CHANGED);
+}
+
+const HISTORY_CONDITION: &str = "    disclosureConditions:\n      hide-history:\n        when:\n          - type: field-equals\n            field: jurisdiction\n            value: sealed\n        withhold: history\n        exemptProfiles: [directory-editor]\n";
+
+#[test]
+fn removing_a_history_disclosure_condition_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let reasons = successor_reasons_from(
+        parent.path(),
+        &with_contact(MINIMAL, HISTORY_CONDITION),
+        MINIMAL,
+    );
+    assert!(
+        codes(&reasons).contains(&ACCESS_OR_DISCLOSURE_CHANGE),
+        "{reasons:?}"
+    );
+}
+
+const PROJECT_LANGUAGE: &str = "  defaultLanguage: en\n";
+
+fn with_project(source: &str, addition: &str) -> String {
+    assert_eq!(source.matches(PROJECT_LANGUAGE).count(), 1);
+    source.replace(PROJECT_LANGUAGE, &format!("{PROJECT_LANGUAGE}{addition}"))
+}
+
+#[test]
+fn a_changed_timezone_beside_an_optional_field_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let reasons = successor_reasons_from(
+        parent.path(),
+        &with_project(MINIMAL, "  timezone: UTC\n"),
+        &with_optional_field(&with_project(MINIMAL, "  timezone: Asia/Colombo\n")),
+    );
+    assert_eq!(codes(&reasons), [TIMEZONE_CHANGED], "{reasons:?}");
+}
+
+const REVIEW_AUTHORITY: &str = "reviewAuthorities:\n  casework:\n    protocol: id.registrystack.org/protocols/review/v1\n    label: Casework review authority\n    description: Logical authenticated review authority.\n";
+const SECOND_REVIEW_AUTHORITY: &str = "  second-casework:\n    protocol: id.registrystack.org/protocols/review/v1\n    label: Second casework review authority\n    description: Another logical authenticated review authority.\n";
+const RECORD_TYPES: &str = "\nrecordTypes:\n";
+
+fn with_registry(source: &str, addition: &str) -> String {
+    assert_eq!(source.matches(RECORD_TYPES).count(), 1);
+    source.replace(RECORD_TYPES, &format!("\n{addition}{RECORD_TYPES}"))
+}
+
+#[test]
+fn a_changed_review_authority_beside_an_optional_field_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let reasons = successor_reasons_from(
+        parent.path(),
+        &with_registry(MINIMAL, REVIEW_AUTHORITY),
+        &with_optional_field(&with_registry(
+            MINIMAL,
+            &format!("{REVIEW_AUTHORITY}{SECOND_REVIEW_AUTHORITY}"),
+        )),
+    );
+    assert_eq!(
+        codes(&reasons),
+        [ACCESS_OR_DISCLOSURE_CHANGE],
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn a_label_edit_beside_an_optional_field_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let reasons = successor_reasons_from(
+        parent.path(),
+        MINIMAL,
+        &with_optional_field(
+            &MINIMAL.replace("    label: Contact\n", "    label: Institutional contact\n"),
+        ),
+    );
+    assert_eq!(codes(&reasons), [UNCLASSIFIED_CHANGE], "{reasons:?}");
+}
+
+const FIRST_CONTACT_FIELD: &str = "    fields:\n      - id: name\n";
+
+#[test]
+fn an_optional_field_before_existing_fields_needs_a_person() {
+    // The stored fields no longer extend the source view's columns, so the
+    // views are dropped and recreated.
+    let parent = tempfile::tempdir().unwrap();
+    assert_eq!(MINIMAL.matches(FIRST_CONTACT_FIELD).count(), 1);
+    let reasons = successor_reasons_from(
+        parent.path(),
+        MINIMAL,
+        &MINIMAL.replace(
+            FIRST_CONTACT_FIELD,
+            "    fields:\n      - id: phone\n        type: string\n        maximumLength: 40\n        classification: internal\n      - id: name\n",
+        ),
+    );
+    let mut distinct = codes(&reasons);
+    distinct.dedup();
+    assert_eq!(distinct, [UNRECOGNISED_STATEMENT], "{reasons:?}");
+}
+
+#[test]
+fn an_optional_field_with_a_pattern_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let reasons = successor_reasons_from(
+        parent.path(),
+        MINIMAL,
+        &with_field(
+            MINIMAL,
+            "      - id: code\n        type: string\n        maximumLength: 12\n        pattern: \"^[A-Z]+$\"\n        classification: internal\n",
+        ),
+    );
+    assert_eq!(codes(&reasons), [LOCK_OR_REWRITE_RISK], "{reasons:?}");
+}
+
+#[test]
+fn only_a_plain_added_column_is_recognised() {
+    let column = |sql: &str| DdlStatement {
+        id: "entity.contact.field.phone.column".to_owned(),
+        kind: DdlStatementKind::Column,
+        sql: sql.to_owned(),
+    };
+    for sql in [
+        r#"ALTER TABLE registry_data."t" ADD COLUMN "c" varchar(40) COLLATE pg_catalog.pg_c_utf8"#,
+        r#"ALTER TABLE registry_data."t" ADD COLUMN "c" numeric(12,2)"#,
+        r#"ALTER TABLE registry_data."t" ADD COLUMN "c" bytea"#,
+    ] {
+        assert!(recognised_unattended_statement(&column(sql)), "{sql}");
+    }
+    for sql in [
+        r#"ALTER TABLE registry_data."t" ADD COLUMN "c" text COLLATE pg_catalog.pg_c_utf8 CHECK (char_length("c") <= 400)"#,
+        r#"ALTER TABLE registry_data."t" ADD COLUMN "c" varchar(40) NOT NULL"#,
+        r#"ALTER TABLE registry_data."t" ADD COLUMN "c" geometry(Point,4326) GENERATED ALWAYS AS (x) STORED"#,
+        r#"ALTER TABLE registry_data."t" ADD COLUMN "c" uuid REFERENCES registry_data."u" ("id")"#,
+        r#"ALTER TABLE registry_data."t" ADD COLUMN "c" varchar(4a)"#,
+        r#"ALTER TABLE registry_data."t" ALTER COLUMN "c" SET NOT NULL"#,
+        r#"ALTER TABLE other."t" ADD COLUMN "c" text"#,
+    ] {
+        assert!(!recognised_unattended_statement(&column(sql)), "{sql}");
+    }
+    let statement = |kind, sql: &str| DdlStatement {
+        id: "statement".to_owned(),
+        kind,
+        sql: sql.to_owned(),
+    };
+    assert!(!recognised_unattended_statement(&statement(
+        DdlStatementKind::View,
+        r#"DROP VIEW registry_source."contact" RESTRICT"#
+    )));
+    assert!(!recognised_unattended_statement(&statement(
+        DdlStatementKind::Index,
+        r#"CREATE INDEX "i" ON registry_data."t" ("c")"#
+    )));
 }

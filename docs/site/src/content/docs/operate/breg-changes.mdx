@@ -426,28 +426,32 @@ candidate, the verified active package and the database checks it just ran; no f
 them. Each reason has a stable `code`, the `path` of the plan member that shows the cause, and a
 `message` that carries no Record value.
 
-The answer is `true` when nothing is pending and this release would serve the database as it is,
-when the candidate rebuilds the active package with no change, no generated statement, the same
-governed model and the same schema fingerprint, and when every change in a successor is an added
-optional field whose column carries no check, index or foreign key, an added derived relation, or a
-vocabulary code added to or a length bound widened on an encrypted field. Everything else names a
-reason:
+The answer is `true` only for cases this release recognises as safe. Nothing is pending and this
+release would serve the database as it is. Or the candidate rebuilds the active package with no
+change, no generated statement, the same governed model and the same schema fingerprint. Or every
+change in a successor is an added optional field whose column carries no check, pattern, index or
+foreign key, with a vocabulary code added to or a length bound widened on an encrypted field beside
+it. In that last case every generated statement must also be a plain added column, a replaced
+source or derived view, or a dropped Record type policy that activation reinstalls, and the two
+governed models must differ only by the added fields. Everything else names a reason:
 
 | Code | Why a person decides |
 | --- | --- |
 | `breg.unattended.initial-activation` | The database has no active package. |
 | `breg.unattended.role-mode-change` | Apply would activate the active package again to change its roles or restore its grants. |
 | `breg.unattended.interrupted-activation` | Apply would resume an activation an earlier apply left unfinished. |
-| `breg.unattended.package-not-servable` | Nothing is pending, but the database catalog differs from what this release expects, so it would not serve it. `bregctl doctor` names the objects. |
+| `breg.unattended.package-not-servable` | Nothing is pending, but the database catalog differs from what this release expects, or the database is in maintenance after an apply that did not finish, so this release would not serve it. `bregctl doctor` names the cause. |
 | `breg.unattended.reviewed-migration` | The package carries reviewed migrations. |
-| `breg.unattended.access-or-disclosure-change` | A change alters who may read, write or receive data, in either direction. Besides access profiles, routes and events, this covers disclosure conditions, a mutation policy, membership, consent requirements, lookups, read paths and inverse names, batch limits, a Record type's dataset and a derived field's type or classification. |
-| `breg.unattended.derived-sql-changed` | A derived relation's SQL changed. Its SQL may read any column the reader's row security admits, so new SQL behind an unchanged field can disclose other data. |
+| `breg.unattended.access-or-disclosure-change` | A change alters who may read, write or receive data, in either direction. Besides access profiles, routes and events, this covers disclosure conditions, a mutation policy, membership, consent requirements, lookups, read paths and inverse names, batch limits, a Record type's dataset, a derived field's type or classification, and the registry's review authorities. |
+| `breg.unattended.derived-sql-changed` | A derived relation is added or its SQL changed. Its SQL may read any column the reader's row security admits, so new SQL behind a new or an unchanged field can disclose other data. |
+| `breg.unattended.timezone-changed` | The registry time zone changed, which moves the dates timers, actions, statistics and derived relations evaluate. |
 | `breg.unattended.record-type-added` | A new Record type brings its own access, so it counts as an access change. |
-| `breg.unattended.lock-or-rewrite-risk` | An added index or constraint, a widened check on a plaintext field, or an added optional field whose column carries a check, a unique lookup, a spatial index or a foreign key, locks a table while it checks or indexes every row. `bregctl diff` reports the same class. |
+| `breg.unattended.lock-or-rewrite-risk` | An added index or constraint, a widened check on a plaintext field, or an added optional field whose column carries a check, a pattern, a unique lookup, a spatial index or a foreign key, locks a table while it checks or indexes every row. `bregctl diff` reports the same class. |
+| `breg.unattended.unrecognised-statement` | The listed changes would apply unattended, but the package generates a statement this release does not recognise as safe, such as views dropped and recreated because a field was added before existing ones. |
 | `breg.unattended.data-backfill-required`, `breg.unattended.destructive-or-irreversible`, `breg.unattended.unsupported-change` | The change's class needs a person. |
 | `breg.unattended.engine-schema-change` | The candidate's schema fingerprint differs from the active package's in a way its listed changes do not explain, or the package installs an engine store. |
 | `breg.unattended.timer-change`, `breg.unattended.statistical-release-hidden` | The plan lists timer previews or hidden statistical releases. |
-| `breg.unattended.unclassified-change` | No decision covers the change, or the candidate's governed model differs from the active package's with no listed change, as for a label edit or a registry-level setting such as the time zone. |
+| `breg.unattended.unclassified-change` | No decision covers the change, or the candidate's governed model differs from the active package's in a way no listed change accounts for, as for a label edit. |
 
 `schemaFingerprint` is the candidate's sealed fingerprint and `activeSchemaFingerprint` the active
 package's, which serving checks the database against. Within one compiler release, a difference
@@ -457,12 +461,17 @@ release over a package an earlier release sealed needs a person even when the ch
 apply unattended. Apply a rebuild with no change first, which seals the package with the current
 release. The change after it is then classified on its own.
 
+A reviewed successor names every non-additive change in a descriptor's `covers` list, the access
+and disclosure changes above included, even though they run no SQL. A package that leaves one
+unclaimed is refused with `migration.review.coverage-refused`, which names each unclaimed change.
+
 The answer covers the package and the database only. A runtime file change, such as another
 sign-in issuer, is not in the plan, so a deploy job still needs a person for one.
 
 {/* Evidence: crates/registry-breg/src/unattended.rs, unattended_reasons() and change_reason();
     crates/registry-breg/src/tooling.rs, locks_or_rewrites_a_table();
     crates/registry-breg/src/package.rs, compare_entity_authority() and governs_the_same_model();
+    crates/registry-breg/src/migration_plan.rs, ReviewedMigrationError::Unclaimed;
     crates/registry-breg/src/migration.rs, already_active_plan() and the catalog check on the
     nothing-pending path; crates/registry-bregctl/src/lib.rs, PlanSuccessReport;
     crates/registry-breg/src/unattended/tests.rs; crates/registry-bregctl/tests/provision_postgres.rs,

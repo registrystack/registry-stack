@@ -7209,9 +7209,9 @@ fn reviewed_plan_refusal(error: PackageError, reviewed_changes: &str) -> (&'stat
         PackageError::ReviewedMigration(ReviewedMigrationError::Descriptor) => {
             "migration.review.descriptor-refused"
         }
-        PackageError::ReviewedMigration(ReviewedMigrationError::Coverage) => {
-            "migration.review.coverage-refused"
-        }
+        PackageError::ReviewedMigration(
+            ReviewedMigrationError::Coverage | ReviewedMigrationError::Unclaimed { .. },
+        ) => "migration.review.coverage-refused",
         PackageError::ReviewedMigration(ReviewedMigrationError::Sql) => {
             "migration.review.sql-refused"
         }
@@ -7236,6 +7236,12 @@ fn reviewed_plan_refusal(error: PackageError, reviewed_changes: &str) -> (&'stat
         }) => format!(
             "the reviewed plan updates timer control or predicate field `{field_id}` on Record type `{entity_id}`. Milestone 1 does not migrate those fields with authored SQL. Remove that update and change the field through an ordinary authorised Record write after activation"
         ),
+        PackageError::ReviewedMigration(ReviewedMigrationError::Unclaimed { changes }) => {
+            let unclaimed = rendered_changes(&changes, |_| true);
+            format!(
+                "no reviewed descriptor claims these changes: {unclaimed}. Add each one to the `covers` list of the descriptor that handles it, or add a descriptor for it. An access or disclosure change runs no SQL and still needs a claim, so the reviewer sees it"
+            )
+        }
         PackageError::ReviewedMigration(ReviewedMigrationError::BlindIndexWrite {
             entity_id,
             field_id,
@@ -16613,6 +16619,26 @@ mod tests {
         );
         assert_eq!(code, "migration.review.coverage-refused");
         assert!(message.contains("asset.secret FieldLookupChanged"));
+        let (code, message) = reviewed_plan_refusal(
+            PackageError::ReviewedMigration(ReviewedMigrationError::Unclaimed {
+                changes: vec![registry_breg::package::CompiledRegistryChange {
+                    class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
+                    code: registry_breg::package::CompiledRegistryChangeCode::EntityDisclosureConditionsChanged,
+                    target: registry_breg::package::CompiledRegistryChangeTarget {
+                        kind: registry_breg::package::CompiledRegistryChangeTargetKind::RecordType,
+                        record_type_id: Some("site".to_owned()),
+                        member_id: None,
+                    },
+                }],
+            }),
+            "asset.batch FieldAddedRequired",
+        );
+        assert_eq!(code, "migration.review.coverage-refused");
+        assert!(
+            message.contains("entity-disclosure-conditions-changed at site"),
+            "{message}"
+        );
+        assert!(message.contains("`covers` list"), "{message}");
     }
 
     #[test]
