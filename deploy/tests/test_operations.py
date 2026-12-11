@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -1238,7 +1239,10 @@ class JobLifecycleTest(unittest.TestCase):
         stderr = io.StringIO()
         with patch("stack_operator.time", fake_clock()), redirect_stderr(stderr), self.assertRaises(OperationError):
             with installation.lock():
-                self.store.fail("replace", CommandFailed("kubectl replace failed", "Error from server (Forbidden): no"))
+                # The fences before the Job renew the Lease. The write that
+                # fails is the one that holds the Lease for the Job.
+                self.on_job_create = lambda: self.store.fail(
+                    "replace", CommandFailed("kubectl replace failed", "Error from server (Forbidden): no"))
                 installation.job("status", DIGEST)
         self.assertIn("leaseDurationSeconds", self.store.lease["spec"])
         self.assertIn("expires", stderr.getvalue())
@@ -2943,15 +2947,107 @@ class LeaseTest(unittest.TestCase):
     def test_fence_names_the_last_renewal_error(self):
         installation = self.installation()
         clock, _ = clock_with()
+        forbidden = "Error from server (Forbidden): leases.coordination.k8s.io is forbidden"
         with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
-            with self.assertRaisesRegex(OperationError, "not renewed.*leases.coordination.k8s.io is forbidden"):
+            with self.assertRaisesRegex(
+                OperationError, "could not be renewed and was last renewed 50 seconds ago.*leases.coordination.k8s.io is forbidden",
+            ):
                 with installation.lock():
-                    self.store.fail("get", CommandFailed(
-                        "kubectl get failed", "Error from server (Forbidden): leases.coordination.k8s.io is forbidden"))
+                    self.store.fail("replace", CommandFailed(f"kubectl replace failed. {forbidden}", forbidden), times=2)
                     with self.assertRaises(OperationError):
                         installation.renew_lease(once=True)
-                    installation.renewal_error = "kubectl get failed: leases.coordination.k8s.io is forbidden"
+                    self.assertIn("is forbidden", installation.renewal_error)
                     clock.sleep(50)
+                    installation.fence()
+
+    def test_fence_whose_renewal_write_fails_refuses_before_the_change(self):
+        installation = self.installation()
+        clock, slept = clock_with()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(
+                OperationError, "^Lease directory-operator-lock could not be renewed.*Stopping before the next change.*"
+                                "Last renewal error: CommandFailed: kubectl replace failed",
+            ):
+                with installation.lock():
+                    self.store.fail("replace", CommandFailed("kubectl replace failed", TRANSIENT))
+                    installation.create_upgrade_record({"version": "1"})
+        self.assertEqual(self.created, [])
+        self.assertEqual(slept, [])
+        # A failed renewal leaves the Lease in place for its own expiry, not lost.
+        self.assertIsNone(installation.lease_lost)
+
+    def test_a_role_without_lease_update_is_refused_before_the_first_change(self):
+        forbidden = ('Error from server (Forbidden): leases.coordination.k8s.io "directory-operator-lock" is forbidden: '
+                     'User "operator" cannot update resource "leases"')
+        self.store.fail("replace", CommandFailed(f"kubectl replace failed with exit 1.\nLast error output:\n{forbidden}",
+                                                 forbidden), times=10)
+        installation = self.installation()
+        clock, slept = clock_with()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, '(?s)could not be renewed.*cannot update resource "leases"'):
+                with installation.lock():
+                    installation.create_upgrade_record({"version": "1"})
+        self.assertEqual(self.created, [])
+        # Refused at once, not after the Lease has aged for most of its duration.
+        self.assertEqual(slept, [])
+        self.assertEqual(clock.monotonic(), 0)
+
+    def test_a_takeover_cannot_overlap_a_step_admitted_while_renewals_fail(self):
+        # The holder's renewal writes fail while its reads still succeed. A
+        # long step admitted now would still run when another operation takes
+        # the Lease over after its full duration, so the fence refuses it.
+        self.args.timeout = 300
+        holder, contender = self.installation(), self.installation()
+
+        def holder_writes_fail(command, *args, data=None, **kwargs):
+            if command == "replace" and json.loads(data)["spec"].get("holderIdentity") == holder.holder:
+                raise CommandFailed("kubectl replace failed", TRANSIENT)
+            return self.kubectl(command, *args, data=data, **kwargs)
+
+        holder.kubectl.side_effect = holder_writes_fail
+
+        def renewals_fail(seconds):
+            # The holder's renewal thread keeps trying while time passes.
+            if holder.holder is not None:
+                with self.assertRaises(OperationError):
+                    holder.renew_lease(once=True)
+
+        clock, _ = clock_with(renewals_fail)
+        steps = []
+
+        def long_step(args, label, data=None, timeout=60):
+            steps.append(("step started", clock.monotonic()))
+            try:
+                contender.acquire_lease()
+                steps.append(("taken over", clock.monotonic()))
+            except OperationError:
+                steps.append(("takeover refused", clock.monotonic()))
+            clock.sleep(timeout)
+            return ""
+
+        with patch("stack_operator.time", clock), patch("stack_operator.command_output", long_step), \
+                redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "could not be renewed.*Stopping before the next change"):
+                with holder.lock():
+                    # Younger than the three quarters of the duration that
+                    # the age check alone admits.
+                    clock.sleep(30)
+                    holder.helm_apply(Path("chart"), {}, "Apply Helm release")
+        self.assertEqual(steps, [])
+        self.assertIn("CommandFailed: kubectl replace failed", holder.renewal_error)
+
+    def test_a_renewal_that_answers_too_late_still_refuses(self):
+        installation = self.installation()
+        clock, _ = clock_with()
+
+        def slow(body):
+            clock.sleep(50)
+            return None
+
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "was not renewed for 50 seconds.*Stopping before the next change"):
+                with installation.lock():
+                    self.store.fail("replace", slow)
                     installation.fence()
 
     def test_renewal_survives_an_unexpected_error(self):
@@ -3222,10 +3318,65 @@ class LeaseTest(unittest.TestCase):
         installation = self.installation()
         clock, _ = clock_with()
         with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
-            with self.assertRaisesRegex(OperationError, "not renewed"):
+            with self.assertRaisesRegex(OperationError, "could not be renewed and was last renewed 50 seconds ago"):
                 with installation.lock():
+                    self.store.fail("replace", CommandFailed("kubectl replace failed", TRANSIENT), times=10)
                     clock.sleep(50)
                     installation.fence()
+
+    def test_fence_renews_the_lease_without_counting_a_transition(self):
+        installation = self.installation()
+        clock, _ = clock_with()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with installation.lock():
+                before = copy.deepcopy(self.store.lease)
+                clock.sleep(50)
+                installation.fence()
+                after = self.store.lease
+                self.assertNotEqual(after["metadata"]["resourceVersion"], before["metadata"]["resourceVersion"])
+                self.assertEqual(after["spec"]["leaseTransitions"], before["spec"]["leaseTransitions"])
+                self.assertEqual(after["spec"]["acquireTime"], before["spec"]["acquireTime"])
+                self.assertEqual(installation.renewed_at, 50)
+        self.assertIsNone(self.store.lease)
+
+    def test_fence_waits_for_a_renewal_in_progress_instead_of_conflicting_with_it(self):
+        installation = self.installation()
+        entered, release = threading.Event(), threading.Event()
+
+        def held(body):
+            # The background renewal's write is in flight.
+            entered.set()
+            release.wait(10)
+            return None
+
+        with redirect_stderr(io.StringIO()):
+            with installation.lock():
+                self.store.fail("replace", held)
+                background = threading.Thread(target=installation.renew_lease, kwargs={"once": True})
+                background.start()
+                self.assertTrue(entered.wait(10))
+                refusals = []
+
+                def fence():
+                    try:
+                        installation.fence()
+                    except OperationError as error:
+                        refusals.append(error)
+
+                fencing = threading.Thread(target=fence)
+                fencing.start()
+                fencing.join(0.2)
+                # The fence does not read or write the Lease mid-renewal.
+                self.assertTrue(fencing.is_alive())
+                release.set()
+                background.join(10)
+                fencing.join(10)
+                self.assertFalse(fencing.is_alive())
+                self.assertEqual(refusals, [])
+        replaces = [body for verb, body in self.store.calls if verb == "replace"]
+        self.assertEqual(len(replaces), 2)
+        self.assertNotEqual(replaces[0]["metadata"]["resourceVersion"], replaces[1]["metadata"]["resourceVersion"])
+        self.assertIsNone(self.store.lease)
 
     def test_lease_taken_over_meanwhile_is_not_released_by_the_old_holder(self):
         installation = self.installation()

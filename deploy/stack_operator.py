@@ -573,6 +573,9 @@ class Installation:
         self.lease_lost = None
         self.renewed_at = None
         self.renewal_error = None
+        # Serializes the renewal thread's write with a fence's own renewal, so
+        # neither replaces the Lease from a version the other just changed.
+        self.renewing = threading.Lock()
         self.renewal = None
         self.taken_at = None
         self.serving_render = None
@@ -765,22 +768,27 @@ class Installation:
     def renew_lease(self, once=False):
         """Renew the Lease once. Record a loss when it is gone or names another holder."""
         timeout = max(1, int(self.lease_seconds / 3))
-        current = self.read_lease(once=once, timeout=timeout)
-        if current is None:
-            self.lease_lost = "was lost: it no longer exists"
-            return False
-        if not self.lease_is_mine(current):
-            self.lease_lost = "was lost: another operation holds it"
-            return False
-        body = self.lease_body(current, renewTime=micro_time())
-        # Freshness counts from before the request: the API server may have
-        # stored it at any time until the response arrived.
-        sent = time.monotonic()
-        output = self.kubectl("replace", "-f", "-", "-o", "json", data=json.dumps(body), timeout=timeout)
-        self.lease = decode_json(output, "Lease")
-        self.renewed_at = sent
-        self.renewal_error = None
-        return True
+        with self.renewing:
+            try:
+                current = self.read_lease(once=once, timeout=timeout)
+                if current is None:
+                    self.lease_lost = "was lost: it no longer exists"
+                    return False
+                if not self.lease_is_mine(current):
+                    self.lease_lost = "was lost: another operation holds it"
+                    return False
+                body = self.lease_body(current, renewTime=micro_time())
+                # Freshness counts from before the request: the API server may
+                # have stored it at any time until the response arrived.
+                sent = time.monotonic()
+                output = self.kubectl("replace", "-f", "-", "-o", "json", data=json.dumps(body), timeout=timeout)
+                self.lease = decode_json(output, "Lease")
+            except Exception as error:
+                self.renewal_error = f"{type(error).__name__}: {error}"
+                raise
+            self.renewed_at = sent
+            self.renewal_error = None
+            return True
 
     def keep_renewing(self, stopped):
         interval = self.lease_seconds / 3
@@ -796,7 +804,6 @@ class Installation:
                     return
                 delay, failing = interval, False
             except Exception as error:  # noqa: BLE001 - the thread must keep renewing; fencing reports the error.
-                self.renewal_error = f"{type(error).__name__}: {error}"
                 if not failing:
                     print(f"registry-stack: Lease {self.lease_name} was not renewed. Retrying. {error}", file=sys.stderr)
                 delay, failing = min(2, interval), True
@@ -815,28 +822,32 @@ class Installation:
             self.renewal = None
 
     def fence(self):
-        """Refuse the next change unless this run still holds the Lease."""
+        """Refuse the next change unless this run renews the Lease it still holds."""
         if self.holder is None:
             return
         name = self.lease_name
+        stopping = "Stopping before the next change. Inspect the release, its Jobs and the product ledger."
         if self.lease_lost:
-            raise OperationError(f"Lease {name} {self.lease_lost}. Stopping before the next change. "
-                                 "Inspect the release, its Jobs and the product ledger.")
+            raise OperationError(f"Lease {name} {self.lease_lost}. {stopping}")
+        # A renewal write, not only a read: a run whose writes fail while its
+        # reads succeed would otherwise start a change that is still running
+        # when another operation takes the Lease over.
         try:
-            current = self.read_lease(once=True, timeout=max(1, int(self.lease_seconds / 4)))
+            renewed = self.renew_lease(once=True)
         except OperationError as error:
-            raise OperationError(f"Cannot confirm that this operation still holds Lease {name}. Stopping before the "
-                                 f"next change. {error}") from error
-        # Checked after the read, so a slow read cannot hide an expiry.
+            age = time.monotonic() - self.renewed_at
+            raise OperationError(
+                f"Lease {name} could not be renewed and was last renewed {int(age)} seconds ago, so another "
+                "operation may take it over. Stopping before the next change. Check that the operator may update "
+                f"Leases, then inspect the release and its Jobs. Last renewal error: {self.renewal_error}"
+            ) from error
+        if not renewed:
+            raise OperationError(f"Lease {name} {self.lease_lost}. {stopping}")
+        # Checked after the renewal, so a write answered late cannot hide an expiry.
         age = time.monotonic() - self.renewed_at
         if age > self.lease_seconds * 3 / 4:
-            cause = f" Last renewal error: {self.renewal_error}" if self.renewal_error else ""
             raise OperationError(f"Lease {name} was not renewed for {int(age)} seconds, so another operation may take "
-                                 f"it over. Stopping before the next change. Inspect the release and its Jobs.{cause}")
-        if not self.lease_is_mine(current):
-            self.lease_lost = "was lost: it no longer exists" if current is None else "was lost: another operation holds it"
-            raise OperationError(f"Lease {name} {self.lease_lost}. Stopping before the next change. "
-                                 "Inspect the release, its Jobs and the product ledger.")
+                                 "it over. Stopping before the next change. Inspect the release and its Jobs.")
 
     def settle_operation_jobs(self):
         """Wait for any operation Job an earlier run left running, then remove finished Jobs' policies."""
