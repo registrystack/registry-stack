@@ -2684,6 +2684,12 @@ pub(super) async fn list(
         headers: &headers,
         claims: &claims,
     });
+    if let Some(refusal) = titles
+        .as_ref()
+        .and_then(|titles| titles.acting_for_refusal(&authorities))
+    {
+        return refusal;
+    }
     match mutations
         .list_proposals(&authorities, &query, &claims, &correlation, titles)
         .await

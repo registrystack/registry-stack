@@ -252,13 +252,16 @@ pub(in crate::api) async fn observe_target(
     if let Some(refusal) = field_encryption_refusal(service, entity) {
         return Err(refusal);
     }
+    // A named party binds this read too: a Get grant that cannot be narrowed
+    // to it refuses the request instead of observing the Record unnarrowed.
     if let Some(party) = acting_for {
-        if crate::acting_for::grant_supports_acting_for(
+        if !crate::acting_for::grant_supports_acting_for(
             &service.registry,
             crate::membership::boundaries(surface.entity, surface.context.selected_profile()),
         ) {
-            surface.context = surface.context.with_acting_for(Some(party));
+            return Err(super::super::acting_for::acting_for_not_applicable());
         }
+        surface.context = surface.context.with_acting_for(Some(party));
     }
     let membership_context =
         (!memberships.is_empty()).then(|| surface.context.clone().with_acting_for(acting_for));

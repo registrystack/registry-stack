@@ -522,8 +522,13 @@ async fn openapi(
         // The same check a revision read runs decides whether this caller's
         // document declares the Proposal link.
         let proposal_links = surface.route.revision_kind.is_some()
-            && proposal_link_access(&service, &claims, surface.context.selected_profile())
-                .is_some();
+            && proposal_link_access(
+                &service,
+                &claims,
+                surface.context.selected_profile(),
+                surface.context.acting_for(),
+            )
+            .is_some();
         let spec = OpenApiOperationSpec {
             registry_identifier: service.registry.registry_id(),
             route: surface.route,
@@ -1673,6 +1678,7 @@ fn proposal_link_access(
     service: &HttpService,
     claims: &VerifiedRequestClaims,
     selected: &str,
+    acting_for: Option<uuid::Uuid>,
 ) -> Option<service::ProposalLinkAccess> {
     let mutations = service.mutations.as_ref()?;
     let authorities = service
@@ -1692,6 +1698,9 @@ fn proposal_link_access(
                 None,
                 proposals::PartySelection::Any,
             )?;
+            // The link check names the party the Record read names.
+            let mut authority = authority;
+            authority.common = authority.common.with_acting_for(acting_for);
             authority
                 .task_grant
                 .is_none()
@@ -1844,8 +1853,12 @@ async fn revision_dispatch(
     {
         return unavailable();
     }
-    let proposal_links =
-        proposal_link_access(&service, &claims, surface.context.selected_profile());
+    let proposal_links = proposal_link_access(
+        &service,
+        &claims,
+        surface.context.selected_profile(),
+        surface.context.acting_for(),
+    );
     let request = RevisionReadRequest {
         entity_id: route.entity_id.clone(),
         operation_id: route.id.clone(),

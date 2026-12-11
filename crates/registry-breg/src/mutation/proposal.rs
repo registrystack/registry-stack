@@ -167,6 +167,33 @@ async fn require_proposal_target_snapshot(
     .await
 }
 
+/// Whether the request names a different party than the one the Proposal
+/// records. A caller under a membership-bounded grant must name the recorded
+/// party on every request, so an absent `Registry-Acting-For` header counts as
+/// a different party: without it the union of the caller's memberships would
+/// admit targets of a party the history attributes to no one. Grants without
+/// membership boundaries (reviewer, steward) and system Apply do not take the
+/// header, so only a header they do send is compared.
+/// An authority derived for the same request (a Get gate, a link, a thread)
+/// names the same party as the request's own authority.
+pub(crate) fn for_same_request(
+    mut derived: ProposalAuthority,
+    current: &ProposalAuthority,
+) -> ProposalAuthority {
+    derived.common = derived.common.with_acting_for(current.common.acting_for());
+    derived
+}
+
+fn proposal_party_mismatch(document: &ProposalDocument, authority: &ProposalAuthority) -> bool {
+    let Some(recorded) = document.header.acting_for_party else {
+        return false;
+    };
+    match authority.common.acting_for() {
+        Some(party) => party != recorded,
+        None => !authority.is_system() && !authority.target_memberships().is_empty(),
+    }
+}
+
 fn proposal_mutation_target_error(
     operation: ProposalAuthorityOperation,
     error: MutationError,
@@ -1222,16 +1249,10 @@ impl MutationTransaction {
         ) {
             return Err(MutationError::AuthorizationRefused(check));
         }
-        if let Some(party) = authority.common.acting_for() {
-            if document
-                .header
-                .acting_for_party
-                .is_some_and(|recorded| recorded != party)
-            {
-                return Err(MutationError::AuthorizationRefused(
-                    registry_platform_authcommon::FailedCheck::RowBoundary,
-                ));
-            }
+        if proposal_party_mismatch(document, authority) {
+            return Err(MutationError::AuthorizationRefused(
+                registry_platform_authcommon::FailedCheck::RowBoundary,
+            ));
         }
         self.check_proposal_targets(tx, registry, document, authority, lock_targets)
             .await
@@ -3330,15 +3351,9 @@ impl MutationTransaction {
             return Ok(Vec::new());
         }
         let document = match input.proposal_id {
-            Some(id) => {
-                match proposal_store::load_document(tx, id, proposal_store::DocumentLock::None)
-                    .await
-                {
-                    Ok(document) => Some(document),
-                    Err(MutationError::PreconditionFailed) => return Ok(Vec::new()),
-                    Err(error) => return Err(error),
-                }
-            }
+            Some(id) => Some(
+                proposal_store::load_document(tx, id, proposal_store::DocumentLock::None).await?,
+            ),
             None => None,
         };
         let values = input
@@ -3353,9 +3368,7 @@ impl MutationTransaction {
             record_targets.extend(doc.input_targets.iter().cloned());
         }
         if let Some(values) = values {
-            if let Ok(targets) = input_targets(action, values) {
-                record_targets.extend(targets);
-            }
+            record_targets.extend(input_targets(action, values)?);
         }
         for authority in &authorities {
             let profile = authority.common.access_profile();
@@ -3381,41 +3394,26 @@ impl MutationTransaction {
                     }
                 }
                 if needs_row {
-                    if let (Some(doc), Some(entity)) =
-                        (&document, registry.entities().get(entity_id))
-                    {
-                        if authority
-                            .install_target(
-                                tx,
-                                registry,
-                                doc.proposal_id,
-                                u32::try_from(doc.header.submission_version).unwrap_or(0),
-                                ProposalTargetPhase::Inspection,
-                                entity_id,
-                                *record_id,
-                                Operation::Get,
-                                &proposal_read_fields(action, entity_id),
-                                None,
-                                None,
-                            )
-                            .await
-                            .is_ok()
-                        {
-                            if let Ok(row) = load_proposal_row(tx, entity, *record_id, false).await
-                            {
-                                let keys = keys_for_row(boundaries, Some(*record_id), &row.data);
-                                for (boundary, key) in boundaries.iter().zip(keys) {
-                                    if let Some(key) = key {
-                                        MembershipLocks::collect(
-                                            &mut needed,
-                                            profile,
-                                            boundary,
-                                            Some(key),
-                                        );
-                                        collected.push((profile, boundary, key));
-                                    }
-                                }
-                            }
+                    // A target named only by the new input has no stored row
+                    // to read yet: it is checked against the caller's grant
+                    // when the document is.
+                    let Some(doc) = &document else {
+                        continue;
+                    };
+                    let entity = registry
+                        .entities()
+                        .get(entity_id)
+                        .ok_or(MutationError::Unavailable)?;
+                    let row = read_admitting_row(
+                        tx, registry, action, authority, doc, entity, *record_id,
+                    )
+                    .await
+                    .map_err(|error| proposal_mutation_target_error(input.operation, error))?;
+                    let keys = keys_for_row(boundaries, Some(*record_id), &row.data);
+                    for (boundary, key) in boundaries.iter().zip(keys) {
+                        if let Some(key) = key {
+                            MembershipLocks::collect(&mut needed, profile, boundary, Some(key));
+                            collected.push((profile, boundary, key));
                         }
                     }
                 }
@@ -4646,7 +4644,9 @@ impl MutationTransaction {
             ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
             Some(document.proposal_id),
             self.party_selection(document, current),
-        ) {
+        )
+        .map(|authority| for_same_request(authority, current))
+        {
             Some(authority) => link_readable(
                 self.check_proposal_document(tx, registry, document, &authority, false)
                     .await,
@@ -4800,6 +4800,7 @@ impl MutationTransaction {
                     Some(document.proposal_id),
                     self.party_selection(document, current),
                 )
+                .map(|authority| for_same_request(authority, current))
             };
             let Some(authority) = authority else {
                 continue;
@@ -4992,7 +4993,8 @@ impl MutationTransaction {
                 ProposalAuthorityOperation::Lifecycle(ProposalOperation::Edit),
                 Some(document.proposal_id),
                 self.party_selection(document, current),
-            );
+            )
+            .map(|authority| for_same_request(authority, current));
             let write = match write {
                 Some(authority) => link_readable(
                     self.check_proposal_document(tx, registry, document, &authority, false)
@@ -5841,6 +5843,56 @@ fn proposal_read_fields(action: &CompiledAction, entity_id: &str) -> BTreeSet<St
         )
         .collect()
 }
+/// Read the stored row of a Proposal target whose membership key decides
+/// which membership row admits the write. The probe installs the target's
+/// inspection context for the read and restores the transaction's previous
+/// context afterwards, so no later statement runs under it by accident. A
+/// target the caller can no longer read, or a store failure, fails the write:
+/// a committed write never carries a membership audit it could not determine.
+async fn read_admitting_row(
+    tx: &Transaction<'_>,
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    authority: &ProposalAuthority,
+    document: &ProposalDocument,
+    entity: &CompiledEntity,
+    record_id: Uuid,
+) -> Result<CurrentRow, MutationError> {
+    let previous: Option<String> = tx
+        .query_one(
+            "SELECT current_setting('registry.proposal_target_context', true)",
+            &[],
+        )
+        .await
+        .map_err(map_database_error)?
+        .get(0);
+    authority
+        .install_target(
+            tx,
+            registry,
+            document.proposal_id,
+            u32::try_from(document.header.submission_version)
+                .map_err(|_| MutationError::Unavailable)?,
+            ProposalTargetPhase::Inspection,
+            &entity.id,
+            record_id,
+            Operation::Get,
+            &proposal_read_fields(action, &entity.id),
+            None,
+            None,
+        )
+        .await
+        .map_err(target_install_error)?;
+    let row = load_proposal_row(tx, entity, record_id, false).await;
+    tx.execute(
+        "SELECT set_config('registry.proposal_target_context', $1, true)",
+        &[&previous.unwrap_or_default()],
+    )
+    .await
+    .map_err(map_database_error)?;
+    row
+}
+
 async fn load_proposal_row(
     tx: &Transaction<'_>,
     entity: &CompiledEntity,
