@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.58.0
+
+- `recordTypes.<id>.accessLog.subjectField` may name an optional
+  (`required: false`) field. It must still be a plaintext stored `string` or
+  `text` field with `maximumLength` at most 512. BReg still logs reads of a
+  Record whose `subjectField` is null, empty or whitespace-only, and conceals
+  that Record's `/access-log` from every caller until the field holds the
+  subject's verified principal. Once bound, the subject sees every retained
+  entry for the Record, including reads logged before the binding.
+- BReg refuses an access token whose principal claim is whitespace-only at
+  authentication, with `401` `authentication.refused` (an empty principal was
+  already refused). The `/access-log` handler and its PostgreSQL read also
+  refuse a blank principal.
+
 ## 0.57.0
 
 - Registry Metadata (`GET /v1/registry`) publishes `minimumLength` (1 to 1,024)
