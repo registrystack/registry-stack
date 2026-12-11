@@ -184,6 +184,9 @@ impl VerifiedRequestClaims {
     ) -> Result<Self, VerifiedContextError> {
         let principal_claim = validate_claim_name(principal_claim.into())?;
         let principal = validate_value(principal.into())?;
+        if principal.trim().is_empty() {
+            return Err(VerifiedContextError::InvalidDirectValue);
+        }
         let purpose = purpose.map(validate_value).transpose()?;
         for name in direct_claims.keys() {
             validate_claim_name(name.clone())?;
@@ -326,6 +329,12 @@ impl VerifiedRequestClaims {
 
     pub(crate) fn principal(&self) -> Option<&str> {
         self.principal.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_raw_principal_for_test(mut self, principal: Option<String>) -> Self {
+        self.principal = principal;
+        self
     }
 
     pub(crate) fn has_scope(&self, scope: &str) -> bool {
@@ -906,6 +915,23 @@ mod tests {
                 claims.with_caller_issuer(reserved),
                 Err(VerifiedContextError::InvalidDirectValue),
                 "{reserved}"
+            );
+        }
+    }
+
+    #[test]
+    fn authenticated_refuses_blank_principal() {
+        for blank in ["", " ", "   ", "\u{00A0}"] {
+            assert_eq!(
+                VerifiedRequestClaims::authenticated(
+                    "sub",
+                    blank,
+                    BTreeSet::new(),
+                    None,
+                    BTreeMap::new(),
+                ),
+                Err(VerifiedContextError::InvalidDirectValue),
+                "blank principal {blank:?} must be refused"
             );
         }
     }

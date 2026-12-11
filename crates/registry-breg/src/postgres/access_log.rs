@@ -32,7 +32,7 @@ impl PostgresRecordReadService {
         let claims = strict_claim_context(&self.registry, &request.context, &request.entity_id)?;
         let principal = claims
             .principal()
-            .filter(|value| !value.is_empty())
+            .filter(|value| !value.trim().is_empty())
             .ok_or(ReadServiceError::Unavailable)?;
         // A distinct operation identity keeps the operational audit truthful:
         // this endpoint reads access metadata and does not read the record body.
@@ -89,7 +89,10 @@ impl PostgresRecordReadService {
                     to_char(visible_after AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
                     exemption_reason, access_reason, access_kind
                 FROM (SELECT record_id FROM registry_data.{}
-                      WHERE record_id = $2::text::uuid AND {} IS NOT NULL AND {} = $5
+                      WHERE record_id = $2::text::uuid
+                        AND {} IS NOT NULL
+                        AND {} !~ '^[[:space:]]*$'
+                        AND {} = $5
                         AND record_lifecycle = 'active' LIMIT 1) AS owned
                 LEFT JOIN LATERAL (
                 SELECT * FROM registry_internal.registry_subject_access_log AS entry
@@ -102,7 +105,7 @@ impl PostgresRecordReadService {
                 ORDER BY accessed_at DESC, event_id DESC LIMIT $4
                 ) AS entry ON TRUE
                 ORDER BY accessed_at DESC, entry.event_id DESC",
-                quote_identifier(&plan.entity.physical_table), subject_column, subject_column);
+                quote_identifier(&plan.entity.physical_table), subject_column, subject_column, subject_column);
             let maximum = i64::from(limit) + 1;
             let rows = transaction
                 .transaction()

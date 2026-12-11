@@ -134,6 +134,7 @@ traceability:
   - {id: BREG-SEC-130, state: enforced, negativeId: BREG-NEG-130, negativeTest: {path: crates/registry-breg/tests/postgres_action_task_grants.rs, name: task_action_scope_subjects_replay_and_fresh_revocation_are_enforced}}
   - {id: BREG-SEC-131, state: enforced, negativeId: BREG-NEG-131, negativeTest: {path: crates/registry-breg/tests/standing_agent_ceiling.rs, name: standing_agent_cannot_hold_an_immediate_action}}
   - {id: BREG-SEC-132, state: enforced, negativeId: BREG-NEG-132, negativeTest: {path: crates/registry-breg/tests/standing_agent_ceiling.rs, name: module_contributed_profiles_cannot_declare_a_task_grant}}
+  # Unbound (NULL, empty, or whitespace-only) subjectField concealment and blank-principal refusal: crates/registry-breg/tests/postgres_access_log.rs::optional_subject_field_conceals_unlinked_record_until_bound
   - {id: BREG-SEC-133, state: enforced, negativeId: BREG-NEG-133, negativeTest: {path: crates/registry-breg/tests/postgres_access_log.rs, name: subject_access_log_requires_current_record_ownership_and_records_each_read_hit}}
   - {id: BREG-SEC-134, state: enforced, negativeId: BREG-NEG-134, negativeTest: {path: crates/registry-breg/tests/postgres_access_log.rs, name: forwarded_access_attribution_requires_a_verified_trusted_client_and_never_grants_subject_access}}
   - {id: BREG-SEC-135, state: enforced, negativeId: BREG-NEG-135, negativeTest: {path: crates/registry-breg/tests/postgres_access_log.rs, name: access_log_exemptions_are_delayed_audited_and_expire_without_runtime_delete_authority}}

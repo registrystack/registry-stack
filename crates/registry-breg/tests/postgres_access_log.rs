@@ -753,6 +753,22 @@ async fn optional_subject_field_conceals_unlinked_record_until_bound() {
         "registry_actor_kind": "service",
         "registry_purpose": PURPOSE
     }));
+    let whitespace_principal = idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "   ",
+        "client_id": "portal",
+        "scope": "registry.read",
+        "registry_actor_kind": "service",
+        "registry_purpose": PURPOSE
+    }));
+    let unicode_whitespace_principal = idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "\u{00A0}",
+        "client_id": "portal",
+        "scope": "registry.read",
+        "registry_actor_kind": "service",
+        "registry_purpose": PURPOSE
+    }));
     let missing_principal = idp.mint_token(json!({
         "aud": AUDIENCE,
         "client_id": "portal",
@@ -761,7 +777,8 @@ async fn optional_subject_field_conceals_unlinked_record_until_bound() {
         "registry_purpose": PURPOSE
     }));
 
-    // Create record_a with subject = NULL, record_empty with subject = "", and record_b with subject = SUBJECT.
+    // Create record_a with subject = NULL, record_empty with subject = "",
+    // record_blank with subject = "   ", and record_b with subject = SUBJECT.
     let (status, created_a, etag_a) = write_as(
         &app,
         &registrar,
@@ -800,6 +817,27 @@ async fn optional_subject_field_conceals_unlinked_record_until_bound() {
         .unwrap()
         .to_owned();
 
+    let (status, created_blank, etag_blank) = write_as(
+        &app,
+        &registrar,
+        "registrar",
+        Method::POST,
+        "/v1/records/entries",
+        Some((
+            "application/json",
+            json!({"data": {"subject": "   ", "label": "blank-subject-label"}}),
+        )),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created_blank}");
+    let record_blank = created_blank["data"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let etag_blank = etag_blank.expect("blank-subject record carries an ETag");
+
     let (status, created_b, _) = write_as(
         &app,
         &registrar,
@@ -817,7 +855,7 @@ async fn optional_subject_field_conceals_unlinked_record_until_bound() {
     assert_eq!(status, StatusCode::CREATED, "{created_b}");
     let record_b = created_b["data"]["recordId"].as_str().unwrap().to_owned();
 
-    // Confirm subject is stored as NULL on record_a in PostgreSQL.
+    // Confirm subject is stored as NULL on record_a and "   " on record_blank in PostgreSQL.
     let entity = &registry.entities()["entry"];
     let stored_subject: Option<String> = db
         .admin
@@ -835,9 +873,26 @@ async fn optional_subject_field_conceals_unlinked_record_until_bound() {
         stored_subject.is_none(),
         "expected NULL subject on unlinked record"
     );
+    let stored_blank_subject: Option<String> = db
+        .admin
+        .query_one(
+            &format!(
+                "SELECT \"{}\" FROM registry_data.\"{}\" WHERE record_id = $1::text::uuid",
+                entity.fields["subject"].physical_name, entity.physical_table,
+            ),
+            &[&record_blank],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        stored_blank_subject.as_deref(),
+        Some("   "),
+        "expected whitespace-only subject on blank-subject record"
+    );
 
-    // A service reader reads all three records, recording one access-log entry for each.
-    for record_id in [&record_a, &record_empty, &record_b] {
+    // A service reader reads all four records, recording one access-log entry for each.
+    for record_id in [&record_a, &record_empty, &record_blank, &record_b] {
         let (status, body) = send(
             &app,
             &service_reader,
@@ -850,8 +905,8 @@ async fn optional_subject_field_conceals_unlinked_record_until_bound() {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 
-    // While record_a has no bound subject (and for record_empty), no caller can read its log.
-    for record_id in [&record_a, &record_empty] {
+    // While a record has no bound subject (NULL, "", or whitespace-only), no caller can read its log.
+    for record_id in [&record_a, &record_empty, &record_blank] {
         for (label, bearer, query) in [
             ("owner", &owner, "?accessProfile=subject"),
             ("other subject", &other_subject, "?accessProfile=subject"),
@@ -870,9 +925,14 @@ async fn optional_subject_field_conceals_unlinked_record_until_bound() {
             assert_eq!(body["code"], "resource.not-found", "{label}: {body}");
         }
 
-        // An empty or missing principal is refused and never matches NULL or "".
+        // An empty, whitespace-only, or missing principal is refused and never matches NULL, "", or "   ".
         for (label, bearer) in [
             ("empty principal", &empty_principal),
+            ("whitespace principal", &whitespace_principal),
+            (
+                "unicode whitespace principal",
+                &unicode_whitespace_principal,
+            ),
             ("missing principal", &missing_principal),
         ] {
             for query in ["?accessProfile=subject", "?accessProfile=reader"] {
@@ -894,6 +954,46 @@ async fn optional_subject_field_conceals_unlinked_record_until_bound() {
     assert_eq!(events_b.len(), 1, "{page_b}");
     assert_eq!(events_b[0]["requester"], "agency");
     assert_eq!(events_b[0]["accessKind"], "read");
+
+    // Patch record_blank from whitespace-only to SUBJECT, then back to whitespace-only.
+    let (status, patched_blank, etag_blank_bound) = write_as(
+        &app,
+        &registrar,
+        "registrar",
+        Method::PATCH,
+        &format!("/v1/records/entries/{record_blank}"),
+        Some((
+            "application/json-patch+json",
+            json!([{"op": "replace", "path": "/data/subject", "value": SUBJECT}]),
+        )),
+        Some(&etag_blank),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched_blank}");
+    let etag_blank_bound = etag_blank_bound.expect("patched blank record carries an ETag");
+    let (status, page_blank) = history(&app, &owner, &record_blank, "?accessProfile=subject").await;
+    assert_eq!(status, StatusCode::OK, "{page_blank}");
+    assert_eq!(page_blank["events"].as_array().unwrap().len(), 1);
+    let (status, reverted_blank, _) = write_as(
+        &app,
+        &registrar,
+        "registrar",
+        Method::PATCH,
+        &format!("/v1/records/entries/{record_blank}"),
+        Some((
+            "application/json-patch+json",
+            json!([{"op": "replace", "path": "/data/subject", "value": "   "}]),
+        )),
+        Some(&etag_blank_bound),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reverted_blank}");
+    let (status, concealed_blank) =
+        history(&app, &owner, &record_blank, "?accessProfile=subject").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{concealed_blank}");
+    assert_eq!(concealed_blank["code"], "resource.not-found");
 
     // Patch record_a to bind subject = SUBJECT.
     let (status, patched, etag_bound) = write_as(

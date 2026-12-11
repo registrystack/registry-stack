@@ -5098,3 +5098,41 @@ async fn development_assertion_precedes_actor_kind_refusal() {
         "production refusal body must not carry failedCheck: {body}"
     );
 }
+
+#[tokio::test]
+async fn blank_principal_claim_is_refused_at_authentication() {
+    let harness = Harness::new().await;
+    for (label, value) in [
+        ("empty", ""),
+        ("spaces", "   "),
+        ("unicode-whitespace", "\u{00A0}"),
+    ] {
+        let mut claims = valid_claims();
+        claims["registry_principal"] = json!(value);
+        let token = harness.idp.mint_token(claims);
+
+        let response = harness
+            .send(
+                &format!("/v1/records/cases/{RECORD_ID}"),
+                &[bearer(&token)],
+                None,
+            )
+            .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{label} principal must be refused before any route handler"
+        );
+        assert_eq!(
+            refusal_note(&response).check,
+            registry_platform_authcommon::FailedCheck::TokenClaims,
+            "{label} principal check"
+        );
+        let body = body_json(response).await;
+        assert_eq!(body["code"], "authentication.refused", "{label}: {body}");
+    }
+    assert!(
+        harness.records.requests.lock().unwrap().is_empty(),
+        "blank principals must never reach the record read service"
+    );
+}
