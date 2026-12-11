@@ -265,6 +265,7 @@
   },
   "claimContractError": null,
   "consent": null,
+  "membershipSources": [],
   "evaluation": "configuration inspection only; credentials and record access are not evaluated",
   "externalViews": [],
   "kind": "BRegAccessExplanation",

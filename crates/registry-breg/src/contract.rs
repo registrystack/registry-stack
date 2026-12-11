@@ -6271,8 +6271,26 @@ pub struct MembershipDeclarationSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub active: String,
+    /// Access profiles that rows of this membership source may admit. Required;
+    /// omitting or leaving empty is refused during project check.
+    #[serde(default, deserialize_with = "unique_local_id_set")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, schema_with = "membership_profiles_schema")
+    )]
+    pub profiles: UniqueSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validity: Option<MembershipValiditySource>,
+}
+
+#[cfg(feature = "schema")]
+fn membership_profiles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": generator.subschema_for::<LocalId>()
+    })
 }
 
 /// A membership check on one field of the protected Record type.
@@ -8718,6 +8736,16 @@ pub(crate) fn optional_local_id<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     Ok(Option::<LocalId>::deserialize(deserializer)?.map(LocalId::into_string))
+}
+
+/// A duplicate-free list of local identifiers (CFG-ID-1, CFG-ID-6).
+pub(crate) fn unique_local_id_set<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<UniqueSet<String>, D::Error> {
+    Ok(UniqueSet::<LocalId>::deserialize(deserializer)?
+        .into_iter()
+        .map(LocalId::into_string)
+        .collect())
 }
 
 /// A mapping keyed by local identifiers the file defines (CFG-ID-1): each

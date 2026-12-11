@@ -95,9 +95,15 @@ pub(crate) fn validate(
             let writes_rows = writes
                 || profile.operations.contains(&Operation::Batch)
                 || profile.operations.contains(&Operation::Import);
-            for source in
-                validate_entries(entity, &entries, writes_rows, entities, &location, errors)
-            {
+            for source in validate_entries(
+                entity,
+                &profile.id,
+                &entries,
+                writes_rows,
+                entities,
+                &location,
+                errors,
+            ) {
                 if let Some(requirements) = &source.access_requirements {
                     crate::access::check_profile_authority(
                         requirements,
@@ -617,6 +623,36 @@ fn validate_declaration(
             ),
         ));
     }
+    if declaration.profiles.is_empty() {
+        errors.push(Diagnostic::error(
+            "breg.access.membership-profiles-required",
+            format!("{location}.profiles"),
+            "membership.profiles must list at least one access profile this source admits; add profiles: [<profile-id>]",
+        ));
+    } else {
+        let known_profiles = project
+            .access_profiles
+            .iter()
+            .map(|profile| profile.id.as_str())
+            .chain(
+                entities
+                    .values()
+                    .flat_map(|candidate| &candidate.access_profiles)
+                    .map(|profile| profile.id.as_str()),
+            )
+            .collect::<BTreeSet<_>>();
+        for profile_id in declaration.profiles.iter() {
+            if !known_profiles.contains(profile_id.as_str()) {
+                errors.push(Diagnostic::error(
+                    "breg.access-profile.unknown",
+                    format!("{location}.profiles[profile={profile_id}]"),
+                    &format!(
+                        "membership.profiles names unknown access profile {profile_id}; declare the profile or remove it from membership.profiles"
+                    ),
+                ));
+            }
+        }
+    }
     if let Some(validity) = &declaration.validity {
         if validity.from.is_none() && validity.until.is_none() {
             errors.push(Diagnostic::error(
@@ -762,6 +798,7 @@ fn refuse_recursive(location: &str, errors: &mut Vec<Diagnostic>) {
 
 fn validate_entries<'a>(
     entity: &EntitySource,
+    profile_id: &str,
     entries: &[MembershipRowBoundarySource],
     writes_rows: bool,
     entities: &'a BTreeMap<String, EntitySource>,
@@ -837,6 +874,16 @@ fn validate_entries<'a>(
                     &format!("field {} and membership.key {} must be stored references to the same Record type, or field must be id when membership.key references this Record type", entry.field, declaration.key),
                 ));
             }
+        }
+        if !declaration.profiles.is_empty() && !declaration.profiles.contains(profile_id) {
+            errors.push(Diagnostic::error(
+                "breg.access.membership-profile-not-listed",
+                &site,
+                &format!(
+                    "membership source {} does not list access profile {} in membership.profiles",
+                    source.id, profile_id
+                ),
+            ));
         }
         sources.push(source);
     }
@@ -939,6 +986,7 @@ fn validate_target_entries(
             if let Some(entity) = entities.get(id) {
                 for source in validate_entries(
                     entity,
+                    &profile.id,
                     entries,
                     plan_writes_target,
                     entities,

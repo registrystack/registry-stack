@@ -7272,6 +7272,7 @@ mod entity_authority_tests {
                     key: "jurisdiction".to_owned(),
                     principal: "name".to_owned(),
                     active: "email".to_owned(),
+                    profiles: Default::default(),
                     validity: None,
                 });
             }),

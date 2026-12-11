@@ -322,10 +322,10 @@ mod proposal_hooks_model;
 fn action_project() -> Value {
     let mut project = action_requirements::project();
     let records = project["recordTypes"].as_object_mut().unwrap();
-    let membership = self::project()["recordTypes"]["membership"].clone();
-    let mut membership = membership;
+    let mut membership = self::project()["recordTypes"]["membership"].clone();
     membership["primaryDataset"] = json!("test-dataset");
     membership["fields"][0]["target"] = json!("parent");
+    membership["membership"]["profiles"] = json!(["registrar"]);
     membership
         .as_object_mut()
         .unwrap()
@@ -380,6 +380,7 @@ fn production_admits_membership_on_proposal_start_and_lifecycle_targets() {
         project["recordTypes"][id] = fixture["recordTypes"][id].clone();
         project["recordTypes"][id]["primaryDataset"] = json!("directory");
     }
+    project["recordTypes"]["membership"]["membership"]["profiles"] = json!(["clerk"]);
     project["recordTypes"]["membership"]
         .as_object_mut()
         .unwrap()
@@ -422,7 +423,8 @@ fn production_admits_membership_on_proposal_start_and_lifecycle_targets() {
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"active","type":"boolean","classification":"internal"}));
-    target["membership"] = json!({"key":"organization","principal":"name","active":"active"});
+    target["membership"] =
+        json!({"key":"organization","principal":"name","active":"active","profiles":["clerk"]});
     assert_refusal(
         &project,
         "breg.access.membership-source-recursive",
@@ -600,7 +602,8 @@ fn a_membership_source_cannot_bound_its_own_action_target() {
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"active", "type":"boolean", "classification":"internal"}));
-    child["membership"] = json!({"key":"parent","principal":"label","active":"active"});
+    child["membership"] =
+        json!({"key":"parent","principal":"label","active":"active","profiles":["registrar"]});
     project["accessProfiles"]["registrar"]["permissions"]["actions"][0]["targets"][1]
         ["rowBoundaries"] = json!([{"field":"parent","membership":"child"}]);
     assert_refusal(
@@ -622,7 +625,8 @@ fn answer_and_cancel_are_proposal_writes_for_admission() {
             json!({"id":"organization","type":"reference","target":"organization","classification":"internal"}),
             json!({"id":"active","type":"boolean","classification":"internal"}),
         ]);
-        target["membership"] = json!({"key":"organization","principal":"name","active":"active"});
+        target["membership"] =
+            json!({"key":"organization","principal":"name","active":"active","profiles":["clerk"]});
         project["accessProfiles"]["clerk"]["requiredScopes"] = json!("unrestricted");
         project["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"] =
             json!(["get", operation]);
@@ -780,4 +784,186 @@ fn membership_validity_refuses_encrypted_fields() {
         "breg.access.membership-validity-encrypted",
         "recordTypes[id=membership].membership",
     );
+}
+
+#[test]
+fn membership_profiles_list_is_required_and_non_empty() {
+    let mut missing = project();
+    missing
+        .pointer_mut(DECLARATION)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("profiles");
+    let failure = compile(&missing).expect_err("missing membership.profiles must be refused");
+    assert!(
+        failure.diagnostics().iter().any(|d| {
+            d.code == "breg.access.membership-profiles-required"
+                && d.path == "recordTypes[id=membership].membership.profiles"
+                && d.message.contains("profiles:")
+        }),
+        "expected breg.access.membership-profiles-required with fix hint: {failure:?}"
+    );
+
+    let mut empty = project();
+    empty.pointer_mut(DECLARATION).unwrap()["profiles"] = json!([]);
+    assert_refusal(
+        &empty,
+        "breg.access.membership-profiles-required",
+        "recordTypes[id=membership].membership.profiles",
+    );
+}
+
+#[test]
+fn membership_profiles_refuses_duplicate_or_unknown_profiles() {
+    let mut duplicate = project();
+    duplicate.pointer_mut(DECLARATION).unwrap()["profiles"] = json!(["member", "member"]);
+    let bytes = serde_json::to_vec_pretty(&duplicate).unwrap();
+    let failure = parse_project_yaml(&bytes).expect_err("duplicate profile in membership.profiles");
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "config.duplicate-item"),
+        "expected config.duplicate-item: {failure:?}"
+    );
+
+    let mut unknown = project();
+    unknown.pointer_mut(DECLARATION).unwrap()["profiles"] = json!(["member", "ghost-profile"]);
+    assert_refusal(
+        &unknown,
+        "breg.access-profile.unknown",
+        "recordTypes[id=membership].membership.profiles[profile=ghost-profile]",
+    );
+}
+
+#[test]
+fn standalone_module_allows_forward_profile_reference_in_membership_profiles() {
+    let module = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1",
+        "kind": "BRegModule",
+        "id": "mandate-mod",
+        "version": "1",
+        "recordTypes": {
+            "organization": {
+                "primaryDataset": "org-ds",
+                "route": "organizations",
+                "mutationMode": "mutable",
+                "fields": [{"id": "name", "type": "string", "maximumLength": 80, "classification": "internal"}]
+            },
+            "mandate": {
+                "primaryDataset": "org-ds",
+                "route": "mandates",
+                "mutationMode": "mutable",
+                "membership": {
+                    "key": "organization",
+                    "principal": "principal",
+                    "active": "active",
+                    "profiles": ["project-declared-profile"]
+                },
+                "fields": [
+                    {"id": "organization", "type": "reference", "target": "organization", "required": true, "classification": "internal"},
+                    {"id": "principal", "type": "string", "maximumLength": 80, "required": true, "classification": "restricted"},
+                    {"id": "active", "type": "boolean", "required": true, "classification": "internal"}
+                ]
+            }
+        }
+    });
+    let parsed = registry_breg::contract::parse_module_yaml(&serde_json::to_vec(&module).unwrap())
+        .expect("standalone module allows forward reference to project profile");
+    let mandate = parsed
+        .entities
+        .iter()
+        .find(|entity| entity.id == "mandate")
+        .expect("mandate entity");
+    assert!(mandate
+        .membership
+        .as_ref()
+        .unwrap()
+        .profiles
+        .contains("project-declared-profile"));
+}
+
+#[test]
+fn a_reader_only_membership_source_does_not_admit_an_unlisted_editor_profile() {
+    let mut project = project();
+    project["accessProfiles"]["editor"] = json!({
+        "principalClaim": "principal",
+        "requiredScopes": ["records:write", "membership:use"],
+        "permissions": {
+            "records": [{
+                "recordType": "facility",
+                "rowBoundaries": [{"field": "organization", "membership": "membership"}],
+                "operations": ["get", "patch"],
+                "readableFields": ["label"],
+                "writableFields": ["label"]
+            }]
+        }
+    });
+    assert_refusal(
+        &project,
+        "breg.access.membership-profile-not-listed",
+        "recordTypes[id=facility].accessProfiles[id=editor].rowBoundaries[membership=membership:field=organization]",
+    );
+}
+
+#[test]
+fn unlisted_profile_on_action_or_proposal_target_is_refused() {
+    let mut project = action_project();
+    let child = &mut project["recordTypes"]["child"];
+    child["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"active", "type":"boolean", "classification":"internal"}));
+    let mut source = project["recordTypes"]["child"].clone();
+    source["route"] = json!("grants");
+    source["membership"] = json!({
+        "key": "parent",
+        "principal": "label",
+        "active": "active",
+        "profiles": ["other-profile"]
+    });
+    project["recordTypes"]["grant"] = source;
+    project["accessProfiles"]["other-profile"] = json!({
+        "principalClaim": "sub",
+        "requiredScopes": ["records:read"],
+        "permissions": {"records": []}
+    });
+    project["accessProfiles"]["registrar"]["permissions"]["actions"][0]["targets"][1]
+        ["rowBoundaries"] = json!([{"field":"parent","membership":"grant"}]);
+    assert_refusal(
+        &project,
+        "breg.access.membership-profile-not-listed",
+        "accessProfiles[id=registrar].permissions.actions[action=register-child].targets[recordType=child].rowBoundaries[membership=grant:field=parent]",
+    );
+}
+
+#[test]
+fn explain_access_lists_membership_sources_profiles_and_appointing_actions() {
+    let raw = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/breg/examples/organisation-stewardship/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let registry = compile(&raw).expect("stewardship example compiles");
+    let explanation =
+        serde_json::to_value(registry_breg::access::explain_access(&registry)).unwrap();
+    let sources = explanation["membershipSources"]
+        .as_array()
+        .expect("membershipSources array");
+    assert_eq!(sources.len(), 2);
+    let membership = sources
+        .iter()
+        .find(|s| s["recordType"] == "membership")
+        .expect("membership source");
+    assert_eq!(membership["profiles"], json!(["member"]));
+    assert_eq!(membership["appointingActions"], json!(["appoint-member"]));
+    let stewardship = sources
+        .iter()
+        .find(|s| s["recordType"] == "stewardship")
+        .expect("stewardship source");
+    assert_eq!(stewardship["profiles"], json!(["organisation-steward"]));
+    assert_eq!(stewardship["appointingActions"], json!(["name-steward"]));
 }

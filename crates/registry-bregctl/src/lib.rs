@@ -13572,11 +13572,44 @@ fn push_access_explanation(explanation: &Value, lines: &mut report::Lines) {
     }
     explain_report::actions(&explanation["actions"]["actions"], lines);
     push_timer_access_explanation(&explanation["timers"], lines);
+    push_membership_sources(&explanation["membershipSources"], lines);
     push_row_reach(&explanation["rowReach"], lines);
     explain_report::datasets(&explanation["statisticalDatasets"], lines);
     if explanation["consent"].is_object() {
         lines.blank();
         push_consent_explanation(&explanation["consent"], lines);
+    }
+}
+
+fn push_membership_sources(sources: &Value, lines: &mut report::Lines) {
+    let Some(sources) = sources.as_array().filter(|sources| !sources.is_empty()) else {
+        return;
+    };
+    lines.heading("Membership sources:");
+    for source in sources {
+        lines.item_at(
+            1,
+            &format!(
+                "source {} (key {} -> {})",
+                source["recordType"].as_str().unwrap_or(""),
+                source["keyField"].as_str().unwrap_or(""),
+                source["keyRecordType"].as_str().unwrap_or(""),
+            ),
+        );
+        let mut pairs = vec![
+            ("admitted profiles", joined_or(&source["profiles"], "none")),
+            (
+                "appointing actions",
+                joined_or(&source["appointingActions"], "none"),
+            ),
+        ];
+        if let Some(from) = source["validFromField"].as_str() {
+            pairs.push(("valid from", from.to_owned()));
+        }
+        if let Some(until) = source["validUntilField"].as_str() {
+            pairs.push(("valid until", until.to_owned()));
+        }
+        lines.pairs_at(2, &pairs);
     }
 }
 

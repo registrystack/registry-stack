@@ -85,6 +85,7 @@ recordTypes:
       key: business
       principal: principal
       active: active
+      profiles: [business-claimant]
     fields:
       - id: business
         apiName: businessId
