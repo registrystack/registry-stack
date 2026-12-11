@@ -3,7 +3,7 @@
 #![cfg(feature = "postgres-test")]
 
 mod audit {
-    pub use registry_breg::audit::principal_pseudonym;
+    pub use registry_breg::audit::{acting_for_reference, principal_pseudonym};
 }
 mod compiler {
     pub use registry_breg::compiler::*;
@@ -94,6 +94,10 @@ mod postgres {
 
         pub(crate) fn caller_issuer(&self) -> Option<&str> {
             self.caller_issuer.as_deref()
+        }
+
+        pub(crate) fn acting_for(&self) -> Option<uuid::Uuid> {
+            None
         }
     }
 }

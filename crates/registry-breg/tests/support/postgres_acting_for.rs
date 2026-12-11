@@ -592,6 +592,7 @@ impl ActingForFixture {
         body["data"]["recordId"].as_str().unwrap().to_owned()
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn create_membership(
         &self,
         steward: &str,
@@ -2857,12 +2858,10 @@ async fn real_postgres_acting_for_steward_apply_records_the_submitted_party_with
         .iter_mut()
         .find(|entry| entry["recordType"] == "facility")
         .expect("steward facility grant");
-    for op in ["revisions"] {
-        steward_facility["operations"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(op));
-    }
+    steward_facility["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("revisions"));
     steward_facility["revisionAccess"] = json!(true);
     steward_facility["provenanceFields"] = json!(["actingFor"]);
     let fixture = ActingForFixture::create_with(project).await;
