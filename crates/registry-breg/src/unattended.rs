@@ -299,10 +299,13 @@ fn recognised_unattended_statement(statement: &DdlStatement) -> bool {
             sql.starts_with("CREATE OR REPLACE VIEW registry_source.")
                 || sql.starts_with("CREATE OR REPLACE VIEW registry_derived.")
         }
-        // Action and Proposal policies are named after the definition
-        // revision, so a field on a Record type an Action writes retires
-        // them and activation reinstalls them. No other policy, a
-        // disclosure policy included, is dropped unattended.
+        // Action and Proposal policy names hash ids, but their bodies
+        // embed the Action's definition revision. A field on a Record type
+        // an Action writes changes that revision and so the body: the
+        // successor drops the policy under its unchanged name, and
+        // activation reinstalls it from the candidate's catalog and verifies
+        // it. No other policy, a disclosure policy included, is dropped
+        // unattended.
         DdlStatementKind::Policy => {
             [
                 "registry_action_rls_",

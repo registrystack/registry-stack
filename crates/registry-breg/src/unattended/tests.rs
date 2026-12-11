@@ -849,6 +849,97 @@ fn a_replaced_view_and_a_dropped_policy_are_recognised() {
     }
 }
 
+/// A Record type with a GeoJSON point and a bbox query grant, so the
+/// compiler generates a spatial bbox policy, and a create-only profile,
+/// so it generates a create-returning policy.
+fn compile_spatial_registry() -> crate::CompiledRegistry {
+    let project = crate::contract::parse_project_json(
+        br#"{
+          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
+          "kind":"BRegProject",
+          "project":{"id":"spatial-unattended","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://spatial-unattended.example.test"},
+          "datasets":{"test-dataset": {}}, "recordTypes":{"site": {"primaryDataset":"test-dataset","route":"sites","mutationMode":"mutable","classification":"internal",
+            "fields":[
+              {"id":"code","type":"string","maximumLength":32,"required":true,"classification":"internal"},
+              {"id":"location","type":"crs84-point","precision":6,"required":true,"classification":"internal"}
+            ],
+            "geojson":{"geometryField":"location"}
+          }},
+          "accessProfiles":{"map-reader": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{
+              "recordType":"site","operations":["get","list"],"readableFields":["code","location"],
+              "spatialQueries":{"bbox":{"maximumLongitudeSpanDegrees":0.25,"maximumLatitudeSpanDegrees":1.5}},
+              "rowBoundaries": "unrestricted"
+            }]}
+          },
+          "site-loader": {"principalClaim":"principal","requiredScopes":["sites:load"],"permissions":{"records":[{
+              "recordType":"site","operations":["create"],"writableFields":["code","location"],
+              "rowBoundaries": "unrestricted"
+            }]}
+          }}
+        }"#,
+    )
+    .expect("spatial source parses");
+    crate::compiler::compile_project(&project, &[], crate::compiler::CompileProfile::Authoring)
+        .expect("spatial project compiles")
+}
+
+/// Every access policy the compiler generates, in the minimal example, the
+/// facility example and a spatial project, is refused when a successor
+/// drops it. Names come from the compiled catalogs, so a renamed generator
+/// is still covered, and the shape check below names the rename.
+#[test]
+fn a_dropped_access_policy_is_not_recognised() {
+    let parent = tempfile::tempdir().unwrap();
+    let (_, minimal) = active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, None);
+    let facility = crate::action_evidence_fixture::registry(false);
+    let spatial = compile_spatial_registry();
+    let action_or_proposal = [
+        "registry_action_rls_",
+        "registry_action_link_rls_",
+        "registry_proposal_",
+    ];
+    let mut access = Vec::new();
+    for ddl in [minimal.registry().ddl(), facility.ddl(), spatial.ddl()] {
+        for table in &ddl.tables {
+            for policy in &table.policies {
+                let drop = DdlStatement {
+                    id: format!("entity.{}.policy.{}.drop", table.entity_id, policy.name),
+                    kind: DdlStatementKind::Policy,
+                    sql: format!(
+                        "DROP POLICY IF EXISTS \"{}\" ON registry_data.\"{}\"",
+                        policy.name, table.physical_name
+                    ),
+                };
+                let reinstalled = action_or_proposal
+                    .iter()
+                    .any(|prefix| policy.name.starts_with(prefix));
+                assert_eq!(
+                    recognised_unattended_statement(&drop),
+                    reinstalled,
+                    "{}",
+                    drop.sql
+                );
+                if !reinstalled {
+                    access.push(policy.name.clone());
+                }
+            }
+        }
+    }
+    for shape in [
+        "registry_rls_select_",
+        "registry_rls_insert_",
+        "registry_rls_update_",
+        "registry_create_returning_rls_",
+        "registry_path_rls_select_",
+        "registry_spatial_bbox_rls_",
+    ] {
+        assert!(
+            access.iter().any(|name| name.starts_with(shape)),
+            "no generated access policy is named `{shape}*`: {access:?}"
+        );
+    }
+}
+
 const SECRET_NOTE: &str =
     "      - id: secret-note\n        apiName: secretNote\n        type: text\n        maximumLength: 40\n        classification: restricted\n        encrypted: true\n";
 
@@ -890,6 +981,31 @@ fn a_renamed_api_name_on_a_widened_encrypted_field_needs_a_person() {
     assert_eq!(
         codes(&reasons),
         [ACCESS_OR_DISCLOSURE_CHANGE],
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn a_relabelled_widened_encrypted_field_needs_a_person() {
+    // A field's label lists no change, so only the model comparison sees
+    // it. Restoring the widened field restores only its type, which leaves
+    // the label in the comparison.
+    let parent = tempfile::tempdir().unwrap();
+    let base = with_secret_note(&without_proposal_action(MINIMAL), SECRET_NOTE);
+    let relabelled = SECRET_NOTE
+        .replace("maximumLength: 40", "maximumLength: 80")
+        .replace(
+            "apiName: secretNote\n",
+            "apiName: secretNote\n        label: Sealed note\n",
+        );
+    assert_ne!(relabelled, SECRET_NOTE);
+    let candidate = with_secret_note_and_phone(&without_proposal_action(MINIMAL), &relabelled);
+    let reasons = successor_reasons_from(parent.path(), &base, &candidate);
+    assert_eq!(codes(&reasons), [UNCLASSIFIED_CHANGE], "{reasons:?}");
+    assert!(
+        reasons
+            .iter()
+            .all(|reason| reason.path == "migration.changeCounts"),
         "{reasons:?}"
     );
 }
