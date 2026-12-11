@@ -781,6 +781,7 @@ mod tests {
             _kind: &str,
             _refresh_token: &RefreshToken,
             _resource: &str,
+            _subject: &str,
         ) -> Result<Renewed, GrantError> {
             Err(GrantError::Refused)
         }

@@ -122,6 +122,7 @@ impl Grants for FakeIssuer {
         _kind: &str,
         refresh_token: &RefreshToken,
         resource: &str,
+        _subject: &str,
     ) -> Result<Renewed, GrantError> {
         self.refreshes.fetch_add(1, Ordering::SeqCst);
         self.resources
@@ -192,11 +193,14 @@ mod tests {
     async fn a_refresh_token_is_single_use_and_each_refresh_rotates() {
         let issuer = issuer();
         let (_, _, first) = issuer.sign_in("api");
-        let renewed = issuer.refresh("k", &first, "api").await.expect("first use");
+        let renewed = issuer
+            .refresh("k", &first, "api", "person")
+            .await
+            .expect("first use");
         let second = renewed.refresh_token.expect("rotated");
         assert_ne!(first.expose(), second.expose());
         issuer
-            .refresh("k", &second, "api")
+            .refresh("k", &second, "api", "person")
             .await
             .expect("rotated token");
         assert_eq!(issuer.refresh_calls(), 2);
@@ -206,15 +210,24 @@ mod tests {
     async fn reusing_a_refresh_token_revokes_the_family() {
         let issuer = issuer();
         let (_, _, first) = issuer.sign_in("api");
-        let renewed = issuer.refresh("k", &first, "api").await.expect("first use");
+        let renewed = issuer
+            .refresh("k", &first, "api", "person")
+            .await
+            .expect("first use");
         let second = renewed.refresh_token.expect("rotated");
         assert_eq!(
-            issuer.refresh("k", &first, "api").await.unwrap_err(),
+            issuer
+                .refresh("k", &first, "api", "person")
+                .await
+                .unwrap_err(),
             GrantError::Refused
         );
         assert!(issuer.family_revoked(&second));
         assert_eq!(
-            issuer.refresh("k", &second, "api").await.unwrap_err(),
+            issuer
+                .refresh("k", &second, "api", "person")
+                .await
+                .unwrap_err(),
             GrantError::Refused
         );
     }
@@ -224,7 +237,12 @@ mod tests {
         let issuer = issuer();
         assert_eq!(
             issuer
-                .refresh("k", &RefreshToken::new("nope").expect("token"), "api")
+                .refresh(
+                    "k",
+                    &RefreshToken::new("nope").expect("token"),
+                    "api",
+                    "person",
+                )
                 .await
                 .unwrap_err(),
             GrantError::Refused
@@ -232,12 +250,15 @@ mod tests {
         let (_, _, first) = issuer.sign_in("api");
         issuer.set_unavailable(true);
         assert_eq!(
-            issuer.refresh("k", &first, "api").await.unwrap_err(),
+            issuer
+                .refresh("k", &first, "api", "person")
+                .await
+                .unwrap_err(),
             GrantError::Unavailable
         );
         issuer.set_unavailable(false);
         issuer
-            .refresh("k", &first, "api")
+            .refresh("k", &first, "api", "person")
             .await
             .expect("a transport failure consumed nothing");
     }
@@ -246,7 +267,10 @@ mod tests {
     async fn revoking_a_spent_token_revokes_nothing_and_the_current_token_ends_the_family() {
         let issuer = issuer();
         let (_, _, first) = issuer.sign_in("api");
-        let renewed = issuer.refresh("k", &first, "api").await.expect("first use");
+        let renewed = issuer
+            .refresh("k", &first, "api", "person")
+            .await
+            .expect("first use");
         let second = renewed.refresh_token.expect("rotated");
         issuer.revoke("k", &first).await.expect("accepted");
         assert!(!issuer.family_revoked(&second));
@@ -261,7 +285,10 @@ mod tests {
         issuer.revoke("k", &first).await.expect("revoked");
         assert_eq!(issuer.revoke_calls(), 1);
         assert_eq!(
-            issuer.refresh("k", &first, "api").await.unwrap_err(),
+            issuer
+                .refresh("k", &first, "api", "person")
+                .await
+                .unwrap_err(),
             GrantError::Refused
         );
     }
