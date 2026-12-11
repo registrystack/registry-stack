@@ -29,7 +29,9 @@ pub use caller_kind::{
     caller_kind, refuse_identity_only, CallerKind, CallerKindError, DeclaredKinds,
     OPENID_CONNECT_SCOPES,
 };
-pub use issuer_set::{CallerRefusal, IssuerEntry, IssuerSet, IssuerSetError, VerifiedCaller};
+pub use issuer_set::{
+    refuse_delegated_token, CallerRefusal, IssuerEntry, IssuerSet, IssuerSetError, VerifiedCaller,
+};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;

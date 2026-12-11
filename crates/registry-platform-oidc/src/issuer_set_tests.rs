@@ -1742,3 +1742,68 @@ async fn development_mark_precedes_client_and_kind_while_preserving_verified_tru
         .expect_err("direct verifier refuses marked unlisted client");
     assert!(matches!(direct_refused, OidcError::DevelopmentAssertion));
 }
+
+#[tokio::test]
+async fn verify_with_delegation_refuses_malformed_empty_or_nested_act_before_predicate() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let set = delegating_entry(DeclaredKinds::None).await;
+    let raw_token = |act: Value| {
+        sign(
+            "a-key",
+            SECRET_A,
+            Some("at+jwt"),
+            json!({
+                "iss": ISSUER_A,
+                "aud": "registry-api",
+                "sub": "user-1",
+                "client_id": "assistant",
+                "exp": 4_102_444_800_i64,
+                "iat": 1_700_000_000_i64,
+                "scope": "records.read",
+                "registry_actor_kind": "human",
+                "act": act,
+            }),
+        )
+    };
+
+    for (label, act) in [
+        ("null", Value::Null),
+        ("string", json!("assistant-actor")),
+        ("array", json!(["assistant-actor"])),
+        ("number", json!(42)),
+        ("empty object", json!({})),
+        (
+            "nested may_act",
+            json!({"sub": "a", "may_act": {"sub": "b"}}),
+        ),
+    ] {
+        let token = raw_token(act);
+        let calls = AtomicUsize::new(0);
+        let refused = set
+            .verify_with_delegation(&token, &|_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                true
+            })
+            .await
+            .expect_err(label);
+        assert!(
+            matches!(refused.error, OidcError::DelegationNotAccepted),
+            "{label}: {:?}",
+            refused.error
+        );
+        assert_eq!(refused.failed_check(), FailedCheck::Delegation, "{label}");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "{label}: predicate must not run on invalid act"
+        );
+
+        let default_refused = set.verify(&token).await.expect_err(label);
+        assert!(
+            matches!(default_refused.error, OidcError::DelegationNotAccepted),
+            "{label} (verify): {:?}",
+            default_refused.error
+        );
+    }
+}
