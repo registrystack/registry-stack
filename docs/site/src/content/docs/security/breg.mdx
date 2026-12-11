@@ -269,10 +269,11 @@ Routes that never accept the header (discovery metadata, statistics, GIS, Import
 On single-Proposal routes, header syntax, route-wide applicability, and route-wide party holding are checked before looking up the Proposal row (`BREG-SEC-298`).
 After lookup, a Proposal the caller cannot see under the named party answers `404 resource.not-found` identically to a Proposal that does not exist, preventing an existence oracle.
 A Proposal that records a party is visible to an owner-role or membership-bounded caller only when the request names that same party through a membership-bounded grant, whatever the grant's `party`, so neither a request without the header nor an owner grant with no membership boundary can move its targets to another party the caller also reaches.
+A Rebase admits its replacement targets through the profile's Start grant, so a membership-bounded Start grant also requires the recorded party on Rebase.
 A reviewer, steward or subject (`party: subject`) whose grant is membership-bounded must therefore name the recorded party and hold a membership for it; a grant bounded by a different membership source cannot act on a Proposal that records a party.
 A grant that is neither owner-role nor membership-bounded (an officer, reviewer or steward whose targets are `unrestricted` or bounded only by claim or fixed `value` row boundaries) acts in its own right and can change the targets of a Proposal started for a party.
 History then still records the party named at the start, and the member who started the Proposal may no longer see it if the new target is outside that party.
-On a reviewer, steward, or system Apply, `changeContext.actingFor` is the party named at submission: the applying actor's own grant admits the Apply, BReg does not recheck the submitter's membership at that point, and the Apply records no `memberships` rows.
+On a reviewer, steward, or system Apply, `changeContext.actingFor` is the party named when the Proposal was started: the applying actor's own grant admits the Apply, BReg does not recheck the submitter's membership at that point, and the Apply records no `memberships` rows.
 A guard observation or Proposal target title read through a Get grant that cannot be narrowed to the named party is refused with `400 request.acting-for-not-applicable`, never read unnarrowed.
 Inside PostgreSQL, `registry.acting_for` is set transaction-locally with `set_config(..., true)` so it cannot leak across requests or after an aborted transaction on a pooled connection (`BREG-SEC-299`).
 
