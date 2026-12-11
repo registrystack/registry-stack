@@ -3496,7 +3496,7 @@ class LeaseTest(unittest.TestCase):
         installation.releases = Mock(return_value=[])
         with redirect_stderr(io.StringIO()), self.assertRaisesRegex(
             OperationError,
-            r"(?s)^Cannot acquire Lease directory-operator-lock\..*Role needs get and update on Leases.*"
+            r"(?s)^Cannot acquire Lease directory-operator-lock\..*Role needs get, update and delete on Leases.*"
             r'cannot update resource "leases"',
         ):
             with installation.lock():
@@ -3608,6 +3608,108 @@ class LeaseTest(unittest.TestCase):
                     with self.assertRaisesRegex(OperationError, r"(?s)^Cannot acquire Lease .*synthetic read refusal"):
                         with installation.lock():
                             self.fail("The Lease was taken without reading it.")
+
+    def test_a_takeover_refused_for_a_missing_permission_names_the_refusal(self):
+        forbidden = ('Error from server (Forbidden): leases.coordination.k8s.io "directory-operator-lock" is forbidden: '
+                     'User "system:serviceaccount:pilot:operator" cannot update resource "leases"')
+        refused = CommandFailed(f"kubectl replace failed with exit 1.\nLast error output:\n{forbidden}", forbidden)
+        created = CommandFailed(f"kubectl create failed with exit 1.\nLast error output:\n{forbidden}", forbidden)
+
+        def released_while_waiting(seconds):
+            self.store.lease = None
+            self.store.fail("create", lambda body: (self.store.fail("create", created), created)[1])
+
+        for description, setup in (
+            ("replace", lambda: (self.store.fail("replace", refused), clock_with())[1]),
+            ("create after the Lease was released", lambda: clock_with(released_while_waiting)),
+        ):
+            with self.subTest(description=description):
+                self.store = FakeLease()
+                self.stale_lease()
+                clock, _ = setup()
+                installation = self.installation()
+                with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+                    with self.assertRaisesRegex(OperationError, r"(?s)^Cannot acquire Lease .*cannot update resource"):
+                        with installation.lock():
+                            self.fail("The Lease was taken without permission.")
+
+    def test_only_a_forbidden_renewal_at_acquisition_blames_the_role(self):
+        for description, error, blamed in (
+            ("forbidden", CommandFailed("kubectl replace failed: forbidden",
+                                        "Error from server (Forbidden): cannot update resource \"leases\""), True),
+            ("unreachable", CommandFailed("kubectl replace failed: connection refused", TRANSIENT), False),
+            ("timed out", CommandTimedOut("kubectl replace timed out"), False),
+        ):
+            with self.subTest(description=description):
+                self.store = FakeLease()
+                self.store.fail("replace", error)
+                installation = self.installation()
+                clock, _ = clock_with()
+                with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(OperationError) as raised:
+                        with installation.lock():
+                            self.fail("The command ran without a confirmed Lease.")
+                message = str(raised.exception)
+                self.assertIn(str(error), message)
+                self.assertEqual("Role needs get, update and delete on Leases" in message, blamed, message)
+
+    def test_a_lease_lost_at_the_acquisition_renewal_refuses(self):
+        def taken_over(body):
+            lease = copy.deepcopy(self.store.lease)
+            lease["spec"]["holderIdentity"] = "later-run"
+            self.store.store(lease)
+            return None
+
+        installation = self.installation()
+        # The renewal's read finds another holder: renew_lease returns False without raising.
+        self.store.fail("get", taken_over)
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "^Cannot acquire Lease .*another operation holds it"):
+                with installation.lock():
+                    self.fail("The command ran after the Lease was lost.")
+        self.assertEqual(self.store.holder(), "later-run")
+
+    def test_a_takeover_whose_create_and_reread_fail_names_both_errors(self):
+        create_error = CommandFailed("kubectl create failed: synthetic create refusal", "synthetic create refusal")
+        read_error = CommandFailed("kubectl get failed: synthetic read refusal", "Error from server (Forbidden): read")
+
+        def released_while_waiting(seconds):
+            self.store.lease = None
+            # The first create (acquisition) already failed with AlreadyExists.
+            self.store.fail("create", lambda body: (self.store.fail("get", read_error), create_error)[1])
+
+        self.stale_lease()
+        clock, _ = clock_with(released_while_waiting)
+        installation = self.installation()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, r"(?s)^Cannot acquire Lease .*synthetic create refusal.*synthetic read refusal"):
+                with installation.lock():
+                    self.fail("The Lease was taken without reading it.")
+
+    def test_settling_reports_an_unowned_policy_it_could_not_remove_as_unowned(self):
+        self.policies = ["directory-breg-orphan-3", "directory-breg-apply-succ-1"]
+        owned = {"directory-breg-apply-succ-1"}
+        installation = self.installation()
+
+        def kubectl(command, *args, data=None, **kwargs):
+            if command == "get" and args[0] == "networkpolicies":
+                return json.dumps({"items": [
+                    {"metadata": {"name": name, "uid": f"{name}-uid",
+                                  **({"ownerReferences": [{"kind": "Job", "name": name}]} if name in owned else {})}}
+                    for name in self.policies
+                ]})
+            if deleted_policy(command, args, data):
+                raise CommandFailed("kubectl delete failed", "synthetic removal failure")
+            return self.kubectl(command, *args, data=data, **kwargs)
+
+        installation.kubectl.side_effect = kubectl
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            with installation.lock():
+                pass
+        output = stderr.getvalue()
+        self.assertIn("NetworkPolicy directory-breg-orphan-3 was not removed. No Job owns it", output)
+        self.assertIn("NetworkPolicy directory-breg-apply-succ-1 was not removed. Kubernetes removes it with Job", output)
 
     def test_release_retries_a_lost_connection(self):
         installation = self.installation()
