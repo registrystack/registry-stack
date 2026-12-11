@@ -4571,6 +4571,7 @@ jobs:
           cargo build --locked --bins --features registry-breg/runtime
           -p registry-rstack -p registry-breg -p registry-bregctl
           -p registry-casework -p registry-caseworkctl -p registry-coordinator
+          -p registry-documents -p registry-documentsctl
           -p registry-scheduling -p registry-schedulingctl -p registry-session
 
       - name: Check service preview browser route parity
@@ -4603,6 +4604,8 @@ jobs:
           RSTACK_CASEWORKCTL_BIN: ${{ github.workspace }}/target/debug/caseworkctl
           RSTACK_COORDINATOR_BIN: ${{ github.workspace }}/target/debug/coordinator
           RSTACK_COORDINATORCTL_BIN: ${{ github.workspace }}/target/debug/coordinatorctl
+          RSTACK_DOCUMENTS_BIN: ${{ github.workspace }}/target/debug/documents
+          RSTACK_DOCUMENTSCTL_BIN: ${{ github.workspace }}/target/debug/documentsctl
           RSTACK_SCHEDULING_BIN: ${{ github.workspace }}/target/debug/scheduling
           RSTACK_SCHEDULINGCTL_BIN: ${{ github.workspace }}/target/debug/schedulingctl
           RSTACK_SESSION_BIN: ${{ github.workspace }}/target/debug/registry-session

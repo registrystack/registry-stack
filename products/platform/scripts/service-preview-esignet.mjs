@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { removeClaimAssets } from '../../../deploy/examples/business-registration/tests/claim-config.mjs'
@@ -406,4 +406,211 @@ export async function esignetPreview(browser, project, dev, productionCheck) {
     productRefused: true, pairwiseRowBoundary: true, authoredApplicantIdRefused: true,
     applicantRequesterClientRefused: true, nativePreviewUnchanged: true,
   }
+}
+
+const documentsAudience = 'urn:example:business-documents'
+const documentsProjectFixture = `apiVersion: id.registrystack.org/formats/documents/project/v1alpha1
+kind: DocumentsProject
+project:
+  id: business-documents
+  version: "1"
+accessProfiles:
+  citizen:
+    principalClaim: sub
+    requiredScopes: [documents:own]
+    requesterClients: [applicant-cli, business-applicant]
+    actorKind: human
+    actsAs: represented-principal
+documentPolicies:
+  applicant-upload:
+    version: "1"
+    label: Applicant upload
+    custodyProfiles: [citizen]
+    grantingProfiles: []
+    representedPrincipalProfile: citizen
+    representedPrincipalGrants: refused
+    custodian: represented-principal
+    recipientProfiles: []
+    operatorProfiles: []
+    recoveryProfiles: []
+    mandatoryRestrictions:
+      maximumDocumentBytes: 1048576
+      maximumCustodianBytes: 10485760
+      allowedContentTypes: [application/pdf]
+      grantExpiryHours: 24
+      maximumGrantExpiryHours: 24
+      cleanupGraceHours: 24
+`
+
+export async function stageDocumentsEsignetPreview(project, replaceIn) {
+  await stageEsignetPreview(project, replaceIn)
+  await mkdir(join(project, 'documents'), { recursive: true })
+  await writeFile(join(project, 'documents', 'documents.yaml'), documentsProjectFixture)
+  await mkdir(join(project, 'functions', 'list-documents'), { recursive: true })
+  await writeFile(join(project, 'functions', 'list-documents', 'index.ts'), [
+    "import { defineFunction } from '../../generated/server.js'",
+    '',
+    "export default defineFunction('list-documents', async (_request, ctx) => {",
+    "  if (ctx.caller.kind !== 'person') return new Response(null, { status: 403 })",
+    "  const policies = await ctx.asCaller.documents.call('listDocumentPolicies')",
+    '  const listed = await ctx.asCaller.documents.listDocumentsPage()',
+    '  return Response.json({',
+    '    policies: policies.data.items.map(item => item.id),',
+    '    documents: listed.items,',
+    '  })',
+    '})',
+    '',
+  ].join('\n'))
+  const service = join(project, 'service.yaml')
+  await replaceIn(service, `products:
+  breg:
+    projects:
+      businesses:
+        path: project
+`, `products:
+  breg:
+    projects:
+      businesses:
+        path: project
+  documents:
+    path: documents
+`)
+  await replaceIn(service, `functions:
+  register-business:
+    asCaller: [businesses]
+    callers:
+      page:
+        roles: [registrar]
+`, `functions:
+  register-business:
+    asCaller: [businesses]
+    callers:
+      page:
+        roles: [registrar]
+  list-documents:
+    asCaller: [documents]
+    callers:
+      page:
+        roles: [applicant]
+`)
+  await replaceIn(service, `  applicant:
+    actorKind: human
+    accessProfiles:
+      breg: [business-applicant]
+`, `  applicant:
+    actorKind: human
+    accessProfiles:
+      breg: [business-applicant]
+      documents: [citizen]
+`)
+  const registry = join(project, 'project', 'registry.yaml')
+  await replaceIn(registry, `  business-applicant:
+    actorKind: human
+    requesterClients: [business-applicant]
+`, `  business-applicant:
+    actorKind: human
+    requesterClients: [applicant-cli, business-applicant]
+`)
+  const dev = join(project, 'dev.yaml')
+  await replaceIn(dev, `audiences:
+  businesses: "urn:example:business-register"
+`, `audiences:
+  businesses: "urn:example:business-register"
+  documents: "${documentsAudience}"
+`)
+  await replaceIn(dev, `  applicant:
+    subject: 00000000-0000-4000-8000-000000000203
+    client: business-applicant
+    roles: [applicant]
+`, `  applicant:
+    subject: 00000000-0000-4000-8000-000000000203
+    client: applicant-cli
+    roles: [applicant]
+`)
+  const serviceBytes = await readFile(service)
+  const documentsSession = sessionFixture(serviceBytes)
+    .replace(`  - id: applicant-records
+    product: breg
+    prefix: /applicant-records/
+    audience: person
+    signIns: [external-applicant]
+    upstream:
+      cluster: registry
+      prefixRewrite: /v1/
+`, `  - id: applicant-records
+    product: breg
+    prefix: /applicant-records/
+    audience: person
+    signIns: [external-applicant]
+    upstream:
+      cluster: registry
+      prefixRewrite: /v1/
+  - id: applicant-documents
+    product: documents
+    prefix: /applicant-documents/
+    audience: ${documentsAudience}
+    signIns: [external-applicant]
+    upstream:
+      cluster: documents
+      prefixRewrite: /v1/
+`)
+    .replace(`      asCaller:
+        - product: businesses
+          module: business-records
+`, `      asCaller:
+        - product: businesses
+          module: business-records
+    list-documents:
+      prefix: /api/functions/list-documents
+      callers:
+        page:
+          signIns: [external-applicant]
+      asCaller:
+        - product: documents
+          module: applicant-documents
+`)
+    .replace(`    productTokens:
+      ${applicantExchangeClient}
+      signingKeyRef: secret:file/applicant-product-exchange-key
+      scopes: [registry:business:apply]
+`, `    productTokens:
+      ${applicantExchangeClient}
+      signingKeyRef: secret:file/applicant-product-exchange-key
+      scopes:
+        urn:example:business-register: [registry:business:apply]
+        ${documentsAudience}: [documents:own]
+`)
+  await writeFile(join(project, 'session.yaml'), documentsSession)
+}
+
+export async function documentsEsignetPreview(browser, project, dev) {
+  const run = await dev('start', project, '--ttl', '5m')
+  try {
+    assert.equal(run.status, 'ready')
+    const documentsRuntime = await readFile(run.runtimeConfigs.documents, 'utf8')
+    assert.ok(documentsRuntime.includes('business-applicant'),
+      'Documents runtime config must bind the external exchange client.')
+    assert.ok(documentsRuntime.includes('assertionIssuers:'),
+      'Documents runtime config must bind assertionIssuers for the external exchange client.')
+    const anonymous = await fetch(new URL('/api/functions/list-documents', run.application), {
+      headers: { 'Registry-Client': 'page' },
+    })
+    assert.equal(anonymous.status, 401, 'Documents function must refuse unauthenticated callers.')
+    await visitExternal(browser, run, 'external-applicant', 'applicant', async page => {
+      await page.waitForURL(new URL('/applicant.html', run.application).href)
+      await person(page)
+      const answer = await page.evaluate(async () => {
+        const response = await fetch('/api/functions/list-documents', {
+          headers: { 'Registry-Client': 'page' },
+        })
+        return { status: response.status, body: await response.json() }
+      })
+      assert.equal(answer.status, 200,
+        'Documents must authenticate the exchanged Session cookie through the Session function pass.')
+      assert.deepEqual(answer.body, { policies: ['applicant-upload'], documents: [] })
+    })
+  } finally {
+    await dev('stop', run.run_id, '--clean')
+  }
+  return { checkedDocumentsExchange: true }
 }
