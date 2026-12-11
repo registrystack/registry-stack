@@ -2315,6 +2315,13 @@ impl MutationTransaction {
                             {
                                 return Err(MutationError::PreconditionFailed);
                             }
+                            // The Start authority admits the replacement
+                            // targets, so it answers to the recorded party.
+                            if proposal_party_mismatch(document, start) {
+                                return Err(MutationError::AuthorizationRefused(
+                                    registry_platform_authcommon::FailedCheck::RowBoundary,
+                                ));
+                            }
                             check_current_proposal_grant(start)?;
                             proposal_store::clear_rebase_block(tx, &action.id, id).await?;
                         }
@@ -3367,11 +3374,14 @@ impl MutationTransaction {
         };
         // A request naming another party than the Proposal records is refused
         // the same concealed way as the document check, before any lock probe
-        // can answer for a target it may not read.
-        if document
-            .as_ref()
-            .is_some_and(|document| proposal_party_mismatch(document, input.authority))
-        {
+        // can answer for a target it may not read. A Rebase authorises its
+        // replacement targets through the Start authority, so that authority
+        // must name the recorded party too.
+        if document.as_ref().is_some_and(|document| {
+            std::iter::once(input.authority)
+                .chain(input.rebase_start_authority)
+                .any(|authority| proposal_party_mismatch(document, authority))
+        }) {
             return Err(proposal_mutation_target_error(
                 input.operation,
                 MutationError::AuthorizationRefused(
