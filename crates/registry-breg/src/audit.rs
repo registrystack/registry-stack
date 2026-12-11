@@ -49,7 +49,8 @@ pub(crate) struct AuditedMembershipRow {
 }
 
 /// Keyed reference for the party named in `Registry-Acting-For`.
-pub(crate) fn acting_for_reference(
+#[doc(hidden)]
+pub fn acting_for_reference(
     hasher: &AuditKeyHasher,
     scope: &str,
     party: Uuid,
