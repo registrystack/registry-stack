@@ -9,7 +9,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import zipfile
@@ -2181,6 +2183,56 @@ class ReleaseCandidateTest(TestCase):
         for version in ("0.56.1", "0.56.2", "0.57.0", "1.0.0"):
             with self.subTest(version=version):
                 self.assertIn("functions-host", self.module._candidate_image_names(version))
+
+    def test_verify_md_manifest_jq_filter_matches_candidate_image_names(self) -> None:
+        verify = (ROOT / "release/VERIFY.md").read_text(encoding="utf-8")
+        match = re.search(
+            r"## Verify release identity and image bindings.*?jq -e --arg tag \"\$\{tag\}\" '\n(.*?)\n' \"\$\{manifest\}\"",
+            verify,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "missing manifest jq filter in release/VERIFY.md")
+        jq_filter = match.group(1)
+        sha = "a" * 40
+        digest = "sha256:" + "b" * 64
+        for version in ("0.56.0", "0.56.1", "0.57.0", "0.58.0", "1.0.0"):
+            tag = f"v{version}"
+            names = sorted(self.module._candidate_image_names(version))
+            manifest = {
+                "schema_version": "registry-stack.release-candidate.v2",
+                "repository": "registrystack/registry-stack",
+                "release": {"tag": tag, "source_sha": sha},
+                "workflow": {
+                    "path": ".github/workflows/release-candidate.yml",
+                    "revision": sha,
+                    "run_id": 1,
+                    "run_attempt": 1,
+                },
+                "images": [
+                    {
+                        "name": name,
+                        "digest": digest,
+                        "final_ref": f"ghcr.io/registrystack/{name}:{tag}",
+                        "candidate_ref": f"ghcr.io/registrystack/{name}-candidate@{digest}",
+                    }
+                    for name in names
+                ],
+                "advisory": {"verdict": "passed"},
+            }
+            with self.subTest(version=version):
+                result = subprocess.run(
+                    ["jq", "-e", "--arg", "tag", tag, jq_filter],
+                    input=json.dumps(manifest),
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    0,
+                    result.returncode,
+                    f"VERIFY.md jq filter rejected {tag} roster {names}: stdout={result.stdout!r} stderr={result.stderr!r}",
+                )
+                self.assertEqual("true", result.stdout.strip())
 
     def test_functions_host_onboarding_requires_reference_source(self) -> None:
         root = self.onboarding_repository()

@@ -229,7 +229,9 @@ jq -e --arg tag "${tag}" '
    then ["functions-host"] else [] end) as $functions_host |
   (if ([$version.major, $version.minor, $version.patch] >= [0, 56, 1])
    then ["evidence-oid4vp"] else [] end) as $oid4vp_image |
-  (($roster + $host_images + $functions_host + $oid4vp_image - $carried) | sort) as $image_names |
+  (if ([$version.major, $version.minor, $version.patch] >= [0, 57, 0])
+   then ["documents"] else [] end) as $documents_image |
+  (($roster + $host_images + $functions_host + $oid4vp_image + $documents_image - $carried) | sort) as $image_names |
   ((.schema_version == "registry-stack.release-candidate.v2" and
     (has("distribution_components") | not)) or
    (.schema_version == "registry-stack.release-candidate.v3" and
