@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.58.0
+
 - `rstack service check` now reads the Session file named by `session` in
   `service.yaml` as a `PlatformSessionRuntimeConfig` document, validates page
   modes (`public` vs `signIn`), page keys, module ID uniqueness, gateway route
@@ -32,6 +34,12 @@
   duplicate module IDs (`config.duplicate-id`), and gateway route-name
   collisions (`rstack.service.route-name-collision`), reporting all route
   findings together.
+- `rstack dev` adds the `productTokens` client of each external sign-in kind
+  whose Session module targets a Document Store entry to that Document Store's
+  `allowedClients`, and binds it in `assertionIssuers` to the run's local
+  stand-in issuer, so the exchanged token is accepted. Document Store runtime
+  verification, production configuration and `rstack identity generate` are
+  unchanged.
 
 ## 0.57.0
 

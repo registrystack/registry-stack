@@ -13,8 +13,8 @@ standards_referenced: []
 
 This page states what the Base Registry Engine (BReg) security invariants assume, what you must do
 for them to hold, and which limits a deployment accepts.
-The operator obligations are numbered 1 to 22, and each accepted residual risk carries a stable
-identifier from `BREG-RES-01` to `BREG-RES-29`.
+The operator obligations are numbered 1 to 24, and each accepted residual risk carries a stable
+identifier from `BREG-RES-01` to `BREG-RES-30`.
 The invariants themselves, each with its threat, enforcement point, refusal, and negative test, are
 the rows of the machine-checked BReg security invariant matrix in the registry-stack repository.
 This page does not repeat those rows; it names them by identifier (`BREG-SEC-NN`).
@@ -265,6 +265,8 @@ BReg matches the bearer token to an entry under `authentication.oidc.issuers`.
 The entry supplies the audience and `allowedClients`. Use a client list in production.
 A profile can require the actor kind verified from the token and the entry's `actorKind` or
 `clientActorKinds`. An eligible profile is selected by the caller or by the route's selection rules.
+BReg refuses a token whose principal claim is empty or whitespace-only with
+`401 authentication.refused`.
 
 Production refuses a task assertion issued in development with
 `401 platform.task-grant.development-assertion` and a Bearer challenge.
@@ -273,7 +275,8 @@ For other credential and admission failures, see [Diagnose a refused call](../..
 {/* Evidence: products/breg/generated/runtime/runtime.schema.json;
     crates/registry-breg/src/auth.rs, a_development_assertion_preserves_the_task_grant_claims_metric_label;
     crates/registry-breg/tests/http_auth.rs, a_human_only_profile_refuses_an_unspecified_kind,
-    an_ambiguous_route_answers_400_with_the_admitted_profile_ids. */}
+    an_ambiguous_route_answers_400_with_the_admitted_profile_ids,
+    blank_principal_claim_is_refused_at_authentication. */}
 
 ### Read boundary
 
@@ -1267,6 +1270,14 @@ and its ancestors. Deny other write access in every posture and group write acce
         crates/registry-breg/tests/consent_access.rs, a_consent_scope_requires_explicit_fields_on_direct_reads_and_read_paths;
         crates/registry-breg/tests/package_change_plan.rs, stored_field_ceiling_widens_compiled_access_on_successor_field_changes. */}
 
+24. Bind an access-logged Record's `subjectField` only from a verified link.
+    Grant write access to an access-logged Record type's `subjectField` only to flows that verify
+    the person.
+    The person it names sees the Record's retained access history, including reads logged before
+    the binding (`BREG-RES-30`), so correct a mistaken binding at once.
+    {/* Evidence: crates/registry-breg/tests/postgres_access_log.rs,
+        optional_subject_field_conceals_unlinked_record_until_bound. */}
+
 Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
 explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
 container read root-owned `0444` secret mounts. Write it only for a container that runs this
@@ -1840,6 +1851,21 @@ See [Referenced records in direct writes](#referenced-records-in-direct-writes).
 
 {/* Evidence: crates/registry-breg/tests/postgres_proposal_messages.rs,
     the_owner_and_the_subject_post_and_read_and_a_neighbour_gets_not_found. */}
+
+### `BREG-RES-30`: a subject binding reveals the Record's retained access history
+
+- Condition: a Record type declares `accessLog`, and its `subjectField` is bound or re-bound after
+  the Record was read.
+- Consequence: the person `subjectField` names sees every retained, visible entry for the Record,
+  including requesters, purposes and access reasons logged before the binding or under an earlier
+  binding.
+  A mistaken binding shows that history to the wrong person until it is corrected or cleared.
+- Mitigation: bind `subjectField` only from a verified link, limit who may write it, and keep
+  `retentionDays` no longer than the subject needs (obligation 24).
+- Related: `BREG-SEC-133`.
+
+{/* Evidence: crates/registry-breg/tests/postgres_access_log.rs,
+    optional_subject_field_conceals_unlinked_record_until_bound. */}
 
 ## Report a vulnerability
 
