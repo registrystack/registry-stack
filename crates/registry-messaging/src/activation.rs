@@ -3,12 +3,14 @@
 
 use registry_platform_activation::{
     self as platform, Activation, DatabaseIdCheck, Layout, NewActivation, PlanKind, RoleMode,
+    RoleObservation,
 };
 use registry_platform_audit::AuditRequest;
 use registry_platform_config::Posture;
 use serde::Serialize;
 use serde_json::json;
 use thiserror::Error;
+use tokio_postgres::GenericClient;
 use uuid::Uuid;
 
 use crate::audit::MessagingAudit;
@@ -113,13 +115,16 @@ pub struct UnattendedReason {
 
 /// Messaging classifies no change inside a package, so a plan applies
 /// unattended only when there is nothing to apply. `change` is `none`
-/// exactly when this list is empty.
+/// exactly when this list is empty. `active` is the active package's digest
+/// and recorded role mode, and `role` the runtime role as the plan observed
+/// it. An active package whose runtime role was not observed is never
+/// current.
 fn unattended_reasons(
-    active_digest: Option<&str>,
+    active: Option<(&str, RoleMode)>,
     package_digest: &str,
     pending_schema_versions: &[i64],
     refusals: &[ActivationRefusal],
-    grants_current: Option<bool>,
+    role: Option<RoleObservation>,
 ) -> Vec<UnattendedReason> {
     let mut reasons = Vec::new();
     let mut reason = |code, path, message| {
@@ -129,13 +134,13 @@ fn unattended_reasons(
             message,
         });
     };
-    match active_digest {
+    match active {
         None => reason(
             "messaging.unattended.initial-activation",
             "activeDigest",
             "the database has no active package; its first activation is a person's decision",
         ),
-        Some(active) if active != package_digest => reason(
+        Some((active, _)) if active != package_digest => reason(
             "messaging.unattended.package-changed",
             "packageDigest",
             "the package is not the active package; a changed template or access profile changes what is sent and who may send it",
@@ -161,12 +166,27 @@ fn unattended_reasons(
             "apply would refuse this package; read refusals",
         );
     }
-    if grants_current == Some(false) {
-        reason(
+    if let (Some((_, recorded)), Some(role)) = (active, role) {
+        if role.mode != recorded {
+            reason(
+                "messaging.unattended.role-mode-change",
+                "runtimeRoleMode",
+                "apply would record an activation because the runtime role's mode differs from the one the active activation records",
+            );
+        }
+    }
+    match role {
+        None if active.is_some() => reason(
+            "messaging.unattended.runtime-role-unobserved",
+            "runtimeRoleMode",
+            "the plan could not observe the runtime role, so it cannot show the role's mode and grants are current",
+        ),
+        Some(role) if !role.grants_current => reason(
             "messaging.unattended.grants-stale",
             "grantsCurrent",
             "apply would reissue the runtime role's grants",
-        );
+        ),
+        _ => {}
     }
     reasons
 }
@@ -277,7 +297,14 @@ pub async fn plan(
     posture: Posture,
 ) -> Result<ActivationPlan, ActivationError> {
     let mut client = store.client().await?;
-    let tx = client.build_transaction().read_only(true).start().await?;
+    // One snapshot, so an apply that commits while the plan runs cannot
+    // change the ledger, the schema, and the runtime role between reads.
+    let tx = client
+        .build_transaction()
+        .read_only(true)
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .await?;
     if platform::unreadable_ledger(&*tx, &layout())
         .await
         .map_err(platform_error)?
@@ -331,14 +358,30 @@ pub async fn plan(
             ));
         }
     }
+    // Apply refuses a split runtime role that a default privilege of the
+    // migration role grants TRIGGER on the tables it creates.
+    if observation.is_some_and(|role| role.mode == RoleMode::Split) {
+        if let Some(grant) = default_trigger_grant_to_current_user(&*tx).await? {
+            refusals.push(ActivationRefusal::new(
+                "messagingctl.activation.role-mode-weakened",
+                "database.runtimeUrlRef",
+                format!(
+                    "the runtime role has migration authority; apply these corrections first: {}",
+                    grant.statement()
+                ),
+            ));
+        }
+    }
     let active_digest = active.as_ref().map(|row| row.package_digest.clone());
     let grants_current = observation.map(|role| role.grants_current);
     let unattended_reasons = unattended_reasons(
-        active_digest.as_deref(),
+        active
+            .as_ref()
+            .map(|row| (row.package_digest.as_str(), row.role_mode)),
         package_digest,
         &schema.pending,
         &refusals,
-        grants_current,
+        observation,
     );
     let change = if unattended_reasons.is_empty() {
         ActivationChange::None
@@ -364,6 +407,39 @@ pub async fn plan(
     };
     tx.commit().await?;
     Ok(result)
+}
+
+/// The default privilege of the activation ledger's owner, the migration
+/// role, that grants this connection's role TRIGGER on the tables it creates
+/// in the ledger's schema, directly, through `PUBLIC`, or through a role
+/// this one belongs to. It is the grant apply refuses with
+/// [`platform::default_trigger_grant`], read from the runtime role's side.
+async fn default_trigger_grant_to_current_user(
+    client: &impl GenericClient,
+) -> Result<Option<platform::DefaultTriggerGrant>, tokio_postgres::Error> {
+    Ok(client
+        .query_opt(
+            "SELECT quote_ident(current_user::text),quote_ident(pg_get_userbyid(l.relowner)),
+               CASE WHEN d.defaclnamespace=0 THEN '' ELSE ' IN SCHEMA '||quote_ident(n.nspname) END,
+               CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
+             FROM pg_class l JOIN pg_default_acl d ON d.defaclrole=l.relowner
+             CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+             LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
+             WHERE l.oid=to_regclass($1)
+               AND d.defaclobjtype='r' AND (d.defaclnamespace=0 OR d.defaclnamespace=l.relnamespace)
+               AND a.privilege_type='TRIGGER'
+               AND (a.grantee=0 OR pg_has_role(current_user,a.grantee,'MEMBER'))
+             ORDER BY a.grantee=(SELECT oid FROM pg_roles WHERE rolname=current_user) DESC,
+               a.grantee=0 DESC,d.defaclnamespace DESC LIMIT 1",
+            &[&layout().ledger_relation()],
+        )
+        .await?
+        .map(|row| platform::DefaultTriggerGrant {
+            runtime_role: row.get(0),
+            migration_role: row.get(1),
+            scope: row.get(2),
+            grantee: row.get(3),
+        }))
 }
 
 pub async fn status(store: &PostgresStore) -> Result<ActivationStatus, ActivationError> {
@@ -740,15 +816,34 @@ mod tests {
     /// other plan names each of its causes.
     #[test]
     fn a_plan_applies_unattended_only_when_nothing_is_pending() {
-        use super::{unattended_reasons, ActivationRefusal};
-        let codes = |active, pending: &[i64], refusals: &[ActivationRefusal], grants| {
-            unattended_reasons(active, "sha256:a", pending, refusals, grants)
-                .into_iter()
-                .map(|reason| reason.code)
-                .collect::<Vec<_>>()
+        use super::{unattended_reasons, ActivationRefusal, RoleMode, RoleObservation};
+        let codes = |active: Option<&str>,
+                     pending: &[i64],
+                     refusals: &[ActivationRefusal],
+                     grants: Option<bool>| {
+            let role = grants.map(|grants_current| RoleObservation {
+                mode: RoleMode::Split,
+                grants_current,
+                readable: true,
+            });
+            unattended_reasons(
+                active.map(|digest| (digest, RoleMode::Split)),
+                "sha256:a",
+                pending,
+                refusals,
+                role,
+            )
+            .into_iter()
+            .map(|reason| reason.code)
+            .collect::<Vec<_>>()
         };
         assert!(codes(Some("sha256:a"), &[], &[], Some(true)).is_empty());
-        assert!(codes(Some("sha256:a"), &[], &[], None).is_empty());
+        // An active package whose runtime role the plan could not observe
+        // is not recognised as current.
+        assert_eq!(
+            codes(Some("sha256:a"), &[], &[], None),
+            ["messaging.unattended.runtime-role-unobserved"]
+        );
         assert_eq!(
             codes(None, &[100], &[], None),
             [
@@ -780,6 +875,26 @@ mod tests {
         assert_eq!(
             codes(Some("sha256:a"), &[], &[stale], Some(false)),
             ["messaging.unattended.grants-stale"]
+        );
+        // A runtime role whose mode differs from the recorded one is a
+        // change apply records, even with every grant current.
+        let moved = unattended_reasons(
+            Some(("sha256:a", RoleMode::Single)),
+            "sha256:a",
+            &[],
+            &[],
+            Some(RoleObservation {
+                mode: RoleMode::Split,
+                grants_current: true,
+                readable: true,
+            }),
+        );
+        assert_eq!(
+            moved
+                .iter()
+                .map(|reason| (reason.code, reason.path))
+                .collect::<Vec<_>>(),
+            [("messaging.unattended.role-mode-change", "runtimeRoleMode")]
         );
     }
 }

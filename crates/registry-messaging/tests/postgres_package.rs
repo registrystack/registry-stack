@@ -167,6 +167,12 @@ struct Deployment {
 
 impl Deployment {
     fn new(isolated: &Isolated) -> Self {
+        Self::with_references(&isolated.reference, &isolated.migration_reference)
+    }
+
+    /// A deployment whose runtime and migration credentials are the given
+    /// secret references.
+    fn with_references(reference: &str, migration_reference: &str) -> Self {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap())
             .expect("a runtime directory");
         let starter =
@@ -182,8 +188,8 @@ impl Deployment {
         copy_tree(&starter.join("providers"), &project.join("providers"));
         let deployment = Self {
             root,
-            reference: isolated.reference.clone(),
-            migration_reference: isolated.migration_reference.clone(),
+            reference: reference.to_owned(),
+            migration_reference: migration_reference.to_owned(),
             package_generation: Cell::new(0),
         };
         deployment.install_project();
@@ -1183,6 +1189,112 @@ async fn reapplying_the_active_package_over_stale_grants_records_the_repair() {
     assert_eq!(settled.change, ActivationChange::None);
     assert!(settled.applies_unattended);
     assert!(settled.unattended_reasons.is_empty());
+}
+
+fn reason_codes(plan: &registry_messaging::activation::ActivationPlan) -> Vec<(&str, &str)> {
+    plan.unattended_reasons
+        .iter()
+        .map(|reason| (reason.code, reason.path))
+        .collect()
+}
+
+/// A single-role activation whose runtime credential is a split role that
+/// already holds its grants is a role-mode change apply records, so the
+/// plan names it instead of answering that nothing needs applying.
+#[tokio::test]
+async fn a_move_to_split_roles_over_current_grants_is_a_change_the_plan_names() {
+    let (isolated, _migration_role, _runtime_role) = isolated_split_schema().await;
+    let split = Deployment::new(&isolated);
+    let single =
+        Deployment::with_references(&isolated.migration_reference, &isolated.migration_reference);
+    assert_eq!(split.loaded().digest(), single.loaded().digest());
+    let first = apply_activation(&split.config(), &ApplyRequest::default())
+        .await
+        .expect("the initial split-role activation");
+    assert_eq!(first.activation.role_mode.as_str(), "split");
+    let moved = apply_activation(&single.config(), &ApplyRequest::default())
+        .await
+        .expect("a single-role activation of the same package");
+    assert!(moved.recorded);
+    assert_eq!(moved.activation.role_mode.as_str(), "single");
+
+    let preview = activation_plan(&split.config())
+        .await
+        .expect("a plan with the split runtime credential");
+    assert_eq!(
+        preview.runtime_role_mode.map(|mode| mode.as_str()),
+        Some("split")
+    );
+    assert_eq!(preview.grants_current, Some(true));
+    assert_eq!(preview.change, ActivationChange::Activate);
+    assert!(!preview.applies_unattended);
+    assert_eq!(
+        reason_codes(&preview),
+        [("messaging.unattended.role-mode-change", "runtimeRoleMode")]
+    );
+
+    let applied = apply_activation(&split.config(), &ApplyRequest::default())
+        .await
+        .expect("the split-role activation");
+    assert!(applied.recorded, "apply records the role-mode change");
+    assert_eq!(applied.activation.role_mode.as_str(), "split");
+    let settled = activation_plan(&split.config())
+        .await
+        .expect("a settled plan");
+    assert_eq!(settled.change, ActivationChange::None);
+    assert!(settled.applies_unattended);
+}
+
+/// Apply refuses a split runtime role that a default privilege of the
+/// migration role grants TRIGGER on tables it creates, so the plan does too.
+#[tokio::test]
+async fn a_default_trigger_grant_to_the_runtime_role_is_refused_at_plan_as_at_apply() {
+    let (isolated, migration_role, runtime_role) = isolated_split_schema().await;
+    let deployment = Deployment::new(&isolated);
+    let config = deployment.config();
+    apply_activation(&config, &ApplyRequest::default())
+        .await
+        .expect("the initial split-role activation");
+    isolated
+        .admin
+        .batch_execute(&format!(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} \
+             GRANT TRIGGER ON TABLES TO {runtime_role}",
+            schema = isolated.schema,
+        ))
+        .await
+        .expect("a default TRIGGER grant to the runtime role");
+
+    let preview = activation_plan(&config)
+        .await
+        .expect("a plan over a default TRIGGER grant");
+    assert_eq!(preview.change, ActivationChange::Activate);
+    assert!(!preview.applies_unattended);
+    let refusal = preview
+        .refusals
+        .iter()
+        .find(|refusal| refusal.code == "messagingctl.activation.role-mode-weakened")
+        .expect("the plan names apply's refusal");
+    assert!(
+        refusal.message.contains("ALTER DEFAULT PRIVILEGES"),
+        "{}",
+        refusal.message
+    );
+    assert_eq!(
+        reason_codes(&preview),
+        [("messaging.unattended.apply-refused", "refusals")]
+    );
+
+    let refused = apply_activation(&config, &ApplyRequest::default())
+        .await
+        .expect_err("apply refuses the default TRIGGER grant");
+    match refused {
+        RuntimeError::Activation(ActivationError::Refused(refusals)) => assert_eq!(
+            refusals[0].code,
+            "messagingctl.activation.role-mode-weakened"
+        ),
+        other => panic!("expected a role-boundary refusal, got {other}"),
+    }
 }
 
 #[tokio::test]

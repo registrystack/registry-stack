@@ -12,7 +12,10 @@
 - `messagingctl plan` reports `appliesUnattended` and `unattendedReasons`.
   The answer is true exactly when `change` is `none`. Any other plan names
   `messaging.unattended.initial-activation`, `package-changed`,
-  `schema-migration-pending`, `apply-refused` or `grants-stale`.
+  `schema-migration-pending`, `apply-refused`, `role-mode-change`,
+  `grants-stale` or `runtime-role-unobserved`. `plan` reports a change of
+  runtime role mode and a default TRIGGER privilege that apply refuses, and
+  reads the ledger and the runtime role from one snapshot.
 
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
