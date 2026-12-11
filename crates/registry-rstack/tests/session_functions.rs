@@ -1137,3 +1137,45 @@ fn external_sign_in_kinds_validate_against_session_exchange_clients_and_map_page
         json!(["clerk"])
     );
 }
+
+#[test]
+fn session_functions_refuses_unclean_prefixes_release_path_page_modes_and_route_name_collisions() {
+    let identity = receipt(SERVICE);
+    let mut base = session();
+    base["functions"] = generated_functions(SERVICE, &base, &identity);
+
+    let mut invalid_prefix = base.clone();
+    invalid_prefix["pages"] = json!([{"prefix": "/bad/../path/", "public": true}]);
+    assert_refusal(
+        run(SERVICE, &invalid_prefix, &identity, true),
+        "invalid-prefix",
+        "/pages/0/prefix",
+    );
+
+    let mut release_path = base.clone();
+    release_path["pages"] = json!([{"prefix": "/registry-call-pass", "public": true}]);
+    assert_refusal(
+        run(SERVICE, &release_path, &identity, true),
+        "release-path-overlap",
+        "/pages/0/prefix",
+    );
+
+    let mut missing_mode = base.clone();
+    missing_mode["pages"] = json!([{"prefix": "/public/"}]);
+    assert_refusal(
+        run(SERVICE, &missing_mode, &identity, true),
+        "page-mode",
+        "/pages/0",
+    );
+
+    let mut collision = base;
+    collision["pages"] = json!([
+        {"prefix": "/public/docs/", "public": true},
+        {"prefix": "/public-docs/", "public": true}
+    ]);
+    assert_refusal(
+        run(SERVICE, &collision, &identity, true),
+        "route-name-collision",
+        "/pages/1/prefix",
+    );
+}

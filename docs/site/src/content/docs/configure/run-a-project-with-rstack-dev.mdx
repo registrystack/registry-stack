@@ -905,13 +905,29 @@ Run `rstack service check service.yaml` to see the products, profiles, list mode
 `browse`), required filter fields, and `minimumLength` values checked for each public role.
 When `service.yaml` names a `session` file, `rstack service check` reads it as a
 `PlatformSessionRuntimeConfig` document.
-It refuses empty or pages-only files (`config.missing-envelope`), invalid page modes, and
-conflicting route prefixes.
-It also prints each declared public page with its longest-prefix reachability without sign-in.
-In `--format json`, `publicPages` lists each public page with `prefix`, `match` (`prefix` or
-`exact`), `public: true`, and `reachable` (`full` or `partial`).
-When a longer module or signed page overrides part of a public prefix, `shadowedBy` names those
-routes.
+It refuses files missing the `apiVersion` and `kind` envelope (`config.missing-envelope`), such as
+an empty file or a bare `pages:` list.
+It also refuses invalid page modes, unknown page keys, duplicate module IDs, route-name collisions,
+and conflicting route prefixes.
+A prefix root page (`prefix: /` without `match: exact`), which `rstack dev` previews accept, is
+refused because Session refuses it outside a development preview.
+Set `match: exact` for a root page.
+It prints each declared public page with its longest-prefix reachability without sign-in.
+In `--format json`, `publicPages` is present whenever `service.yaml` names a `session` file (`[]`
+when none are public) and omitted otherwise.
+Each entry carries `prefix`, `match` (`prefix` or `exact`), `public: true`, and `reachable` (`full`
+or `partial`).
+`full` means every path the prefix matches is served without sign-in, by that page or a longer
+public page listed as its own entry.
+When a longer module or signed page overrides part of a public prefix, `reachable` is `partial` and
+`shadowedBy` names those routes.
+Each `shadowedBy` prefix follows Session's prefix rule, so a trailing `/` is a literal prefix and a
+prefix without one matches at a segment boundary.
+Readers must resolve paths by longest prefix across all `publicPages` and `shadowedBy` entries.
+Treat an unknown `kind` as non-public, treat an unknown `reachable` value as `partial`, and ignore
+unknown fields.
+`publicPages` covers declared Session pages only (`GET` and `HEAD` under `rateLimits.globalPublic`)
+and does not replace `registry-session check` for sign-ins or upstreams.
 Re-run `rstack service check service.yaml` and
 `rstack service session-functions --service service.yaml --session session.yaml --identity identity-receipt.json --check`
 (adding `--facts` for Scheduling) on the project revision the package is built from before
@@ -925,8 +941,8 @@ See the [Session public admission and audit rules](../../security/session/#publi
     crates/registry-platform-config/src/session_functions.rs SessionView, PublicPage, PublicPageReachability, PublicPageShadow;
     crates/registry-rstack/src/cli.rs;
     crates/registry-rstack/src/public_functions.rs check, check_pages, check_report, print_functions, print_pages;
-    crates/registry-rstack/src/session_functions.rs read_session_view, check_route_prefixes;
-    crates/registry-rstack/tests/service_plan.rs public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together, checks_public_pages_with_reachability_and_shadowing, refuses_pages_only_empty_or_invalid_session_files_in_service_check;
+    crates/registry-rstack/src/session_functions.rs read_session_view_bytes, check_route_prefixes;
+    crates/registry-rstack/tests/service_plan.rs public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together, checks_public_pages_with_reachability_and_shadowing, reports_empty_public_pages_for_signed_only_session_and_omits_when_session_is_absent, refuses_pages_only_empty_or_invalid_session_files_in_service_check;
     crates/registry-thunderid-tooling/src/identity_generate/functions.rs bind;
     crates/registry-breg/tests/http_read_only.rs;
     products/platform/scripts/service-preview-public-functions.mjs stagePublicFunctionsPreview, publicFunctionsPreview. */}

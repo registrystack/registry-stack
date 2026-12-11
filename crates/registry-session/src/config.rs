@@ -26,7 +26,9 @@ use registry_platform_audit::{
 pub use registry_platform_config::describe_secret_failure;
 pub use registry_platform_config::session_functions::SESSION_PREFIX;
 pub(crate) use registry_platform_config::session_functions::{clean_prefix, prefix_holds};
-use registry_platform_config::session_functions::{PageMatch, MAXIMUM_PREFIX_BYTES};
+use registry_platform_config::session_functions::{
+    page_gateway_route_name, PageMatch, MAXIMUM_PREFIX_BYTES,
+};
 pub use registry_platform_config::session_scopes::ScopeToken;
 use registry_platform_config::session_scopes::{ProductTokenScopes, ScopeList};
 use registry_platform_config::{
@@ -1196,7 +1198,7 @@ pub enum Route<'a> {
 pub(crate) fn gateway_route_name(route: Route<'_>) -> String {
     match route {
         Route::Module(module) => format!("module-{}", module.id.as_str()),
-        Route::Page(page) => format!("page-{}", page.prefix.trim_matches('/').replace('/', "-")),
+        Route::Page(page) => page_gateway_route_name(&page.prefix),
         Route::Function(function) => format!("function-{}", function.id.as_str()),
     }
 }
@@ -4562,5 +4564,82 @@ audit:
             &code("file-only-audit-member"),
             "/audit/path",
         );
+    }
+
+    #[test]
+    fn public_pages_projection_matches_runtime_route_resolution() {
+        use registry_platform_config::session_functions::{SessionView, SESSION_RUNTIME_FORMAT};
+        use registry_platform_yaml::{Expect, Reader};
+
+        let yaml = document()
+            .replace(
+                "modules:\n  - id: breg\n    product: breg\n    prefix: /api/registry/\n    audience: person\n",
+                "modules:\n  - id: breg\n    product: breg\n    prefix: /api/registry/\n    audience: person\n  - id: portal-api\n    product: breg\n    prefix: /portal/api/\n    audience: person\n  - id: pub-api\n    product: breg\n    prefix: /pub/api\n    audience: person\n",
+            )
+            .replace(
+                "pages:\n  - prefix: /apply/\n    signIn: citizen\n",
+                "pages:\n  - prefix: /\n    match: exact\n    public: true\n  - prefix: /apply/\n    signIn: citizen\n  - prefix: /apply/public/\n    public: true\n  - prefix: /portal/\n    public: true\n  - prefix: /portal/staff/\n    signIn: citizen\n  - prefix: /portal/staff/help/\n    public: true\n  - prefix: /portal/docs/\n    public: true\n  - prefix: /pub\n    public: true\n  - prefix: /pub/staff\n    signIn: citizen\n  - prefix: /public-only/\n    signIn: citizen\n",
+            );
+        let config = load(&yaml).expect("valid Session RuntimeConfig");
+        let view: SessionView = Reader::new("session.yaml")
+            .read(yaml.as_bytes(), &Expect::one(&SESSION_RUNTIME_FORMAT))
+            .expect("valid SessionView")
+            .decode()
+            .expect("decodes SessionView");
+        let public_pages = view.public_pages();
+
+        let probes = [
+            "/",
+            "/index.html",
+            "/apply/",
+            "/apply/form",
+            "/apply/public/",
+            "/apply/public/search",
+            "/portal/",
+            "/portal/index.html",
+            "/portal/api/",
+            "/portal/api/records",
+            "/portal/staff/",
+            "/portal/staff/dashboard",
+            "/portal/staff/help/",
+            "/portal/staff/help/faq",
+            "/portal/docs/",
+            "/portal/docs/guide",
+            "/pub",
+            "/pub/",
+            "/pub/index.html",
+            "/pub/api",
+            "/pub/api/v1",
+            "/pub/staff",
+            "/pub/staff/view",
+            "/public-only/",
+            "/public-only/page",
+            "/api/registry/records",
+        ];
+
+        for path in probes {
+            let runtime_public =
+                matches!(config.route(path), Some(Route::Page(page)) if page.public);
+            // Resolve longest matching public page and longest matching shadow
+            // reported in publicPages[], matching the documented consumer rule.
+            let best_public = public_pages
+                .iter()
+                .filter(|page| page.match_mode.holds(&page.prefix, path))
+                .max_by_key(|page| page.prefix.len());
+            let best_shadow = public_pages
+                .iter()
+                .flat_map(|page| page.shadowed_by.iter())
+                .filter(|shadow| prefix_holds(shadow.prefix(), path))
+                .max_by_key(|shadow| shadow.prefix().len());
+            let projected_public = match (best_public, best_shadow) {
+                (Some(page), Some(shadow)) => page.prefix.len() > shadow.prefix().len(),
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            assert_eq!(
+                projected_public, runtime_public,
+                "mismatch on {path}: runtime_public={runtime_public}, best_public={best_public:?}, best_shadow={best_shadow:?}"
+            );
+        }
     }
 }

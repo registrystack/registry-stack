@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use registry_platform_yaml::{
     ApiVersion, BoundedU32, Digest, EnvelopeRule, ExternalId, FormatSpec, Identified, Invalid,
-    LocalId, UniqueList,
+    LocalId, UniqueIdList, UniqueList,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,12 @@ pub fn clean_prefix(prefix: &str) -> bool {
         && prefix
             .split('/')
             .all(|segment| segment != "." && segment != "..")
+}
+
+/// The generated gateway route name for a page prefix, shared by validation
+/// and Envoy route generation.
+pub fn page_gateway_route_name(prefix: &str) -> String {
+    format!("page-{}", prefix.trim_matches('/').replace('/', "-"))
 }
 
 /// Whether `prefix` holds a path. A trailing slash requires that slash,
@@ -534,7 +540,7 @@ impl schemars::JsonSchema for ResourceUri {
 pub struct SessionView {
     pub person_audience: Option<String>,
     #[serde(default)]
-    pub modules: Vec<SessionModule>,
+    pub modules: UniqueIdList<SessionModule>,
     #[serde(default)]
     pub pages: Vec<SessionPage>,
     #[serde(default)]
@@ -557,8 +563,14 @@ pub struct SessionModule {
     _other: BTreeMap<String, serde::de::IgnoredAny>,
 }
 
+impl Identified for SessionModule {
+    fn id(&self) -> &str {
+        self.id.as_str()
+    }
+}
+
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionPage {
     pub prefix: String,
     #[serde(default, rename = "match")]
@@ -566,8 +578,8 @@ pub struct SessionPage {
     pub sign_in: Option<LocalId>,
     #[serde(default)]
     pub public: bool,
-    #[serde(flatten)]
-    _other: BTreeMap<String, serde::de::IgnoredAny>,
+    #[serde(default, rename = "upstream")]
+    _upstream: Option<serde::de::IgnoredAny>,
 }
 
 /// Reachability of a declared public page without sign-in under Session's
@@ -575,34 +587,46 @@ pub struct SessionPage {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PublicPageReachability {
-    /// Every path matched by the page prefix reaches this page without sign-in.
+    /// Every path the prefix matches is served without sign-in, by this page
+    /// or by a longer public page listed as its own entry.
     Full,
-    /// Paths outside the listed longer non-public prefixes reach this page
-    /// without sign-in; paths under `shadowedBy` are taken by a module or
-    /// signed page.
+    /// Paths under a `shadowedBy` prefix go to a module or signed page, except
+    /// paths under a longer public page, which is listed as its own entry.
+    /// Every other path the prefix matches is served without sign-in.
     Partial,
-}
-
-/// Kind of non-public route that shadows part of a public page prefix.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ShadowRouteKind {
-    Module,
-    Page,
 }
 
 /// A longer non-public module or signed page whose prefix lies under a public
 /// page prefix and intercepts requests that would otherwise reach the public
 /// page.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PublicPageShadow {
-    pub kind: ShadowRouteKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<LocalId>,
-    pub prefix: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sign_in: Option<LocalId>,
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum PublicPageShadow {
+    Module {
+        id: LocalId,
+        prefix: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Page {
+        prefix: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sign_in: Option<LocalId>,
+    },
+}
+
+impl PublicPageShadow {
+    pub fn prefix(&self) -> &str {
+        match self {
+            Self::Module { prefix, .. } | Self::Page { prefix, .. } => prefix,
+        }
+    }
+
+    fn kind_order(&self) -> u8 {
+        match self {
+            Self::Module { .. } => 0,
+            Self::Page { .. } => 1,
+        }
+    }
 }
 
 /// A declared public page and its longest-prefix reachability without sign-in.
@@ -664,36 +688,31 @@ impl SessionView {
         for page in self.pages.iter().filter(|page| page.public) {
             let mut shadowed_by = Vec::new();
             if page.match_mode == PageMatch::Prefix {
-                for module in &self.modules {
+                for module in self.modules.iter() {
                     if module.prefix.len() > page.prefix.len()
                         && prefix_holds(&page.prefix, &module.prefix)
                     {
-                        shadowed_by.push(PublicPageShadow {
-                            kind: ShadowRouteKind::Module,
-                            id: Some(module.id.clone()),
+                        shadowed_by.push(PublicPageShadow::Module {
+                            id: module.id.clone(),
                             prefix: module.prefix.clone(),
-                            sign_in: None,
                         });
                     }
                 }
                 for other in &self.pages {
                     if !other.public
-                        && other.sign_in.is_some()
                         && other.prefix.len() > page.prefix.len()
                         && prefix_holds(&page.prefix, &other.prefix)
                     {
-                        shadowed_by.push(PublicPageShadow {
-                            kind: ShadowRouteKind::Page,
-                            id: None,
+                        shadowed_by.push(PublicPageShadow::Page {
                             prefix: other.prefix.clone(),
                             sign_in: other.sign_in.clone(),
                         });
                     }
                 }
                 shadowed_by.sort_by(|left, right| {
-                    left.prefix
-                        .cmp(&right.prefix)
-                        .then_with(|| left.kind.cmp(&right.kind))
+                    left.prefix()
+                        .cmp(right.prefix())
+                        .then_with(|| left.kind_order().cmp(&right.kind_order()))
                 });
             }
             let reachable = if shadowed_by.is_empty() {
@@ -776,25 +795,98 @@ pages:
 
         assert_eq!(pages[3].prefix, "/public/");
         assert_eq!(pages[3].reachable, PublicPageReachability::Partial);
-        assert_eq!(pages[3].shadowed_by.len(), 2);
-        assert_eq!(pages[3].shadowed_by[0].kind, ShadowRouteKind::Module);
         assert_eq!(
-            pages[3].shadowed_by[0].id.as_ref().map(LocalId::as_str),
-            Some("nested-mod")
-        );
-        assert_eq!(pages[3].shadowed_by[0].prefix, "/public/api/");
-        assert_eq!(pages[3].shadowed_by[1].kind, ShadowRouteKind::Page);
-        assert_eq!(pages[3].shadowed_by[1].prefix, "/public/staff/");
-        assert_eq!(
-            pages[3].shadowed_by[1]
-                .sign_in
-                .as_ref()
-                .map(LocalId::as_str),
-            Some("staff")
+            pages[3].shadowed_by,
+            vec![
+                PublicPageShadow::Module {
+                    id: LocalId::new("nested-mod".to_owned()).unwrap(),
+                    prefix: "/public/api/".to_owned(),
+                },
+                PublicPageShadow::Page {
+                    prefix: "/public/staff/".to_owned(),
+                    sign_in: Some(LocalId::new("staff".to_owned()).unwrap()),
+                },
+            ]
         );
 
         assert_eq!(pages[4].prefix, "/public/docs/");
         assert_eq!(pages[4].reachable, PublicPageReachability::Full);
+    }
+
+    #[test]
+    fn public_pages_handles_segment_boundary_shadow_and_public_under_signed_under_public() {
+        let view = decode(
+            r#"
+modules:
+  - id: pub-api
+    prefix: /pub/api/
+    audience: urn:example:api
+pages:
+  - prefix: /pub
+    public: true
+  - prefix: /pub/staff
+    signIn: staff
+  - prefix: /a/
+    public: true
+  - prefix: /a/b/
+    signIn: staff
+  - prefix: /a/b/c/
+    public: true
+"#,
+        );
+        let pages = view.public_pages();
+        assert_eq!(pages.len(), 3);
+        assert_eq!(pages[0].prefix, "/a/");
+        assert_eq!(pages[0].reachable, PublicPageReachability::Partial);
+        assert_eq!(
+            pages[0].shadowed_by,
+            vec![PublicPageShadow::Page {
+                prefix: "/a/b/".to_owned(),
+                sign_in: Some(LocalId::new("staff".to_owned()).unwrap()),
+            }]
+        );
+        assert_eq!(pages[1].prefix, "/a/b/c/");
+        assert_eq!(pages[1].reachable, PublicPageReachability::Full);
+        assert_eq!(pages[2].prefix, "/pub");
+        assert_eq!(pages[2].reachable, PublicPageReachability::Partial);
+        assert_eq!(
+            pages[2].shadowed_by,
+            vec![
+                PublicPageShadow::Module {
+                    id: LocalId::new("pub-api".to_owned()).unwrap(),
+                    prefix: "/pub/api/".to_owned(),
+                },
+                PublicPageShadow::Page {
+                    prefix: "/pub/staff".to_owned(),
+                    sign_in: Some(LocalId::new("staff".to_owned()).unwrap()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn session_view_refuses_duplicate_module_ids_and_unknown_page_fields() {
+        let duplicate_module = "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\nkind: PlatformSessionRuntimeConfig\nmodules:\n  - id: api\n    prefix: /a/\n    audience: urn:example:a\n  - id: api\n    prefix: /b/\n    audience: urn:example:b\n";
+        let report = registry_platform_yaml::Reader::new("session.yaml")
+            .read(
+                duplicate_module.as_bytes(),
+                &registry_platform_yaml::Expect::one(&SESSION_RUNTIME_FORMAT),
+            )
+            .unwrap()
+            .decode::<SessionView>()
+            .unwrap_err();
+        assert_eq!(report.diagnostics()[0].code, "config.duplicate-id");
+
+        let unknown_page_key = "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\nkind: PlatformSessionRuntimeConfig\npages:\n  - prefix: /public/\n    public: true\n    sign_in: staff\n";
+        let report = registry_platform_yaml::Reader::new("session.yaml")
+            .read(
+                unknown_page_key.as_bytes(),
+                &registry_platform_yaml::Expect::one(&SESSION_RUNTIME_FORMAT),
+            )
+            .unwrap()
+            .decode::<SessionView>()
+            .unwrap_err();
+        assert_eq!(report.diagnostics()[0].code, "config.unknown-key");
     }
 
     #[test]

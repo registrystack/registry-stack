@@ -1280,6 +1280,10 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 {
                     return refuse_service(report, format);
                 }
+                let pages = match public_functions::check_pages(&plan) {
+                    Ok(pages) => pages,
+                    Err(report) => return refuse_service(report, format),
+                };
                 let terminate = service_signals()?;
                 let functions = match public_functions::check(
                     &plan,
@@ -1288,10 +1292,6 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     |product, args| service_review_tool(&cli, product, args, &terminate),
                 ) {
                     Ok(functions) => functions,
-                    Err(report) => return refuse_service(report, format),
-                };
-                let pages = match public_functions::check_pages(&plan) {
-                    Ok(pages) => pages,
                     Err(report) => return refuse_service(report, format),
                 };
                 let warnings = Report::new(plan.warnings);
@@ -1311,12 +1311,14 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                         }
                         reportln!("Checked service declaration {}", file.display());
                         public_functions::print_functions(&functions)?;
-                        public_functions::print_pages(&pages)?;
+                        if let Some(pages) = &pages {
+                            public_functions::print_pages(pages)?;
+                        }
                     }
                     ReportFormat::Json => {
                         reportln!(
                             "{}",
-                            public_functions::check_report(&warnings, &functions, &pages)
+                            public_functions::check_report(&warnings, &functions, pages.as_deref())
                         )
                     }
                 }
