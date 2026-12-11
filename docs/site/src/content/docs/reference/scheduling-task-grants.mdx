@@ -174,12 +174,15 @@ Separately configured operational readers stay governed by their own bounded pro
 
 Idempotency stays actor-scoped.
 An exact retry can recover its original receipt under the fresh-status rules, and that receipt is not current-detail authority.
+A retry of an assisted operation recovers its receipt only under the same source-manager binding as the claim.
+The same actor retrying under another manager's grant answers `operation.not-authorized`, and the receipt stays with the original manager.
 Identity retention erases the raw source-manager binding alongside the ordinary ownership fields, which closes this management path after expiry.
 
 {/* Evidence: crates/registry-scheduling/tests/postgres_commitments/booking_party.rs
     an_assisted_manager_is_selected_only_from_fresh_exact_source_authority,
     a_current_appointment_read_grant_reads_a_self_booked_appointment_only_within_its_bounds,
-    assisted_manager_authority_is_bound_into_idempotency_and_retention. */}
+    assisted_manager_authority_is_bound_into_idempotency_and_retention,
+    an_assisted_replay_under_another_managers_grant_is_refused. */}
 
 ## What the audit records
 
