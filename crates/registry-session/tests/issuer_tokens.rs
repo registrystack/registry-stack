@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the service refuses from the issuer: an ID token that fails any one
 //! check, a token response missing what a session needs, and an access token
-//! for another audience than the hop asked for. A refusal opens no session and
-//! revokes what the issuer issued.
+//! for another audience than the hop asked for or another person than the ID
+//! token named. A refusal opens no session and revokes what the issuer issued.
 
 mod support;
 
@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use registry_platform_posture::Posture;
-use support::{Fault, Harness, Options, TestClock, SESSION_COOKIE};
+use support::{captured_logs, Fault, Harness, Options, TestClock, SESSION_COOKIE};
 
 const DEVELOPMENT_TOKEN_MARKS: [Fault; 2] =
     [Fault::DevelopmentIdToken, Fault::DevelopmentAccessToken];
@@ -78,37 +78,6 @@ async fn development_accepts_each_marked_token_at_sign_in_and_renewal() {
     }
 }
 
-/// The process-wide log buffer. A subscriber installed for the whole process
-/// keeps every callsite enabled, so what a test asserts on does not depend on
-/// which tests ran beside it. The values a test asserts the logs lack are
-/// random per test, so other tests' lines cannot match them.
-fn captured_logs() -> String {
-    static BUFFER: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
-        std::sync::OnceLock::new();
-    #[derive(Clone)]
-    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Sink {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("sink").extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let buffer = BUFFER.get_or_init(|| {
-        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink = Sink(buffer.clone());
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || sink.clone())
-            .finish();
-        tracing::subscriber::set_global_default(subscriber).expect("one global subscriber");
-        buffer
-    });
-    String::from_utf8(buffer.lock().expect("logs").clone()).expect("utf8")
-}
-
 #[tokio::test]
 async fn every_bad_id_token_and_incomplete_response_is_refused_and_revoked() {
     let harness = Harness::start().await;
@@ -127,6 +96,8 @@ async fn every_bad_id_token_and_incomplete_response_is_refused_and_revoked() {
         Fault::NoExpiresIn,
         Fault::WrongAccessAudience,
         Fault::OpaqueAccessToken,
+        Fault::OtherAccessSubject,
+        Fault::NoAccessSubject,
     ] {
         harness.issuer.set_fault(Some(fault));
         let refused = harness.sign_in_attempt("/apply/", "citizen-a").await;

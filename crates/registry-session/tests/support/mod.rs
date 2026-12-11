@@ -35,6 +35,8 @@ pub const CITIZEN_CLIENT: &str = "citizen-app";
 pub const STAFF_CLIENT: &str = "staff-app";
 pub const ASSERTION_REJECTION_CANARY: &str = "synthetic-assertion-rejection-detail";
 pub const SERVICE_CLIENT: &str = "permits-functions-lookup";
+/// The subject a faulty token names in place of the signed-in person.
+pub const ANOTHER_SUBJECT: &str = "synthetic-subject-of-another-person";
 
 /// A random value for a test to use as a secret, never printed.
 pub fn random(bytes: usize) -> String {
@@ -186,6 +188,12 @@ pub enum Fault {
     MultipleAccessAudiences,
     /// The access token is opaque: it has no readable audience.
     OpaqueAccessToken,
+    /// The access token names another subject than the ID token.
+    OtherAccessSubject,
+    /// The access token carries no `sub`.
+    NoAccessSubject,
+    /// A renewal also returns an ID token naming another subject.
+    OtherRenewedIdSubject,
     RejectClientAssertion,
     ServiceEndpointUnavailable,
     ServiceTokenWithoutExpiry,
@@ -633,6 +641,12 @@ fn access_token_with_scope(
     if fault == Some(Fault::MultipleAccessAudiences) {
         claims["aud"] = json!([resource, "urn:session:test:another-audience"]);
     }
+    if fault == Some(Fault::OtherAccessSubject) {
+        claims["sub"] = json!(ANOTHER_SUBJECT);
+    }
+    if fault == Some(Fault::NoAccessSubject) {
+        claims.as_object_mut().expect("claims").remove("sub");
+    }
     if fault == Some(Fault::DevelopmentAccessToken) {
         claims[POSTURE_CLAIM] = json!(Posture::Development.as_str());
     }
@@ -994,6 +1008,9 @@ async fn token(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Byte
                     }
                     Some(Fault::DevelopmentIdToken) => {
                         answer["id_token"] = json!(id_token(&shared, &client, &subject, ""));
+                    }
+                    Some(Fault::OtherRenewedIdSubject) => {
+                        answer["id_token"] = json!(id_token(&shared, &client, ANOTHER_SUBJECT, ""));
                     }
                     _ => {}
                 }
@@ -1870,4 +1887,36 @@ impl Harness {
             .map(|path| std::fs::read_to_string(path).expect("read audit"))
             .collect()
     }
+}
+
+/// The process-wide log buffer. A subscriber installed for the whole process
+/// keeps every callsite enabled, so what a test asserts on does not depend on
+/// which tests ran beside it. A value a test asserts the logs lack is either
+/// random per test or one no test may log, so another test's lines cannot
+/// match it by accident.
+pub fn captured_logs() -> String {
+    static BUFFER: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
+        std::sync::OnceLock::new();
+    #[derive(Clone)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("sink").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buffer = BUFFER.get_or_init(|| {
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Sink(buffer.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || sink.clone())
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("one global subscriber");
+        buffer
+    });
+    String::from_utf8(buffer.lock().expect("logs").clone()).expect("utf8")
 }

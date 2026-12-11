@@ -48,12 +48,15 @@ pub struct Renewed {
 
 /// Renewal and revocation, per kind of sign-in, for one audience.
 pub trait Grants: Send + Sync + 'static {
-    /// Exchange `refresh_token` for a fresh access token for `resource`.
+    /// Exchange `refresh_token` for a fresh access token for `resource`. The
+    /// renewal is refused unless it is for `subject`, the person the session
+    /// signed in.
     fn refresh(
         &self,
         kind: &str,
         refresh_token: &RefreshToken,
         resource: &str,
+        subject: &str,
     ) -> impl Future<Output = Result<Renewed, GrantError>> + Send;
 
     /// Revoke `refresh_token` at the issuer.
@@ -70,8 +73,9 @@ impl<G: Grants> Grants for Arc<G> {
         kind: &str,
         refresh_token: &RefreshToken,
         resource: &str,
+        subject: &str,
     ) -> impl Future<Output = Result<Renewed, GrantError>> + Send {
-        (**self).refresh(kind, refresh_token, resource)
+        (**self).refresh(kind, refresh_token, resource, subject)
     }
 
     fn revoke(

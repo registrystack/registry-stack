@@ -910,6 +910,13 @@ is not checked here: this guards against an issuer that ignores the requested re
 A token that is not a JWT with a readable `aud` is refused the same way, with a fixed-text
 log line, so an issuer that returns opaque access tokens cannot be used with this service.
 
+The same payload's `sub` must equal the person's subject: at sign-in, the `sub` of the
+verified ID token of that hop; at renewal, the subject the session signed in. A token
+with another `sub`, or none, is refused the same way, revoking what the issuer issued,
+with the fixed log line "the issuer returned an access token for another subject". A
+renewal that also returns an ID token must name that subject in it too. An exchanged
+product token is held to the same subject.
+
 ### Sign-out is a top-level form post
 
 The issuer's session ends only when the browser visits its end-session endpoint as a
@@ -1145,3 +1152,9 @@ it does not try to model the rest of Envoy.
   unless it carries the page header, an `Origin` equal to the public origin, and, when
   sent, `Sec-Fetch-Site: same-origin`. A browser sends `Origin` on every write, so its
   absence means the gateway dropped it.
+- **Another site never reaches a module.** A module or function request whose
+  `Sec-Fetch-Site` is `cross-site` or `same-site` is refused (403 `session.refused`)
+  on every method, reads included, before the session is read. A page on a sibling
+  subdomain of the same registrable domain is `same-site`. A module read is admitted
+  with `same-origin`, `none` (the person typed the address or followed a bookmark) or
+  no header.

@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-12-09"
+last_reviewed: "2026-12-11"
 doc_type: explanation
 locale: en
 standards_referenced: []
@@ -46,6 +46,10 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
   A kind with `identityProvider` verifies the ID token from that provider and uses the pair of provider issuer and subject for Session's person identity.
   That kind presents the ID token to `issuer.token` for product token exchange, discards it after the exchange and holds only the resulting grants and the allowed identity claims.
   Session checks each access token's audience before it opens a session.
+  At each sign-in hop, the access token's `sub` must equal the `sub` of that hop's verified ID token.
+  At renewal, the access token and any returned ID token must name the subject the session signed in.
+  A token for another subject, or with none, refuses the sign-in or ends the session.
+  Session then revokes the refresh token the issuer returned.
   Products retain their own token verification and authorisation.
 - In production the service refuses ID and access tokens marked `registry_posture: development` during sign-in and renewal.
   In development every listener adds `Registry-Posture: development` to its responses.
@@ -61,9 +65,10 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
     crates/registry-session/src/gateway.rs routes, service_route_rules, CALL_STRIP_LUA, PUBLIC_ROUTE_LUA;
     crates/registry-session/src/config.rs preview_root, a_hosted_root_page_is_exact_and_keeps_the_other_routes;
     crates/registry-session/src/gateway/verify.rs an_exact_root_page_is_verified_beside_host_routes_and_functions;
-    crates/registry-session/src/issuer.rs redeem, refresh, access_token_check;
+    crates/registry-session/src/issuer.rs redeem, refresh, access_token_check, access_token_subject_accepted, renewed_id_token_accepted;
     crates/registry-session/src/runtime.rs build_with_clock;
-    crates/registry-session/tests/issuer_tokens.rs production_refuses_each_development_marked_token_at_sign_in, production_ends_the_session_if_either_renewed_token_is_development_marked;
+    crates/registry-session/tests/issuer_tokens.rs production_refuses_each_development_marked_token_at_sign_in, production_ends_the_session_if_either_renewed_token_is_development_marked, every_bad_id_token_and_incomplete_response_is_refused_and_revoked;
+    crates/registry-session/tests/issuer_subject.rs a_later_hop_whose_access_token_names_another_person_is_refused_and_every_hop_revoked, a_renewal_for_another_person_ends_the_session_and_revokes_its_tokens;
     crates/registry-session/src/signin.rs complete;
     crates/registry-session/README.md. */}
 
@@ -73,11 +78,14 @@ A kind with an identity provider requests each admitted resource at `issuer.toke
 A callback consumes its pending sign-in once.
 Every audience grant must be available before the service opens a session.
 Writes to modules need the page header and an exact same-origin request.
+Session refuses a module or function request whose `Sec-Fetch-Site` is `cross-site` or `same-site`, on every method, reads included.
+A page on a sibling subdomain of the same registrable domain is `same-site` and is refused like any other site.
+A module read is admitted when `Sec-Fetch-Site` is `same-origin` or `none`, or when the browser sends no `Sec-Fetch-Site` header.
 A module's `signIns` list routes kinds of sessions, but grants no product permission.
 
 {/* Evidence: crates/registry-session/src/signin.rs authorization_location, complete, open_session;
     crates/registry-session/tests/external_identity.rs product_exchange_scopes_follow_the_requested_audience;
-    crates/registry-session/src/check.rs same_origin_page_call;
+    crates/registry-session/src/check.rs same_origin_page_call, decide_route, a_request_another_site_started_to_a_module_is_refused_for_every_method, the_entry_rule_holds_for_every_method;
     crates/registry-session/tests/public.rs every_callback_refusal_consumes_the_flow;
     crates/registry-session/README.md. */}
 
@@ -460,11 +468,12 @@ service alone under one runtime identity.
 
 - Condition: the operator declares the issuer, token, revocation and signing-key endpoints.
 - Consequence: the service trusts those destinations and sends client credentials or tokens where the configuration directs.
-  The access-token audience check reads the payload returned by that token endpoint, without verifying its signature.
+  The access-token audience and subject checks read the payload returned by that token endpoint, without verifying its signature.
+  The subject check of an ID token that a renewal returns reads its payload the same way.
 - Mitigation: declare only intended issuer endpoints and protect the runtime file and TLS path.
 
 {/* Evidence: crates/registry-session/src/config.rs IssuerConfig;
-    crates/registry-session/src/issuer.rs HttpIssuer, access_token_check;
+    crates/registry-session/src/issuer.rs HttpIssuer, access_token_check, access_token_subject_accepted, renewed_id_token_accepted;
     crates/registry-session/README.md. */}
 
 ### SESSION-RES-07: page scripts can act through the signed-in browser

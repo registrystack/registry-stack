@@ -530,11 +530,12 @@ impl<G: Grants> Checker<G> {
         }
         // A request another site started never carries a token to a module,
         // or starts a function, whatever its method: it could trigger a read
-        // with side effects.
+        // with side effects, audited under the person. A sibling site under
+        // the same registrable domain (`same-site`) is another site too.
         if matches!(route, Route::Module(_) | Route::Function(_))
             && matches!(
                 single_header(headers, FETCH_SITE_HEADER),
-                Ok(Some("cross-site")) | Err(())
+                Ok(Some("cross-site" | "same-site")) | Err(())
             )
         {
             return Decision::Refused;
@@ -1033,10 +1034,17 @@ async fn renew_locked<G: Grants>(inner: &Inner<G>, key: &SessionKey, audience: &
     let Some(refresh_token) = store.refresh_token(key, audience) else {
         return;
     };
+    // The renewal must stay with the person the session signed in.
+    let Some((_, subject)) = store.person(key) else {
+        return;
+    };
     let Ok(permit) = inner.refresh_permits.try_acquire() else {
         return;
     };
-    let result = inner.grants.refresh(kind, &refresh_token, audience).await;
+    let result = inner
+        .grants
+        .refresh(kind, &refresh_token, audience, &subject)
+        .await;
     drop(permit);
     match result {
         Ok(renewed) => {
@@ -2726,23 +2734,31 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_cross_site_request_to_a_module_is_refused_for_every_method() {
+    async fn a_request_another_site_started_to_a_module_is_refused_for_every_method() {
         let harness = Harness::new();
         let cookie = harness.sign_in("citizen");
         let session = harness.cookie_header(&cookie);
-        for method in ["GET", "POST", "DELETE"] {
-            let reply = harness
-                .call(
-                    method,
-                    "/check/api/registry/records",
-                    &[
-                        ("cookie", &session),
-                        ("registry-client", "page"),
-                        ("sec-fetch-site", "cross-site"),
-                    ],
-                )
-                .await;
-            assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+        // A sibling site under the same registrable domain is another site.
+        for site in ["cross-site", "same-site"] {
+            for method in ["GET", "HEAD", "POST", "DELETE"] {
+                let reply = harness
+                    .call(
+                        method,
+                        "/check/api/registry/records",
+                        &[
+                            ("cookie", &session),
+                            ("registry-client", "page"),
+                            ("sec-fetch-site", site),
+                        ],
+                    )
+                    .await;
+                if method == "HEAD" {
+                    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{site}");
+                } else {
+                    assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+                }
+                assert!(reply.authorization().is_none(), "{site} {method}");
+            }
         }
         let repeated = harness
             .call(
@@ -2756,7 +2772,7 @@ pub(crate) mod tests {
             )
             .await;
         assert_problem(&repeated, StatusCode::FORBIDDEN, "session.refused");
-        for site in ["same-origin", "same-site", "none"] {
+        for site in ["same-origin", "none"] {
             let reply = harness
                 .call(
                     "GET",
@@ -2766,6 +2782,15 @@ pub(crate) mod tests {
                 .await;
             assert_allowed(&reply);
         }
+        // A browser that sends no `Sec-Fetch-Site` still reads.
+        let absent = harness
+            .call(
+                "GET",
+                "/check/api/registry/records",
+                &[("cookie", &session)],
+            )
+            .await;
+        assert_allowed(&absent);
     }
 
     /// The process-wide log buffer. A subscriber installed for the whole process
@@ -3878,7 +3903,7 @@ pub(crate) mod tests {
         // Someone else spends the token first.
         harness
             .issuer
-            .refresh("citizen", &refresh, PERSON)
+            .refresh("citizen", &refresh, PERSON, "person")
             .await
             .expect("spent elsewhere");
         harness.clock.advance(Duration::from_secs(250));

@@ -367,6 +367,7 @@ async fn the_review_casework_check_applies_page_entry_and_releases_only_its_bear
             ("registry-client", "page"),
             ("sec-fetch-site", "cross-site"),
         ],
+        &[("registry-client", "page"), ("sec-fetch-site", "same-site")],
         &[
             ("registry-client", "page"),
             ("registry-source-profile", "reviewer"),

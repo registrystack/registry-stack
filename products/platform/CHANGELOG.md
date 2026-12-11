@@ -54,6 +54,21 @@
   without a token-exchange grant, and re-run `rstack identity generate` to
   confirm no client fails `identity.deployment.delegating-client-not-allowed`.
 
+- BREAKING: `registry-session` refuses a module or function request whose
+  `Sec-Fetch-Site` is `same-site`, on every method, as it already did for
+  `cross-site`. Every other request meets the same checks as before. A page on
+  a sibling subdomain counts as another site, so serve pages that call modules
+  from `publicOrigin`.
+
+- BREAKING: `registry-session` refuses a sign-in hop whose access token `sub`
+  is missing or differs from the verified ID token's `sub`, and ends a session
+  whose renewal returns an access token or ID token for another subject.
+  Either refusal revokes the refresh token the issuer returned. A kind that
+  signs in at `issuer` needs a provider that puts the same subject in both
+  tokens. A provider whose access token subject differs, for example one that
+  issues a subject per application, signs in as a separate sign-in provider
+  instead, whose ID token Session exchanges at `issuer`.
+
 ## 0.58.0
 
 - `rstack service check` now reads the Session file named by `session` in

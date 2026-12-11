@@ -26,7 +26,9 @@ You need an identity provider and the products your pages call.
 The service is a relying party, not an identity provider or token issuer.
 It uses authorisation-code sign-in with PKCE and obtains one token set per distinct audience.
 When a kind signs in at `issuer`, that provider must return JWT access tokens with a readable audience, a lifetime and refresh tokens.
+Each access token must carry the same `sub` as the ID token.
 A kind with a [separate sign-in provider](#configure-a-separate-sign-in-provider) exchanges its ID token for product access tokens at `issuer`.
+Use one when your provider issues a different subject in its access tokens, for example a subject per application.
 
 Numbered releases from v0.51.0 publish `registry-session` for Linux amd64, Linux arm64 and macOS arm64, beside the release's `SHA256SUMS`.
 On v0.55.0 and later, install it with `rstack install session`.
@@ -495,10 +497,13 @@ Use `createRegistryClient` to create a client in page mode.
 Add the header to every write you send with a general-purpose HTTP client or platform SDK.
 This includes browser `fetch` and Supabase's `functions.invoke`.
 The request must also carry an `Origin` matching `publicOrigin` and, when present, `Sec-Fetch-Site: same-origin`.
+Serve every page that calls a module or function from `publicOrigin`.
+The check refuses a module or function call that another site started, on every method.
+A page on a sibling subdomain of the same domain counts as another site.
 
 {/* Evidence: crates/registry-session/src/config.rs SESSION_COOKIE;
     crates/registry-session/src/public.rs cookie;
-    crates/registry-session/src/check.rs same_origin_page_call, Decision;
+    crates/registry-session/src/check.rs same_origin_page_call, Decision, decide_route, a_request_another_site_started_to_a_module_is_refused_for_every_method;
     crates/registry-session/src/gateway.rs routes;
     clients/typescript/core.ts registryClientHeader;
     docs/site/src/content/docs/reference/typescript-clients.mdx createRegistryClient. */}

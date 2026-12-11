@@ -462,6 +462,40 @@ pub(crate) fn access_token_accepted(
     }
 }
 
+/// Whether the access token an issuer returned names exactly `subject`, the
+/// person the session is for. Only a readable JWT reaches this check, so a
+/// missing or non-text `sub` is a refusal, as is an empty `subject`.
+fn access_token_subject_accepted(token: &BearerToken, subject: &str) -> bool {
+    let header = token.authorization_header_value();
+    let named = header
+        .to_str()
+        .ok()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(jwt_claims)
+        .is_some_and(|claims| claims.get("sub").and_then(Value::as_str) == Some(subject));
+    if !named || subject.is_empty() {
+        tracing::warn!("the issuer returned an access token for another subject");
+        return false;
+    }
+    true
+}
+
+/// Whether the ID token a renewal returned, if any, names exactly `subject`.
+/// A renewal does not need one, but one that names anybody else, or cannot be
+/// read, says the grant is not the session's person.
+fn renewed_id_token_accepted(id_token: Option<&str>, subject: &str) -> bool {
+    let Some(id_token) = id_token else {
+        return true;
+    };
+    let named = jwt_claims(id_token)
+        .is_some_and(|claims| claims.get("sub").and_then(Value::as_str) == Some(subject));
+    if !named || subject.is_empty() {
+        tracing::warn!("the issuer returned a renewed ID token for another subject");
+        return false;
+    }
+    true
+}
+
 fn verification_failure(error: &OidcError) -> GrantError {
     match error {
         OidcError::Transport(_)
@@ -698,6 +732,15 @@ impl Redeemer for HttpIssuer {
             self.discard(redemption.kind, parts.refresh_token.clone());
             return Err(GrantError::Refused);
         }
+        // The access token must be for the person the verified ID token
+        // names, as an exchanged product token must.
+        if !access_token_subject_accepted(
+            &parts.access_token,
+            verified.claims.sub.as_deref().unwrap_or_default(),
+        ) {
+            self.discard(redemption.kind, parts.refresh_token.clone());
+            return Err(GrantError::Refused);
+        }
         let claims = match serde_json::to_value(&verified.claims) {
             Ok(Value::Object(claims)) => claims,
             _ => Map::new(),
@@ -718,6 +761,7 @@ impl Grants for HttpIssuer {
         kind_name: &str,
         refresh_token: &RefreshToken,
         resource: &str,
+        subject: &str,
     ) -> Result<Renewed, GrantError> {
         let kind = self.kinds.get(kind_name).ok_or(GrantError::Unavailable)?;
         if !kind.exchanges.is_empty() {
@@ -767,6 +811,17 @@ impl Grants for HttpIssuer {
             self.peer_policy,
             self.source_audiences.contains(resource),
         ) {
+            self.discard(kind_name, parts.refresh_token);
+            return Err(GrantError::Refused);
+        }
+        // A renewal stays with the person the session signed in: its access
+        // token, and any ID token beside it, name that subject exactly.
+        if !access_token_subject_accepted(&parts.access_token, subject)
+            || !renewed_id_token_accepted(
+                parts.id_token.as_ref().map(|token| token.as_str()),
+                subject,
+            )
+        {
             self.discard(kind_name, parts.refresh_token);
             return Err(GrantError::Refused);
         }
@@ -1188,7 +1243,12 @@ mod tests {
         let refresh_token = RefreshToken::new("unused-refresh").expect("fixture refresh token");
         assert!(matches!(
             configured
-                .refresh("citizen", &refresh_token, "https://api.example/person")
+                .refresh(
+                    "citizen",
+                    &refresh_token,
+                    "https://api.example/person",
+                    "person-1",
+                )
                 .await,
             Err(GrantError::Refused)
         ));
@@ -1286,6 +1346,49 @@ mod tests {
             AccessTokenCheck::Unreadable
         );
         assert!(!access_token_accepted(&opaque, "r", PEER_POLICY, false));
+    }
+
+    #[test]
+    fn an_access_token_must_name_exactly_the_person_signed_in() {
+        let resource = "https://api.example/person";
+        let subject = "person-1";
+        let accepted =
+            |claims: Value, subject: &str| access_token_subject_accepted(&jwt(&claims), subject);
+        assert!(accepted(json!({"aud": resource, "sub": subject}), subject));
+        assert!(!accepted(
+            json!({"aud": resource, "sub": "person-2"}),
+            subject
+        ));
+        assert!(!accepted(
+            json!({"aud": resource, "sub": format!("{subject} ")}),
+            subject
+        ));
+        assert!(!accepted(json!({"aud": resource}), subject));
+        assert!(!accepted(json!({"aud": resource, "sub": 7}), subject));
+        assert!(!accepted(json!({"aud": resource, "sub": ""}), ""));
+        let opaque = BearerToken::new("opaque-token-value").expect("token");
+        assert!(!access_token_subject_accepted(&opaque, subject));
+    }
+
+    #[test]
+    fn a_renewed_id_token_may_only_name_the_person_signed_in() {
+        let subject = "person-1";
+        let named = |claims: Value| {
+            let token = jwt(&claims);
+            let header = token.authorization_header_value();
+            let text = header
+                .to_str()
+                .expect("text")
+                .strip_prefix("Bearer ")
+                .expect("bearer")
+                .to_owned();
+            renewed_id_token_accepted(Some(&text), subject)
+        };
+        assert!(renewed_id_token_accepted(None, subject));
+        assert!(named(json!({"sub": subject})));
+        assert!(!named(json!({"sub": "person-2"})));
+        assert!(!named(json!({"aud": "client"})));
+        assert!(!renewed_id_token_accepted(Some("not-a-jwt"), subject));
     }
 
     #[test]
