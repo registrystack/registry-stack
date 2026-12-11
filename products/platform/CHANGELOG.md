@@ -30,17 +30,25 @@
   `sessionExchangeClients` for products outside their `products` list) admitted
   by `allowedClients` (including `allowedClients: unrestricted`) of any product
   that does not declare delegation (`identity.deployment.delegating-client-not-allowed`),
-  except where the product itself declares that exchange (its listed
-  `sessionExchangeClients`, an exchange profile declared on that product whose
-  mapping cannot emit `act` or `may_act`, namely `institutional-grant` or
-  `first-party`, or the product being that exchange's bootstrap audience).
-  Upgrade note: any caller that previously reached Document Store, Messaging,
-  Scheduling, Render, Adapter, Evidence (including OID4VCI and OID4VP),
-  Coordinator, Casework ordinary profiles or source pairs, or Registry
-  Session's machine door with a delegated token now receives HTTP 401. Any
-  caller that reached a product other than Evidence with a token carrying
-  `cnf` now receives HTTP 401 too. Ask the provider for a bearer access token
-  without `cnf`. BReg and Casework also now refuse `may_act`. Remove exchange-capable clients from
+  except where the product itself declares that it accepts exchanged
+  assertions from that client (its listed `sessionExchangeClients`, an
+  `institutional-grant` or `first-party` exchange profile declared on that
+  product, or the product being that exchange's bootstrap audience). The
+  generated mapping for such an exchange adds no delegation claim, and a token
+  that still arrives with `act`, `may_act` or `cnf`, for example because the
+  exchange request carried an actor token, is refused by the product at
+  runtime.
+  Upgrade note: Document Store, Messaging, Scheduling, Render, Adapter,
+  Evidence, `evidence-oid4vci` and `evidence-oid4vp` newly refuse a token
+  carrying `act` or `may_act`. Casework newly refuses `act` on requester
+  profiles that do not require a person, and `may_act` everywhere. Coordinator
+  newly refuses `may_act` (it already refused `act`). BReg newly refuses
+  `may_act` and a malformed or nested `act` at verification. The MCP edge and
+  Registry Session's machine door already refused `act` and `may_act`. Every
+  product except Evidence newly refuses a token carrying `cnf`. Callers that
+  hit one of these receive HTTP 401. Ask the provider for a bearer access
+  token without `cnf`, and use a direct token where the product declares no
+  delegation. Remove exchange-capable clients from
   `allowedClients` (or list explicit clients instead of `unrestricted`) on
   products that do not declare delegation, or move those callers to a client
   without a token-exchange grant, and re-run `rstack identity generate` to
