@@ -169,7 +169,7 @@
           ]
         },
         "appliesUnattended": {
-          "description": "Whether nothing here needs a person: true only when the active\npackage, schema, database identity and runtime grants are already\ncurrent, so apply has nothing to do. It is computed against this\ndatabase and never taken from the caller.",
+          "description": "Whether nothing here needs a person: true only when the active\npackage, schema, database identity and runtime role mode are already\ncurrent, with a split runtime role's grants, so apply has nothing to\ndo. A single-role runtime's table grants are not checked. It is computed against this\ndatabase and never taken from the caller.",
           "type": "boolean"
         },
         "candidatePackageDigest": {

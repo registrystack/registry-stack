@@ -324,8 +324,9 @@ pub struct ActivationPlan {
     /// Whether apply would record an activation.
     pub changes_pending: bool,
     /// Whether nothing here needs a person: true only when the active
-    /// package, schema, database identity and runtime grants are already
-    /// current, so apply has nothing to do. It is computed against this
+    /// package, schema, database identity and runtime role mode are already
+    /// current, with a split runtime role's grants, so apply has nothing to
+    /// do. A single-role runtime's table grants are not checked. It is computed against this
     /// database and never taken from the caller.
     pub applies_unattended: bool,
     /// Why the plan needs a person; empty exactly when `appliesUnattended`.
