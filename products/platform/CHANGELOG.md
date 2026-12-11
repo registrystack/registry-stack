@@ -13,17 +13,19 @@
   lines. `publicPages` is emitted as `[]` when `service.yaml` names a `session`
   file with no public pages, and omitted when no `session` file is named.
 - BREAKING: `rstack service check` now refuses a Session file named in
-  `service.yaml` that lacks the `apiVersion` and `kind` envelope, such as an
-  empty file or a bare `pages:` list (`config.missing-envelope`), matching
-  `registry-session check` and `rstack service session-functions`. It also
-  refuses invalid page modes, unknown page keys, duplicate module IDs, gateway
-  route-name collisions, environment expressions, retired keys, and conflicting
-  route prefixes. A prefix root page (`prefix: /` without `match: exact`),
-  which `rstack dev` previews accept, is refused because Session refuses it
-  outside a development preview; set `match: exact`. Previously `rstack service
-  check` did not read the Session file.
-- `rstack service session-functions` (with and without `--check`) shares the
-  same route validation and now also refuses invalid prefixes
+  `service.yaml` that is unreadable or over 1 MiB
+  (`rstack.service.session-input`), or lacks the `apiVersion` and `kind`
+  envelope, such as an empty file or a bare `pages:` list
+  (`config.missing-envelope`), matching `registry-session check` and
+  `rstack service session-functions`. It also refuses invalid page modes,
+  unknown page keys, duplicate module IDs, gateway route-name collisions,
+  environment expressions, retired keys, and conflicting route prefixes. A
+  prefix root page (`prefix: /` without `match: exact`), which `rstack dev`
+  previews accept, is refused because Session refuses it outside a development
+  preview; set `match: exact`. Previously `rstack service check` did not read
+  the Session file.
+- BREAKING: `rstack service session-functions` (with and without `--check`)
+  shares the same route validation and now also refuses invalid prefixes
   (`rstack.service.invalid-prefix`), `/registry-call-pass` overlaps
   (`rstack.service.release-path-overlap`), invalid page modes
   (`rstack.service.page-mode`), unknown page keys (`config.unknown-key`),

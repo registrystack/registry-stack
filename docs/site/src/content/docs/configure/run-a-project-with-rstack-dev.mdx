@@ -917,13 +917,14 @@ In `--format json`, `publicPages` is present whenever `service.yaml` names a `se
 when none are public) and omitted otherwise.
 Each entry carries `prefix`, `match` (`prefix` or `exact`), `public: true`, and `reachable` (`full`
 or `partial`).
-`full` means every path the prefix matches is served without sign-in, by that page or a longer
-public page listed as its own entry.
+`full` means every clean path matching the prefix is served without sign-in, by that page or a
+longer public page with its own entry.
 When a longer module or signed page overrides part of a public prefix, `reachable` is `partial` and
 `shadowedBy` names those routes.
 Each `shadowedBy` prefix follows Session's prefix rule, so a trailing `/` is a literal prefix and a
 prefix without one matches at a segment boundary.
-Readers must resolve paths by longest prefix across all `publicPages` and `shadowedBy` entries.
+Readers must resolve paths by longest prefix across all `publicPages` and `shadowedBy` entries,
+respecting `match` so an `exact` `/` entry matches only `/`.
 Treat an unknown `kind` as non-public, treat an unknown `reachable` value as `partial`, and ignore
 unknown fields.
 `publicPages` covers declared Session pages only (`GET` and `HEAD` under `rateLimits.globalPublic`)

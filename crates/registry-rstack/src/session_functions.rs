@@ -172,24 +172,27 @@ pub(super) fn read_session_view_bytes(
     Ok((document, view))
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, Report> {
+pub(super) fn read_bounded(path: &Path) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(MAXIMUM_INPUT_BYTES + 1).read_to_end(&mut bytes))
         .ok()
         .filter(|length| *length as u64 <= MAXIMUM_INPUT_BYTES)
         .map(|_| bytes)
-        .ok_or_else(|| {
-            Report::new(vec![Diagnostic::error(
-                "rstack.service.function-input",
-                "",
-                format!(
-                    "Cannot read a configuration file of at most 1 MiB at {}",
-                    path.display()
-                ),
-                "Name a readable Session runtime file or identity receipt.",
-            )])
-        })
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, Report> {
+    read_bounded(path).ok_or_else(|| {
+        Report::new(vec![Diagnostic::error(
+            "rstack.service.function-input",
+            "",
+            format!(
+                "Cannot read a configuration file of at most 1 MiB at {}",
+                path.display()
+            ),
+            "Name a readable Session runtime file or identity receipt.",
+        )])
+    })
 }
 
 fn first_difference(at: &str, actual: &Value, expected: &Value) -> Option<String> {
@@ -1126,12 +1129,23 @@ pub(super) fn check_route_prefixes(
                 mode.holds(route, RELEASE_PATH)
             };
             if !overlaps_session && hits_release {
+                let (message, remedy) = if preview_root {
+                    (
+                        "the route overlaps /registry-call-pass, the path at which a function host gives back a call pass",
+                        "Choose a prefix outside /registry-call-pass that does not contain it.",
+                    )
+                } else {
+                    (
+                        "the route holds /registry-call-pass, the path at which a function host gives back a call pass",
+                        "Choose a prefix that does not hold /registry-call-pass.",
+                    )
+                };
                 diagnostics.push(document.diagnostic_at_value(
                     Severity::Error,
                     "rstack.service.release-path-overlap",
                     &pointer,
-                    "the route holds /registry-call-pass, the path at which a function host gives back a call pass",
-                    "Choose a prefix that does not hold /registry-call-pass.",
+                    message,
+                    remedy,
                 ));
             }
         }
@@ -1157,37 +1171,34 @@ pub(super) fn check_route_prefixes(
             seen.insert(canonical, pointer);
         }
     }
-    let mut page_names: Vec<(String, &str, String)> = Vec::new();
+    let mut page_names: BTreeMap<String, (&str, String)> = BTreeMap::new();
     for (index, page) in session.pages.iter().enumerate() {
         let pointer = format!("/pages/{index}/prefix");
-        let name = page_gateway_route_name(&page.prefix);
-        if let Some((_, earlier_prefix, earlier_pointer)) = page_names
-            .iter()
-            .find(|(seen_name, _, _)| *seen_name == name)
-        {
-            if earlier_prefix.trim_end_matches('/') != page.prefix.trim_end_matches('/') {
-                let mut diagnostic = document.diagnostic_at_value(
-                    Severity::Error,
-                    "rstack.service.route-name-collision",
-                    &pointer,
-                    &format!(
-                        "the prefixes {earlier_prefix:?} and {:?} would give two routes the name {name:?}",
-                        page.prefix
-                    ),
-                    "Change one prefix so the generated gateway route names differ.",
-                );
-                let position = document.span_of(earlier_pointer).map(|span| span.start);
-                diagnostic.related.push(Related {
-                    file: document.file().to_owned(),
-                    line: position.map(|position| position.line),
-                    column: position.map(|position| position.column),
-                    path: earlier_pointer.clone(),
-                    message: "The earlier page with this route name is here.".to_owned(),
-                });
-                diagnostics.push(diagnostic);
+        if clean_prefix(&page.prefix) {
+            let name = page_gateway_route_name(&page.prefix);
+            if let Some((earlier_prefix, earlier_pointer)) = page_names.get(&name) {
+                if earlier_prefix.trim_end_matches('/') != page.prefix.trim_end_matches('/') {
+                    let mut diagnostic = document.diagnostic_at_value(
+                        Severity::Error,
+                        "rstack.service.route-name-collision",
+                        &pointer,
+                        "another page produces the same generated gateway route name",
+                        "Change one prefix so the generated gateway route names differ.",
+                    );
+                    let position = document.span_of(earlier_pointer).map(|span| span.start);
+                    diagnostic.related.push(Related {
+                        file: document.file().to_owned(),
+                        line: position.map(|position| position.line),
+                        column: position.map(|position| position.column),
+                        path: earlier_pointer.clone(),
+                        message: "The earlier page with this route name is here.".to_owned(),
+                    });
+                    diagnostics.push(diagnostic);
+                }
+            } else {
+                page_names.insert(name, (&page.prefix, pointer));
             }
         }
-        page_names.push((name, &page.prefix, pointer));
         if page.public == page.sign_in.is_some() {
             diagnostics.push(document.diagnostic_at_value(
                 Severity::Error,
