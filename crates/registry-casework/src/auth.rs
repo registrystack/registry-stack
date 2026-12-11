@@ -269,9 +269,40 @@ impl CaseworkAuthenticator {
         &self,
         token: &str,
     ) -> Result<(VerifiedCaller, &IssuerFacts), AuthenticationError> {
+        self.verify_caller_with(token, None).await
+    }
+
+    /// [`Self::verify_caller`] for the delegated staff reader path, admitting
+    /// a delegated token only when `binding` exists and its bound client and
+    /// actor match the verified token's `act` claim.
+    async fn verify_delegated_caller(
+        &self,
+        token: &str,
+        binding: Option<&crate::DelegatedStaffReaderConfig>,
+    ) -> Result<(VerifiedCaller, &IssuerFacts), AuthenticationError> {
+        self.verify_caller_with(token, Some(binding)).await
+    }
+
+    async fn verify_caller_with(
+        &self,
+        token: &str,
+        delegation_binding: Option<Option<&crate::DelegatedStaffReaderConfig>>,
+    ) -> Result<(VerifiedCaller, &IssuerFacts), AuthenticationError> {
         validate_compact_access_token(token)
             .map_err(|_| AuthenticationError::Refused(FailedCheck::CredentialMalformed))?;
-        let caller = self.issuers.verify(token).await.map_err(|refusal| {
+        let verified = match delegation_binding {
+            Some(binding) => {
+                self.issuers
+                    .verify_with_delegation(token, &|verified| {
+                        binding.is_some_and(|binding| {
+                            delegated::matches_bound_actor(verified, binding)
+                        })
+                    })
+                    .await
+            }
+            None => self.issuers.verify(token).await,
+        };
+        let caller = verified.map_err(|refusal| {
             declare_caller_remedy(refusal.remedy);
             if matches!(
                 refusal.error,
@@ -1874,6 +1905,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delegated_reader_admits_only_the_bound_actor() {
+        let auth = delegated_authenticator();
+
+        let bound = delegated_token(json!({"act": {"iss": ISSUER, "sub": "registry-mcp"}}));
+        let reader = auth
+            .authenticate_staff_read(&bound, "staff-mcp", Some("review-agent"))
+            .await
+            .expect("the bound actor is admitted through verify_with_delegation");
+        assert_eq!(reader.principal_for_test().subject, "officer-7");
+
+        // An unbound actor, a nested actor, and a may_act token are all refused
+        // at delegation verification, and general Casework routes refuse even
+        // the bound actor.
+        for claims in [
+            json!({"act": {"iss": ISSUER, "sub": "another-actor"}}),
+            json!({"act": {"iss": ISSUER, "sub": "registry-mcp", "act": {"sub": "prior"}}}),
+            json!({"act": null, "may_act": {"sub": "registry-mcp"}}),
+        ] {
+            assert_eq!(
+                auth.authenticate_staff_read(
+                    &delegated_token(claims),
+                    "staff-mcp",
+                    Some("review-agent"),
+                )
+                .await
+                .unwrap_err(),
+                AuthenticationError::Refused(FailedCheck::Delegation)
+            );
+        }
+        assert_eq!(
+            auth.authenticate(&bound, "staff").await.unwrap_err(),
+            AuthenticationError::Refused(FailedCheck::Delegation)
+        );
+    }
+
+    #[tokio::test]
     async fn delegated_staff_read_negative_cases_name_their_check_and_write_no_log_line() {
         use registry_platform_testing::CapturedDiagnosticLogs;
         use tracing::instrument::WithSubscriber;
@@ -1954,7 +2021,7 @@ mod tests {
                 credential: delegated_token(json!({"sub": "canary-unknown-policy"})),
                 policy: "canary-unknown-policy",
                 source_profile: Some("review-agent"),
-                expected_error: AuthenticationError::Profile(FailedCheck::AccessProfile),
+                expected_error: AuthenticationError::Refused(FailedCheck::Delegation),
                 default_off: false,
             },
             NegativeCase {
@@ -1962,7 +2029,7 @@ mod tests {
                 credential: delegated_token(json!({"sub": "canary-default-off"})),
                 policy: "staff-mcp",
                 source_profile: Some("review-agent"),
-                expected_error: AuthenticationError::Profile(FailedCheck::AccessProfile),
+                expected_error: AuthenticationError::Refused(FailedCheck::Delegation),
                 default_off: true,
             },
             NegativeCase {
