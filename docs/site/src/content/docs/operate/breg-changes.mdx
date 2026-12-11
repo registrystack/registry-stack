@@ -408,13 +408,22 @@ changes nothing; `plan` reports `pending: false` in that case. A deploy job that
 person applies only when `plan` reports `pending: true` and `appliesUnattended: true`. Any other
 pending plan waits for a person who reads `unattendedReasons`. An activation also closes every open import authority, because each
 is bound to the package it opened under; open a new one to continue a load, as
-[move data in bulk](../breg-data/) describes.
+[move data in bulk](../breg-data/) describes. Adding or widening a field on a Record type also
+changes the definition revision of every immediate Action that creates or patches that Record
+type, even when `plan` reports `appliesUnattended: true`. An adapter ingestion job never sends an
+attempt it prepared under an older revision of its Action. If a pass stops with
+`adapter.job.breg-binding-changed` after an activation, it has kept its source position. Restart
+the job so it reads the changed Action.
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, ApplyArgs, PlanArgs, and PlanSuccessReport;
     crates/registry-breg/src/migration.rs, apply_verified_package(), MigrationError::AlreadyActive,
     verify_successor_package_binding(), open_bound_backup(), and check_backup_binding();
     crates/registry-breg/src/postgres/interlock.rs, retained_local_hook_deliveries();
     crates/registry-breg/src/import_authority.rs, supersede_every_open();
+    crates/registry-breg/src/immediate_actions.rs, definition_revision();
+    crates/registry-adapter-connectors/src/breg/action.rs, invocation_request();
+    crates/registry-adapter-job/src/direct_breg.rs, fault_outcome();
+    crates/registry-adapter-job/src/main.rs, activate_pass_destination();
     crates/registry-breg/src/postgres/context.rs, begin_record_transaction().
     Outputs observed with bregctl 0.42.0 on a disposable PostgreSQL 17. */}
 
