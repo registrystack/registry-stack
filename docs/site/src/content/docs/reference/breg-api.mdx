@@ -275,7 +275,7 @@ A malformed or repeated header returns `400 request.acting-for-invalid`.
 Sending the header on a grant with no membership boundary, on a grant whose membership sources key on more than one Record type, on a delegated token, or on `GET /v1/acting-for/parties` returns `400 request.acting-for-not-applicable`.
 A party for which the caller holds no active, in-window membership under the selected profile returns `403 acting-for.not-held`.
 
-Call `GET /v1/acting-for/parties` with a non-delegated person token to list the parties the caller may act for now.
+Call `GET /v1/acting-for/parties` with a non-delegated token to list the parties the caller may act for now.
 Each entry returns the party UUID, its Record type, and the matching membership sources with the caller's reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
 The route returns no display label.
 To display a party's name, read that party Record through the normal read route under the caller's own grants, so field disclosure stays in one place.

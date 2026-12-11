@@ -553,7 +553,7 @@ Declare `from`, `until`, or both, naming unencrypted `timestamp` fields on the m
 The compiler refuses missing or duplicate field names (`breg.access.membership-validity-fields`), non-timestamp fields (`breg.access.membership-validity-type`), and encrypted fields (`breg.access.membership-validity-encrypted`).
 A row admits access only while `active` is `true`, `from` is null or at or before `now()`, and `until` is null or after `now()`.
 A row outside `[from, until)` admits nobody on the next request.
-When `validity` is declared, BReg protects the source with a `btree_gist` exclusion constraint instead of a plain unique index, so a person can hold non-overlapping historical or scheduled windows for the same party while overlapping active windows answer `409 mutation.conflict`.
+When `validity` is declared, BReg protects the source with a `btree_gist` exclusion constraint instead of a plain unique index, so a person can hold non-overlapping historical or scheduled windows for the same party while overlapping active windows answer `409 membership.validity-overlap`, including when a Proposal Apply writes the overlapping row.
 Databases activating a package that declares `validity` require the PostgreSQL `btree_gist` extension.
 
 Add an entry to `rowBoundaries` on each grant you
@@ -689,18 +689,22 @@ Refusals are explicit:
 - A repeated header or a value that is not a canonical lowercase UUID returns `400 request.acting-for-invalid`.
 - Sending the header on a grant with no membership boundary, on a grant whose membership sources key on more than one Record type, on a delegated actor token, or on `GET /v1/acting-for/parties` returns `400 request.acting-for-not-applicable`. A named party on a non-membership grant is refused, never ignored.
 - Naming a party for which the caller holds no active, in-window membership under the selected profile returns `403 acting-for.not-held`.
+- A delegated actor token is the only kind of token refused for its kind. A service or agent principal that holds membership rows in its own right, under a profile written for its kind, names its parties with the header and lists them on `GET /v1/acting-for/parties` exactly as a person does.
+- A request whose reads include a guard observation (Action availability) or Proposal target titles (`include=targets`) through a Get grant that cannot be narrowed to the named party returns `400 request.acting-for-not-applicable` instead of reading that Record unnarrowed.
 
 When `Registry-Acting-For` is present:
 
 - Reads, lists, lookups, snapshots, revision reads, direct writes, batches, membership-bounded ingestion runs, external views over membership-bounded roots, immediate Actions, Action availability, and Proposals (including messages, attachments, review status, and review context) are narrowed to that party. Routes that do not accept `Registry-Acting-For` (discovery metadata, statistics, GIS, Import ingestion runs, non-membership grants, and `GET /v1/acting-for/parties`) refuse it with `400 request.acting-for-not-applicable`.
 - List cursors, `Idempotency-Key` records, ingestion runs, and Proposal `ETag` values are bound to the party, so replaying them under a different party or without the header is refused.
+- A Proposal started with the header records that party. Every later request on it under a membership-bounded grant (Get, Edit, Submit, Apply, messages, attachments) must name the same party: a different party or no header answers `404 resource.not-found`, as for a Proposal that does not exist, and a list without the header omits it. Reviewer and steward grants without membership boundaries, and system Apply, do not send the header.
+- On a reviewer, steward, or system Apply, `changeContext.actingFor` records the party named at submission. The applying actor's own grant admits the Apply; BReg does not recheck that the submitter still holds that party, and records no `memberships` rows for the Apply.
 - Immediate Action receipts, Proposal documents, and Proposal submission reads (`GET /v1/proposals/{id}/submissions/{version}`) carry `actingFor` with the party UUID.
 - Committed Record revisions store the party UUID as `changeContext.actingFor`, never the human actor's principal. Disclose it on history reads by listing `actingFor` in `provenanceFields`. Callers cannot supply `actingFor` in a request body.
 - Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals. Committed membership writes, including every membership-admitted Proposal write, also record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`). Refusals never record `memberships`.
 
 Known limit: a delegate's rights come from the delegate's own access profile and membership row. BReg does not intersect those rights with what the represented party could do on their own. Author each delegate profile with only the operations and fields that role should hold.
 
-To build a party switcher before making requests, call `GET /v1/acting-for/parties` with a verified non-delegated person token.
+To build a party switcher before making requests, call `GET /v1/acting-for/parties` with a verified non-delegated token.
 BReg returns a paged list (`parties` and `pageInfo` with `limit` from 1 to 200, default 50, and `cursor`) of the parties for which the caller holds an active, in-window membership under at least one profile the token can reach without a missing task grant. A continuation cursor works without repeating `limit`, and a caller with no matching sources receives an empty `parties` list.
 Each entry lists the party UUID, its `recordType`, and each matching membership source with its reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
 The route returns no display label.

@@ -373,7 +373,7 @@ invariants:
     state: enforced
     targetWave: W5
     threat: A caller uses Registry-Acting-For error differences on single-Proposal routes to tell whether an inaccessible Proposal UUID exists.
-    enforcementPoint: Proposal target authorization validates header syntax, route-wide applicability, and route-wide party holding before looking up the Proposal row, and conceals post-lookup mismatches.
+    enforcementPoint: Proposal target authorization validates header syntax, route-wide applicability, and route-wide party holding before looking up the Proposal row, and conceals post-lookup mismatches, including a membership-bounded request that omits the party the Proposal records.
     refusal: Answer 400 request.acting-for-invalid, 400 request.acting-for-not-applicable, or 403 acting-for.not-held before lookup, and 404 resource.not-found identically for inaccessible and missing Proposal IDs.
     negativeId: BREG-NEG-298
     negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_proposal_oracle_messages_attachments_submission_and_apply_expiry}
@@ -404,8 +404,8 @@ invariants:
   - id: BREG-SEC-302
     state: enforced
     targetWave: W5
-    threat: A delegated, agent, or service token enumerates acting-for parties, or a caller without a required task grant or scope discovers parties gated behind that profile.
-    enforcementPoint: GET /v1/acting-for/parties admits only verified non-delegated human tokens, refuses Registry-Acting-For, filters profiles by accessRequirements and taskGrant bindings, pages in SQL under a statement budget, and audits refusals.
-    refusal: Answer 403 profile.not-authorized for delegated, agent, or service tokens, 400 request.acting-for-not-applicable when the header is sent, and 400 query.cursor-invalid with refusal audit on invalid cursors.
+    threat: A delegated token enumerates acting-for parties, or a caller without a required task grant, scope, or actor kind discovers parties gated behind that profile.
+    enforcementPoint: GET /v1/acting-for/parties refuses delegated tokens as Registry-Acting-For does, refuses the header, filters profiles by actor kind, accessRequirements and taskGrant bindings, pages in SQL under a statement budget, and audits refusals.
+    refusal: Answer 403 profile.not-authorized for delegated tokens, 400 request.acting-for-not-applicable when the header is sent, and 400 query.cursor-invalid with refusal audit on invalid cursors.
     negativeId: BREG-NEG-302
     negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_parties_refusals_cursor_without_limit_and_task_grant}

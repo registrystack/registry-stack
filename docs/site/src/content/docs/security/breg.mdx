@@ -268,6 +268,9 @@ Routes that never accept the header (discovery metadata, statistics, GIS, Import
 
 On single-Proposal routes, header syntax, route-wide applicability, and route-wide party holding are checked before looking up the Proposal row (`BREG-SEC-298`).
 After lookup, a Proposal the caller cannot see under the named party answers `404 resource.not-found` identically to a Proposal that does not exist, preventing an existence oracle.
+A Proposal that records a party is visible to a membership-bounded caller only when the request names that same party, so a request without the header cannot move its targets to another party the caller also holds.
+On a reviewer, steward, or system Apply, `changeContext.actingFor` is the party named at submission: the applying actor's own grant admits the Apply, BReg does not recheck the submitter's membership at that point, and the Apply records no `memberships` rows.
+A guard observation or Proposal target title read through a Get grant that cannot be narrowed to the named party is refused with `400 request.acting-for-not-applicable`, never read unnarrowed.
 Inside PostgreSQL, `registry.acting_for` is set transaction-locally with `set_config(..., true)` so it cannot leak across requests or after an aborted transaction on a pooled connection (`BREG-SEC-299`).
 
 Every membership source must list the access profiles it admits in `membership.profiles` (`BREG-SEC-300`).
@@ -275,7 +278,7 @@ A profile omitted from that list cannot reference the source on a Record, Action
 When a source declares `membership.validity`, PostgreSQL evaluates the half-open `[from, until)` window against `now()` on every request and enforces non-overlap among active rows with an administrator-installed `btree_gist` exclusion constraint (`BREG-SEC-301`).
 Overlapping writes answer `409 membership.validity-overlap`.
 
-`GET /v1/acting-for/parties` admits only verified non-delegated human tokens, refuses `Registry-Acting-For`, enforces `accessRequirements` and `taskGrant` bindings per profile, pages in SQL under a statement budget, and audits every refusal including invalid cursors (`BREG-SEC-302`).
+`GET /v1/acting-for/parties` refuses delegated tokens, as the header itself does, and admits a person, service, or agent principal under a profile written for its kind, refuses `Registry-Acting-For`, enforces `accessRequirements` and `taskGrant` bindings per profile, pages in SQL under a statement budget, and audits every refusal including invalid cursors (`BREG-SEC-302`).
 It returns no display labels so field disclosure stays on the Record read routes.
 Committed Record history stores the represented party UUID in `changeContext.actingFor`, never the human actor's principal, and audit records carry a keyed `actingForReference` pseudonym plus the admitting `memberships` rows on every membership-admitted write, including Proposal writes.
 

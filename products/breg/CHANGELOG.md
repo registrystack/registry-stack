@@ -97,7 +97,7 @@
   `changeContext.actingFor` (disclosed under `provenanceFields: [actingFor]`),
   Action receipts and Proposal documents carry `actingFor`, and audit records
   carry `actingForReference` plus committed-write `memberships` rows.
-  `GET /v1/acting-for/parties` lists the parties a verified non-delegated person
+  `GET /v1/acting-for/parties` lists the parties a verified non-delegated
   token may act for now, paginated and without display labels.
   `bregctl explain access` adds `actingFor: {keyRecordTypes, usable}` to
   membership-bounded `rowReach` entries.
