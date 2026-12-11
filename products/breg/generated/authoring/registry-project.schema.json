@@ -62,7 +62,7 @@
           "type": "integer"
         },
         "subjectField": {
-          "description": "Required plaintext string or text field matched to the subject's verified principal.",
+          "description": "Plaintext stored string or text field (required or optional) matched to the subject's verified principal. Records with no subjectField value are never disclosed on /access-log until populated.",
           "maxLength": 64,
           "minLength": 1,
           "pattern": "^[a-z][a-z0-9_-]*$",

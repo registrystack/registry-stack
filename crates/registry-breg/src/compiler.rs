@@ -4731,8 +4731,7 @@ fn validate_access_log(
     let fields = stored_field_map(entity);
     match fields.get(access_log.subject_field.as_str()) {
         Some(field)
-            if field.required
-                && !field.encrypted
+            if !field.encrypted
                 && matches!(
                     field.field_type,
                     FieldTypeSource::String { max_length, .. }
@@ -4743,7 +4742,7 @@ fn validate_access_log(
             "breg.access-log.subject-field-invalid",
             format!("{path}.subjectField"),
             &format!(
-                "subjectField must name a required plaintext stored string or text field with maximumLength at most {MAX_ACCESS_LOG_SUBJECT_CHARACTERS}"
+                "subjectField must name a plaintext stored string or text field with maximumLength at most {MAX_ACCESS_LOG_SUBJECT_CHARACTERS}"
             ),
         )),
     }

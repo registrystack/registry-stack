@@ -660,6 +660,311 @@ async fn subject_access_log_requires_current_record_ownership_and_records_each_r
 }
 
 #[tokio::test]
+async fn optional_subject_field_conceals_unlinked_record_until_bound() {
+    let source = json!({
+        "datasets": {"records": {}},
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": PACKAGE,
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://registry.example.test"
+        },
+        "recordTypes": {
+            "entry": {
+                "primaryDataset": "records",
+                "route": "entries",
+                "mutationMode": "mutable",
+                "classification": "restricted",
+                "fields": [
+                    {
+                        "id": "subject",
+                        "type": "string",
+                        "maximumLength": 128,
+                        "required": false,
+                        "classification": "restricted"
+                    },
+                    {
+                        "id": "label",
+                        "type": "string",
+                        "maximumLength": 128,
+                        "required": true,
+                        "classification": "restricted"
+                    }
+                ],
+                "accessLog": {"subjectField": "subject"}
+            }
+        },
+        "accessProfiles": {
+            "subject": {
+                "principalClaim": "sub",
+                "requiredScopes": "unrestricted",
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "entry",
+                        "operations": ["get"],
+                        "readableFields": ["label"],
+                        "rowBoundaries": [{"field": "subject", "claim": "sub", "operator": "equals"}]
+                    }]
+                }
+            },
+            "reader": {
+                "default": true,
+                "principalClaim": "sub",
+                "requiredScopes": "unrestricted",
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "entry",
+                        "operations": ["get", "list"],
+                        "readableFields": ["label"],
+                        "rowBoundaries": "unrestricted"
+                    }]
+                }
+            },
+            "registrar": {
+                "principalClaim": "sub",
+                "requiredScopes": ["records:write"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "entry",
+                        "operations": ["get", "create", "patch"],
+                        "readableFields": ["subject", "label"],
+                        "writableFields": ["subject", "label"],
+                        "rowBoundaries": "unrestricted"
+                    }]
+                }
+            }
+        }
+    });
+    let (db, app, idp, registry) = setup_with_mutations(compile_access_source(source), None).await;
+    let registrar = writer_token(&idp, "agency", "registrar");
+    let service_reader = token(&idp, "agency", "officer");
+    let owner = token(&idp, "portal", SUBJECT);
+    let other_subject = token(&idp, "portal", "other-subject");
+    let empty_principal = idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "sub": "",
+        "client_id": "portal",
+        "scope": "registry.read",
+        "registry_actor_kind": "service",
+        "registry_purpose": PURPOSE
+    }));
+    let missing_principal = idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "client_id": "portal",
+        "scope": "registry.read",
+        "registry_actor_kind": "service",
+        "registry_purpose": PURPOSE
+    }));
+
+    // Create record_a with subject = NULL, record_empty with subject = "", and record_b with subject = SUBJECT.
+    let (status, created_a, etag_a) = write_as(
+        &app,
+        &registrar,
+        "registrar",
+        Method::POST,
+        "/v1/records/entries",
+        Some((
+            "application/json",
+            json!({"data": {"label": "unlinked-label"}}),
+        )),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created_a}");
+    let record_a = created_a["data"]["recordId"].as_str().unwrap().to_owned();
+    let etag_a = etag_a.expect("created record carries an ETag");
+
+    let (status, created_empty, _) = write_as(
+        &app,
+        &registrar,
+        "registrar",
+        Method::POST,
+        "/v1/records/entries",
+        Some((
+            "application/json",
+            json!({"data": {"subject": "", "label": "empty-subject-label"}}),
+        )),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created_empty}");
+    let record_empty = created_empty["data"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, created_b, _) = write_as(
+        &app,
+        &registrar,
+        "registrar",
+        Method::POST,
+        "/v1/records/entries",
+        Some((
+            "application/json",
+            json!({"data": {"subject": SUBJECT, "label": "linked-label"}}),
+        )),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created_b}");
+    let record_b = created_b["data"]["recordId"].as_str().unwrap().to_owned();
+
+    // Confirm subject is stored as NULL on record_a in PostgreSQL.
+    let entity = &registry.entities()["entry"];
+    let stored_subject: Option<String> = db
+        .admin
+        .query_one(
+            &format!(
+                "SELECT \"{}\" FROM registry_data.\"{}\" WHERE record_id = $1::text::uuid",
+                entity.fields["subject"].physical_name, entity.physical_table,
+            ),
+            &[&record_a],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        stored_subject.is_none(),
+        "expected NULL subject on unlinked record"
+    );
+
+    // A service reader reads all three records, recording one access-log entry for each.
+    for record_id in [&record_a, &record_empty, &record_b] {
+        let (status, body) = send(
+            &app,
+            &service_reader,
+            Method::GET,
+            &format!("/v1/records/entries/{record_id}?accessProfile=reader"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    // While record_a has no bound subject (and for record_empty), no caller can read its log.
+    for record_id in [&record_a, &record_empty] {
+        for (label, bearer, query) in [
+            ("owner", &owner, "?accessProfile=subject"),
+            ("other subject", &other_subject, "?accessProfile=subject"),
+            (
+                "registry-wide reader",
+                &service_reader,
+                "?accessProfile=reader",
+            ),
+        ] {
+            let (status, body) = history(&app, bearer, record_id, query).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{label} must not see unlinked record access log: {body}"
+            );
+            assert_eq!(body["code"], "resource.not-found", "{label}: {body}");
+        }
+
+        // An empty or missing principal is refused and never matches NULL or "".
+        for (label, bearer) in [
+            ("empty principal", &empty_principal),
+            ("missing principal", &missing_principal),
+        ] {
+            for query in ["?accessProfile=subject", "?accessProfile=reader"] {
+                let (status, body) = history(&app, bearer, record_id, query).await;
+                assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{label} ({query}) must be refused: {body}"
+                );
+                assert_eq!(body["code"], "authentication.refused", "{label}: {body}");
+            }
+        }
+    }
+
+    // Bound record_b returns only its own read entry for SUBJECT.
+    let (status, page_b) = history(&app, &owner, &record_b, "?accessProfile=subject").await;
+    assert_eq!(status, StatusCode::OK, "{page_b}");
+    let events_b = page_b["events"].as_array().unwrap();
+    assert_eq!(events_b.len(), 1, "{page_b}");
+    assert_eq!(events_b[0]["requester"], "agency");
+    assert_eq!(events_b[0]["accessKind"], "read");
+
+    // Patch record_a to bind subject = SUBJECT.
+    let (status, patched, etag_bound) = write_as(
+        &app,
+        &registrar,
+        "registrar",
+        Method::PATCH,
+        &format!("/v1/records/entries/{record_a}"),
+        Some((
+            "application/json-patch+json",
+            json!([{"op": "add", "path": "/data/subject", "value": SUBJECT}]),
+        )),
+        Some(&etag_a),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    let etag_bound = etag_bound.expect("patched record carries an ETag");
+
+    // SUBJECT now sees the retained read entry recorded while record_a was unlinked.
+    let (status, page_a) = history(&app, &owner, &record_a, "?accessProfile=subject").await;
+    assert_eq!(status, StatusCode::OK, "{page_a}");
+    let events_a = page_a["events"].as_array().unwrap();
+    assert_eq!(events_a.len(), 1, "{page_a}");
+    assert_eq!(events_a[0]["requester"], "agency");
+    assert_eq!(events_a[0]["accessKind"], "read");
+
+    // Another subject and the registry-wide reader still get 404.
+    for (label, bearer, query) in [
+        (
+            "other subject after bind",
+            &other_subject,
+            "?accessProfile=subject",
+        ),
+        (
+            "registry-wide reader after bind",
+            &service_reader,
+            "?accessProfile=reader",
+        ),
+    ] {
+        let (status, body) = history(&app, bearer, &record_a, query).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{label}: {body}");
+        assert_eq!(body["code"], "resource.not-found", "{label}: {body}");
+    }
+
+    // Clearing the subject binding conceals record_a's access log again.
+    let (status, unlinked, _) = write_as(
+        &app,
+        &registrar,
+        "registrar",
+        Method::PATCH,
+        &format!("/v1/records/entries/{record_a}"),
+        Some((
+            "application/json-patch+json",
+            json!([{"op": "remove", "path": "/data/subject"}]),
+        )),
+        Some(&etag_bound),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{unlinked}");
+    let (status, concealed) = history(&app, &owner, &record_a, "?accessProfile=subject").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{concealed}");
+    assert_eq!(concealed["code"], "resource.not-found", "{concealed}");
+
+    drop(app);
+    drop(idp);
+    db.cleanup().await;
+}
+
+#[tokio::test]
 async fn forwarded_access_attribution_requires_a_verified_trusted_client_and_never_grants_subject_access(
 ) {
     let (db, app, idp) = setup().await;
