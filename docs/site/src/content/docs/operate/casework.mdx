@@ -348,7 +348,8 @@ their checks. To change posture, apply to a fresh database.
 
 `plan` writes nothing; read its package digest, pending schema versions, role mode, and refusals.
 Apply runs pending schema migrations even when you keep the active package. If the active package,
-schema and runtime grants are already current, apply returns `casework.activation.already-active`.
+schema, runtime role mode and a split runtime role's grants are already current, apply returns
+`casework.activation.already-active`. A single-role runtime's table grants are not checked.
 That is the only plan with `appliesUnattended: true`. Casework does not classify a change inside a
 package, so any other plan needs a person and names why in `unattendedReasons`:
 `casework.unattended.initial-activation`, `package-changed`, `schema-migration-pending`,

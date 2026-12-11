@@ -410,10 +410,10 @@ pending plan waits for a person who reads `unattendedReasons`. An activation als
 is bound to the package it opened under; open a new one to continue a load, as
 [move data in bulk](../breg-data/) describes. Adding or widening a field on a Record type also
 changes the definition revision of every immediate Action that creates or patches that Record
-type, even when `plan` reports `appliesUnattended: true`. An adapter ingestion job never sends an
-attempt it prepared under an older revision of its Action. If a pass stops with
-`adapter.job.breg-binding-changed` after an activation, it has kept its source position. Restart
-the job so it reads the changed Action.
+type, even when `plan` reports `appliesUnattended: true`. An adapter ingestion job reads its Action when it starts
+and keeps that reading while it runs. Restart adapter ingestion jobs after such an activation so
+they read the changed Action. A pass that stops with `adapter.job.breg-binding-changed` has kept
+its source position.
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, ApplyArgs, PlanArgs, and PlanSuccessReport;
     crates/registry-breg/src/migration.rs, apply_verified_package(), MigrationError::AlreadyActive,
