@@ -864,3 +864,34 @@ async fn authorizer_from_offers_under_applies_the_declared_posture() {
         .await
         .expect("development posture accepts development-marked offer token");
 }
+
+#[tokio::test]
+async fn a_delegated_token_is_refused() {
+    let fixture = OfferIssuerSet::two().await;
+    let direct = caller_token(7, "at+jwt", json!({"scope": "oid4vci:offer"}));
+    fixture
+        .authorizer()
+        .authorize(&direct)
+        .await
+        .expect("a direct offer token is admitted");
+    for (claim, value) in [
+        ("act", json!({"sub": "assistant-actor"})),
+        ("may_act", json!({"sub": "assistant-actor"})),
+    ] {
+        let token = caller_token(
+            7,
+            "at+jwt",
+            json!({"scope": "oid4vci:offer", (claim): value}),
+        );
+        assert_eq!(
+            fixture
+                .authorizer()
+                .authorize(&token)
+                .await
+                .unwrap_err()
+                .failed_check(),
+            FailedCheck::Delegation,
+            "{claim}"
+        );
+    }
+}

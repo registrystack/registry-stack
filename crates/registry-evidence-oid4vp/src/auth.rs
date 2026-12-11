@@ -349,6 +349,83 @@ mod verifier_key_source_status_tests {
             AuthError::KeySource
         ));
     }
+
+    #[tokio::test]
+    async fn a_delegated_token_is_refused() {
+        use registry_platform_testing::{access_token_test_key, sign_compact_jwt_with_key};
+        use serde_json::json;
+
+        let alg = registry_platform_oidc::AccessTokenAlgorithm::ES256.to_jsonwebtoken();
+        let key = access_token_test_key(alg);
+        let jwks = serde_json::from_value(json!({"keys": [key.public()]})).unwrap();
+        let keys = Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults()));
+        let issuer = "https://issuer.example.test";
+        let audience = "urn:example:oid4vp";
+        let profile = TokenVerifierConfig::access_token_profile(
+            issuer.to_owned(),
+            vec![audience.to_owned()],
+            vec![alg],
+            vec!["at+jwt".to_owned()],
+        )
+        .with_allowed_clients(vec!["portal".to_owned()]);
+        let issuers = IssuerSet::new(
+            vec![IssuerEntry::new(
+                "primary",
+                TokenVerifier::new(profile, keys),
+                DeclaredKinds::None,
+            )],
+            ClaimNames::default(),
+        )
+        .unwrap()
+        .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
+        let auth = TokenAuthenticator {
+            posture: Posture::Production,
+            issuers,
+            required_scope: "oid4vp:session".to_owned(),
+            scope_claims: BTreeMap::from([("primary".to_owned(), "scope".to_owned())]),
+            client_owners: BTreeMap::from([("portal".to_owned(), "primary".to_owned())]),
+        };
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let sign = |extra: serde_json::Value| {
+            let mut claims = json!({
+                "iss": issuer,
+                "aud": audience,
+                "sub": "user-1",
+                "client_id": "portal",
+                "scope": "oid4vp:session",
+                "iat": now,
+                "exp": now + 300,
+            });
+            claims
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let kid = key.kid.as_deref().unwrap();
+            format!(
+                "Bearer {}",
+                sign_compact_jwt_with_key(&key, "at+jwt", kid, claims)
+            )
+        };
+
+        auth.authenticate(Some(&sign(json!({}))))
+            .await
+            .expect("a direct token is admitted");
+
+        for (claim, value) in [
+            ("act", json!({"sub": "assistant-actor"})),
+            ("may_act", json!({"sub": "assistant-actor"})),
+        ] {
+            let error = auth
+                .authenticate(Some(&sign(json!({ claim: value }))))
+                .await
+                .unwrap_err();
+            assert_eq!(error.failed_check(), FailedCheck::Delegation, "{claim}");
+        }
+    }
 }
 
 #[cfg(test)]

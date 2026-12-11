@@ -1352,6 +1352,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_delegated_token_is_refused() {
+        use registry_platform_testing::{access_token_test_key, sign_compact_jwt_with_key};
+        use serde_json::json;
+
+        let key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let jwks = serde_json::from_value(json!({"keys": [key.public()]})).unwrap();
+        let keys = Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults()));
+        let issuer = "https://issuer.example.test";
+        let audience = "urn:example:coordinator";
+        let profile = TokenVerifierConfig::access_token_profile(
+            issuer.to_owned(),
+            vec![audience.to_owned()],
+            vec![jsonwebtoken::Algorithm::ES256],
+            vec!["at+jwt".to_owned()],
+        )
+        .with_allowed_clients(vec!["producer".to_owned()]);
+        let policies = BTreeMap::from([(
+            LocalId::new("producer").unwrap(),
+            AccessProfile {
+                acts_as: ActsAs::Requester,
+                requester_clients: vec!["producer".into()],
+                subjects: vec!["producer-sub".to_owned()],
+                required_scopes: vec!["coordinator:start".to_owned()],
+            },
+        )]);
+        let grants = BTreeMap::from([(
+            LocalId::new("producer").unwrap(),
+            ProfileGrants {
+                starting_workflows: vec!["reviewed-notice".to_owned()],
+                ..ProfileGrants::default()
+            },
+        )]);
+        let auth = Authenticator::new(
+            vec![(
+                IssuerEntry::new(
+                    "main",
+                    TokenVerifier::new(profile, keys),
+                    DeclaredKinds::None,
+                ),
+                "scope".to_owned(),
+                false,
+            )],
+            policies,
+            grants,
+        )
+        .unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let sign = |extra: serde_json::Value| {
+            let mut claims = json!({
+                "iss": issuer,
+                "aud": audience,
+                "sub": "producer-sub",
+                "client_id": "producer",
+                "scope": "coordinator:start",
+                "iat": now,
+                "exp": now + 300,
+            });
+            claims
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let kid = key.kid.as_deref().unwrap();
+            sign_compact_jwt_with_key(&key, "at+jwt", kid, claims)
+        };
+
+        auth.authenticate(&sign(json!({})))
+            .await
+            .expect("a direct token is admitted");
+
+        for (claim, value) in [
+            ("act", json!({"sub": "assistant-actor"})),
+            ("may_act", json!({"sub": "assistant-actor"})),
+        ] {
+            let error = auth
+                .authenticate(&sign(json!({ claim: value })))
+                .await
+                .err()
+                .expect("a delegated token is refused");
+            assert_eq!(error.code, "access.unauthenticated", "{claim}");
+            assert_eq!(error.check, Some(FailedCheck::Delegation), "{claim}");
+        }
+    }
+
+    #[tokio::test]
     async fn production_refuses_a_development_marked_token_and_development_admits_it() {
         use base64::Engine as _;
         use jsonwebtoken::{Algorithm, EncodingKey, Header};

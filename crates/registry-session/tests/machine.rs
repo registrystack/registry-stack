@@ -751,3 +751,27 @@ async fn verified_machine_call_times_out_when_verification_spends_its_budget() {
         "cleanup during the refusal audit must find no pass to end"
     );
 }
+
+#[tokio::test]
+async fn a_delegated_token_is_refused() {
+    let harness = machine(None).await;
+    let direct = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    assert_eq!(
+        call_method(&harness, "GET", "renew", &direct, &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
+    for (claim, value) in [
+        ("act", json!({"sub": "assistant-actor"})),
+        ("may_act", json!({"sub": "assistant-actor"})),
+    ] {
+        let mut delegated = claims(&harness, "scheduler-client", "renew");
+        delegated[claim] = value;
+        let token = harness.issuer.machine_jwt("at+jwt", delegated);
+        let answer = call_method(&harness, "GET", "renew", &token, &[]).await;
+        assert_refused(&answer);
+    }
+}

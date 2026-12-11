@@ -1284,4 +1284,44 @@ pub(crate) mod tests {
         dev.authenticate(&marked, Route::Render).await.unwrap();
         dev.authenticate(&exchanged, Route::Render).await.unwrap();
     }
+
+    #[tokio::test]
+    async fn a_delegated_token_is_refused() {
+        let profile = TokenVerifierConfig::access_token_profile(
+            "https://issuer.example.test".to_owned(),
+            vec!["urn:render:test".to_owned()],
+            vec![Algorithm::HS256],
+            vec!["at+jwt".to_owned()],
+        )
+        .with_allowed_clients(vec!["portal".to_owned()])
+        .with_leeway(Duration::ZERO);
+        let callers = callers_of(vec![IssuerEntry::new(
+            "test",
+            TokenVerifier::new(profile, static_keys()),
+            DeclaredKinds::None,
+        )]);
+        callers
+            .authenticate(&token(json!({})), Route::Render)
+            .await
+            .expect("a direct token is admitted");
+        for (claim, value) in [
+            ("act", json!({"sub": "assistant-actor"})),
+            ("may_act", json!({"sub": "assistant-actor"})),
+        ] {
+            let error = callers
+                .authenticate(&token(json!({ claim: value })), Route::Render)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    AuthenticationError::Refused {
+                        check: FailedCheck::Delegation,
+                        ..
+                    }
+                ),
+                "{claim}: {error:?}"
+            );
+        }
+    }
 }

@@ -2092,4 +2092,28 @@ mod tests {
             (&partner.issuer, &partner.subject)
         );
     }
+
+    #[tokio::test]
+    async fn a_delegated_token_is_refused() {
+        let auth = authenticator();
+        auth.authenticate_read(&token(read_claims()))
+            .await
+            .expect("a direct token is admitted");
+        for (claim, value) in [
+            ("act", json!({"sub": "assistant-actor"})),
+            ("may_act", json!({"sub": "assistant-actor"})),
+        ] {
+            let mut delegated = read_claims();
+            delegated[claim] = value;
+            assert_eq!(
+                auth.authenticate_read(&token(delegated))
+                    .await
+                    .err()
+                    .expect("a delegated token is refused")
+                    .error,
+                AuthenticationError::Refused(FailedCheck::Delegation),
+                "{claim}"
+            );
+        }
+    }
 }
