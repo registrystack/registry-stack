@@ -784,3 +784,47 @@ fn no_product_scope_takes_a_standard_scope_name() {
     let namespaced = person_member("documents", "profile:read");
     assert!(person_merge(vec![breg_like(), namespaced], Some(PERSON)).is_ok());
 }
+
+#[test]
+fn declares_delegation_is_refused_outside_breg_and_casework() {
+    let make = |product: &str, delegation_line: &str| {
+        format!(
+            "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1\nkind: PlatformIdentityFacts\nproduct: {product}\nissuer: https://id.registry.example\naudience: urn:{product}:example\n{delegation_line}allowedClients:\n  - app\naccessProfiles:\n  - id: read\n    scopes: [{product}:read]\n"
+        )
+    };
+    for product in [
+        "documents",
+        "messaging",
+        "scheduling",
+        "evidence",
+        "coordinator",
+        "adapter",
+        "render",
+    ] {
+        let yaml = make(product, "declaresDelegation: true\n");
+        let error = read("facts.yaml", yaml.as_bytes()).expect_err(product);
+        let codes: Vec<_> = error
+            .report()
+            .expect("a refused file")
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.code.clone())
+            .collect();
+        assert!(
+            codes.contains(&"identity.facts.delegation-unsupported".to_owned()),
+            "{product}: {codes:?}"
+        );
+        let explicit_false = make(product, "declaresDelegation: false\n");
+        let parsed = read("facts.yaml", explicit_false.as_bytes()).expect(product);
+        assert!(!parsed.declares_delegation, "{product}");
+    }
+    for product in ["breg", "casework"] {
+        let yaml = make(product, "declaresDelegation: true\n");
+        let parsed = read("facts.yaml", yaml.as_bytes()).expect(product);
+        assert!(parsed.declares_delegation, "{product}");
+    }
+    // BReg without declaresDelegation: true does not force delegation when merged.
+    let breg_plain = read("breg.yaml", make("breg", "").as_bytes()).expect("plain breg");
+    let merged = merge(vec![breg_plain]).expect("merge plain breg");
+    assert!(!merged.products["breg"].declares_delegation);
+}

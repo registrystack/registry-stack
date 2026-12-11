@@ -4035,7 +4035,7 @@ formats:
       requiredText: /product
       optionalText: none
       integer: none
-      boolean: none
+      boolean: /declaresDelegation
     securityMembers: []
     restrictingMembers: []
   - id: platform/identity-deployment

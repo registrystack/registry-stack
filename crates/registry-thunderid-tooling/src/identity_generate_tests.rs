@@ -3217,7 +3217,7 @@ fn a_breg_only_client_of_untyped_profiles_gets_a_service_kind_claim() {
 /// Messaging facts with a renamed scope claim, as `messagingctl generate
 /// identity-facts` writes them: two profiles require the same scope and name
 /// disjoint requester clients, so the runtime picks one by client id.
-const MESSAGING_TWO_SENDERS: &str = "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1\nkind: PlatformIdentityFacts\nproduct: messaging\nissuer: https://id.registry.example\naudience: urn:messaging:example\nallowedClients: unrestricted\nclaims:\n  registry_actor_kind: string\n  messaging_scopes: string-array\naccessProfiles:\n- id: clinic-sender\n  scopes:\n  - messaging:send\n  requesterClients:\n  - case-portal\n  selectedBy:\n    messaging_scopes:\n    - messaging:send\n- id: school-sender\n  scopes:\n  - messaging:send\n  requesterClients:\n  - field-agent\n  selectedBy:\n    messaging_scopes:\n    - messaging:send\n";
+const MESSAGING_TWO_SENDERS: &str = "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1\nkind: PlatformIdentityFacts\nproduct: messaging\nissuer: https://id.registry.example\naudience: urn:messaging:example\nallowedClients:\n- case-portal\n- field-agent\nclaims:\n  registry_actor_kind: string\n  messaging_scopes: string-array\naccessProfiles:\n- id: clinic-sender\n  scopes:\n  - messaging:send\n  requesterClients:\n  - case-portal\n  selectedBy:\n    messaging_scopes:\n    - messaging:send\n- id: school-sender\n  scopes:\n  - messaging:send\n  requesterClients:\n  - field-agent\n  selectedBy:\n    messaging_scopes:\n    - messaging:send\n";
 
 #[test]
 fn a_profile_whose_requester_clients_exclude_the_client_is_never_selected_for_it() {
@@ -3445,7 +3445,7 @@ fn a_deployment_may_state_more_users_and_applications_than_a_development_session
     let mut case = case();
     case.facts[0].1 = case.facts[0].1.replace(
         "allowedClients:\n  - case-portal\n  - staff-portal\n",
-        "allowedClients: unrestricted\n",
+        "declaresDelegation: true\nallowedClients: unrestricted\n",
     );
     let mut apps = String::new();
     for n in 1..256 {
@@ -4489,14 +4489,27 @@ accessProfiles:
         diagnostic.message
     );
     assert!(
-        diagnostic.suggested_action.contains("allowedClients")
-            && diagnostic.suggested_action.contains("agent"),
+        diagnostic.suggested_action.contains("allowedClients"),
         "action must explain the fix: {}",
         diagnostic.suggested_action
     );
 
+    // BReg without declaresDelegation: true also refuses a delegating client
+    // listed in allowedClients.
+    let mut breg_plain = case();
+    breg_plain.facts[0].1 = breg_plain.facts[0]
+        .1
+        .replace("  - staff-portal\n", "  - staff-portal\n  - task-agent\n");
+    assert!(
+        breg_plain
+            .refusal()
+            .contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
+        "BReg without declaresDelegation: true must refuse an exchange client in allowedClients"
+    );
+
     // Casework without declaresDelegation: true refuses the delegating client
-    // when it is not holding an institutional-grant exchange profile there.
+    // when it is not holding an institutional-grant exchange profile there and
+    // Casework is not the exchange's bootstrap audience.
     let mut cw = case();
     cw.facts.push((
         "casework".into(),
@@ -4518,17 +4531,21 @@ accessProfiles:
     assert!(
         cw.refusal()
             .contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
-        "casework without declaresDelegation must refuse a delegating client in allowedClients"
+        "casework without declaresDelegation must refuse an exchange client in allowedClients"
     );
 }
 
 #[test]
 fn a_delegating_client_is_admitted_in_allowed_clients_of_delegating_products() {
-    // BReg declares delegation; Casework declares delegation when its
-    // delegated staff reader is configured.
+    // BReg declares delegation when trustedActors is configured; Casework
+    // declares delegation when its delegated staff reader is configured.
     let mut c = case();
     c.facts[0].1 = c.facts[0]
         .1
+        .replace(
+            "allowedClients:\n",
+            "declaresDelegation: true\nallowedClients:\n",
+        )
         .replace("  - staff-portal\n", "  - staff-portal\n  - task-agent\n");
     c.facts.push((
         "casework".into(),
@@ -4549,7 +4566,135 @@ accessProfiles:
         .to_owned(),
     ));
     c.run()
-        .expect("BReg and delegating Casework admit a delegating client in allowedClients");
+        .expect("BReg and delegating Casework admit an exchange client in allowedClients");
+}
+
+#[test]
+fn a_service_exchange_client_is_checked_against_non_delegating_products() {
+    // A service (non-agent) client holding a token-exchange grant must also be
+    // refused when admitted by a product that neither declares delegation nor
+    // owns that exchange.
+    let mut c = case();
+    c.facts[1].1 = c.facts[1].1.replace(
+        "    selectedBy:\n      registry_actor_kind: [agent]\n",
+        "    selectedBy:\n      registry_actor_kind: [service]\n",
+    );
+    c.deployment = c.deployment.replace(
+        "  - id: task-agent\n    publicJwksFile: keys/task-agent.jwks.json\n    side: registry\n    grants:\n      - product: evidence\n        accessProfiles: [task-invoke]\n    claims:\n      registry_actor_kind: agent\n",
+        "  - id: task-agent\n    publicJwksFile: keys/task-agent.jwks.json\n    side: registry\n    grants:\n      - product: evidence\n        accessProfiles: [task-invoke]\n    claims:\n      registry_actor_kind: service\n",
+    );
+    c.facts.push((
+        "documents".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: documents
+issuer: https://id.registry.example
+audience: urn:documents:example
+allowedClients:
+  - task-agent
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: read
+    scopes: [documents:read]
+    requesterClients: [task-agent]
+"#
+        .to_owned(),
+    ));
+    assert!(
+        c.refusal()
+            .contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
+        "a service client holding token-exchange must be refused in documents allowedClients"
+    );
+
+    // Removing the exchange client from documents allowedClients makes it pass.
+    let mut accepted = c;
+    accepted.facts[2].1 = accepted.facts[2]
+        .1
+        .replace("  - task-agent\n", "  - case-portal\n")
+        .replace("requesterClients: [task-agent]", "requesterClients: [case-portal]");
+    accepted
+        .run()
+        .expect("a non-delegating product that does not admit the service exchange client passes");
+}
+
+#[test]
+fn unrestricted_allowed_clients_refuses_an_exchange_client_on_non_delegating_products() {
+    let mut c = case();
+    c.facts.push((
+        "documents".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: documents
+issuer: https://id.registry.example
+audience: urn:documents:example
+allowedClients: unrestricted
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: read
+    scopes: [documents:read]
+"#
+        .to_owned(),
+    ));
+    assert!(
+        c.refusal()
+            .contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
+        "allowedClients: unrestricted admits every client and must refuse an exchange client"
+    );
+
+    // Naming explicit clients that exclude task-agent passes.
+    let mut restricted = c;
+    restricted.facts[2].1 = restricted.facts[2]
+        .1
+        .replace("allowedClients: unrestricted", "allowedClients:\n  - case-portal");
+    restricted
+        .run()
+        .expect("explicit allowedClients excluding the exchange client passes");
+}
+
+#[test]
+fn casework_task_authority_bootstrap_audience_admits_task_agent() {
+    // Mirrors runtime-task-authority.yaml + legacy-test-template.txt:
+    // Casework is the task authority (audience urn:casework:example) with
+    // task-agent in allowedClients and no declaresDelegation, while task-agent
+    // holds only Evidence's institutional-grant exchange whose bootstrapAudience
+    // is urn:casework:example.
+    let mut c = case();
+    c.facts.push((
+        "casework".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: casework
+issuer: https://id.registry.example
+audience: urn:casework:example
+allowedClients:
+  - casework-staff
+  - task-agent
+  - task-status
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: staff
+    scopes: [casework:staff]
+"#
+        .to_owned(),
+    ));
+    c.run()
+        .expect("Casework as the exchange bootstrap audience must admit task-agent");
+
+    // If Casework has a different audience (not the bootstrap audience), task-agent
+    // in its allowedClients is refused.
+    let mut unrelated = c;
+    unrelated.facts[2].1 = unrelated.facts[2]
+        .1
+        .replace("audience: urn:casework:example", "audience: urn:casework:other");
+    assert!(
+        unrelated
+            .refusal()
+            .contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
+        "Casework with a non-bootstrap audience must refuse task-agent in allowedClients"
+    );
 }
 
 #[test]

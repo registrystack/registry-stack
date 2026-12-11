@@ -317,8 +317,9 @@ pub struct IdentityFacts {
     pub issuer: String,
     pub audience: String,
     /// True when the product declares that it accepts delegated tokens
-    /// carrying an `act` claim. Built-in per product kind, never written by
-    /// the adopter.
+    /// carrying an `act` claim. Derived by `bregctl` (when `trustedActors` is
+    /// configured) and `caseworkctl` (when `delegatedStaffReaders` is
+    /// configured); refused for every other product.
     #[serde(default, skip_serializing_if = "is_false")]
     pub declares_delegation: bool,
     pub allowed_clients: Admission,
@@ -572,6 +573,14 @@ fn check(document: &Document, facts: &IdentityFacts) -> Vec<Diagnostic> {
             "identity.facts.invalid-product",
             "the product is not a local identifier",
             "Write the product as 1 to 64 lowercase letters, digits, `-` or `_`.",
+        );
+    }
+    if facts.declares_delegation && !matches!(facts.product.as_str(), "breg" | "casework") {
+        error(
+            "/declaresDelegation",
+            "identity.facts.delegation-unsupported",
+            "only breg and casework may declare delegation",
+            "Remove declaresDelegation from this product's identity facts.",
         );
     }
     if !issuer_url(&facts.issuer) {
