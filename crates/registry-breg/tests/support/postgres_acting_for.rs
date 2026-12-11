@@ -3696,3 +3696,158 @@ async fn real_postgres_acting_for_etag_binds_the_party_on_a_proposal_that_record
 
     fixture.database.cleanup().await;
 }
+
+fn partyless_member_project() -> Value {
+    let mut project = acting_for_project();
+    // A profile whose Proposal entry names no `party` but whose targets are
+    // bounded by the membership source: it governs the drafting caller too.
+    let mut profile = project["accessProfiles"]["member"].clone();
+    profile["requiredScopes"] = json!(["membership:partyless"]);
+    for grant in profile["permissions"]["proposals"].as_array_mut().unwrap() {
+        grant.as_object_mut().unwrap().remove("party");
+    }
+    project["accessProfiles"]["member-partyless"] = profile;
+    project["recordTypes"]["membership"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("member-partyless"));
+    project
+}
+
+#[tokio::test]
+async fn real_postgres_acting_for_membership_bounded_grant_without_party_needs_the_recorded_party()
+{
+    let fixture = ActingForFixture::create_with(partyless_member_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-pl", "membership:partyless");
+    let org_a = fixture
+        .create_org_with_owner(&steward, "PL Org A", Some("member-pl"), "pl-org-a")
+        .await;
+    let org_b = fixture
+        .create_org_with_owner(&steward, "PL Org B", Some("member-pl"), "pl-org-b")
+        .await;
+    for (org, key) in [(&org_a, "pl-mem-a"), (&org_b, "pl-mem-b")] {
+        fixture
+            .create_membership(&steward, org, "member-pl", true, None, None, key)
+            .await;
+    }
+    let profile = "accessProfile=member-partyless";
+    let (s, headers, started) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/actions/propose-facility/proposals?{profile}"),
+            &member,
+            &[
+                ("idempotency-key", "pl-start"),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({"input": {"organization": org_a, "label": "Party A Clinic"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    assert_eq!(started["actingFor"], org_a);
+    let id = started["id"].as_str().unwrap().to_owned();
+    let start_etag = etag_of(&headers);
+
+    // Without the header the Proposal is concealed on every operation.
+    let (s, headers, hidden) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{id}?{profile}"),
+            &member,
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{hidden}");
+    assert_eq!(hidden["code"], "resource.not-found");
+    assert!(headers.get("etag").is_none());
+    let edit_to_b = json!({"input": {"organization": org_b, "label": "Moved to B"}});
+    let (s, _, edit_refused) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/edit?{profile}"),
+            &member,
+            &[
+                ("idempotency-key", "pl-edit-none"),
+                ("if-match", &start_etag),
+            ],
+            Some(edit_to_b),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{edit_refused}");
+    assert_eq!(edit_refused["code"], "resource.not-found");
+    let (s, _, submit_refused) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/submit?{profile}"),
+            &member,
+            &[
+                ("idempotency-key", "pl-submit-none"),
+                ("if-match", &start_etag),
+            ],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{submit_refused}");
+    assert_eq!(submit_refused["code"], "resource.not-found");
+
+    // With the header for A, edit and submit succeed; Apply without it is refused.
+    let (s, _, edited) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/edit?{profile}"),
+            &member,
+            &[
+                ("idempotency-key", "pl-edit-a"),
+                ("if-match", &start_etag),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({"input": {"organization": org_a, "label": "Edited for A"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{edited}");
+    let (s, headers, got) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{id}?{profile}"),
+            &member,
+            &[("registry-acting-for", &org_a)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+    let (s, submit_headers, submitted) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/submit?{profile}"),
+            &member,
+            &[
+                ("idempotency-key", "pl-submit-a"),
+                ("if-match", &etag_of(&headers)),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{submitted}");
+    let (s, _, apply_refused) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/apply?{profile}"),
+            &member,
+            &[
+                ("idempotency-key", "pl-apply-none"),
+                ("if-match", &etag_of(&submit_headers)),
+            ],
+            Some(json!({
+                "submissionVersion": submitted["submissionVersion"],
+                "effectDigest": submitted["effectDigest"]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{apply_refused}");
+    assert_eq!(apply_refused["code"], "resource.not-found");
+
+    fixture.database.cleanup().await;
+}

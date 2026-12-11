@@ -179,19 +179,27 @@ pub(crate) fn for_same_request(
 }
 
 /// Whether the request names a different party than the one the Proposal
-/// records. An owner-role request must name the recorded party on every
-/// request, so an absent `Registry-Acting-For` header counts as a different
-/// party: without it the caller's memberships, or an owner grant with no
-/// membership boundary, would reach targets of a party the history attributes
-/// to someone else. Non-owner roles (reviewer, steward, subject) and system
-/// Apply act in their own right, so only a header they do send is compared.
+/// records. A non-system request whose authority is owner-role or bounded by
+/// a membership source must name the recorded party on every request, so an
+/// absent `Registry-Acting-For` header counts as a different party: without
+/// it the caller's memberships, or an owner grant with no membership
+/// boundary, would reach targets of a party the history attributes to someone
+/// else. An entry with no `party` can govern the drafting caller too, so the
+/// membership boundary decides it whatever its `party`. Only grants that are
+/// neither owner-role nor membership-bounded, and system Apply, act in their
+/// own right; for them only a header they do send is compared.
+/// Every party check on a Proposal document goes through this function.
 fn proposal_party_mismatch(document: &ProposalDocument, authority: &ProposalAuthority) -> bool {
     let Some(recorded) = document.header.acting_for_party else {
         return false;
     };
     match authority.common.acting_for() {
         Some(party) => party != recorded,
-        None => !authority.is_system() && authority.party == Some(ProposalParty::Owner),
+        None => {
+            !authority.is_system()
+                && (authority.party == Some(ProposalParty::Owner)
+                    || !authority.target_memberships().is_empty())
+        }
     }
 }
 
