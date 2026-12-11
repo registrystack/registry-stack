@@ -61,6 +61,7 @@ impl MutationTransaction {
                 Some(document.proposal_id),
                 self.party_selection(document, input.authority),
             )
+            .map(|authority| super::for_same_request(authority, input.authority))
         };
         if admit(ProposalOperation::Get).is_some() {
             return Ok(None);

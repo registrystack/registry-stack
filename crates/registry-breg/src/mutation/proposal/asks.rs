@@ -201,7 +201,8 @@ impl MutationTransaction {
             ProposalAuthorityOperation::Lifecycle(ProposalOperation::Answer),
             Some(document.proposal_id),
             self.party_selection(document, current),
-        );
+        )
+        .map(|authority| super::for_same_request(authority, current));
         // Questions and answers reach only the party who may answer on this
         // Proposal. The Answer admission carries the human test, so other Get
         // holders, agents and services receive no `asks` member at all.
