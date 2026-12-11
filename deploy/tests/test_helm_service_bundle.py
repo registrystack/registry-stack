@@ -478,20 +478,29 @@ class HelmServiceBundleTest(unittest.TestCase):
             import json, pathlib, sys
 
             args = sys.argv[1:]
+            lease = pathlib.Path(__file__).with_name("lease.json")
             if args[:4] != ["--context", "test-context", "--namespace", "directory"]:
                 sys.exit(10)
-            if args[4] == "create":
+            if args[4] in ("create", "replace") and args[5:7] == ["-f", "-"]:
                 body = json.load(sys.stdin)
                 if body["kind"] == "Lease":
-                    print('{"metadata":{"uid":"fixture-lease"}}')
-                else:
+                    version = int(json.loads(lease.read_text())["metadata"]["resourceVersion"]) if lease.exists() else 0
+                    body["metadata"].update(uid="fixture-lease", resourceVersion=str(version + 1))
+                    lease.write_text(json.dumps(body))
+                    print(json.dumps(body))
+                elif args[4] == "create":
                     pathlib.Path(__file__).with_name("staged.json").write_text(json.dumps(body))
                     body["metadata"]["uid"] = "fixture-map"
                     print(json.dumps(body))
+                else:
+                    sys.exit(20)
             elif args[4] == "apply":
                 pathlib.Path(__file__).with_name("staged.json").write_text(sys.stdin.read())
             elif args[4] == "get" and args[5] in ("jobs", "networkpolicies"):
                 print('{"items":[]}')
+            elif args[4] == "get" and args[5] == "lease":
+                if lease.exists():
+                    print(lease.read_text())
             elif args[4] == "get":
                 pass
             elif args[4] != "delete":
