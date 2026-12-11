@@ -401,11 +401,29 @@ fn unattended_reasons(
         .iter()
         .any(|refusal| refusal.code == already_active);
     if reasons.is_empty() && !nothing_to_apply {
-        reasons.push(UnattendedReason::new(
-            "role-mode-change",
-            "runtimeRoleMode",
-            "apply would record an activation of the active package to change the runtime role's mode or reissue its grants",
-        ));
+        // The active package, a current schema, and no refusal: the effects
+        // or the runtime role keep the package from being already active.
+        match &analysis.effects {
+            None => reasons.push(UnattendedReason::new(
+                "effects-unobserved",
+                "effects",
+                "the plan could not read what apply would change, because the runtime role cannot read every Casework table. Apply reissues its grants and evaluates the effects",
+            )),
+            Some(effects) if !effects.changes_nothing() => {
+                reasons.push(UnattendedReason::new(
+                    "task-template-change",
+                    "effects",
+                    "apply would change the task templates the database holds for the active package",
+                ));
+            }
+            // With the effects read and changing nothing, the one remaining
+            // condition is the runtime role's mode or grants.
+            Some(_) => reasons.push(UnattendedReason::new(
+                "role-mode-change",
+                "runtimeRoleMode",
+                "apply would record an activation of the active package to change the runtime role's mode or reissue its grants",
+            )),
+        }
     }
     reasons
 }
@@ -497,8 +515,13 @@ impl PostgresStore {
         let mut analysis = analyze(&transaction, candidate, observation, readable).await?;
         // Before the first apply the migration role is unknown, so the check
         // starts once the ledger names it as its owner.
-        if observation.is_some() {
-            let stray = stray_authority(&transaction, None).await?;
+        if let Some(observation) = observation {
+            let mut stray = stray_authority(&transaction, None).await?;
+            // Apply refuses a split runtime role that a default privilege of
+            // the migration role grants TRIGGER on the tables it creates.
+            if observation.mode == RoleMode::Split {
+                stray.extend(default_trigger_grant_to_current_user(&transaction).await?);
+            }
             if !stray.is_empty() {
                 analysis
                     .refusals
@@ -1197,6 +1220,43 @@ async fn default_trigger_grant(
         .await
         .map(|grant| grant.map(|grant| grant.statement()))
         .map_err(platform_error)
+}
+
+/// The `ALTER DEFAULT PRIVILEGES` statement that takes away a default
+/// privilege of the activation ledger's owner, the migration role, granting
+/// this connection's role TRIGGER on the tables it creates in the ledger's
+/// schema, directly, through `PUBLIC`, or through a role this one belongs
+/// to. It is the grant [`default_trigger_grant`] reads from the migration
+/// role's side, read from the runtime role's side for a plan.
+async fn default_trigger_grant_to_current_user(
+    transaction: &Transaction<'_>,
+) -> Result<Option<String>, StoreError> {
+    Ok(transaction
+        .query_opt(
+            "SELECT quote_ident(current_user::text),quote_ident(pg_get_userbyid(l.relowner)),
+               CASE WHEN d.defaclnamespace=0 THEN '' ELSE ' IN SCHEMA '||quote_ident(n.nspname) END,
+               CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
+             FROM pg_class l JOIN pg_default_acl d ON d.defaclrole=l.relowner
+             CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+             LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
+             WHERE l.oid=to_regclass($1)
+               AND d.defaclobjtype='r' AND (d.defaclnamespace=0 OR d.defaclnamespace=l.relnamespace)
+               AND a.privilege_type='TRIGGER'
+               AND (a.grantee=0 OR pg_has_role(current_user,a.grantee,'MEMBER'))
+             ORDER BY a.grantee=(SELECT oid FROM pg_roles WHERE rolname=current_user) DESC,
+               a.grantee=0 DESC,d.defaclnamespace DESC LIMIT 1",
+            &[&activation_layout().ledger_relation()],
+        )
+        .await?
+        .map(|row| {
+            platform_activation::DefaultTriggerGrant {
+                runtime_role: row.get(0),
+                migration_role: row.get(1),
+                scope: row.get(2),
+                grantee: row.get(3),
+            }
+            .statement()
+        }))
 }
 
 /// The next action for stray authority `statements` from
