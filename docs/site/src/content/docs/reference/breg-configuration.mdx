@@ -77,7 +77,8 @@ Each listed setting includes a diagnostic `code` and its authored `pointer`.
     crates/registry-breg/src/api/mod.rs, ready. */}
 
 Three keys carry authority that cuts across a Record type's grants. `requiredFilters` on a record
-permission makes a list pin search criteria. `disclosureConditions` on a Record type withholds a
+permission makes a list pin search criteria, and the profile then cannot export the Record type or
+hold `read-live` on a statistical dataset over it. `disclosureConditions` on a Record type withholds a
 record, its history or named fields while its values match. `requireAccessReason` on an access
 profile demands a `Registry-Access-Reason` header. [Control access](../../configure/breg-access/)
 explains each, and the tables above give their bounds.
@@ -195,6 +196,8 @@ starts a new release series; `dominancePercent` does not. See [Release sums](../
 A dataset declares at most 12 dimensions (`breg.statistical-dataset.dimensions-exceeded`). At most one access profile holds `publish`
 on a dataset. Once one does, it and every `read-live` profile must also hold `read-releases`;
 without one, no profile may hold `read-releases`.
+A live value is computed with no `$filter`, so a `read-live` profile whose `list` grant on the unit
+Record type declares `requiredFilters` is refused (`breg.statistical-dataset.read-live-required-filters`).
 `exactReads` is an optional member, `{accessProfile}`, naming the profile an exact read computes under. A
 dataset with a `read-exact` grant needs it (`breg.statistical-dataset.exact-reads-missing`), and `exactReads`
 needs a `read-exact` grant (`breg.statistical-dataset.exact-reads-unused`) and a known profile
@@ -208,8 +211,8 @@ task-grant profile, from the project or contributed by a module, cannot be the `
 needs no publisher. `exactReads` and `read-exact` grants do not change the definition digest. See [Publish a statistical
 series](../../configure/breg-statistics/).
 
-{/* Evidence: crates/registry-breg/src/compiler/statistics.rs, compile() and
-    validate_publisher_independence();
+{/* Evidence: crates/registry-breg/src/compiler/statistics.rs, compile(),
+    validate_publisher_independence() and validate_live_reader_lists_unfiltered();
     crates/registry-breg/src/contract.rs, StatisticalDisclosureSource and StatisticalMeasureSource. */}
 
 ## Attachment storage

@@ -91,6 +91,11 @@ is shown again with a notice.
 
 Declare a Record type with an owner field the citizen cannot write, a proposal-mode Action whose
 reference input targets it, and two access profiles.
+The target must be the Action's only record-reference input. The gateway fills it from the
+citizen's own linked record, and any other reference input would be a record the model chooses.
+When the Action declares one, the gateway refuses the contract: it logs `registry contract refused`
+with the Action and the input, fails the tool list, and answers each tool that reads the registry with
+`service-unavailable` until the Action is changed.
 [Actions and Proposals](../breg-actions/#proposals) shows the Action. The gateway's agent profile
 carries a task grant:
 
@@ -150,6 +155,8 @@ task grant. It adds `submit` and `cancel` on the Proposal.
 [Control access and reads](../breg-access/) explains each permission.
 
 {/* Evidence: crates/registry-breg-mcp/tests/support/citizen_project.rs, project;
+    crates/registry-breg-mcp/src/contract.rs, ContractError::ExtraReferenceInput,
+    a_second_record_reference_input_is_refused;
     crates/registry-breg/src/immediate_actions.rs, standing-agent-operation-forbidden;
     crates/registry-breg/src/compiler.rs, task-grant-binding-required,
     task-grant-direct-mutation-forbidden;

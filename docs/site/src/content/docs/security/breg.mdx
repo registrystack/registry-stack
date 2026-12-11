@@ -307,6 +307,22 @@ See `BREG-RES-16` for what remains.
     raw_node_allowlist_refuses_unreviewed_sql_json_xml_and_hidden_descendants;
     crates/registry-breg/tests/postgres_package/fingerprint.rs. */}
 
+`requiredFilters` shapes a list query and leaves the rows a profile's boundaries admit unchanged.
+A statistical live read authorizes through the unit Record type's `list` grant and computes with
+no `$filter`, so the compiler refuses `read-live` to a profile whose `list` grant on that Record
+type declares `requiredFilters` (`BREG-SEC-296`).
+A publisher's release, its dry run, and its withdrawal return the disclosure-controlled release
+document every release reader receives, so a publisher keeps its `requiredFilters`.
+An exact read computes under the `exactReads` profile for a named consumer, a disclosure decision
+the institution makes (`BREG-RES-25`).
+
+{/* Evidence: crates/registry-breg/src/api/statistics.rs, authorize_with_mode();
+    crates/registry-breg/src/postgres/statistics.rs, prepare_release();
+    crates/registry-breg/src/compiler/statistics.rs, validate_live_reader_lists_unfiltered();
+    crates/registry-breg/tests/compiler_statistics.rs,
+    a_live_reader_whose_list_grant_requires_filters_is_refused,
+    a_publisher_whose_list_grant_requires_filters_still_compiles. */}
+
 A `--require-value` rule in a generated Evidence source runs in the Evidence adapter, after BReg
 has returned the Record.
 It is not a BReg authorisation boundary.

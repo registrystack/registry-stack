@@ -406,6 +406,62 @@ fn a_profile_that_reads_live_counts_or_publishes_also_holds_read_releases() {
     }
 }
 
+/// A live value is computed with no `$filter`, and a profile whose list grant
+/// pins search criteria lists only with them, so it is refused `read-live`.
+#[test]
+fn a_live_reader_whose_list_grant_requires_filters_is_refused() {
+    let mut value = source();
+    value["accessProfiles"][ANALYST]["permissions"]["records"][0]["requiredFilters"] =
+        json!([{"fields":["category"]}]);
+    let failure = compile(&value).expect_err("read-live under requiredFilters is refused");
+    let errors = errors(&failure);
+    let [diagnostic] = errors.as_slice() else {
+        panic!("one diagnostic refuses read-live under requiredFilters: {failure:?}");
+    };
+    assert_eq!(
+        diagnostic.code,
+        "breg.statistical-dataset.read-live-required-filters"
+    );
+    assert_eq!(
+        diagnostic.path,
+        "recordTypes[id=record].accessProfiles[id=analyst].requiredFilters"
+    );
+    for named in [
+        "statistical dataset `records-by-category`",
+        "`analyst`",
+        "`record`",
+        "remove read-live",
+        "remove requiredFilters",
+        "read-releases",
+    ] {
+        assert!(
+            diagnostic.message.contains(named),
+            "the refusal names {named}: {}",
+            diagnostic.message
+        );
+    }
+
+    // Reading the disclosure-controlled releases instead compiles.
+    grant(&mut value, ANALYST, &["read-releases"]);
+    compile(&value).expect("read-releases under requiredFilters compiles");
+}
+
+/// Publication, its dry run and withdrawal return the disclosure-controlled
+/// release document, the same values every release reader receives, so a
+/// publisher may keep a list grant that pins search criteria.
+#[test]
+fn a_publisher_whose_list_grant_requires_filters_still_compiles() {
+    let mut value = source();
+    value["accessProfiles"][PUBLISHER]["permissions"]["records"][0]["requiredFilters"] =
+        json!([{"fields":["category"]}]);
+    let compiled = compile(&value).expect("a publisher under requiredFilters compiles");
+    let dataset = &compiled.statistical_datasets()["records-by-category"];
+    assert_eq!(
+        dataset.releases.as_ref().map(|r| r.publisher.as_str()),
+        Some(PUBLISHER)
+    );
+}
+
 #[test]
 fn read_releases_is_refused_on_a_dataset_no_profile_publishes() {
     let mut value = source();

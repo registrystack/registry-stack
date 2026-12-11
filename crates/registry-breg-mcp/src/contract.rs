@@ -36,7 +36,7 @@ pub(crate) struct Contract {
     pub(crate) editable: Vec<EditableField>,
     pub(crate) patch_editable: BTreeSet<String>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ContractError {
     #[error("the registry publishes no list of the citizen's own record")]
     DetailsListMissing,
@@ -48,6 +48,8 @@ pub(crate) enum ContractError {
     NothingEditable,
     #[error("rename the Action input with API name startAttemptId; it is reserved for the MCP start attempt")]
     ReservedStartAttemptInput,
+    #[error("the Action `{action}` declares the record-reference input `{input}` besides the target input; the gateway fills only the target, from the citizen's own record, so remove `{input}` from the Action or offer it through another channel")]
+    ExtraReferenceInput { action: String, input: String },
 }
 impl Contract {
     pub(crate) fn derive(
@@ -111,6 +113,29 @@ impl Contract {
                     })
             })
             .ok_or(ContractError::TargetInputInvalid)?;
+        // The target is the only record the gateway lets the Action reference,
+        // and it fills that one itself; any other reference input would be a
+        // record the model chooses.
+        let extra_reference = action
+            .reference_inputs()
+            .iter()
+            .map(|reference| reference.input_identifier())
+            .chain(
+                action
+                    .inputs()
+                    .iter()
+                    .filter(|input| {
+                        input.field_type().get("type").and_then(Value::as_str) == Some("reference")
+                    })
+                    .map(|input| input.identifier()),
+            )
+            .find(|identifier| *identifier != target.identifier());
+        if let Some(input) = extra_reference {
+            return Err(ContractError::ExtraReferenceInput {
+                action: action.identifier().to_owned(),
+                input: input.to_owned(),
+            });
+        }
         let editable: Vec<_> = action
             .inputs()
             .iter()
@@ -205,6 +230,56 @@ pub(crate) mod tests {
             Err(ContractError::ReservedStartAttemptInput)
         );
     }
+    /// The gateway fills the target from the citizen's own linked record. A
+    /// second record reference would be chosen by the model, so a contract
+    /// that declares one is refused, whether the metadata lists it under
+    /// `referenceInputs` or only types the input as a reference.
+    #[test]
+    fn a_second_record_reference_input_is_refused() {
+        let second = json!({
+            "id": "previous-address",
+            "apiName": "previousAddress",
+            "fieldType": {"type": "reference", "target": "person-address", "onDelete": "restrict"},
+            "required": true,
+            "nullable": false,
+            "classification": "internal",
+            "label": "Previous address",
+            "schema": {"type": "string", "format": "uuid"}
+        });
+        let listed_reference = json!({
+            "input": "previous-address",
+            "apiName": "previousAddress",
+            "targetRecordType": "person-address"
+        });
+        for listed in [true, false] {
+            let mut value: Value = serde_json::from_slice(FIXTURE).unwrap();
+            value["actions"][0]["inputs"]
+                .as_array_mut()
+                .unwrap()
+                .push(second.clone());
+            if listed {
+                value["actions"][0]["referenceInputs"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(listed_reference.clone());
+            }
+            let metadata = BRegMetadata::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap();
+            let refused = Contract::derive(&metadata, &spec());
+            assert_eq!(
+                refused,
+                Err(ContractError::ExtraReferenceInput {
+                    action: "correct-address".into(),
+                    input: "previous-address".into(),
+                }),
+                "listed under referenceInputs: {listed}"
+            );
+            let message = refused.unwrap_err().to_string();
+            for named in ["`correct-address`", "`previous-address`"] {
+                assert!(message.contains(named), "{message}");
+            }
+        }
+    }
+
     #[test]
     fn target_uses_identifier_and_exact_record_type() {
         let metadata = BRegMetadata::from_slice(&divergent_fixture()).unwrap();
