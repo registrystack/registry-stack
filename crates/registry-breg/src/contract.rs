@@ -2897,7 +2897,7 @@ const fn default_access_log_retention_days() -> u16 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AccessLogSource {
-    /// Required plaintext string or text field matched to the subject's verified principal.
+    /// Plaintext stored string or text field (required or optional) matched to the subject's verified principal. Records with no subjectField value are never disclosed on /access-log until populated.
     #[cfg_attr(
         feature = "schema",
         schemars(length(min = 1, max = 64), regex(pattern = "^[a-z][a-z0-9_-]*$"))

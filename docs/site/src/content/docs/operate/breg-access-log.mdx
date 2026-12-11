@@ -67,12 +67,18 @@ recordTypes:
 
 `subjectField` names the field BReg compares with the subject's verified principal when the subject
 retrieves the log.
-It must be a required, plaintext, stored `string` or `text` field with a `maximumLength` of at most
-512.
+It must be a plaintext, stored `string` or `text` field with a `maximumLength` of at most 512, and
+it may be required or optional.
+Reads of a Record with no `subjectField` value are still logged by Record identifier under the
+declared retention policy.
+That Record's log is never disclosed on `/access-log` to any caller (including an empty or missing
+principal) until `subjectField` holds the subject's verified principal.
 
 {/* Evidence: crates/registry-breg/src/contract.rs AccessLogSource, MAX_ACCESS_LOG_SUBJECT_CHARACTERS;
     crates/registry-breg/tests/access_log.rs access_log_compiles_governed_defaults_and_policy,
-    subject_field_must_be_required_bounded_plaintext_text. */}
+    subject_field_must_be_bounded_plaintext_text, optional_subject_field_compiles_with_plaintext_bounds;
+    crates/registry-breg/tests/postgres_access_log.rs
+    optional_subject_field_conceals_unlinked_record_until_bound. */}
 
 ### How a subject reads the log
 

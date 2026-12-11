@@ -30,7 +30,10 @@ impl PostgresRecordReadService {
             return Err(ReadServiceError::CursorInvalid);
         }
         let claims = strict_claim_context(&self.registry, &request.context, &request.entity_id)?;
-        let principal = claims.principal().ok_or(ReadServiceError::Unavailable)?;
+        let principal = claims
+            .principal()
+            .filter(|value| !value.is_empty())
+            .ok_or(ReadServiceError::Unavailable)?;
         // A distinct operation identity keeps the operational audit truthful:
         // this endpoint reads access metadata and does not read the record body.
         request.operation_id.push_str(":access-log");
@@ -79,13 +82,14 @@ impl PostgresRecordReadService {
             // snapshot as the log page. An officer with registry-wide GET cannot
             // read somebody else's history, even during a change of record owner.
             // The outer join distinguishes an owned empty log from an unseen row.
+            let subject_column = quote_identifier(&subject_field.physical_name);
             let sql = format!("SELECT entry.event_id::text,
                     to_char(accessed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
                     requester, service_client, purpose, operation_id,
                     to_char(visible_after AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
                     exemption_reason, access_reason, access_kind
                 FROM (SELECT record_id FROM registry_data.{}
-                      WHERE record_id = $2::text::uuid AND {} = $5
+                      WHERE record_id = $2::text::uuid AND {} IS NOT NULL AND {} = $5
                         AND record_lifecycle = 'active' LIMIT 1) AS owned
                 LEFT JOIN LATERAL (
                 SELECT * FROM registry_internal.registry_subject_access_log AS entry
@@ -98,7 +102,7 @@ impl PostgresRecordReadService {
                 ORDER BY accessed_at DESC, event_id DESC LIMIT $4
                 ) AS entry ON TRUE
                 ORDER BY accessed_at DESC, entry.event_id DESC",
-                quote_identifier(&plan.entity.physical_table), quote_identifier(&subject_field.physical_name));
+                quote_identifier(&plan.entity.physical_table), subject_column, subject_column);
             let maximum = i64::from(limit) + 1;
             let rows = transaction
                 .transaction()

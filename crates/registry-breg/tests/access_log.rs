@@ -276,14 +276,10 @@ fn generated_openapi_omits_access_log_route_without_entity_opt_in() {
 }
 
 #[test]
-fn subject_field_must_be_required_bounded_plaintext_text() {
+fn subject_field_must_be_bounded_plaintext_text() {
     let mut unknown = source();
     unknown["recordTypes"]["person"]["accessLog"]["subjectField"] = json!("unknown");
     assert_refused(&unknown, "breg.access-log.subject-field-invalid");
-
-    let mut optional = source();
-    optional["recordTypes"]["person"]["fields"][0]["required"] = json!(false);
-    assert_refused(&optional, "breg.access-log.subject-field-invalid");
 
     let mut encrypted = source();
     encrypted["recordTypes"]["person"]["fields"][0]["encrypted"] = json!(true);
@@ -299,6 +295,46 @@ fn subject_field_must_be_required_bounded_plaintext_text() {
     let mut too_long = source();
     too_long["recordTypes"]["person"]["fields"][0]["maximumLength"] = json!(513);
     assert_refused(&too_long, "breg.access-log.subject-field-invalid");
+}
+
+#[test]
+fn optional_subject_field_compiles_with_plaintext_bounds() {
+    let mut optional_string = source();
+    optional_string["recordTypes"]["person"]["fields"][0]["required"] = json!(false);
+    optional_string["recordTypes"]["person"]["fields"][0]["maximumLength"] = json!(255);
+    let compiled =
+        compile(&optional_string).expect("optional plaintext string subjectField compiles");
+    let policy = compiled.entities()["person"]
+        .access_log
+        .as_ref()
+        .expect("compiled access-log policy");
+    assert_eq!(policy.subject_field, "citizen-id");
+
+    let mut optional_text = source();
+    optional_text["recordTypes"]["person"]["fields"][0] = json!({
+        "id": "citizen-id",
+        "type": "text",
+        "maximumLength": 512,
+        "required": false,
+        "classification": "restricted"
+    });
+    let compiled = compile(&optional_text).expect("optional plaintext text subjectField compiles");
+    assert_eq!(
+        compiled.entities()["person"]
+            .access_log
+            .as_ref()
+            .expect("compiled access-log policy")
+            .subject_field,
+        "citizen-id"
+    );
+
+    let mut optional_encrypted = optional_string.clone();
+    optional_encrypted["recordTypes"]["person"]["fields"][0]["encrypted"] = json!(true);
+    assert_refused(&optional_encrypted, "breg.access-log.subject-field-invalid");
+
+    let mut optional_too_long = optional_string;
+    optional_too_long["recordTypes"]["person"]["fields"][0]["maximumLength"] = json!(513);
+    assert_refused(&optional_too_long, "breg.access-log.subject-field-invalid");
 }
 
 #[test]
