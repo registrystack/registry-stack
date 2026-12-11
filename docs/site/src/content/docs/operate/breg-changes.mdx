@@ -432,8 +432,14 @@ change, no generated statement, the same governed model and the same schema fing
 change in a successor is an added optional field whose column carries no check, pattern, index or
 foreign key, with a vocabulary code added to or a length bound widened on an encrypted field beside
 it. In that last case every generated statement must also be a plain added column, a replaced
-source or derived view, or a dropped Record type policy that activation reinstalls, and the two
-governed models must differ only by the added fields. Everything else names a reason:
+source or derived view, or a dropped Action or Proposal policy that activation reinstalls, and the two
+governed models must differ only by the added fields and the widened types. An added field that
+generates its value, plays a valid-time role, references another Record type, or carries a pattern
+or a lookup is not removed from that comparison. No Proposal Action may write a Record type
+that gains a field either. Its definition revision hashes that type's fields, and apply blocks every
+draft and submitted Proposal frozen under the old revision with `package-changed` and withdraws its
+Reviews. The plan does not count Proposals in flight, because one can start between plan and apply,
+so such a change needs a person even when none is waiting. Everything else names a reason:
 
 | Code | Why a person decides |
 | --- | --- |
@@ -442,8 +448,9 @@ governed models must differ only by the added fields. Everything else names a re
 | `breg.unattended.interrupted-activation` | Apply would resume an activation an earlier apply left unfinished. |
 | `breg.unattended.package-not-servable` | Nothing is pending, but the database catalog differs from what this release expects, or the database is in maintenance after an apply that did not finish, so this release would not serve it. `bregctl doctor` names the cause. |
 | `breg.unattended.reviewed-migration` | The package carries reviewed migrations. |
-| `breg.unattended.access-or-disclosure-change` | A change alters who may read, write or receive data, in either direction. Besides access profiles, routes and events, this covers disclosure conditions, a mutation policy, membership, consent requirements, lookups, read paths and inverse names, batch limits, a Record type's dataset, a derived field's type or classification, and the registry's review authorities. |
+| `breg.unattended.access-or-disclosure-change` | A change alters who may read, write or receive data, in either direction. Besides access profiles, routes and events, this covers disclosure conditions, a mutation policy, membership, consent requirements, lookups, read paths and inverse names, batch limits, a Record type's dataset, a derived field's type or classification, a field's API name, and the registry's review authorities. |
 | `breg.unattended.derived-sql-changed` | A derived relation is added or its SQL changed. Its SQL may read any column the reader's row security admits, so new SQL behind a new or an unchanged field can disclose other data. |
+| `breg.unattended.frozen-proposals-affected` | The package changes a Proposal Action's definition revision, as an added field on a Record type the Action writes does. Apply blocks the Proposals frozen under the old revision and withdraws their Reviews, so a person checks them first. |
 | `breg.unattended.timezone-changed` | The registry time zone changed, which moves the dates timers, actions, statistics and derived relations evaluate. |
 | `breg.unattended.record-type-added` | A new Record type brings its own access, so it counts as an access change. |
 | `breg.unattended.lock-or-rewrite-risk` | An added index or constraint, a widened check on a plaintext field, or an added optional field whose column carries a check, a pattern, a unique lookup, a spatial index or a foreign key, locks a table while it checks or indexes every row. `bregctl diff` reports the same class. |
@@ -454,9 +461,10 @@ governed models must differ only by the added fields. Everything else names a re
 | `breg.unattended.unclassified-change` | No decision covers the change, or the candidate's governed model differs from the active package's in a way no listed change accounts for, as for a label edit. |
 
 `schemaFingerprint` is the candidate's sealed fingerprint and `activeSchemaFingerprint` the active
-package's, which serving checks the database against. Within one compiler release, a difference
+package's, which serving checks the database against. Within one published release, a difference
 comes from the listed changes. With no listed change, or across compiler releases, a difference is
-`engine-schema-change`: the apply may change tables the engine owns. So a change built by a newer
+`engine-schema-change`: the apply may change tables the engine owns. Two unreleased builds of one
+version can differ in the DDL they generate, so answers from development builds are not covered. So a change built by a newer
 release over a package an earlier release sealed needs a person even when the change alone would
 apply unattended. Apply a rebuild with no change first, which seals the package with the current
 release. The change after it is then classified on its own.
@@ -471,6 +479,9 @@ sign-in issuer, is not in the plan, so a deploy job still needs a person for one
 {/* Evidence: crates/registry-breg/src/unattended.rs, unattended_reasons() and change_reason();
     crates/registry-breg/src/tooling.rs, locks_or_rewrites_a_table();
     crates/registry-breg/src/package.rs, compare_entity_authority() and governs_the_same_model();
+    crates/registry-breg/src/proposal_retention.rs,
+    mark_incompatible_proposals(); crates/registry-breg/tests/postgres_proposal_shape_activation.rs,
+    an_optional_field_alone_blocks_waiting_requests;
     crates/registry-breg/src/migration_plan.rs, ReviewedMigrationError::Unclaimed;
     crates/registry-breg/src/migration.rs, already_active_plan() and the catalog check on the
     nothing-pending path; crates/registry-bregctl/src/lib.rs, PlanSuccessReport;

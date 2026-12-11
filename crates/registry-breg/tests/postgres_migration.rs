@@ -3818,6 +3818,49 @@ async fn real_postgres_a_plan_reports_each_pending_activation_and_writes_nothing
         .await
         .expect("the test restores the ready state");
 
+    // An apply of the active package that stopped part way leaves its ledger
+    // row open. The plan keeps the activation it would resume, which needs a
+    // person.
+    let resumed: uuid::Uuid = database
+        .admin
+        .query_one(
+            "WITH open AS (
+                 INSERT INTO registry_internal.registry_migrations
+                 SELECT (jsonb_populate_record(m, jsonb_build_object(
+                     'activation_id', gen_random_uuid(),
+                     'apply_order', (SELECT max(apply_order) + 1 FROM registry_internal.registry_migrations),
+                     'outcome', 'failed', 'applied_at', null))).*
+                 FROM registry_internal.registry_migrations m
+                 WHERE package_digest = $1 AND outcome = 'applied'
+                 RETURNING activation_id)
+             SELECT activation_id FROM open",
+            &[&initial.package_digest()],
+        )
+        .await
+        .expect("the test leaves an open activation of the active package")
+        .get(0);
+    let resuming = plan(
+        &database,
+        &initial,
+        ApplyPrecondition::RoleChange { current: &active },
+        false,
+    )
+    .await
+    .expect("the active package plans with an open activation");
+    assert_eq!(resuming.activation, PlannedActivation::AlreadyActive);
+    assert_eq!(
+        resuming.resumes_activation_id,
+        Some(resumed.hyphenated().to_string())
+    );
+    database
+        .admin
+        .execute(
+            "DELETE FROM registry_internal.registry_migrations WHERE activation_id = $1",
+            &[&resumed],
+        )
+        .await
+        .expect("the test removes the open activation");
+
     let single = plan(
         &database,
         &initial,

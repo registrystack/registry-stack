@@ -61,6 +61,7 @@ const STATISTICAL_RELEASE_HIDDEN: &str = "breg.unattended.statistical-release-hi
 const UNCLASSIFIED_CHANGE: &str = "breg.unattended.unclassified-change";
 const DERIVED_SQL_CHANGED: &str = "breg.unattended.derived-sql-changed";
 const TIMEZONE_CHANGED: &str = "breg.unattended.timezone-changed";
+const FROZEN_PROPOSALS_AFFECTED: &str = "breg.unattended.frozen-proposals-affected";
 const UNRECOGNISED_STATEMENT: &str = "breg.unattended.unrecognised-statement";
 
 /// The reasons the activation `plan` describes needs a person, in a stable
@@ -147,6 +148,7 @@ fn successor_reasons(
     match active {
         Some(active) => {
             registry_setting_reasons(active.governed_model(), candidate.governed_model(), reasons);
+            proposal_revision_reasons(active.governed_model(), candidate.governed_model(), reasons);
             // Within one compiler release the engine's own tables are the
             // same, so a different fingerprint comes from the listed changes,
             // each decided above. With no listed change, or across compiler
@@ -237,6 +239,54 @@ fn registry_setting_reasons(
     }
 }
 
+/// A Proposal is frozen under its Action's definition revision. Apply blocks
+/// every draft and submitted Proposal frozen under a revision the candidate
+/// no longer has, and withdraws its Reviews, so a changed revision needs a
+/// person whatever caused it: an added field on a Record type the Action
+/// writes, or a release that computes the revision differently. Whether a
+/// Proposal is in flight is not read from the database, because one can be
+/// started between plan and apply.
+fn proposal_revision_reasons(
+    active: &Value,
+    candidate: &Value,
+    reasons: &mut Vec<UnattendedReason>,
+) {
+    let actions = |model: &Value| {
+        model
+            .pointer("/actionInventory/actions")
+            .and_then(Value::as_array)
+            .map(|actions| {
+                actions
+                    .iter()
+                    .filter_map(|action| {
+                        Some((action.get("id")?.as_str()?.to_owned(), action.clone()))
+                    })
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            })
+            .unwrap_or_default()
+    };
+    let before = actions(active);
+    let after = actions(candidate);
+    for (id, action) in &before {
+        let proposal = action.pointer("/execution/proposal").is_some()
+            || after
+                .get(id)
+                .is_some_and(|after| after.pointer("/execution/proposal").is_some());
+        let changed = after.get(id).is_some_and(|after| {
+            after.get("definitionRevision") != action.get("definitionRevision")
+        });
+        if proposal && changed {
+            reasons.push(UnattendedReason::new(
+                FROZEN_PROPOSALS_AFFECTED,
+                "actionInventory",
+                format!(
+                    "the package changes the definition revision of the Proposal Action `{id}`, so apply blocks its draft and submitted Proposals frozen under the old revision and withdraws their Reviews; a person checks them first"
+                ),
+            ));
+        }
+    }
+}
+
 /// A generated statement whose shape is known not to scan, rewrite or hold a
 /// table for long: a plain added column with no check, default, generation
 /// or requiredness, a replaced source or derived view, or a dropped Record
@@ -249,8 +299,18 @@ fn recognised_unattended_statement(statement: &DdlStatement) -> bool {
             sql.starts_with("CREATE OR REPLACE VIEW registry_source.")
                 || sql.starts_with("CREATE OR REPLACE VIEW registry_derived.")
         }
+        // Action and Proposal policies are named after the definition
+        // revision, so a field on a Record type an Action writes retires
+        // them and activation reinstalls them. No other policy, a
+        // disclosure policy included, is dropped unattended.
         DdlStatementKind::Policy => {
-            sql.starts_with("DROP POLICY IF EXISTS ")
+            [
+                "registry_action_rls_",
+                "registry_action_link_rls_",
+                "registry_proposal_",
+            ]
+            .iter()
+            .any(|prefix| sql.starts_with(&format!("DROP POLICY IF EXISTS \"{prefix}")))
                 && sql.contains(" ON registry_data.")
                 && !sql.contains("CASCADE")
         }
@@ -363,7 +423,27 @@ fn unexplained_model_reasons(
     }
 }
 
+/// Removes an added optional field from the comparison, but only a plain one.
+/// A field that generates its value, plays a valid-time role, references
+/// another Record type, carries a pattern or a lookup stays in, so the model
+/// difference is named instead of excused.
 fn remove_added_field(model: &mut Value, record_type: &str, field: &str) {
+    let entry = format!(
+        "/recordTypes/{}/fields/{}",
+        pointer_token(record_type),
+        pointer_token(field)
+    );
+    let plain = model.pointer(&entry).is_some_and(|entry| {
+        ["generate", "validTimeRole", "relationship", "pattern"]
+            .iter()
+            .all(|member| entry.get(member).is_none_or(Value::is_null))
+            && entry
+                .pointer("/encryption/blindIndex")
+                .is_none_or(Value::is_null)
+    });
+    if !plain {
+        return;
+    }
     if let Some(entity) = model
         .get_mut("recordTypes")
         .and_then(|types| types.get_mut(record_type))
@@ -392,34 +472,34 @@ fn remove_added_field(model: &mut Value, record_type: &str, field: &str) {
     }
 }
 
+/// Restores only the type of a widened field, in its field entry and its
+/// stored field, so any other edit to that field stays in the comparison.
 fn restore_field(active: &Value, candidate: &mut Value, record_type: &str, field: &str) {
     let entity = format!("/recordTypes/{}", pointer_token(record_type));
-    let field_pointer = format!("{entity}/fields/{}", pointer_token(field));
+    let field_type = format!("{entity}/fields/{}/fieldType", pointer_token(field));
     if let (Some(before), Some(after)) = (
-        active.pointer(&field_pointer).cloned(),
-        candidate.pointer_mut(&field_pointer),
+        active.pointer(&field_type).cloned(),
+        candidate.pointer_mut(&field_type),
     ) {
         *after = before;
     }
-    let stored_before = active
-        .pointer(&format!("{entity}/storedFields"))
-        .and_then(Value::as_array)
-        .and_then(|stored| {
-            stored
-                .iter()
-                .find(|stored| stored.get("id").and_then(Value::as_str) == Some(field))
-        })
-        .cloned();
-    if let (Some(before), Some(stored)) = (
-        stored_before,
-        candidate
-            .pointer_mut(&format!("{entity}/storedFields"))
-            .and_then(Value::as_array_mut),
+    let stored_type = |model: &Value| {
+        model
+            .pointer(&format!("{entity}/storedFields"))
+            .and_then(Value::as_array)
+            .and_then(|stored| {
+                stored
+                    .iter()
+                    .position(|stored| stored.get("id").and_then(Value::as_str) == Some(field))
+            })
+            .map(|index| format!("{entity}/storedFields/{index}/fieldType"))
+    };
+    if let (Some(before), Some(pointer)) = (
+        stored_type(active).and_then(|pointer| active.pointer(&pointer).cloned()),
+        stored_type(candidate),
     ) {
-        for after in stored {
-            if after.get("id").and_then(Value::as_str) == Some(field) {
-                *after = before.clone();
-            }
+        if let Some(after) = candidate.pointer_mut(&pointer) {
+            *after = before;
         }
     }
 }
@@ -558,6 +638,7 @@ fn change_reason(
         | Code::EntityReadPathsChanged
         | Code::EntityChangeControlChanged
         | Code::EntityDisclosureConditionsChanged
+        | Code::FieldApiNameChanged
         | Code::DerivedFieldChanged
         | Code::RecordAttachmentSlotAdded
         | Code::RecordAttachmentSlotRemoved
