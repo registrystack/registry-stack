@@ -13,7 +13,7 @@ use registry_platform_config::service_compiler::{
 };
 use registry_platform_config::service_roles::roles_from_document;
 use registry_platform_config::session_functions::{
-    PageMatch, PublicPage, PublicPageReachability, ShadowRouteKind,
+    PageMatch, PublicPage, PublicPageReachability, PublicPageShadow,
 };
 use registry_platform_config::sha256_uri;
 use registry_platform_yaml::{
@@ -52,41 +52,83 @@ struct PublicProduct {
 pub(super) fn check_report(
     warnings: &Report,
     functions: &[PublicFunction],
-    pages: &[PublicPage],
+    pages: Option<&[PublicPage]>,
 ) -> Value {
     let mut report = json!({"ok": true, "diagnostics": warnings.to_json_value()});
     if !functions.is_empty() {
         report["publicFunctions"] = json!(functions);
     }
-    if !pages.is_empty() {
+    if let Some(pages) = pages {
         report["publicPages"] = json!(pages);
     }
     report
 }
 
-pub(super) fn check_pages(plan: &ServicePlan) -> Result<Vec<PublicPage>, Report> {
+pub(super) fn check_pages(plan: &ServicePlan) -> Result<Option<Vec<PublicPage>>, Report> {
     let Some(session_path) = plan.session.as_deref() else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
-    let (document, view) = session_functions::read_session_view(session_path)?;
+    let mut bytes = Vec::new();
+    let read_ok = File::open(session_path)
+        .and_then(|file| {
+            file.take(session_functions::MAXIMUM_INPUT_BYTES + 1)
+                .read_to_end(&mut bytes)
+        })
+        .ok()
+        .is_some_and(|length| length as u64 <= session_functions::MAXIMUM_INPUT_BYTES);
+    if !read_ok {
+        return Err(Report::new(vec![plan.document().diagnostic_at_value(
+            Severity::Error,
+            "rstack.service.session-input",
+            "/session",
+            &format!(
+                "Cannot read a Session runtime file of at most 1 MiB at {}",
+                session_path.display()
+            ),
+            "Name a readable Session runtime file of at most 1 MiB.",
+        )]));
+    }
+    let (document, view) = session_functions::read_session_view_bytes(session_path, &bytes)?;
     let session_json = document.to_json_value();
+    // Session's development preview root (`cookieNamespace`) unconditionally
+    // carves out `/session`, `/api/functions`, `/api/machine/functions`, and
+    // `/registry-call-pass` even without declared functions. Refuse overlapping
+    // pages so `publicPages` never emits `reachable: "full"` for carved paths.
+    let preview_root = session_json
+        .get("cookieNamespace")
+        .is_some_and(|value| !value.is_null());
     let session_entries = session_json
         .pointer("/functions/entries")
         .and_then(Value::as_object);
-    let has_functions = !plan.compiled_functions.is_empty()
+    // Check both `service.yaml` and any existing `functions.entries` in the
+    // Session file so a stale Session block still guards reserved paths.
+    let has_functions = preview_root
+        || !plan.compiled_functions.is_empty()
         || session_entries.is_some_and(|entries| !entries.is_empty());
-    let machine_enabled = plan
-        .compiled_functions
-        .iter()
-        .any(|function| function.callers.machine.is_some() || function.callers.coordinator)
+    let non_empty_caller = |entry: &Value, pointer: &str| {
+        entry.pointer(pointer).is_some_and(|value| {
+            !value.is_null() && value.as_array().is_none_or(|items| !items.is_empty())
+        })
+    };
+    let machine_enabled = preview_root
+        || plan
+            .compiled_functions
+            .iter()
+            .any(|function| function.callers.machine.is_some() || function.callers.coordinator)
         || session_entries.is_some_and(|entries| {
             entries.values().any(|entry| {
-                entry.pointer("/callers/machine").is_some()
-                    || entry.pointer("/callers/coordinator").is_some()
+                non_empty_caller(entry, "/callers/machine")
+                    || non_empty_caller(entry, "/callers/coordinator")
             })
         });
-    session_functions::check_route_prefixes(&view, &document, has_functions, machine_enabled)?;
-    Ok(view.public_pages())
+    session_functions::check_route_prefixes(
+        &view,
+        &document,
+        has_functions,
+        machine_enabled,
+        preview_root,
+    )?;
+    Ok(Some(view.public_pages()))
 }
 
 pub(super) fn print_pages(pages: &[PublicPage]) -> Result<(), CliFailure> {
@@ -101,23 +143,24 @@ pub(super) fn print_pages(pages: &[PublicPage]) -> Result<(), CliFailure> {
                 page.prefix,
             ))?,
             PublicPageReachability::Partial => {
-                let shadows = page
+                let items: Vec<String> = page
                     .shadowed_by
                     .iter()
-                    .map(|shadow| match shadow.kind {
-                        ShadowRouteKind::Module => format!(
-                            "module {} at {}",
-                            shadow.id.as_ref().map_or("", LocalId::as_str),
-                            shadow.prefix
-                        ),
-                        ShadowRouteKind::Page => format!(
-                            "signed page {} for signIn {}",
-                            shadow.prefix,
-                            shadow.sign_in.as_ref().map_or("", LocalId::as_str)
-                        ),
+                    .map(|shadow| match shadow {
+                        PublicPageShadow::Module { id, prefix } => {
+                            format!("module {id} at {prefix}")
+                        }
+                        PublicPageShadow::Page {
+                            prefix,
+                            sign_in: Some(kind),
+                        } => format!("signed page {prefix} (sign-in {kind})"),
+                        PublicPageShadow::Page {
+                            prefix,
+                            sign_in: None,
+                        } => format!("signed page {prefix}"),
                     })
-                    .collect::<Vec<_>>()
-                    .join(" and ");
+                    .collect();
+                let shadows = join_prose_list(&items);
                 write_stdout(format_args!(
                     "Public page {} ({mode}) is partially reachable without sign-in (shadowed by {shadows}).",
                     page.prefix,
@@ -126,6 +169,15 @@ pub(super) fn print_pages(pages: &[PublicPage]) -> Result<(), CliFailure> {
         }
     }
     Ok(())
+}
+
+fn join_prose_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [head @ .., last] => format!("{}, and {last}", head.join(", ")),
+    }
 }
 
 pub(super) fn print_functions(functions: &[PublicFunction]) -> Result<(), CliFailure> {

@@ -241,8 +241,10 @@ That module supplies no browser token audience. Keep it out of `asCaller` declar
 Set `public: true` on a page you want to serve unsigned through `GET` and `HEAD`.
 Other methods on a public page are refused with `403 session.refused`.
 When `service.yaml` names a `session` file, `rstack service check` reads it as a `PlatformSessionRuntimeConfig` document.
-It refuses empty or pages-only files (`config.missing-envelope`), invalid page modes, and conflicting route prefixes.
-It reports each public page in `publicPages` with its longest-prefix `reachable` state (`full` or `partial`), plus `shadowedBy` for any longer module or signed page under that prefix.
+It refuses files missing the `apiVersion` and `kind` envelope (`config.missing-envelope`), invalid page modes, unknown page keys, duplicate module IDs, route-name collisions, and conflicting route prefixes.
+In JSON output, `publicPages` is present whenever `service.yaml` names a `session` file (`[]` when none are public) and omitted otherwise.
+Each entry reports its longest-prefix `reachable` state (`full` or `partial`), plus `shadowedBy` for any longer module or signed page under that prefix.
+This check validates the envelope, page modes, and route prefixes for declared pages only, and does not replace `registry-session check`.
 Public pages (including HTML, scripts, styles, images, and fonts) and public functions share one unsigned rate-limit bucket sized by `rateLimits.globalPublic` (default 900 requests per minute, burst 300, independent of `rateLimits.globalSignIn`).
 Public page requests and page `429` responses write no Session audit records.
 The function can also be called from a service with only signed pages.
@@ -281,8 +283,8 @@ Public page and public function responses carry `Cache-Control: no-store`, carry
     crates/registry-platform-config/src/public_function_access.rs check_breg_profiles, check_public_browse;
     crates/registry-platform-config/src/session_functions.rs SessionView, PublicPage, PublicPageReachability, PublicPageShadow;
     crates/registry-rstack/src/public_functions.rs check_pages, check_report, print_pages;
-    crates/registry-rstack/src/session_functions.rs read_session_view, check_route_prefixes;
-    crates/registry-rstack/tests/service_plan.rs public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together, checks_public_pages_with_reachability_and_shadowing, refuses_pages_only_empty_or_invalid_session_files_in_service_check;
+    crates/registry-rstack/src/session_functions.rs read_session_view_bytes, check_route_prefixes;
+    crates/registry-rstack/tests/service_plan.rs public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together, checks_public_pages_with_reachability_and_shadowing, reports_empty_public_pages_for_signed_only_session_and_omits_when_session_is_absent, refuses_pages_only_empty_or_invalid_session_files_in_service_check;
     crates/registry-session/src/config.rs RateLimitsConfig, public_mode_pages_require_exactly_one_mode, kind_findings, global_public_does_not_constrain_pending_sign_ins_and_is_accepted_without_public_routes;
     crates/registry-session/src/config/functions.rs public_findings, MAXIMUM_PAGE_FUNCTION_SECONDS;
     crates/registry-session/src/check.rs public_function_call, public_limiter, unsigned_public_page_and_function_do_not_inherit_the_cookie, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;

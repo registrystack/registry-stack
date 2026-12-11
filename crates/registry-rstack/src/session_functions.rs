@@ -14,11 +14,11 @@ use registry_platform_config::service_compiler::{
 };
 use registry_platform_config::service_roles::{roles_from_document, ServiceRoles};
 use registry_platform_config::session_functions::{
-    clean_prefix, prefix_holds, CoordinatorCaller, FunctionCallers, MachineCaller, PageCaller,
-    PageMatch, PassCaps, ProductModule, PublicCaller, ResourceUri, ServiceAuthority,
-    ServiceCallsPerPerson, ServiceIdentity, SessionFunction, SessionFunctionsBlock, SessionModule,
-    SessionView, FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, RELEASE_PATH, SESSION_PREFIX,
-    SESSION_RUNTIME_FORMAT,
+    clean_prefix, page_gateway_route_name, prefix_holds, CoordinatorCaller, FunctionCallers,
+    MachineCaller, PageCaller, PageMatch, PassCaps, ProductModule, PublicCaller, ResourceUri,
+    ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity, SessionFunction,
+    SessionFunctionsBlock, SessionModule, SessionView, FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX,
+    RELEASE_PATH, SESSION_PREFIX, SESSION_RUNTIME_FORMAT,
 };
 use registry_platform_config::{AuthoredExpressions, SecretProvider};
 use registry_platform_yaml::{
@@ -33,7 +33,7 @@ use serde_json::Value;
 use crate::cli::public_functions::{self, PublicFunction};
 use crate::cli::{refuse_service, write_stdout, CliFailure, ReportFormat};
 
-const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
+pub(super) const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
 
 // The generator reads only a projection of the runtime file. Apply Session's
 // retired-key rules before that projection so removed members are refused.
@@ -74,7 +74,7 @@ pub(super) fn run(
     if check && !public.is_empty() && matches!(format, ReportFormat::Json) {
         return write_stdout(format_args!(
             "{}",
-            public_functions::check_report(&warnings, &public, &[])
+            public_functions::check_report(&warnings, &public, None)
         ));
     }
     if !warnings.diagnostics().is_empty() {
@@ -158,9 +158,16 @@ fn override_at<T: Default + serde::de::DeserializeOwned>(
 
 pub(super) fn read_session_view(session: &Path) -> Result<(Document, SessionView), Report> {
     let session_bytes = read(session)?;
+    read_session_view_bytes(session, &session_bytes)
+}
+
+pub(super) fn read_session_view_bytes(
+    session: &Path,
+    bytes: &[u8],
+) -> Result<(Document, SessionView), Report> {
     let document = Reader::new(session.display().to_string())
         .with_hook(&mut AuthoredExpressions)
-        .read(&session_bytes, &Expect::one(&SESSION_INPUT_FORMAT))?;
+        .read(bytes, &Expect::one(&SESSION_INPUT_FORMAT))?;
     let view = document.decode::<SessionView>()?;
     Ok((document, view))
 }
@@ -282,7 +289,17 @@ pub(crate) fn session_functions_block(
         ));
     }
     machine_wiring(session_doc, has_machine)?;
-    check_route_prefixes(session, session_doc, true, has_machine)?;
+    let preview_root = session_doc
+        .to_json_value()
+        .get("cookieNamespace")
+        .is_some_and(|value| !value.is_null());
+    check_route_prefixes(
+        session,
+        session_doc,
+        true,
+        has_machine || preview_root,
+        preview_root,
+    )?;
     if let Some(audience) = &machine_audience {
         check_machine_audience(session, session_doc, audience)?;
     }
@@ -1025,6 +1042,7 @@ pub(super) fn check_route_prefixes(
     document: &Document,
     has_functions: bool,
     machine_enabled: bool,
+    preview_root: bool,
 ) -> Result<(), Report> {
     let routes = session
         .modules
@@ -1044,69 +1062,78 @@ pub(super) fn check_route_prefixes(
                 page.match_mode,
             )
         }));
+    let mut diagnostics = Vec::new();
     let mut seen: BTreeMap<&str, String> = BTreeMap::new();
     let functions_bare = FUNCTIONS_PREFIX.trim_end_matches('/');
     for (base, route, mode) in routes {
         let pointer = format!("{base}/prefix");
         if !clean_prefix(route) {
-            return Err(problem(
-                document,
-                "invalid-prefix",
+            diagnostics.push(document.diagnostic_at_value(
+                Severity::Error,
+                "rstack.service.invalid-prefix",
                 &pointer,
-                "the prefix is not a path that starts with / and holds no empty or dot segment, percent sign, backslash, query, or fragment",
+                "the prefix is not a path of at most 256 visible ASCII bytes starting with / and holding no empty or dot segment, percent sign, backslash, query, or fragment",
                 "Write the prefix as an exact path such as /public/ or /api/registry/.",
             ));
+            continue;
         }
         if !mode.valid_for_prefix(route) {
-            return Err(problem(
-                document,
-                "exact-page-requires-root",
+            diagnostics.push(document.diagnostic_at_value(
+                Severity::Error,
+                "rstack.service.exact-page-requires-root",
                 &format!("{base}/match"),
                 "an exact page match requires the root path /",
                 "Set prefix to / for this page, or omit match to use prefix matching.",
             ));
-        }
-        let overlaps = |namespace| mode.overlaps_namespace(route, namespace);
-        let under_functions = prefix_holds(functions_bare, route.trim_end_matches('/'));
-        if under_functions
-            || (has_functions && overlaps(FUNCTIONS_PREFIX))
-            || (machine_enabled && overlaps(MACHINE_FUNCTIONS_PREFIX))
-        {
-            let remedy = if route == "/" && base.starts_with("/pages/") {
-                "Set match: exact to serve only /, or move the page outside the function paths."
+        } else {
+            let overlaps = |namespace| mode.overlaps_namespace(route, namespace);
+            let under_functions = prefix_holds(functions_bare, route.trim_end_matches('/'));
+            let overlaps_functions = under_functions
+                || (has_functions && overlaps(FUNCTIONS_PREFIX))
+                || (machine_enabled && overlaps(MACHINE_FUNCTIONS_PREFIX));
+            let overlaps_session = overlaps(SESSION_PREFIX);
+            if overlaps_functions {
+                let remedy = if route == "/" && base.starts_with("/pages/") {
+                    "Set match: exact to serve only /, or move the page outside the function paths."
+                } else {
+                    "Move the route outside the function paths."
+                };
+                diagnostics.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "rstack.service.function-prefix-overlap",
+                    &pointer,
+                    "the route overlaps a reserved function path",
+                    remedy,
+                ));
+            }
+            if overlaps_session {
+                let remedy = if route == "/" && base.starts_with("/pages/") {
+                    "Set match: exact to serve only /, or choose a prefix outside /session/."
+                } else {
+                    "Choose a prefix outside /session/ that does not contain it."
+                };
+                diagnostics.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "rstack.service.session-prefix-overlap",
+                    &pointer,
+                    "the route overlaps the paths reserved for Session",
+                    remedy,
+                ));
+            }
+            let hits_release = if preview_root {
+                overlaps(RELEASE_PATH)
             } else {
-                "Move the route outside the function paths."
+                mode.holds(route, RELEASE_PATH)
             };
-            return Err(problem(
-                document,
-                "function-prefix-overlap",
-                &pointer,
-                "the route overlaps a reserved function path",
-                remedy,
-            ));
-        }
-        if overlaps(SESSION_PREFIX) {
-            let remedy = if route == "/" && base.starts_with("/pages/") {
-                "Set match: exact to serve only /, or choose a prefix outside /session/."
-            } else {
-                "Choose a prefix outside /session/ that does not contain it."
-            };
-            return Err(problem(
-                document,
-                "session-prefix-overlap",
-                &pointer,
-                "the route overlaps the paths reserved for Session",
-                remedy,
-            ));
-        }
-        if mode.holds(route, RELEASE_PATH) {
-            return Err(problem(
-                document,
-                "release-path-overlap",
-                &pointer,
-                "the route holds /registry-call-pass, the path at which a function host gives back a call pass",
-                "Choose a prefix that does not hold /registry-call-pass.",
-            ));
+            if !overlaps_session && hits_release {
+                diagnostics.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "rstack.service.release-path-overlap",
+                    &pointer,
+                    "the route holds /registry-call-pass, the path at which a function host gives back a call pass",
+                    "Choose a prefix that does not hold /registry-call-pass.",
+                ));
+            }
         }
         let canonical = route.trim_end_matches('/');
         if let Some(earlier) = seen.get(canonical) {
@@ -1125,22 +1152,57 @@ pub(super) fn check_route_prefixes(
                 path: earlier.clone(),
                 message: "The first route with this prefix is here.".to_owned(),
             });
-            return Err(document.report_with([diagnostic]));
+            diagnostics.push(diagnostic);
+        } else {
+            seen.insert(canonical, pointer);
         }
-        seen.insert(canonical, pointer);
     }
+    let mut page_names: Vec<(String, &str, String)> = Vec::new();
     for (index, page) in session.pages.iter().enumerate() {
+        let pointer = format!("/pages/{index}/prefix");
+        let name = page_gateway_route_name(&page.prefix);
+        if let Some((_, earlier_prefix, earlier_pointer)) = page_names
+            .iter()
+            .find(|(seen_name, _, _)| *seen_name == name)
+        {
+            if earlier_prefix.trim_end_matches('/') != page.prefix.trim_end_matches('/') {
+                let mut diagnostic = document.diagnostic_at_value(
+                    Severity::Error,
+                    "rstack.service.route-name-collision",
+                    &pointer,
+                    &format!(
+                        "the prefixes {earlier_prefix:?} and {:?} would give two routes the name {name:?}",
+                        page.prefix
+                    ),
+                    "Change one prefix so the generated gateway route names differ.",
+                );
+                let position = document.span_of(earlier_pointer).map(|span| span.start);
+                diagnostic.related.push(Related {
+                    file: document.file().to_owned(),
+                    line: position.map(|position| position.line),
+                    column: position.map(|position| position.column),
+                    path: earlier_pointer.clone(),
+                    message: "The earlier page with this route name is here.".to_owned(),
+                });
+                diagnostics.push(diagnostic);
+            }
+        }
+        page_names.push((name, &page.prefix, pointer));
         if page.public == page.sign_in.is_some() {
-            return Err(problem(
-                document,
-                "page-mode",
+            diagnostics.push(document.diagnostic_at_value(
+                Severity::Error,
+                "rstack.service.page-mode",
                 &format!("/pages/{index}"),
                 "a page requires exactly one mode",
                 "Declare signIn or set public to true.",
             ));
         }
     }
-    Ok(())
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(document.report_with(diagnostics))
+    }
 }
 
 fn check_machine_audience(
