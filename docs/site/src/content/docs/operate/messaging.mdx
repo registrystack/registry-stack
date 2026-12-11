@@ -489,8 +489,12 @@ active package and the activation history.
 classify a change inside a package, and templates and access profiles decide what is sent and who
 may send it, so any other plan needs a person. `unattendedReasons` names why:
 `messaging.unattended.initial-activation`, `package-changed`, `schema-migration-pending`,
-`apply-refused`, `role-mode-change`, `grants-stale`, or `runtime-role-unobserved`, each with the
-plan member that shows it as its `path`. A deploy job that applies without a person applies only
+`apply-refused`, `role-mode-change`, `grants-stale`, `runtime-role-unobserved`, or
+`runtime-role-authority`, each with the plan member that shows it as its `path`.
+`runtime-role-authority` means the runtime role can write the activation ledger but is not the
+migration role, so apply would reissue its grants and then record split-role mode or refuse.
+`plan` refuses the runtime role's stray authority, and a default TRIGGER privilege that reaches
+it, as `messagingctl.activation.role-mode-weakened` with the corrections apply names. A deploy job that applies without a person applies only
 when `appliesUnattended` is `true`, which after an image upgrade means there is nothing to apply.
 The answer covers the package and the database, not the runtime file.
 
