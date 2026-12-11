@@ -99,7 +99,12 @@
     {
       "id": "registry_context.membership_7b967b5ec89a5c63ab8056cd",
       "kind": "function",
-      "sql": "CREATE FUNCTION registry_context.\"membership_7b967b5ec89a5c63ab8056cd\"(uuid) RETURNS boolean LANGUAGE plpgsql STABLE STRICT SECURITY INVOKER SET search_path = pg_catalog AS 'DECLARE prior_marker text := current_setting(''registry.membership_probe'', true); authorized boolean; BEGIN PERFORM set_config(''registry.membership_probe'', ''membership_7b967b5ec89a5c63ab8056cd'', true); SELECT EXISTS (SELECT 1 FROM registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" AS membership WHERE membership.record_lifecycle = ''active'' AND membership.\"breg_f_membership_principal_dbfb37e169be4783\" = NULLIF(current_setting(''registry.principal'', true), '''') AND membership.\"breg_f_membership_active_6e662651da1918d2\" IS TRUE AND membership.\"breg_f_membership_organization_bfa076d486640343\" = $1) INTO authorized; PERFORM set_config(''registry.membership_probe'', COALESCE(prior_marker, ''''), true); RETURN authorized; EXCEPTION WHEN OTHERS THEN RAISE; END'"
+      "sql": "CREATE FUNCTION registry_context.\"membership_7b967b5ec89a5c63ab8056cd\"(uuid) RETURNS boolean LANGUAGE plpgsql STABLE STRICT SECURITY INVOKER SET search_path = pg_catalog AS 'DECLARE prior_marker text := current_setting(''registry.membership_probe'', true); authorized boolean; BEGIN PERFORM set_config(''registry.membership_probe'', ''membership_7b967b5ec89a5c63ab8056cd'', true); SELECT EXISTS (SELECT 1 FROM registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" AS membership WHERE membership.record_lifecycle = ''active'' AND membership.\"breg_f_membership_principal_dbfb37e169be4783\" = NULLIF(current_setting(''registry.principal'', true), '''') AND membership.\"breg_f_membership_active_6e662651da1918d2\" IS TRUE AND (NULLIF(current_setting(''registry.acting_for'', true), '''') IS NULL OR membership.\"breg_f_membership_organization_bfa076d486640343\" = NULLIF(current_setting(''registry.acting_for'', true), '''')::uuid) AND membership.\"breg_f_membership_organization_bfa076d486640343\" = $1) INTO authorized; PERFORM set_config(''registry.membership_probe'', COALESCE(prior_marker, ''''), true); RETURN authorized; EXCEPTION WHEN OTHERS THEN RAISE; END'"
+    },
+    {
+      "id": "registry_context.membership_parties_2ac5d4b092161a79d7f70b52",
+      "kind": "function",
+      "sql": "CREATE FUNCTION registry_context.\"membership_parties_2ac5d4b092161a79d7f70b52\"() RETURNS TABLE(party uuid, valid_from timestamptz, valid_until timestamptz) LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS 'DECLARE prior_marker text := current_setting(''registry.membership_probe'', true); BEGIN PERFORM set_config(''registry.membership_probe'', ''membership_parties_2ac5d4b092161a79d7f70b52'', true); RETURN QUERY SELECT membership.\"breg_f_membership_organization_bfa076d486640343\", NULL::timestamptz, NULL::timestamptz FROM registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" AS membership WHERE membership.record_lifecycle = ''active'' AND membership.\"breg_f_membership_principal_dbfb37e169be4783\" = NULLIF(current_setting(''registry.principal'', true), '''') AND membership.\"breg_f_membership_active_6e662651da1918d2\" IS TRUE ORDER BY membership.\"breg_f_membership_organization_bfa076d486640343\", membership.record_id; PERFORM set_config(''registry.membership_probe'', COALESCE(prior_marker, ''''), true); RETURN; EXCEPTION WHEN OTHERS THEN RAISE; END'"
     },
     {
       "id": "entity.facility.rls.enable",
@@ -262,7 +267,14 @@
           "command": "select",
           "accessProfile": "member",
           "appliesTo": "runtime",
-          "usingExpression": "(NULLIF(current_setting('registry.membership_probe', true), '') = 'membership_7b967b5ec89a5c63ab8056cd' AND NULLIF(current_setting('registry.access_profile', true), '') = 'member') AND (\"breg_e_membership_a36e7273b8ef4eb1\".record_lifecycle = 'active' AND \"breg_e_membership_a36e7273b8ef4eb1\".\"breg_f_membership_principal_dbfb37e169be4783\" = NULLIF(current_setting('registry.principal', true), '') AND \"breg_e_membership_a36e7273b8ef4eb1\".\"breg_f_membership_active_6e662651da1918d2\" IS TRUE)"
+          "usingExpression": "(NULLIF(current_setting('registry.membership_probe', true), '') = 'membership_7b967b5ec89a5c63ab8056cd' AND NULLIF(current_setting('registry.access_profile', true), '') = 'member') AND (\"breg_e_membership_a36e7273b8ef4eb1\".record_lifecycle = 'active' AND \"breg_e_membership_a36e7273b8ef4eb1\".\"breg_f_membership_principal_dbfb37e169be4783\" = NULLIF(current_setting('registry.principal', true), '') AND \"breg_e_membership_a36e7273b8ef4eb1\".\"breg_f_membership_active_6e662651da1918d2\" IS TRUE AND (NULLIF(current_setting('registry.acting_for', true), '') IS NULL OR \"breg_e_membership_a36e7273b8ef4eb1\".\"breg_f_membership_organization_bfa076d486640343\" = NULLIF(current_setting('registry.acting_for', true), '')::uuid))"
+        },
+        {
+          "name": "registry_membership_parties_2ac5d4b092161a79d7f70b52",
+          "command": "select",
+          "accessProfile": "member",
+          "appliesTo": "runtime",
+          "usingExpression": "(NULLIF(current_setting('registry.membership_probe', true), '') = 'membership_parties_2ac5d4b092161a79d7f70b52' AND NULLIF(current_setting('registry.access_profile', true), '') IN ('member')) AND (\"breg_e_membership_a36e7273b8ef4eb1\".record_lifecycle = 'active' AND \"breg_e_membership_a36e7273b8ef4eb1\".\"breg_f_membership_principal_dbfb37e169be4783\" = NULLIF(current_setting('registry.principal', true), '') AND \"breg_e_membership_a36e7273b8ef4eb1\".\"breg_f_membership_active_6e662651da1918d2\" IS TRUE)"
         }
       ]
     },
@@ -328,6 +340,13 @@
       "schema": "registry_context",
       "name": "membership_7b967b5ec89a5c63ab8056cd",
       "arguments": "uuid",
+      "runtimeExecute": true
+    },
+    {
+      "id": "registry_context.membership_parties_2ac5d4b092161a79d7f70b52",
+      "schema": "registry_context",
+      "name": "membership_parties_2ac5d4b092161a79d7f70b52",
+      "arguments": "",
       "runtimeExecute": true
     }
   ]

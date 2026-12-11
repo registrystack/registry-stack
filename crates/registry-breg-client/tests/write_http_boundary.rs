@@ -2247,6 +2247,9 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::AccessProfileAmbiguous => {
             "Multiple access profiles admit this request on this route; select one with accessProfile."
         }
+        Code::ActingForNotHeld => {
+            "The caller holds no active, in-window membership for the named party."
+        }
         Code::ActionEvidenceFailed => "The declared Evidence dependency could not be accepted.",
         Code::ActionGuardFailed => "The action guard was not satisfied.",
         Code::ActionHandlerFailed => "The action handler could not produce an accepted result.",
@@ -2283,6 +2286,7 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::IngestionRunBlocked => "The ingestion run is blocked and refuses further chunks.",
         Code::IngestionRunNotOpen => "The ingestion run is not open for this transition.",
         Code::LookupUnresolved => "The lookup did not resolve exactly one record.",
+        Code::MembershipValidityOverlap => "Another active membership row for this key and principal overlaps this validity window. Give the new row a from timestamp after the earlier row ends, or end or deactivate the earlier row first.",
         Code::MutationConflict => "The mutation conflicts with current state.",
         Code::DevelopmentTaskAssertion => {
             "A production registry refuses task assertions issued in development."
@@ -2315,6 +2319,12 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::QueryInvalid => "The query request is invalid.",
         Code::RequestAccessReasonRequired => {
             "The access profile requires a valid Registry-Access-Reason header."
+        }
+        Code::RequestActingForInvalid => {
+            "The Registry-Acting-For header must appear once with a canonical lowercase UUID."
+        }
+        Code::RequestActingForNotApplicable => {
+            "Registry-Acting-For is only accepted for a direct person token on a grant bounded by membership sources keying on one Record type."
         }
         Code::RequestInvalid => "The request is invalid.",
         Code::RequestTimeout => "The request timed out.",
