@@ -3629,9 +3629,90 @@ class LeaseTest(unittest.TestCase):
                 clock, _ = setup()
                 installation = self.installation()
                 with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
-                    with self.assertRaisesRegex(OperationError, r"(?s)^Cannot acquire Lease .*cannot update resource"):
+                    with self.assertRaisesRegex(
+                        OperationError, r"(?s)^Cannot acquire Lease .*Role needs .*on Leases.*cannot update resource",
+                    ):
                         with installation.lock():
                             self.fail("The Lease was taken without permission.")
+                # The refusal names the verb and leaves the crashed holder's Lease in place.
+                self.assertIn(self.store.holder(), ("crashed-run", None))
+
+    def test_a_takeover_lost_to_another_operation_does_not_blame_the_role(self):
+        conflict = CommandFailed("kubectl replace failed", "Error from server (Conflict): the object has been modified")
+
+        def taken_first(body):
+            lease = copy.deepcopy(self.store.lease)
+            lease["spec"]["holderIdentity"] = "later-run"
+            self.store.store(lease)
+            return conflict
+
+        self.stale_lease()
+        self.store.fail("replace", taken_first)
+        clock, _ = clock_with()
+        installation = self.installation()
+        with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+            with self.assertRaises(OperationError) as raised:
+                with installation.lock():
+                    self.fail("The Lease was taken from another operation.")
+        message = str(raised.exception)
+        self.assertRegex(message, r"^Cannot acquire Lease directory-operator-lock\. Check for another operation")
+        self.assertIn("kubectl replace failed", message)
+        self.assertNotIn("Role needs", message)
+        self.assertEqual(self.store.holder(), "later-run")
+
+    def test_a_create_refused_for_a_missing_permission_names_the_role(self):
+        forbidden = ('Error from server (Forbidden): leases.coordination.k8s.io is forbidden: '
+                     'User "system:serviceaccount:pilot:operator" cannot create resource "leases"')
+        self.store.fail("create", CommandFailed(f"kubectl create failed with exit 1.\nLast error output:\n{forbidden}",
+                                                forbidden))
+        installation = self.installation()
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(
+                OperationError,
+                r'(?s)^Cannot acquire Lease .*Role needs create, get, update and delete on Leases.*cannot create resource',
+            ):
+                with installation.lock():
+                    self.fail("The command ran without a Lease.")
+        self.assertIsNone(self.store.lease)
+
+    def test_an_acquisition_that_cannot_read_the_existing_lease_names_the_read_error(self):
+        forbidden = ('Error from server (Forbidden): leases.coordination.k8s.io "directory-operator-lock" is forbidden: '
+                     'User "system:serviceaccount:pilot:operator" cannot get resource "leases"')
+        self.stale_lease()
+        self.store.fail("get", CommandFailed(f"kubectl get failed with exit 1.\nLast error output:\n{forbidden}", forbidden))
+        installation = self.installation()
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(OperationError) as raised:
+                with installation.lock():
+                    self.fail("The command ran without reading the Lease.")
+        message = str(raised.exception)
+        self.assertRegex(message, r"^Cannot acquire Lease directory-operator-lock\.")
+        self.assertIn("kubectl create failed", message)
+        self.assertIn('cannot get resource "leases"', message)
+        self.assertIn("Role needs", message)
+        self.assertEqual(self.store.holder(), "crashed-run")
+
+    def test_a_failed_acquisition_leaves_no_holder_for_fencing(self):
+        self.stale_lease()
+        self.store.fail("get", CommandFailed("kubectl get failed", "Error from server (Forbidden): read"))
+        installation = self.installation()
+        with redirect_stderr(io.StringIO()), self.assertRaises(OperationError):
+            with installation.lock():
+                self.fail("The command ran without reading the Lease.")
+        self.assertIsNone(installation.holder)
+
+    def test_a_lease_without_a_uid_is_never_mine(self):
+        installation = self.installation()
+        installation.holder = "this-run"
+        for uid in (None, ""):
+            with self.subTest(uid=uid):
+                installation.lease = {"metadata": {"uid": uid} if uid is not None else {}}
+                lease = {"metadata": copy.deepcopy(installation.lease["metadata"]),
+                         "spec": {"holderIdentity": "this-run"}}
+                self.assertFalse(installation.lease_is_mine(lease))
+        installation.lease = {"metadata": {"uid": "lease-uid"}}
+        self.assertTrue(installation.lease_is_mine({"metadata": {"uid": "lease-uid"},
+                                                    "spec": {"holderIdentity": "this-run"}}))
 
     def test_only_a_forbidden_renewal_at_acquisition_blames_the_role(self):
         for description, error, blamed in (
