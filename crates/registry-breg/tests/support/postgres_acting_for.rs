@@ -3877,11 +3877,8 @@ fn split_rebaser_project(proposal_targets: Value) -> Value {
         .iter_mut()
         .find(|grant| grant["action"] == "propose-facility")
         .expect("member proposal grant");
+    // The clone already holds rebase from the member entry above.
     grant.as_object_mut().unwrap().remove("party");
-    grant["operations"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("rebase"));
     grant["targets"] = proposal_targets;
     project["accessProfiles"]["member-rebaser"] = profile;
     project["recordTypes"]["membership"]["membership"]["profiles"]
