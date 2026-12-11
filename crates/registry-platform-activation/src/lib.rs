@@ -1045,6 +1045,46 @@ pub async fn default_trigger_grant(
         }))
 }
 
+/// The default privilege of the activation ledger's owner, the migration
+/// role, that grants this connection's role TRIGGER on the tables it creates
+/// in the ledger's schema, directly, through `PUBLIC`, or through a role this
+/// one belongs to. It is the grant [`default_trigger_grant`] reads from the
+/// migration role's side, read from the runtime role's side for a plan.
+///
+/// A connection that is the ledger's owner is the migration role itself:
+/// both credentials name one role, apply grants it nothing, and its own
+/// default privileges list TRIGGER for it, so it has none. Any other role,
+/// a member of the owner or a superuser included, is the split runtime role
+/// apply checks with [`default_trigger_grant`], so this reads it the same way.
+pub async fn default_trigger_grant_to_current_user(
+    client: &impl GenericClient,
+    layout: &Layout,
+) -> Result<Option<DefaultTriggerGrant>, Error> {
+    Ok(client
+        .query_opt(
+            "SELECT quote_ident(r.rolname),quote_ident(pg_get_userbyid(l.relowner)),
+               CASE WHEN d.defaclnamespace=0 THEN '' ELSE ' IN SCHEMA '||quote_ident(n.nspname) END,
+               CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
+             FROM pg_roles r CROSS JOIN pg_class l
+             JOIN pg_default_acl d ON d.defaclrole=l.relowner
+             CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+             LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
+             WHERE r.rolname=current_user AND l.oid=to_regclass($1) AND r.oid<>l.relowner
+               AND d.defaclobjtype='r' AND (d.defaclnamespace=0 OR d.defaclnamespace=l.relnamespace)
+               AND a.privilege_type='TRIGGER'
+               AND (a.grantee=0 OR pg_has_role(r.oid,a.grantee,'MEMBER'))
+             ORDER BY a.grantee=r.oid DESC,a.grantee=0 DESC,d.defaclnamespace DESC LIMIT 1",
+            &[&layout.ledger_relation],
+        )
+        .await?
+        .map(|row| DefaultTriggerGrant {
+            runtime_role: row.get(0),
+            migration_role: row.get(1),
+            scope: row.get(2),
+            grantee: row.get(3),
+        }))
+}
+
 /// Grant the runtime role access to product-owned objects while withholding
 /// writes to the activation and schema ledgers.
 pub async fn grant_runtime_role(
