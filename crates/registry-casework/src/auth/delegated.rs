@@ -184,12 +184,10 @@ impl CaseworkAuthenticator {
         policy_id: &str,
         source_profile: Option<&str>,
     ) -> Result<DelegatedStaffReader, AuthenticationError> {
-        let (caller, facts) = self.verify_caller(token).await?;
+        let binding = self.delegated_staff_readers.get(policy_id);
+        let (caller, facts) = self.verify_delegated_caller(token, binding).await?;
         let verified = &caller.token;
-        let binding = self
-            .delegated_staff_readers
-            .get(policy_id)
-            .ok_or(AuthenticationError::Profile(FailedCheck::AccessProfile))?;
+        let binding = binding.ok_or(AuthenticationError::Profile(FailedCheck::AccessProfile))?;
         let profile = self
             .profiles
             .get(&binding.profile)
@@ -330,6 +328,25 @@ impl CaseworkAuthenticator {
             ),
         })
     }
+}
+
+pub(super) fn matches_bound_actor(
+    verified: &VerifiedToken,
+    binding: &crate::DelegatedStaffReaderConfig,
+) -> bool {
+    let Some(issuer) = verified.claims.iss.as_deref() else {
+        return false;
+    };
+    let Ok(Some(client)) = verified.matched_client_id() else {
+        return false;
+    };
+    client == binding.client
+        && strict_actor(
+            verified.claims.extra.get("act"),
+            issuer,
+            &binding.actor_subject,
+        )
+        .is_ok()
 }
 
 fn strict_actor(
