@@ -730,6 +730,7 @@ fn the_caller_contract_refusals_name_their_stage() {
         (OidcError::IdTokenPresented, "refused/token-type"),
         (OidcError::IssuerNotConfigured, "refused/issuer"),
         (OidcError::DevelopmentAssertion, "refused/claims"),
+        (OidcError::DelegationNotAccepted, "refused/claims"),
         (OidcError::ActorKindConflict, "refused/actor-kind"),
         (OidcError::IdentityOnly, "refused/actor-kind"),
     ] {

@@ -921,42 +921,170 @@ async fn a_delegated_token_with_no_scope_is_not_identity_only() {
     }
 }
 
-/// A token the predicate rejects is settled exactly as [`IssuerSet::verify`]
-/// settles it: the same kind when admitted, the same refusal when not,
-/// identity-only included.
+/// A token carrying `act` is refused by [`IssuerSet::verify`] by default,
+/// even when its signature, issuer, audience, client and kind are valid.
+#[tokio::test]
+async fn verify_refuses_a_token_carrying_act() {
+    let set = delegating_entry(DeclaredKinds::None).await;
+    let token = delegated_token(json!({"registry_actor_kind": "human"}));
+    let refused = set
+        .verify(&token)
+        .await
+        .expect_err("verify refuses a delegated token carrying act");
+    assert!(
+        matches!(refused.error, OidcError::DelegationNotAccepted),
+        "{:?}",
+        refused.error
+    );
+    assert_eq!(refused.failed_check(), FailedCheck::Delegation);
+    assert!(refused.remedy.is_some());
+}
+
+/// A token carrying `may_act` is refused by [`IssuerSet::verify`] and by
+/// [`IssuerSet::verify_with_delegation`] alike.
+#[tokio::test]
+async fn verify_refuses_a_token_carrying_may_act() {
+    let set = delegating_entry(DeclaredKinds::None).await;
+    let token = delegated_token(json!({
+        "act": null,
+        "may_act": {"sub": "assistant-actor"},
+        "registry_actor_kind": "human",
+    }));
+    for refused in [
+        set.verify(&token)
+            .await
+            .expect_err("verify refuses may_act"),
+        set.verify_with_delegation(&token, &|_| true)
+            .await
+            .expect_err("verify_with_delegation refuses may_act"),
+    ] {
+        assert!(
+            matches!(refused.error, OidcError::DelegationNotAccepted),
+            "{:?}",
+            refused.error
+        );
+        assert_eq!(refused.failed_check(), FailedCheck::Delegation);
+    }
+}
+
+/// [`IssuerSet::verify_with_delegation`] refuses a token carrying `act` when
+/// the product's delegation predicate rejects it.
+#[tokio::test]
+async fn verify_with_delegation_refuses_act_the_predicate_rejects() {
+    let set = delegating_entry(DeclaredKinds::None).await;
+    let token = delegated_token(json!({"registry_actor_kind": "human"}));
+    let refused = set
+        .verify_with_delegation(&token, &|_| false)
+        .await
+        .expect_err("a rejected act token is refused");
+    assert!(
+        matches!(refused.error, OidcError::DelegationNotAccepted),
+        "{:?}",
+        refused.error
+    );
+    assert_eq!(refused.failed_check(), FailedCheck::Delegation);
+}
+
+/// [`IssuerSet::verify_with_delegation`] admits a token carrying `act` when
+/// the product's delegation predicate accepts it, settling it as a declared
+/// agent regardless of any copied `registry_actor_kind`.
+#[tokio::test]
+async fn verify_with_delegation_admits_act_the_predicate_accepts() {
+    let set = delegating_entry(DeclaredKinds::None).await;
+    let token = delegated_token(json!({"registry_actor_kind": "human"}));
+    let verified = set
+        .verify_with_delegation(&token, &|verified| {
+            verified
+                .claims
+                .extra
+                .get("act")
+                .and_then(|act| act.get("sub"))
+                .and_then(Value::as_str)
+                == Some("assistant-actor")
+        })
+        .await
+        .expect("an accepted act token is admitted");
+    assert_eq!(verified.kind, CallerKind::Declared(ActorKind::Agent));
+}
+
+/// A nested `act` claim is always refused, under [`IssuerSet::verify`] and
+/// under [`IssuerSet::verify_with_delegation`] even when the predicate would
+/// accept any token.
+#[tokio::test]
+async fn nested_act_is_refused_by_default() {
+    let set = delegating_entry(DeclaredKinds::None).await;
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let nested = delegated_token(json!({
+        "act": {"sub": "assistant-actor", "act": {"sub": "second-actor"}},
+        "registry_actor_kind": "human",
+    }));
+    let plain = set
+        .verify(&nested)
+        .await
+        .expect_err("verify refuses nested act");
+    assert!(
+        matches!(plain.error, OidcError::DelegationNotAccepted),
+        "{:?}",
+        plain.error
+    );
+    assert_eq!(plain.failed_check(), FailedCheck::Delegation);
+
+    let with_predicate = set
+        .verify_with_delegation(&nested, &|_| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        })
+        .await
+        .expect_err("verify_with_delegation refuses nested act before asking the predicate");
+    assert!(
+        matches!(with_predicate.error, OidcError::DelegationNotAccepted),
+        "{:?}",
+        with_predicate.error
+    );
+    assert_eq!(with_predicate.failed_check(), FailedCheck::Delegation);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// A token without `act` settles identically under [`IssuerSet::verify`] and
+/// [`IssuerSet::verify_with_delegation`], and a token carrying `act` that the
+/// predicate rejects is refused with [`OidcError::DelegationNotAccepted`],
+/// matching [`IssuerSet::verify`]'s default refusal.
 #[tokio::test]
 async fn a_token_the_predicate_rejects_settles_exactly_as_verify_does() {
-    let cases = [
+    let direct_cases = [
         // A contradicting claim against a declared kind.
         (
             DeclaredKinds::Issuer(ActorKind::Service),
-            delegated_token(json!({"registry_actor_kind": "human"})),
+            delegated_token(json!({"act": null, "registry_actor_kind": "human"})),
         ),
         // No scope and no declared kind: identity only.
-        (DeclaredKinds::None, delegated_token(json!({"scope": null}))),
+        (
+            DeclaredKinds::None,
+            delegated_token(json!({"act": null, "scope": null})),
+        ),
         // A claimed kind does not lift identity only.
         (
             DeclaredKinds::None,
-            delegated_token(json!({"scope": null, "registry_actor_kind": "agent"})),
+            delegated_token(json!({"act": null, "scope": null, "registry_actor_kind": "agent"})),
         ),
         // An unreadable kind claim.
         (
             DeclaredKinds::None,
-            delegated_token(json!({"registry_actor_kind": "robot"})),
+            delegated_token(json!({"act": null, "registry_actor_kind": "robot"})),
         ),
         // Admitted: a claimed kind, a declared kind, no kind.
         (
             DeclaredKinds::None,
-            delegated_token(json!({"registry_actor_kind": "human"})),
+            delegated_token(json!({"act": null, "registry_actor_kind": "human"})),
         ),
         (
             DeclaredKinds::Issuer(ActorKind::Service),
-            delegated_token(json!({})),
+            delegated_token(json!({"act": null})),
         ),
-        (DeclaredKinds::None, delegated_token(json!({}))),
+        (DeclaredKinds::None, delegated_token(json!({"act": null}))),
     ];
     let mut refused = 0;
-    for (declared, token) in cases {
+    for (declared, token) in direct_cases {
         let set = delegating_entry(declared.clone()).await;
         let plain = set.verify(&token).await;
         let rejected = set
@@ -980,8 +1108,26 @@ async fn a_token_the_predicate_rejects_settles_exactly_as_verify_does() {
     }
     assert_eq!(
         refused, 4,
-        "the contradicting, identity-only and unreadable cases"
+        "the contradicting, identity-only and unreadable direct cases"
     );
+
+    // Every token carrying `act` that the predicate rejects is refused with
+    // DelegationNotAccepted, matching verify's default refusal.
+    for declared in [
+        DeclaredKinds::None,
+        DeclaredKinds::Issuer(ActorKind::Service),
+    ] {
+        let set = delegating_entry(declared.clone()).await;
+        let token = delegated_token(json!({"registry_actor_kind": "human"}));
+        let plain = set.verify(&token).await.expect_err("verify refuses act");
+        let rejected = set
+            .verify_with_delegation(&token, &|_: &VerifiedToken| false)
+            .await
+            .expect_err("rejecting predicate refuses act");
+        assert!(matches!(plain.error, OidcError::DelegationNotAccepted));
+        assert!(matches!(rejected.error, OidcError::DelegationNotAccepted));
+        assert_eq!(plain.remedy, rejected.remedy, "{declared:?}");
+    }
 }
 
 /// The predicate is asked only about a token its entry verified, so a

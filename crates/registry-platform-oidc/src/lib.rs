@@ -1982,6 +1982,11 @@ pub enum OidcError {
     /// policy refuses development assertions.
     #[error("token was issued in the development posture")]
     DevelopmentAssertion,
+    /// The token carries an `act` or `may_act` delegation claim that this
+    /// service does not accept (including any nested `act`, any `may_act`, or
+    /// an `act` rejected by the product's delegation predicate).
+    #[error("delegated tokens are not accepted")]
+    DelegationNotAccepted,
     #[error("issuer must not be empty when an endpoint override is configured")]
     MissingIssuer,
     #[error("OIDC discovery and JWKS endpoint overrides are mutually exclusive")]
