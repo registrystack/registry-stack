@@ -4,10 +4,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Ajv2020 } from 'ajv/dist/2020.js'
+import { parse } from 'yaml'
 import { stageMainPlan } from './live/harness.ts'
 
 type ProjectPath = { path: string }
 type ServiceProject = ProjectPath | { projects: Record<string, ProjectPath> }
+type ServiceRole = { actorKind?: string; accessProfiles?: Record<string, string[]> }
+type DevPerson = { client: string; roles: string[] }
+type ProductProjectDocument = {
+  accessProfiles?: Record<string, { actorKind?: string; requesterClients?: string[] }>
+}
 
 test('the live service project stages one authored inventory with matching audiences', t => {
   const root = mkdtempSync(join(tmpdir(), 'rstack-ts-plan-test-'))
@@ -37,5 +43,80 @@ test('the live service project stages one authored inventory with matching audie
     const reference = 'projects' in entry ? entry.projects[product] : entry
     assert.equal(reference?.path, product)
     assert.ok(statSync(join(project, product)).isDirectory())
+  }
+})
+
+test('the live service plan admits every requester client named by staged product profiles', t => {
+  const root = mkdtempSync(join(tmpdir(), 'rstack-ts-plan-clients-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = stageMainPlan(root, 'http://127.0.0.1:8081')
+
+  const service = parse(readFileSync(join(project, 'service.yaml'), 'utf8')) as {
+    roles: Record<string, ServiceRole>
+  }
+  const dev = parse(readFileSync(join(project, 'dev.yaml'), 'utf8')) as {
+    people: Record<string, DevPerson>
+  }
+
+  // Products staged into plan-main whose authored project files declare
+  // accessProfiles maps. Documents and Messaging refuse startup when any
+  // profile requesterClient is missing from the runtime issuer allowedClients
+  // list built from dev.yaml people holding grants for that product.
+  const stagedProjects: Array<{ product: string; file: string; requiresRequesterClients: boolean }> = [
+    { product: 'breg', file: 'breg/registry.yaml', requiresRequesterClients: false },
+    { product: 'casework', file: 'casework/casework.yaml', requiresRequesterClients: false },
+    { product: 'documents', file: 'documents/documents.yaml', requiresRequesterClients: true },
+    { product: 'messaging', file: 'messaging/messaging.yaml', requiresRequesterClients: true },
+  ]
+
+  for (const { product, file, requiresRequesterClients } of stagedProjects) {
+    const document = parse(readFileSync(join(project, file), 'utf8')) as ProductProjectDocument
+    const profiles = document.accessProfiles ?? {}
+    assert.ok(Object.keys(profiles).length > 0, `${file} must declare accessProfiles`)
+
+    const admittedClients = new Set<string>()
+    for (const [personName, person] of Object.entries(dev.people)) {
+      for (const roleName of person.roles) {
+        const role = service.roles[roleName]
+        assert.ok(role, `dev.yaml person ${personName} references unknown role ${roleName}`)
+        const selected = role.accessProfiles?.[product]
+        if (!selected || selected.length === 0) continue
+        for (const profileName of selected) {
+          assert.ok(
+            Object.hasOwn(profiles, profileName),
+            `service.yaml role ${roleName} selects unknown ${product} profile ${profileName}`,
+          )
+          const profile = profiles[profileName]
+          if (profile?.actorKind && role.actorKind) {
+            assert.equal(
+              role.actorKind,
+              profile.actorKind,
+              `service.yaml role ${roleName} actorKind disagrees with ${product} profile ${profileName}`,
+            )
+          }
+          if (profile?.requesterClients && profile.requesterClients.length > 0) {
+            assert.ok(
+              profile.requesterClients.includes(person.client),
+              `dev.yaml person ${personName} uses client ${person.client}, which is not in ${product} profile ${profileName} requesterClients (${profile.requesterClients.join(', ')})`,
+            )
+          }
+        }
+        admittedClients.add(person.client)
+      }
+    }
+
+    let checkedClients = 0
+    for (const [profileName, profile] of Object.entries(profiles)) {
+      for (const client of profile.requesterClients ?? []) {
+        checkedClients += 1
+        assert.ok(
+          admittedClients.has(client),
+          `${product} profile ${profileName} names requesterClient ${client}, which no dev.yaml person with a ${product} role admits (admitted: ${[...admittedClients].sort().join(', ')})`,
+        )
+      }
+    }
+    if (requiresRequesterClients) {
+      assert.ok(checkedClients > 0, `${file} must declare at least one requesterClient`)
+    }
   }
 })
