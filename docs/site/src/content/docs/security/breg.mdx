@@ -261,14 +261,15 @@ later rounds that could replay that text.
 
 ### Acting for another party
 
-A verified person acting through a membership source can name one party on each request with `Registry-Acting-For: <uuid>`.
+A verified caller acting through a membership source (a person, service or agent, never a delegated token) can name one party on each request with `Registry-Acting-For: <uuid>`.
 Every governed BReg route either binds and enforces that header or refuses it explicitly (`BREG-SEC-297`).
 A shared route-layer gate rejects a malformed or repeated header with `400 request.acting-for-invalid` before any handler or database lookup runs, and fails closed with `400 request.acting-for-not-applicable` if any route succeeds without handling the header.
 Routes that never accept the header (discovery metadata, statistics, GIS, Import ingestion runs, external refresh source-change hooks, review completions, non-membership grants, and `GET /v1/acting-for/parties`) always refuse it with `400 request.acting-for-not-applicable`.
 
 On single-Proposal routes, header syntax, route-wide applicability, and route-wide party holding are checked before looking up the Proposal row (`BREG-SEC-298`).
 After lookup, a Proposal the caller cannot see under the named party answers `404 resource.not-found` identically to a Proposal that does not exist, preventing an existence oracle.
-A Proposal that records a party is visible to an owner-role caller only when the request names that same party through a membership-bounded grant, so neither a request without the header nor an owner grant with no membership boundary can move its targets to another party the caller also reaches.
+A Proposal that records a party is visible to an owner-role or membership-bounded caller only when the request names that same party through a membership-bounded grant, whatever the grant's `party`, so neither a request without the header nor an owner grant with no membership boundary can move its targets to another party the caller also reaches.
+A reviewer or steward whose grant is membership-bounded must therefore name the recorded party and hold a membership for it; a grant bounded by a different membership source cannot act on a Proposal that records a party.
 On a reviewer, steward, or system Apply, `changeContext.actingFor` is the party named at submission: the applying actor's own grant admits the Apply, BReg does not recheck the submitter's membership at that point, and the Apply records no `memberships` rows.
 A guard observation or Proposal target title read through a Get grant that cannot be narrowed to the named party is refused with `400 request.acting-for-not-applicable`, never read unnarrowed.
 Inside PostgreSQL, `registry.acting_for` is set transaction-locally with `set_config(..., true)` so it cannot leak across requests or after an aborted transaction on a pooled connection (`BREG-SEC-299`).
@@ -285,6 +286,7 @@ Committed Record history stores the represented party UUID in `changeContext.act
 Known limit: a delegate's rights come from the delegate's own access profile and membership row.
 BReg does not intersect those rights with what the represented party could do on their own.
 If a delegate profile grants an operation or field, any holder of an active in-window membership for that profile can exercise it for the named party.
+Sub-reads that run under a grant with no membership boundary, such as Record values in a review context or the reference checks a write makes, are not scoped to the named party, because that grant admits the caller whatever party is named.
 
 {/* Evidence: products/breg/contracts/security-invariant-matrix.yaml, BREG-SEC-297, BREG-SEC-298,
     BREG-SEC-299, BREG-SEC-300, BREG-SEC-301, BREG-SEC-302;

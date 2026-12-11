@@ -190,7 +190,7 @@ A Proposal has two parties.
 Its owner is the caller who filed it, recorded from the authenticated request.
 Its subject is the person it is about, named by an Action input.
 A Proposal grant written with `party: owner` admits only the owner, and one written with `party: subject` admits only the subject.
-A grant without `party` is bound to no party, as an officer's or reviewer's grant is.
+A grant without `party` is bound to no party, as an officer's or reviewer's grant is. It can also govern the caller who drafts a Proposal through it. On a Proposal that records an acting-for party, a membership-bounded grant must name that party whatever its `party` (see [Act for a named party](../breg-access/#act-for-a-named-party)).
 
 The Action names its subject's input under `execution.proposal.subject`:
 
