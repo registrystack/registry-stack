@@ -1009,7 +1009,51 @@ class JobLifecycleTest(unittest.TestCase):
         stderr = io.StringIO()
         with redirect_stderr(stderr):
             self.assertEqual(self.installation().job("status", DIGEST), (self.report, DIGEST))
-        self.assertIn("NetworkPolicy status-test", stderr.getvalue())
+        self.assertIn("NetworkPolicy status-test was not removed. Kubernetes removes it with Job status-test",
+                      stderr.getvalue())
+        self.assertIn("synthetic removal failure", stderr.getvalue())
+
+    def test_the_owner_reference_patch_is_bound_to_the_policy_uid(self):
+        installation = self.installation()
+        installation.job("status", DIGEST)
+        patched = [call.args for call in installation.kubectl.call_args_list if call.args[0] == "patch"]
+        self.assertEqual(len(patched), 1)
+        self.assertEqual(patched[0][:3], ("patch", "networkpolicy", "status-test"))
+        body = json.loads(patched[0][-1])
+        self.assertEqual(body, {"metadata": {
+            "uid": "policy-uid",
+            "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "status-test", "uid": "job-uid"}],
+        }})
+
+    def test_a_job_without_a_network_policy_checks_the_lease_before_it_is_created(self):
+        installation = self.installation()
+        installation.render_job.return_value = ({"kind": "Job", "metadata": {"name": "status-test"}}, None, DIGEST)
+        with (
+            redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(OperationError, "Lease directory-operator-lock .*another operation"),
+        ):
+            with installation.lock():
+                lease = copy.deepcopy(self.store.lease)
+                lease["spec"]["holderIdentity"] = "later-run"
+                self.store.store(lease)
+                installation.job("status", DIGEST)
+        self.assertNotIn("Job", self.created_kinds)
+
+    def test_an_unowned_policy_that_was_not_removed_is_not_said_to_go_with_its_job(self):
+        def taken_over():
+            lease = copy.deepcopy(self.store.lease)
+            lease["spec"]["holderIdentity"] = "later-run"
+            self.store.store(lease)
+
+        self.on_policy_create = taken_over
+        self.delete_error = ("networkpolicy", "synthetic removal failure")
+        installation = self.installation()
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(OperationError):
+            with installation.lock():
+                installation.job("status", DIGEST)
+        self.assertIn("NetworkPolicy status-test was not removed. No Job owns it", stderr.getvalue())
+        self.assertNotIn("Kubernetes removes it", stderr.getvalue())
         self.assertIn("synthetic removal failure", stderr.getvalue())
 
     def test_job_timeout_keeps_the_lease_and_network_policy(self):
@@ -1161,7 +1205,8 @@ class JobLifecycleTest(unittest.TestCase):
             pass
         deletes = [entry for entry in installation.kubectl.call_args_list if entry.args[0] == "delete"]
         self.assertEqual(len(deletes), 1)
-        self.assertEqual(json.loads(deletes[0].kwargs["data"])["preconditions"], {"uid": "lease-uid-1", "resourceVersion": "1"})
+        # Version 2 is the Lease as the renewal at acquisition stored it.
+        self.assertEqual(json.loads(deletes[0].kwargs["data"])["preconditions"], {"uid": "lease-uid-1", "resourceVersion": "2"})
 
     def test_failed_job_whose_logs_cannot_be_read_holds_the_lease(self):
         self.args.operator_reference = "CHANGE-1"
@@ -2876,10 +2921,11 @@ class LeaseTest(unittest.TestCase):
         installation.lease_seconds = 0.3
         with installation.lock():
             import time as real_time
+            # The first replace is the renewal that confirms the Lease at acquisition.
             deadline = real_time.monotonic() + 10
-            while [verb for verb, _ in self.store.calls].count("replace") < 2 and real_time.monotonic() < deadline:
+            while [verb for verb, _ in self.store.calls].count("replace") < 3 and real_time.monotonic() < deadline:
                 real_time.sleep(0.05)
-            renewals = [verb for verb, _ in self.store.calls].count("replace")
+            renewals = [verb for verb, _ in self.store.calls].count("replace") - 1
         self.assertGreaterEqual(renewals, 2)
         self.assertIsNone(self.store.lease)
 
@@ -3057,7 +3103,8 @@ class LeaseTest(unittest.TestCase):
 
         def broken_once(once=False):
             calls.append(once)
-            if len(calls) == 1:
+            # The first call is the renewal at acquisition. The thread's first fails.
+            if len(calls) == 2:
                 raise KeyError("spec")
             return True
 
@@ -3066,9 +3113,9 @@ class LeaseTest(unittest.TestCase):
         with redirect_stderr(stderr), installation.lock():
             import time as real_time
             deadline = real_time.monotonic() + 10
-            while len(calls) < 2 and real_time.monotonic() < deadline:
+            while len(calls) < 3 and real_time.monotonic() < deadline:
                 real_time.sleep(0.05)
-        self.assertGreaterEqual(len(calls), 2)
+        self.assertGreaterEqual(len(calls), 3)
         self.assertIn("was not renewed", stderr.getvalue())
 
     def test_held_lease_taken_by_another_run_is_reported_as_such(self):
@@ -3429,6 +3476,138 @@ class LeaseTest(unittest.TestCase):
                 installation.kubectl("get", "jobs")
         self.assertGreater(sum(slept), 60)
         self.assertLessEqual(sum(slept), 300)
+
+    def take_lease_away(self, **metadata):
+        """Another operation took the Lease over, or a copy of it replaced the original."""
+        lease = copy.deepcopy(self.store.lease)
+        lease["metadata"].update(metadata)
+        if not metadata:
+            lease["spec"]["holderIdentity"] = "later-run"
+        self.store.store(lease)
+
+    def test_a_role_without_lease_update_is_refused_before_any_change(self):
+        forbidden = (
+            'Error from server (Forbidden): leases.coordination.k8s.io "directory-operator-lock" is forbidden: '
+            'User "system:serviceaccount:pilot:operator" cannot update resource "leases" in API group '
+            '"coordination.k8s.io" in the namespace "pilot"'
+        )
+        self.store.fail("replace", CommandFailed(f"kubectl replace failed with exit 1.\nLast error output:\n{forbidden}", forbidden))
+        installation = self.installation()
+        installation.releases = Mock(return_value=[])
+        with redirect_stderr(io.StringIO()), self.assertRaisesRegex(
+            OperationError,
+            r"(?s)^Cannot acquire Lease directory-operator-lock\..*Role needs get and update on Leases.*"
+            r'cannot update resource "leases"',
+        ):
+            with installation.lock():
+                installation.stop()
+        installation.releases.assert_not_called()
+        self.assertEqual(self.created, [])
+        self.assertEqual([verb for verb, _ in self.store.calls], ["create", "get", "replace", "delete"])
+        # The Lease this run created is removed, so the next run need not wait for it to expire.
+        self.assertIsNone(self.store.lease)
+
+    def test_stop_checks_the_lease_before_it_reads_the_release(self):
+        installation = self.installation()
+        installation.releases = Mock(return_value=[])
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "Lease directory-operator-lock .*another operation"):
+                with installation.lock():
+                    self.take_lease_away()
+                    installation.stop()
+        installation.releases.assert_not_called()
+
+    def test_removing_the_upgrade_record_checks_the_lease_first(self):
+        installation = self.installation()
+        removed = []
+
+        def kubectl(command, *args, data=None, **kwargs):
+            if command == "delete" and "/configmaps/" in args[1]:
+                removed.append(args[1])
+                return ""
+            return self.kubectl(command, *args, data=data, **kwargs)
+
+        installation.kubectl.side_effect = kubectl
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "Lease directory-operator-lock .*another operation"):
+                with installation.lock():
+                    self.take_lease_away()
+                    installation.remove_upgrade_record({"metadata": {"uid": "record-uid"}})
+        self.assertEqual(removed, [])
+
+    def test_the_coordinator_activation_receipt_checks_the_lease_first(self):
+        self.args.bundle_manifest_sha256 = "c" * 64
+        self.args.coordinator_database_id = "workflows-db"
+        installation = self.installation()
+        active = {"activationId": "initial", "databaseId": "workflows-db", "packageDigest": DIGEST,
+                  "roleMode": "split", "posture": "production"}
+        job = {"kind": "Job", "metadata": {"name": "directory-coordinator-apply",
+                                           "annotations": {"registrystack.org/review": "reviewed"}}}
+        retained = {"metadata": {**job["metadata"], "namespace": "pilot", "uid": "job-uid"},
+                    "status": {"conditions": [{"type": "Complete", "status": "True"}]}}
+        report = {"ok": True, "command": "apply", "workflowsDigest": DIGEST, "activation": active}
+        installation.render_job = Mock(return_value=(job, None, DIGEST))
+        installation.bundle_configmap = Mock(return_value=None)
+
+        def kubectl(command, *args, data=None, **kwargs):
+            if command == "get" and args[0] == "job":
+                return json.dumps(retained)
+            if command == "logs":
+                return json.dumps(report)
+            return self.kubectl(command, *args, data=data, **kwargs)
+
+        installation.kubectl.side_effect = kubectl
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "Lease directory-operator-lock .*another operation"):
+                with installation.lock():
+                    self.take_lease_away()
+                    installation.coordinator_activation_evidence(DIGEST, active)
+        self.assertEqual(self.created, [])
+
+    def test_fencing_refuses_a_lease_recreated_under_the_same_holder(self):
+        installation = self.installation()
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OperationError, "Lease directory-operator-lock .*was lost"):
+                with installation.lock():
+                    # A person deleted the Lease and restored a copy, which the
+                    # API server stored as a new object with a new uid.
+                    self.take_lease_away(uid="restored-uid")
+                    installation.create_upgrade_record({"version": "1"})
+        self.assertEqual(self.created, [])
+
+    def test_renewal_never_writes_a_lease_another_operation_holds(self):
+        installation = self.installation()
+        with redirect_stderr(io.StringIO()):
+            with installation.lock():
+                self.take_lease_away()
+                replaces = [verb for verb, _ in self.store.calls].count("replace")
+                self.assertFalse(installation.renew_lease(once=True))
+                self.assertEqual([verb for verb, _ in self.store.calls].count("replace"), replaces)
+                self.assertEqual(installation.lease_lost, "was lost: another operation holds it")
+        self.assertEqual(self.store.holder(), "later-run")
+
+    def test_a_takeover_that_cannot_read_the_lease_names_the_read_error(self):
+        forbidden = "Error from server (Forbidden): synthetic read refusal"
+        refused = CommandFailed(f"kubectl get failed with exit 1.\nLast error output:\n{forbidden}", forbidden)
+        conflict = CommandFailed("kubectl replace failed", "Error from server (Conflict): the object has been modified")
+
+        def refuse_reads(_body=None):
+            self.store.fail("get", refused)
+            return conflict
+
+        for description, setup in (
+            ("after the wait", lambda: clock_with(lambda seconds: refuse_reads())),
+            ("after a refused replace", lambda: (self.store.fail("replace", refuse_reads), clock_with())[1]),
+        ):
+            with self.subTest(description=description):
+                self.store = FakeLease()
+                self.stale_lease()
+                clock, _ = setup()
+                installation = self.installation()
+                with patch("stack_operator.time", clock), redirect_stderr(io.StringIO()):
+                    with self.assertRaisesRegex(OperationError, r"(?s)^Cannot acquire Lease .*synthetic read refusal"):
+                        with installation.lock():
+                            self.fail("The Lease was taken without reading it.")
 
     def test_release_retries_a_lost_connection(self):
         installation = self.installation()

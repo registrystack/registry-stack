@@ -687,16 +687,21 @@ class Installation:
                 self.lease = self.take_over(existing, refusal)
                 sent = self.taken_at
         self.renewed_at = sent
-        if time.monotonic() - sent >= self.lease_seconds / 3:
-            # A slow write or a re-read after a lost response left the Lease
-            # older than a renewal interval. Renew it now, so fencing and the
-            # renewal thread start from a Lease this run just confirmed.
-            try:
-                renewed = self.renew_lease(once=True)
-            except OperationError as error:
-                raise OperationError(f"{refusal} {error}") from error
-            if not renewed:
-                raise OperationError(f"{refusal} Lease {name} {self.lease_lost}.")
+        # Renew once before any change. Fencing and the renewal thread then
+        # start from a Lease this run just confirmed, even after a slow write
+        # or a re-read after a lost response, and a Role that cannot update
+        # Leases is refused here rather than at the first renewal, when the
+        # operation may already have stopped the products.
+        try:
+            renewed = self.renew_lease(once=True)
+        except OperationError as error:
+            self.release_lease(failed=True)
+            raise OperationError(
+                f"{refusal} Lease {name} could not be renewed. The operator's Role needs get and update on Leases. "
+                f"{error}"
+            ) from error
+        if not renewed:
+            raise OperationError(f"{refusal} Lease {name} {self.lease_lost}.")
 
     def take_over(self, lease, refusal):
         """Take a Lease over only after its holder left it unchanged for a full duration."""
@@ -720,7 +725,7 @@ class Installation:
         try:
             current = self.read_lease()
         except OperationError as error:
-            raise refusal from error
+            raise OperationError(f"{refusal} {error}") from error
         if current is None:
             document = self.lease_body(lease, **spec)
             document["metadata"] = {"name": name, "namespace": self.args.namespace}
@@ -741,8 +746,8 @@ class Installation:
             # response may still have stored this replace.
             try:
                 taken = self.read_lease()
-            except OperationError:
-                raise refusal from error
+            except OperationError as read_error:
+                raise OperationError(f"{refusal} {error} {read_error}") from error
             if taken is None or (taken.get("spec") or {}).get("holderIdentity") != self.holder:
                 raise refusal from error
         print(f"registry-stack: Lease {name} taken over from a holder that stopped renewing it.", file=sys.stderr)
@@ -759,8 +764,8 @@ class Installation:
         except OperationError as error:
             try:
                 created = self.read_lease()
-            except OperationError:
-                raise refusal from error
+            except OperationError as read_error:
+                raise OperationError(f"{refusal} {error} {read_error}") from error
             if created is None or (created.get("spec") or {}).get("holderIdentity") != self.holder:
                 raise refusal from error
             return created
@@ -878,7 +883,8 @@ class Installation:
             # Lease holder may remove one, or a run that lost the Lease while
             # it waited could cut the database egress of the new holder's Job.
             self.fence()
-            self.remove_policy(name, name, policy["metadata"].get("uid"))
+            owned = bool(policy["metadata"].get("ownerReferences"))
+            self.remove_policy(name, name, policy["metadata"].get("uid"), owned=owned)
 
     def hold_lease(self):
         """Keep the Lease without an expiry for the Job whose outcome is uncertain."""
@@ -1043,7 +1049,7 @@ class Installation:
                     raise OperationError(f"Kubernetes did not return the uid of NetworkPolicy {policy['metadata']['name']}.")
                 self.fence()
             except OperationError:
-                self.remove_policy(policy["metadata"]["name"], name, policy_uid)
+                self.remove_policy(policy["metadata"]["name"], name, policy_uid, owned=False)
                 raise
         # If creation times out, the Job might still exist. Leave the lock for
         # the operator until Kubernetes and the product ledger agree.
@@ -1059,7 +1065,9 @@ class Installation:
             raise
         if policy:
             reference = {"apiVersion": "batch/v1", "kind": "Job", "name": name, "uid": created["metadata"]["uid"]}
-            patch = {"metadata": {"ownerReferences": [reference]}}
+            # The uid makes the patch a precondition: it applies only to the
+            # policy this run created, never to a same-named replacement.
+            patch = {"metadata": {"uid": policy_uid, "ownerReferences": [reference]}}
             self.kubectl(
                 "patch", "networkpolicy", policy["metadata"]["name"], "--type", "merge", "-p", json.dumps(patch)
             )
@@ -1080,7 +1088,7 @@ class Installation:
                 "Inspect the Job and product ledger before unlocking."
             )
         if policy:
-            self.remove_policy(policy["metadata"]["name"], name, policy_uid)
+            self.remove_policy(policy["metadata"]["name"], name, policy_uid, owned=True)
         output = self.kubectl("logs", f"job/{name}", "--container", f"{product}ctl")
         label = "BReg" if product == "breg" else "Coordinator"
         report = decode_job_report(output, kind, name, label)
@@ -1182,15 +1190,17 @@ class Installation:
             if "(NotFound)" not in (error.stderr or ""):
                 raise
 
-    def remove_policy(self, policy, job, uid):
+    def remove_policy(self, policy, job, uid, *, owned):
         """Remove the operation's database egress once its Job has a known outcome."""
         try:
             self.delete_policy(policy, uid)
         except OperationError as error:
-            print(
-                f"registry-stack: NetworkPolicy {policy} was not removed. Kubernetes removes it with Job {job}. {error}",
-                file=sys.stderr,
-            )
+            if owned:
+                cleanup = f"Kubernetes removes it with Job {job}."
+            else:
+                cleanup = (f"No Job owns it, so Kubernetes does not remove it. Delete it with "
+                           f"`kubectl delete networkpolicy {policy}` once no operation is running.")
+            print(f"registry-stack: NetworkPolicy {policy} was not removed. {cleanup} {error}", file=sys.stderr)
 
     def require_no_ordinary_coordinator(self, values):
         coordinator = values.get("coordinator", {})
