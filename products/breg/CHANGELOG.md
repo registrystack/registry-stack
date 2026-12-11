@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- BREAKING: BReg refuses an access token that carries `cnf` with HTTP 401
+  under the `sender-constraint` check, because it checks no proof of
+  possession. A token carrying `may_act`, a nested `act`, or an `act` that is
+  not a single non-empty object is refused at verification with HTTP 401
+  under the `delegation` check, before the `trustedActors` match is asked.
+  An `act` naming a client's trusted actor is admitted as before.
+
 ## 0.58.0
 
 - `recordTypes.<id>.accessLog.subjectField` may name an optional
