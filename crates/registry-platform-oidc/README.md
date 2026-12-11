@@ -19,16 +19,17 @@ OIDC discovery, JWKS caching, and JWT verification for registry services.
   or issuer, else the kind claim, else `Unspecified`, and refuses a claim that
   contradicts the declaration. `refuse_identity_only` refuses a scopeless token
   unless the operator declared its kind (a kind the token claims itself does not
-  lift that rule). `IssuerSet::verify` refuses any token carrying `act` or
-  `may_act` with `OidcError::DelegationNotAccepted` through
-  `refuse_delegated_token`, which direct `TokenVerifier` callers share.
-  `IssuerSet::verify_with_delegation` lets a product that declares delegation
-  supply a predicate evaluated only after the matching entry verifies a token
-  carrying a single non-empty, non-nested `act` object (and no `may_act`),
-  settling matching delegated tokens as a declared `Agent` regardless of copied
-  or declared kind and exempting them from `refuse_identity_only`, while
-  refusing every other `act` or `may_act` token with
-  `OidcError::DelegationNotAccepted`. A verifier whose access-token type set
+  lift that rule). `TokenVerifier::verify`, `TokenVerifier::verify_with_peer_policy`,
+  and `IssuerSet::verify` all refuse any access token carrying `act` or
+  `may_act` by default with `OidcError::DelegationNotAccepted` through the
+  shared `refuse_delegated_token` helper. `IssuerSet::verify_with_delegation`
+  is the only entry point for a product that declares delegation: it evaluates
+  its predicate only after the matching entry verifies a token carrying a
+  single non-empty, non-nested `act` object (and no `may_act`), settling
+  matching delegated tokens as a declared `Agent` regardless of copied or
+  declared kind and exempting them from `refuse_identity_only`, while refusing
+  every other `act` or `may_act` token with `OidcError::DelegationNotAccepted`.
+  A verifier whose access-token type set
   holds `JWT` refuses a token that carries an ID-token marker.
 - Typed exact task-grant status bindings and operator-pinned status clients
   for any task authority; the consuming product supplies each authority's

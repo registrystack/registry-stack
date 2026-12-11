@@ -97,13 +97,15 @@ file, and renders the result.
   by token exchange is not checked, because the exchanged token takes its claims from the
   assertion, not from the client that presents it.
 - **Exchange-capable clients stay out of non-delegating products.** A machine client holding a
-  token-exchange grant that is admitted by `allowedClients` (including `allowedClients: unrestricted`)
+  token-exchange grant (including a `sessionExchangeClients` entry for any product outside its
+  `products` list) that is admitted by `allowedClients` (including `allowedClients: unrestricted`)
   of any product that does not declare delegation is refused with
   `identity.deployment.delegating-client-not-allowed`, except where the product itself declares
-  that exchange (its session exchange clients, an institutional-grant exchange profile on that
-  product, or the product being that exchange's bootstrap audience). Remove the client from that
-  product's `allowedClients` (or list explicit clients instead of `unrestricted`), or use a client
-  without a token-exchange grant. Only BReg (with `trustedActors`) and Casework (with
+  that exchange (its listed `sessionExchangeClients`, an exchange profile on that product whose
+  mapping cannot emit `act` or `may_act`, namely `institutional-grant` or `first-party`, or the
+  product being that exchange's bootstrap audience). Remove the client from that product's
+  `allowedClients` (or list explicit clients instead of `unrestricted`), or use a client without a
+  token-exchange grant. Only BReg (with `trustedActors`) and Casework (with
   `delegatedStaffReaders`) may set `declaresDelegation: true` in their identity facts, and every
   other product is refused at read time with `identity.facts.delegation-unsupported`.
 - **Lists are sets.** A repeated item in a list of either file, such as a scope, a required claim, a

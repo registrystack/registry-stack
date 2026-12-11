@@ -74,6 +74,10 @@ fn session_exchange_case() -> Case {
         "  - staff-portal\n",
         "  - staff-portal\n  - citizen-product-exchange\n",
     );
+    case.facts[1].1 = case.facts[1].1.replace(
+        "allowedClients: unrestricted",
+        "allowedClients:\n  - field-agent\n  - task-agent",
+    );
     case.facts.push((
         "casework".into(),
         r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
@@ -408,6 +412,8 @@ fn external_session_exchange_grants_enforce_all_seven_agreement_checks_g1_throug
     );
 
     // G4: audience mismatch in both directions (missing product and extra product).
+    // Omitting `documents` from `products` while `documents` still admits the
+    // session exchange client also triggers `delegating-client-not-allowed`.
     assert_eq!(
         refusal_codes(run_session_projection_with(
             SESSION_EXCHANGE_RUNTIME,
@@ -415,8 +421,13 @@ fn external_session_exchange_grants_enforce_all_seven_agreement_checks_g1_throug
             &json!({}),
             false,
         )),
-        vec!["identity.session.exchange-grant-audience"]
+        vec![
+            "identity.session.exchange-grant-audience",
+            "identity.deployment.delegating-client-not-allowed",
+        ]
     );
+    // Listing `evidence`, which neither appears in the session runtime nor
+    // admits the session exchange client, reports both diagnostics.
     assert_eq!(
         refusal_codes(run_session_projection_with(
             SESSION_EXCHANGE_RUNTIME,
@@ -425,7 +436,10 @@ fn external_session_exchange_grants_enforce_all_seven_agreement_checks_g1_throug
             &json!({}),
             false,
         )),
-        vec!["identity.session.exchange-grant-audience"]
+        vec![
+            "identity.deployment.client-not-admitted",
+            "identity.session.exchange-grant-audience",
+        ]
     );
 
     // G5: scope mismatch in both directions (extra requested scope and missing requested scope).
@@ -565,14 +579,46 @@ fn external_session_exchange_grants_enforce_all_seven_agreement_checks_g1_throug
             "accessProfiles": {"evidence": ["task-invoke"]}
         }
     });
-    let codes = refusal_codes(run_session_projection_with(
-        SESSION_EXCHANGE_RUNTIME,
-        &DEFAULT_EXCHANGE_CLIENT_ENTRY
+    let codes = {
+        let mut c = session_exchange_case();
+        c.facts[1].1 = c.facts[1].1.replace(
+            "  - task-agent\n",
+            "  - task-agent\n  - citizen-product-exchange\n",
+        );
+        let facts: Vec<_> = c
+            .facts
+            .iter()
+            .map(|(label, value)| Source {
+                label,
+                bytes: value.as_bytes(),
+            })
+            .collect();
+        let entry = DEFAULT_EXCHANGE_CLIENT_ENTRY
             .replace("[breg, casework, documents]", "[breg, casework, documents, evidence]")
-            .replace("roles: []", "roles: [delegated-applicant]"),
-        &exchange_profile_role,
-        true,
-    ));
+            .replace("roles: []", "roles: [delegated-applicant]");
+        let deployment_template = format!("{}{entry}", c.deployment);
+        let (deployment, service) = role_documents(&deployment_template, &facts);
+        let service = merge_service_roles(service, &exchange_profile_role);
+        refusal_codes(generate_with_session_runtime_enforcement(
+            &Inputs {
+                deployment: Source {
+                    label: "deployment.yaml",
+                    bytes: &deployment,
+                },
+                service: Source {
+                    label: "service.yaml",
+                    bytes: &service,
+                },
+                facts: &facts,
+                public_jwks: &c.jwks,
+            },
+            Some(Source {
+                label: "session.yaml",
+                bytes: SESSION_EXCHANGE_RUNTIME.as_bytes(),
+            }),
+            true,
+        ))
+    };
     assert!(
         codes.contains(&"identity.deployment.exchange-not-interactive".to_owned()),
         "{codes:?}"
@@ -4695,6 +4741,134 @@ accessProfiles:
             .contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
         "Casework with a non-bootstrap audience must refuse task-agent in allowedClients"
     );
+}
+
+#[test]
+fn a_first_party_exchange_profile_is_exempt_on_the_product_that_declares_it() {
+    // A product that declares a first-party exchange profile (which cannot emit
+    // `act` or `may_act`) admits its own exchange client, even with
+    // `allowedClients: unrestricted`, while another non-delegating product that
+    // admits that client is still refused.
+    let mut c = case();
+    c.facts[1].1 = c.facts[1].1.replace(
+        "    mapping: institutional-grant",
+        "    mapping: first-party\n    projectedClaims:\n      district: string",
+    );
+    c.run()
+        .expect("a first-party exchange profile is exempt on the product that declares it");
+
+    c.facts.push((
+        "documents".into(),
+        r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: documents
+issuer: https://id.registry.example
+audience: urn:documents:example
+allowedClients:
+  - task-agent
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: read
+    scopes: [documents:read]
+    requesterClients: [task-agent]
+"#
+        .to_owned(),
+    ));
+    assert!(
+        c.refusal()
+            .contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
+        "another non-delegating product admitting the first-party exchange client must be refused"
+    );
+}
+
+#[test]
+fn a_session_exchange_client_admitted_by_an_unlisted_non_delegating_product_is_refused() {
+    let run_with_extra_fact = |extra_product: &str, extra_fact: &str| {
+        let mut c = session_exchange_case();
+        c.facts.push((extra_product.into(), extra_fact.to_owned()));
+        let exchange_entry = "\nsessionExchangeClients:\n  - id: citizen-product-exchange\n    identityProvider: https://upstream.example/issuer\n    products: [breg, casework, documents]\n    roles: []\n";
+        let facts_sources: Vec<_> = c
+            .facts
+            .iter()
+            .map(|(label, value)| Source {
+                label,
+                bytes: value.as_bytes(),
+            })
+            .collect();
+        let deployment_template = format!("{}{exchange_entry}", c.deployment);
+        let (deployment, service) = role_documents(&deployment_template, &facts_sources);
+        generate_with_session_runtime_enforcement(
+            &Inputs {
+                deployment: Source {
+                    label: "deployment.yaml",
+                    bytes: &deployment,
+                },
+                service: Source {
+                    label: "service.yaml",
+                    bytes: &service,
+                },
+                facts: &facts_sources,
+                public_jwks: &c.jwks,
+            },
+            Some(Source {
+                label: "session.yaml",
+                bytes: SESSION_EXCHANGE_RUNTIME.as_bytes(),
+            }),
+            session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
+        )
+    };
+
+    // 1. Unlisted non-delegating product naming citizen-product-exchange in allowedClients -> refused.
+    let named = r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: messaging
+issuer: https://id.registry.example
+audience: urn:messaging:example
+allowedClients:
+  - citizen-product-exchange
+claims:
+  registry_actor_kind: string
+accessProfiles:
+  - id: send
+    scopes: [messaging:send]
+"#;
+    let err = run_with_extra_fact("messaging", named).expect_err("named unlisted product refused");
+    let codes: Vec<_> = err
+        .report()
+        .expect("report")
+        .diagnostics()
+        .iter()
+        .map(|d| d.code.clone())
+        .collect();
+    assert!(
+        codes.contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
+        "expected delegating-client-not-allowed, got {codes:?}"
+    );
+
+    // 2. Unlisted non-delegating product with allowedClients: unrestricted -> refused.
+    let unrestricted = named.replace(
+        "allowedClients:\n  - citizen-product-exchange",
+        "allowedClients: unrestricted",
+    );
+    let err = run_with_extra_fact("messaging", &unrestricted)
+        .expect_err("unrestricted unlisted product refused");
+    let codes: Vec<_> = err
+        .report()
+        .expect("report")
+        .diagnostics()
+        .iter()
+        .map(|d| d.code.clone())
+        .collect();
+    assert!(
+        codes.contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
+        "expected delegating-client-not-allowed for unrestricted, got {codes:?}"
+    );
+
+    // 3. Unlisted non-delegating product admitting only other clients -> accepted.
+    let excluded = named.replace("citizen-product-exchange", "case-portal");
+    run_with_extra_fact("messaging", &excluded)
+        .expect("unlisted product excluding the session exchange client is accepted");
 }
 
 #[test]

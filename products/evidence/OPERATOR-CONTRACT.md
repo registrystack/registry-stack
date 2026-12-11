@@ -772,8 +772,8 @@ For native Registry Session sign-in kinds, a service function opens verifier
 sessions as the signed-in resident through Session `asCaller` (`product:
 evidence-oid4vp` on a dedicated verifier audience), giving per-resident session
 binding, status polling, rate limits, and audit pseudonyms. Standalone portals
-outside Session can use an RFC 8693 delegated token whose `sub` is the
-resident. External Session sign-in kinds keep a shared service actor configured
+outside Session use a non-delegated resident token whose `sub` is the resident
+(tokens carrying an `act` or `may_act` claim are refused with HTTP 401). External Session sign-in kinds keep a shared service actor configured
 under `applicantTokens.issuers` (`actorKind: service` or `clientActorKinds`,
 with a non-empty `sub`), which binds no resident at the session level, until
 external product-token exchange grants enforce scopes. When a shared service
