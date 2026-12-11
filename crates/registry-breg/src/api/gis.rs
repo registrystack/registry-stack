@@ -55,6 +55,9 @@ pub(crate) fn routes() -> Router<Arc<HttpService>> {
             &format!("{GIS_ROOT}/collections/{{collection}}/items"),
             get(items),
         )
+        .route_layer(axum::middleware::from_fn(
+            super::acting_for::refuse_not_applicable_layer,
+        ))
 }
 
 async fn landing(

@@ -61,6 +61,7 @@ pub(crate) struct ExternalOrder {
 #[derive(Clone, Debug)]
 pub(crate) enum ExternalViewError {
     Concealed,
+    ActingForNotHeld,
     InvalidCursor,
     Incomplete,
     Unavailable,
@@ -139,15 +140,20 @@ pub(super) fn routes(registry: &CompiledRegistry) -> Router<Arc<HttpService>> {
             .values()
             .any(|projection| projection.mode == ExternalProjectionMode::Indexed)
         {
+            let source_changes = Router::new()
+                .route(
+                    "/v1/external-refresh-plans/{plan}/source-changes",
+                    post(admit_source_change),
+                )
+                .route_layer(axum::middleware::from_fn(
+                    super::acting_for::refuse_not_applicable_layer,
+                ));
             app = app
                 .route(
                     "/v1/external-views/{view}/{link}/records/{root}/refresh",
                     post(root_refresh),
                 )
-                .route(
-                    "/v1/external-refresh-plans/{plan}/source-changes",
-                    post(admit_source_change),
-                );
+                .merge(source_changes);
         }
     }
     app
@@ -171,6 +177,11 @@ async fn refresh_body<T: serde::de::DeserializeOwned>(
     decode_refresh_body(&bytes)
 }
 
+enum RootContextError {
+    Refused(FailedCheck),
+    ActingFor(super::acting_for::ActingForBindingError),
+}
+
 fn root_context(
     service: &HttpService,
     view: &ExternalViewSource,
@@ -178,7 +189,7 @@ fn root_context(
     access_profile: Option<String>,
     claims: &VerifiedRequestClaims,
     headers: &HeaderMap,
-) -> Result<AuthorizedRequestContext, FailedCheck> {
+) -> Result<AuthorizedRequestContext, RootContextError> {
     let route = service
         .registry
         .routes()
@@ -189,19 +200,29 @@ fn root_context(
                 && route.operation == operation
                 && read_path_for_route(service, route).is_none()
         })
-        .ok_or(FailedCheck::AccessProfile)?;
+        .ok_or(RootContextError::Refused(FailedCheck::AccessProfile))?;
     let mut options = QueryOptions::default();
     options.parsed.access_profile = access_profile;
-    let authorised = authorize_route_with_reason(service, route, claims, &options).map_err(
+    let mut authorised = authorize_route_with_reason(service, route, claims, &options).map_err(
         |error| match error {
-            RouteAdmissionError::Refused(refusal) => refusal.check,
-            RouteAdmissionError::Ambiguous(_) => FailedCheck::AccessProfile,
+            RouteAdmissionError::Refused(refusal) => RootContextError::Refused(refusal.check),
+            RouteAdmissionError::Ambiguous(_) => {
+                RootContextError::Refused(FailedCheck::AccessProfile)
+            }
         },
     )?;
+    if let Err(error) = super::acting_for::bind_record_acting_for(
+        &service.registry,
+        &mut authorised,
+        claims,
+        headers,
+    ) {
+        return Err(RootContextError::ActingFor(error));
+    }
     let mut context = authorised.context;
     context
         .bind_access_attribution(authorised.response_entity, headers)
-        .map_err(|_| FailedCheck::Delegation)?;
+        .map_err(|_| RootContextError::Refused(FailedCheck::Delegation))?;
     Ok(context)
 }
 
@@ -582,7 +603,10 @@ async fn handle(
         headers,
     ) {
         Ok(context) => context,
-        Err(check) => return concealed(check),
+        Err(RootContextError::Refused(check)) => return concealed(check),
+        Err(RootContextError::ActingFor(error)) => {
+            return super::acting_for::acting_for_binding_problem(&error);
+        }
     };
     let profile = context.selected_profile();
     if context.purpose() != Some(projection.purpose.as_str()) {
@@ -670,6 +694,7 @@ async fn handle(
 fn external_view_problem(error: ExternalViewError) -> Response {
     match error {
         ExternalViewError::Concealed => concealed(FailedCheck::Visibility),
+        ExternalViewError::ActingForNotHeld => super::acting_for::acting_for_not_held(),
         ExternalViewError::InvalidCursor => cursor_invalid(),
         ExternalViewError::Incomplete => fixed_problem(ProblemCode::ExternalViewIncomplete),
         ExternalViewError::Unavailable => unavailable(),

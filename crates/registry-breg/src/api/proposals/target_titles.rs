@@ -75,9 +75,13 @@ impl ProposalTargetRead<'_> {
             let Some(id) = item["input"][&input.api_name].as_str() else {
                 continue;
             };
-            if let Some((request, api_name)) =
-                self.title_read(target, id, authority.common.access_profile(), correlation)
-            {
+            if let Some((request, api_name)) = self.title_read(
+                target,
+                id,
+                authority.common.access_profile(),
+                authority.common.acting_for(),
+                correlation,
+            ) {
                 title_fields.push((targets.len(), api_name));
                 reads.push(request);
             }
@@ -140,6 +144,7 @@ impl ProposalTargetRead<'_> {
         entity: &str,
         id: &str,
         profile: &str,
+        acting_for: Option<Uuid>,
         correlation: &RequestCorrelation,
     ) -> Option<(RecordReadRequest, &str)> {
         let route = self
@@ -153,6 +158,14 @@ impl ProposalTargetRead<'_> {
             QueryOptions::for_admission(Some(&format!("accessProfile={profile}"))).ok()?;
         let mut surface =
             authorize_route_with_reason(self.service, route, self.claims, &options).ok()?;
+        if let Some(party) = acting_for {
+            if crate::acting_for::grant_supports_acting_for(
+                &self.service.registry,
+                crate::membership::boundaries(surface.entity, surface.context.selected_profile()),
+            ) {
+                surface.context = surface.context.with_acting_for(Some(party));
+            }
+        }
         surface
             .context
             .bind_access_attribution(surface.response_entity, self.headers)

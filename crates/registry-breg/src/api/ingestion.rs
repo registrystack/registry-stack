@@ -122,6 +122,51 @@ async fn admit_ingestion<'a>(
             .await);
         }
     };
+    if route.operation == Operation::Import {
+        super::acting_for::mark_acting_for_handled();
+        match crate::acting_for::parse_acting_for_header(headers) {
+            Ok(None) => {}
+            Ok(Some(party)) => {
+                let refused_context = surface.context.clone().with_acting_for(Some(party));
+                return Err(audited_mutation_refusal(
+                    mutations,
+                    route,
+                    &refused_context,
+                    None,
+                    super::acting_for::acting_for_not_applicable(),
+                    correlation,
+                )
+                .await);
+            }
+            Err(crate::acting_for::ActingForHeaderError::Invalid) => {
+                return Err(audited_mutation_refusal(
+                    mutations,
+                    route,
+                    &surface.context,
+                    None,
+                    super::acting_for::acting_for_invalid(),
+                    correlation,
+                )
+                .await);
+            }
+        }
+    } else if let Err(error) =
+        super::acting_for::bind_record_acting_for(&service.registry, &mut surface, claims, headers)
+    {
+        let refused_context = surface
+            .context
+            .clone()
+            .with_acting_for(super::acting_for::acting_for_binding_party(&error));
+        return Err(audited_mutation_refusal(
+            mutations,
+            route,
+            &refused_context,
+            None,
+            super::acting_for::acting_for_binding_problem(&error),
+            correlation,
+        )
+        .await);
+    }
     if let Err(refusal) =
         validate_ingestion_access_reason(route.operation, &mut surface.context, headers)
     {
@@ -773,6 +818,7 @@ fn ingestion_problem(error: IngestionServiceError) -> Response {
         | IngestionServiceError::InvalidTimerWindow { .. } => invalid_request(),
         IngestionServiceError::RequestInvalidAt(location) => invalid_request_at(&location),
         IngestionServiceError::PreconditionFailed => precondition_failed(),
+        IngestionServiceError::ActingForNotHeld => super::acting_for::acting_for_not_held(),
         IngestionServiceError::NotFound => concealed(FailedCheck::Visibility),
         IngestionServiceError::ProfileMismatch => refusal_problem(
             ProblemCode::IngestionProfileMismatch,

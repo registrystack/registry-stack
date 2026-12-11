@@ -31,12 +31,13 @@ pub(in crate::api) async fn add_form(
     let Ok(selected) = selected_profile(raw_query.as_deref()) else {
         return concealed(FailedCheck::Visibility);
     };
-    let (action, mut authority) = match authorize_target(
+    let (action, authority) = match authorize_target(
         &service,
         mutations,
         id,
         &claims,
         selected.as_deref(),
+        &headers,
         ProposalOperation::Add,
         HttpMethod::Post,
         &correlation,
@@ -46,19 +47,6 @@ pub(in crate::api) async fn add_form(
         Ok(admitted) => admitted,
         Err(response) => return response,
     };
-    if let Err(response) = bind_proposal_acting_for(
-        &service,
-        mutations,
-        &mut authority,
-        &claims,
-        &headers,
-        HttpMethod::Post,
-        &correlation,
-    )
-    .await
-    {
-        return response;
-    }
     if let Err(error) = mutations.proposal_visible(id, &authority).await {
         return answers::visibility_refusal(
             mutations,

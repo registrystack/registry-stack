@@ -658,6 +658,87 @@ impl PostgresRecordMutationService {
 
     /// Read only the stable route and ownership metadata. The handler must
     /// admit the operation first, and the transaction rechecks authority.
+    /// Verify before any Proposal ID lookup whether the caller holds `party`
+    /// under at least one applicable route-level Proposal grant. Returning
+    /// `Ok(false)` lets the caller receive `403 acting-for.not-held` without
+    /// consulting `registry_proposal_state`, preventing an existence oracle.
+    pub(crate) async fn verify_any_proposal_acting_for_held(
+        &self,
+        authorities: &[ProposalAuthority],
+        party: Uuid,
+    ) -> Result<bool, MutationError> {
+        if authorities.is_empty() {
+            return Ok(false);
+        }
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
+        for authority in authorities {
+            let mut candidate = authority.clone();
+            candidate.common = candidate.common.with_acting_for(Some(party));
+            let outcome = {
+                match self
+                    .coordinator
+                    .begin_proposal_transaction(guard.client(), &candidate)
+                    .await
+                {
+                    Ok(guarded) => {
+                        guarded
+                            .commit()
+                            .await
+                            .map_err(|_| MutationError::Unavailable)?;
+                        Ok(true)
+                    }
+                    Err(MutationError::ActingForNotHeld) => Ok(false),
+                    Err(error) => Err(error),
+                }
+            };
+            if outcome? {
+                guard.disarm();
+                return Ok(true);
+            }
+        }
+        guard.disarm();
+        Ok(false)
+    }
+
+    /// Verify whether the caller holds `authority.common.acting_for()` under
+    /// one specific Proposal's grant.
+    pub(crate) async fn verify_proposal_acting_for_held(
+        &self,
+        authority: &ProposalAuthority,
+    ) -> Result<bool, MutationError> {
+        if authority.common.acting_for().is_none() {
+            return Ok(true);
+        }
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
+        let outcome = match self
+            .coordinator
+            .begin_proposal_transaction(guard.client(), authority)
+            .await
+        {
+            Ok(guarded) => {
+                guarded
+                    .commit()
+                    .await
+                    .map_err(|_| MutationError::Unavailable)?;
+                Ok(true)
+            }
+            Err(MutationError::ActingForNotHeld) => Ok(false),
+            Err(error) => Err(error),
+        };
+        guard.disarm();
+        outcome
+    }
+
     pub(crate) async fn proposal_route_target(
         &self,
         id: Uuid,

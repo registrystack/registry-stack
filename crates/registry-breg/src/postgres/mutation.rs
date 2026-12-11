@@ -41,6 +41,7 @@ pub(super) const REQUEST_ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) enum ActionTargetMembershipObservation {
     Authorized,
     OutsideBoundary,
+    ActingForNotHeld,
     Withheld,
     Missing,
 }
@@ -158,6 +159,7 @@ pub enum IngestionServiceError {
         not_after_field: String,
     },
     PreconditionFailed,
+    ActingForNotHeld,
     NotFound,
     ProfileMismatch,
     RunNotOpen,
@@ -459,6 +461,48 @@ impl PostgresRecordMutationService {
         result
     }
 
+    pub(crate) async fn verify_action_acting_for_held(
+        &self,
+        context: &AuthorizedActionContext,
+    ) -> Result<(), MutationError> {
+        let Some(party) = context.acting_for() else {
+            return Ok(());
+        };
+        let claims = strict_action_context(context, context.action_id())?;
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
+        let guarded = super::begin_action_transaction(
+            guard.client(),
+            self.lock_key,
+            self.lock_timeout,
+            &self.expected,
+            &claims,
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+        let held = super::verify_target_acting_for_held(
+            guarded.transaction(),
+            claims.access_profile(),
+            claims.target_memberships(),
+            party,
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+        guarded
+            .commit()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        guard.disarm();
+        if !held {
+            return Err(MutationError::ActingForNotHeld);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn observe_action_target_membership(
         &self,
         context: &AuthorizedRequestContext,
@@ -484,6 +528,19 @@ impl PostgresRecordMutationService {
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+        if let Some(party) = claims.acting_for() {
+            let held = super::verify_boundaries_acting_for_held(
+                guarded.transaction(),
+                claims.access_profile(),
+                memberships,
+                party,
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+            if !held {
+                return Ok(ActionTargetMembershipObservation::ActingForNotHeld);
+            }
+        }
         let predicates = memberships
             .iter()
             .map(|boundary| {
@@ -901,6 +958,73 @@ impl PostgresRecordMutationService {
         ingestion_context_reference(&self.expected.database_id, claims)
     }
 
+    fn ingestion_acting_for_reference(
+        &self,
+        claims: &ClaimContext,
+    ) -> Result<Option<String>, IngestionServiceError> {
+        claims
+            .acting_for()
+            .map(|party| {
+                crate::audit::acting_for_reference(
+                    &self.audit.profile().key_hasher(),
+                    &self.expected.activation_id,
+                    party,
+                )
+                .map_err(|_| IngestionServiceError::Unavailable)
+            })
+            .transpose()
+    }
+
+    async fn verify_ingestion_acting_for_in_tx(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        entity_id: &str,
+        claims: &ClaimContext,
+    ) -> Result<(), IngestionServiceError> {
+        let Some(party) = claims.acting_for() else {
+            return Ok(());
+        };
+        let entity = self
+            .registry
+            .entities()
+            .get(entity_id)
+            .ok_or(IngestionServiceError::RequestInvalid)?;
+        let held = super::verify_record_acting_for_held(tx, entity, claims.access_profile(), party)
+            .await
+            .map_err(|_| IngestionServiceError::Unavailable)?;
+        if !held {
+            return Err(IngestionServiceError::ActingForNotHeld);
+        }
+        Ok(())
+    }
+
+    async fn verify_ingestion_acting_for_held(
+        &self,
+        entity_id: &str,
+        claims: &ClaimContext,
+    ) -> Result<(), IngestionServiceError> {
+        if claims.acting_for().is_none() {
+            return Ok(());
+        }
+        let mut client = self.client().await?;
+        let transaction = begin_record_transaction(
+            &mut client,
+            self.lock_key,
+            self.lock_timeout,
+            &self.expected,
+            claims,
+        )
+        .await
+        .map_err(|_| IngestionServiceError::Unavailable)?;
+        self.verify_ingestion_acting_for_in_tx(transaction.transaction(), entity_id, claims)
+            .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|_| IngestionServiceError::Unavailable)?;
+        Ok(())
+    }
+
     /// Whether the verified caller is the one that created `run`: the issuer
     /// that verified the caller's token and its principal.
     fn created_by(
@@ -1156,6 +1280,7 @@ impl PostgresRecordMutationService {
         };
         ingestion_store::validate_new_run(&run)
             .map_err(|_| IngestionServiceError::RequestInvalid)?;
+        let acting_for_reference = self.ingestion_acting_for_reference(&claims)?;
         let request_correlation = correlation.request_id().to_string();
         // The request entry is accepted before the run is opened: an audit
         // outage refuses the creation instead of opening a run nobody
@@ -1171,6 +1296,7 @@ impl PostgresRecordMutationService {
                     entity_id: &run.entity_id,
                     profile_id: &run.profile_id,
                     principal_reference: &run.created_principal_reference,
+                    acting_for_reference: acting_for_reference.as_deref(),
                     correlation: &request_correlation,
                 },
             )
@@ -1192,6 +1318,8 @@ impl PostgresRecordMutationService {
         .await
         .map_err(|_| IngestionServiceError::Unavailable)?;
         let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
+        self.verify_ingestion_acting_for_in_tx(tx, &run.entity_id, &claims)
+            .await?;
         let mut run = run;
         let mut authority_records = Vec::new();
         if through_import {
@@ -1233,6 +1361,7 @@ impl PostgresRecordMutationService {
             &record,
             &self.expected.package_digest,
             &record.created_principal_reference,
+            acting_for_reference.as_deref(),
             Some(&request_correlation),
         );
         attempt.reach_commit();
@@ -1286,6 +1415,8 @@ impl PostgresRecordMutationService {
                 IngestionRunStatus::parse(value).ok_or(IngestionServiceError::RequestInvalid)?,
             ),
         };
+        self.verify_ingestion_acting_for_held(&query.entity_id, &claims)
+            .await?;
         let client = self.client().await?;
         let after = match query.after_run_id {
             None => None,
@@ -1384,6 +1515,8 @@ impl PostgresRecordMutationService {
         .await
         .map_err(|_| IngestionServiceError::Unavailable)?;
         let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
+        self.verify_ingestion_acting_for_in_tx(tx, entity_id, &claims)
+            .await?;
         let run = self.visible_run(tx, context, entity_id, run_id).await?;
         if run.profile_id != claims.access_profile() {
             return Err(IngestionServiceError::ProfileMismatch);
@@ -1425,6 +1558,7 @@ impl PostgresRecordMutationService {
         let Some(principal) = claims.principal() else {
             return Err(IngestionServiceError::RequestInvalid);
         };
+        let acting_for_reference = self.ingestion_acting_for_reference(&claims)?;
         let request_correlation = correlation.request_id().to_string();
         // The request entry is accepted before the run is read or closed: an
         // audit outage leaves the run open and resumable.
@@ -1440,12 +1574,15 @@ impl PostgresRecordMutationService {
                     profile_id: claims.access_profile(),
                     principal_reference: &self
                         .ingestion_principal_reference(principal, claims.caller_issuer())?,
+                    acting_for_reference: acting_for_reference.as_deref(),
                     correlation: &request_correlation,
                 },
             )
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?,
         );
+        self.verify_ingestion_acting_for_held(entity_id, &claims)
+            .await?;
         let mut client = self.client().await?;
         let run = self
             .visible_run(&**client, context, entity_id, run_id)
@@ -1474,6 +1611,8 @@ impl PostgresRecordMutationService {
         .await
         .map_err(|_| IngestionServiceError::Unavailable)?;
         let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
+        self.verify_ingestion_acting_for_in_tx(tx, entity_id, &claims)
+            .await?;
         let cancelled =
             ingestion_store::cancel_run(tx, run.run_id, IngestionAttemptOutcome::Refused)
                 .await
@@ -1484,6 +1623,7 @@ impl PostgresRecordMutationService {
             &cancelled,
             &self.expected.package_digest,
             &cancelled.created_principal_reference,
+            acting_for_reference.as_deref(),
             Some(&request_correlation),
         );
         attempt.reach_commit();
@@ -1530,6 +1670,9 @@ impl PostgresRecordMutationService {
         }
         let principal_reference =
             self.ingestion_principal_reference(principal, claims.caller_issuer())?;
+        let acting_for_reference = self.ingestion_acting_for_reference(&claims)?;
+        self.verify_ingestion_acting_for_held(&input.entity_id, &claims)
+            .await?;
         let client = self.client().await?;
         let run = ingestion_store::load_run(&**client, input.run_id)
             .await
@@ -1622,6 +1765,7 @@ impl PostgresRecordMutationService {
                         entity_id: &run.entity_id,
                         profile_id: &run.profile_id,
                         principal_reference: &principal_reference,
+                        acting_for_reference: acting_for_reference.as_deref(),
                         correlation: &request_correlation,
                     },
                 )
@@ -1639,6 +1783,8 @@ impl PostgresRecordMutationService {
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?;
             let tx: &tokio_postgres::Transaction<'_> = disclosure_transaction.transaction();
+            self.verify_ingestion_acting_for_in_tx(tx, &run.entity_id, &claims)
+                .await?;
             let stored = ingestion_store::load_chunk(tx, run.run_id, input.chunk_index)
                 .await
                 .map_err(|_| IngestionServiceError::Unavailable)?
@@ -1717,6 +1863,7 @@ impl PostgresRecordMutationService {
                 &run,
                 input.chunk_index,
                 &principal_reference,
+                acting_for_reference.as_deref(),
                 Some(&request_correlation),
             );
             // The attempt row above moved the run's last-attempt marker, so
@@ -1774,6 +1921,7 @@ impl PostgresRecordMutationService {
                         entity_id: &run.entity_id,
                         profile_id: &run.profile_id,
                         principal_reference: &principal_reference,
+                        acting_for_reference: acting_for_reference.as_deref(),
                         correlation: &request_correlation,
                     },
                 )
@@ -1833,6 +1981,7 @@ impl PostgresRecordMutationService {
                 &audited_run,
                 &active.0,
                 &run.created_principal_reference,
+                acting_for_reference.as_deref(),
                 Some(&request_correlation),
             );
             attempt.reach_commit();
@@ -2080,12 +2229,17 @@ impl PostgresRecordMutationService {
                         Some(IngestionServiceError::RequestInvalidAt(location)),
                     ),
                     MutationError::MembershipPreconditionFailed
-                    | MutationError::MembershipWriteOutsideBoundary
-                    | MutationError::ActingForNotHeld => {
+                    | MutationError::MembershipWriteOutsideBoundary => {
                         crate::correlation::record_refusal_check(
                             registry_platform_authcommon::FailedCheck::Membership, correlation,
                         );
                         (IngestionAttemptOutcome::Refused, Some(IngestionServiceError::PreconditionFailed))
+                    }
+                    MutationError::ActingForNotHeld => {
+                        crate::correlation::record_refusal_check(
+                            registry_platform_authcommon::FailedCheck::Membership, correlation,
+                        );
+                        (IngestionAttemptOutcome::Refused, Some(IngestionServiceError::ActingForNotHeld))
                     }
                     MutationError::PreconditionFailed
                     | MutationError::ProposalTargetChanged
@@ -2093,6 +2247,7 @@ impl PostgresRecordMutationService {
                     | MutationError::ProposalGuardFailed(_)
                     | MutationError::ProposalReviewResultMismatch
                     | MutationError::Conflict
+                    | MutationError::MembershipValidityOverlap
                     | MutationError::ProposalUniqueConflict
                     | MutationError::ProposalRejected
                     | MutationError::ProposalSubjectNotCaller
@@ -2224,6 +2379,7 @@ impl PostgresRecordMutationService {
         };
         let principal_reference =
             self.ingestion_principal_reference(principal, claims.caller_issuer())?;
+        let acting_for_reference = self.ingestion_acting_for_reference(&claims)?;
         let request_correlation = correlation.request_id().to_string();
         // The request entry is accepted before the run or the stored chunk is
         // read: an audit outage refuses the recovery instead of releasing a
@@ -2239,12 +2395,15 @@ impl PostgresRecordMutationService {
                     entity_id,
                     profile_id: claims.access_profile(),
                     principal_reference: &principal_reference,
+                    acting_for_reference: acting_for_reference.as_deref(),
                     correlation: &request_correlation,
                 },
             )
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?,
         );
+        self.verify_ingestion_acting_for_held(entity_id, &claims)
+            .await?;
         let client = self.client().await?;
         let run = self
             .visible_run(&**client, context, entity_id, run_id)
@@ -2279,6 +2438,8 @@ impl PostgresRecordMutationService {
         .await
         .map_err(|_| IngestionServiceError::Unavailable)?;
         let tx: &tokio_postgres::Transaction<'_> = transaction.transaction();
+        self.verify_ingestion_acting_for_in_tx(tx, entity_id, &claims)
+            .await?;
         let stored = ingestion_store::load_chunk(tx, run.run_id, chunk_index)
             .await
             .map_err(|_| IngestionServiceError::Unavailable)?
@@ -2324,6 +2485,7 @@ impl PostgresRecordMutationService {
             &run,
             stored.chunk_index,
             &principal_reference,
+            acting_for_reference.as_deref(),
             Some(&request_correlation),
         );
         attempt.reach_commit();

@@ -2572,6 +2572,38 @@ pub(crate) async fn verify_record_acting_for_held(
 /// Checks inside an active action or proposal transaction that the caller
 /// currently holds an active, in-window membership for `party` in every
 /// membership source named on `target_memberships`.
+pub(crate) async fn verify_boundaries_acting_for_held(
+    transaction: &tokio_postgres::Transaction<'_>,
+    profile: &str,
+    boundaries: &[crate::model::CompiledMembershipBoundary],
+    party: Uuid,
+) -> std::result::Result<bool, tokio_postgres::Error> {
+    let mut sources = BTreeSet::new();
+    for boundary in boundaries {
+        sources.insert(boundary.membership_entity.as_str());
+    }
+    if sources.is_empty() {
+        return Ok(false);
+    }
+    for source in sources {
+        let helper = crate::membership::target_function_name(profile, source);
+        let held: bool = transaction
+            .query_one(
+                &format!(
+                    "SELECT registry_context.{}($1)",
+                    crate::generated_ddl::quote_identifier(&helper)
+                ),
+                &[&party],
+            )
+            .await?
+            .try_get(0)?;
+        if !held {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) async fn verify_target_acting_for_held(
     transaction: &tokio_postgres::Transaction<'_>,
     profile: &str,

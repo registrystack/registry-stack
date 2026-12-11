@@ -633,6 +633,24 @@ impl PostgresExternalViewService {
             .set_statement_budget(budget)
             .await
             .map_err(|_| ExternalViewError::Unavailable)?;
+        if let Some(party) = claims.acting_for() {
+            let entity = self
+                .registry
+                .entities()
+                .get(claims.entity_id())
+                .ok_or(ExternalViewError::Unavailable)?;
+            let held = super::verify_record_acting_for_held(
+                transaction.transaction(),
+                entity,
+                claims.access_profile(),
+                party,
+            )
+            .await
+            .map_err(|_| ExternalViewError::Unavailable)?;
+            if !held {
+                return Err(ExternalViewError::ActingForNotHeld);
+            }
+        }
         Ok(transaction)
     }
 
@@ -1329,6 +1347,7 @@ fn log_refresh<T>(
     let reason = match outcome {
         Ok(Ok(_)) => return,
         Ok(Err(ExternalViewError::Concealed)) => "concealed",
+        Ok(Err(ExternalViewError::ActingForNotHeld)) => "acting-for-not-held",
         Ok(Err(ExternalViewError::InvalidCursor)) => "invalid-cursor",
         Ok(Err(ExternalViewError::Incomplete)) => "incomplete",
         Ok(Err(ExternalViewError::Unavailable)) => "unavailable",

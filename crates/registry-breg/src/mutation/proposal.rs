@@ -1623,17 +1623,24 @@ impl MutationTransaction {
             } else {
                 None
             };
-        let membership = if input.authority.locks_membership() {
-            self.lock_apply_memberships(
-                tx,
-                registry,
-                action,
-                input.authority,
-                input.proposal_id.ok_or(MutationError::InvalidRequest)?,
+        let (membership, write_audited_memberships) = if input.authority.locks_membership() {
+            (
+                self.lock_apply_memberships(
+                    tx,
+                    registry,
+                    action,
+                    input.authority,
+                    input.proposal_id.ok_or(MutationError::InvalidRequest)?,
+                )
+                .await?,
+                Vec::new(),
             )
-            .await?
         } else {
-            None
+            (
+                None,
+                self.lock_write_memberships(tx, registry, action, &input)
+                    .await?,
+            )
         };
         let existing = if let Some(id) = input.proposal_id {
             let document =
@@ -2750,9 +2757,10 @@ impl MutationTransaction {
             disclosure,
             bound_subject.as_deref(),
             added_form_entry,
-            membership
-                .as_ref()
-                .map_or_else(Vec::new, ProposalMembershipLocks::audited_memberships),
+            membership.as_ref().map_or_else(
+                || write_audited_memberships.clone(),
+                ProposalMembershipLocks::audited_memberships,
+            ),
         )?;
         // A write records which message and which side, never its text.
         let entry = match message_id {
@@ -3303,6 +3311,161 @@ impl MutationTransaction {
             sources,
             audited,
         }))
+    }
+
+    async fn lock_write_memberships(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        action: &CompiledAction,
+        input: &ProposalMutationInput<'_>,
+    ) -> Result<Vec<crate::audit::AuditedMembershipRow>, MutationError> {
+        use super::membership::{keys_for_row, MembershipLocks};
+
+        let authorities: Vec<&ProposalAuthority> = std::iter::once(input.authority)
+            .chain(input.rebase_start_authority)
+            .filter(|authority| !authority.target_memberships().is_empty())
+            .collect();
+        if authorities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let document = match input.proposal_id {
+            Some(id) => {
+                match proposal_store::load_document(tx, id, proposal_store::DocumentLock::None)
+                    .await
+                {
+                    Ok(document) => Some(document),
+                    Err(MutationError::PreconditionFailed) => return Ok(Vec::new()),
+                    Err(error) => return Err(error),
+                }
+            }
+            None => None,
+        };
+        let values = input
+            .input
+            .as_ref()
+            .or_else(|| document.as_ref().and_then(|doc| doc.input.as_ref()));
+        let mut needed = BTreeSet::new();
+        let mut collected: Vec<(&str, &crate::model::CompiledMembershipBoundary, Uuid)> =
+            Vec::new();
+        let mut record_targets: BTreeSet<(String, Uuid)> = BTreeSet::new();
+        if let Some(doc) = &document {
+            record_targets.extend(doc.input_targets.iter().cloned());
+        }
+        if let Some(values) = values {
+            if let Ok(targets) = input_targets(action, values) {
+                record_targets.extend(targets);
+            }
+        }
+        for authority in &authorities {
+            let profile = authority.common.access_profile();
+            if let Some(party) = authority.common.acting_for() {
+                for boundary in authority.target_memberships().values().flatten() {
+                    MembershipLocks::collect(&mut needed, profile, boundary, Some(party));
+                    collected.push((profile, boundary, party));
+                }
+                continue;
+            }
+            for (entity_id, record_id) in &record_targets {
+                let boundaries = authority.target_membership(entity_id);
+                if boundaries.is_empty() {
+                    continue;
+                }
+                let mut needs_row = false;
+                for boundary in boundaries {
+                    if boundary.field == crate::membership::CANONICAL_ID {
+                        MembershipLocks::collect(&mut needed, profile, boundary, Some(*record_id));
+                        collected.push((profile, boundary, *record_id));
+                    } else {
+                        needs_row = true;
+                    }
+                }
+                if needs_row {
+                    if let (Some(doc), Some(entity)) =
+                        (&document, registry.entities().get(entity_id))
+                    {
+                        if authority
+                            .install_target(
+                                tx,
+                                registry,
+                                doc.proposal_id,
+                                u32::try_from(doc.header.submission_version).unwrap_or(0),
+                                ProposalTargetPhase::Inspection,
+                                entity_id,
+                                *record_id,
+                                Operation::Get,
+                                &proposal_read_fields(action, entity_id),
+                                None,
+                                None,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            if let Ok(row) = load_proposal_row(tx, entity, *record_id, false).await
+                            {
+                                let keys = keys_for_row(boundaries, Some(*record_id), &row.data);
+                                for (boundary, key) in boundaries.iter().zip(keys) {
+                                    if let Some(key) = key {
+                                        MembershipLocks::collect(
+                                            &mut needed,
+                                            profile,
+                                            boundary,
+                                            Some(key),
+                                        );
+                                        collected.push((profile, boundary, key));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(values) = values {
+                for effect in &action.effects {
+                    if effect.operation != Operation::Create {
+                        continue;
+                    }
+                    let boundaries = authority.target_membership(&effect.target.entity_id);
+                    if boundaries.is_empty() {
+                        continue;
+                    }
+                    for mutation in &effect.mutations {
+                        if let crate::model::CompiledPlanMutation::Set {
+                            field,
+                            value: crate::model::CompiledPlanValue::FromInput { input: input_id },
+                        } = mutation
+                        {
+                            if let Some(key) = values
+                                .get(input_id)
+                                .and_then(Value::as_str)
+                                .and_then(|text| Uuid::parse_str(text).ok())
+                            {
+                                for boundary in boundaries.iter().filter(|b| b.field == *field) {
+                                    MembershipLocks::collect(
+                                        &mut needed,
+                                        profile,
+                                        boundary,
+                                        Some(key),
+                                    );
+                                    collected.push((profile, boundary, key));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if needed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let locks = MembershipLocks::acquire(tx, needed).await?;
+        let mut audited = BTreeSet::new();
+        for (profile, boundary, key) in collected {
+            if let Some(row) = locks.locked_row(profile, boundary, Some(key)) {
+                audited.insert(row);
+            }
+        }
+        Ok(audited.into_iter().collect())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4149,6 +4312,9 @@ impl MutationTransaction {
             "effectDigest":submission.get::<_,String>(0),
             "review":review,"application":application
         });
+        if let Some(party) = document.header.acting_for_party {
+            value["actingFor"] = json!(party);
+        }
         // Read attestation metadata from the requested version's own snapshot.
         // Do not load another version's subject, frozen answers, or attestation.
         if let Some(guards) = submission.get::<_, Option<Value>>(2) {

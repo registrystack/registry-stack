@@ -3,10 +3,12 @@
 //! HTTP admission helpers for `Registry-Acting-For` and the
 //! `GET /v1/acting-for/parties` handler.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use axum::extract::{Extension, RawQuery, State};
+use axum::extract::{Extension, RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_oidc::ActorKind;
@@ -26,8 +28,66 @@ use super::{
     HttpService, ReadServiceError, RecordReadRefusal, VerifiedRequestClaims,
 };
 
-const DEFAULT_PARTIES_LIMIT: u16 = 50;
 const MAX_PARTIES_LIMIT: u16 = 200;
+
+tokio::task_local! {
+    static ACTING_FOR_HANDLED: AtomicBool;
+}
+
+/// Record that the current route handler explicitly bound or refused the
+/// request's `Registry-Acting-For` header.
+pub(super) fn mark_acting_for_handled() {
+    let _ = ACTING_FOR_HANDLED.try_with(|handled| handled.store(true, Ordering::Relaxed));
+}
+
+/// Shared route-layer gate for every governed BReg route.
+///
+/// 1. Malformed or repeated `Registry-Acting-For` headers are refused with
+///    `400 request.acting-for-invalid` before any handler or lookup runs.
+/// 2. Valid `Registry-Acting-For` headers must be explicitly bound or refused
+///    by the matched route. If a route ever succeeds without marking the
+///    header handled, this layer fails closed with
+///    `400 request.acting-for-not-applicable`.
+pub(super) async fn enforce_acting_for_header(request: Request, next: Next) -> Response {
+    if !request
+        .headers()
+        .contains_key(crate::acting_for::ACTING_FOR_HEADER)
+    {
+        return next.run(request).await;
+    }
+    match parse_acting_for_header(request.headers()) {
+        Ok(Some(_)) => {}
+        Ok(None) => return next.run(request).await,
+        Err(ActingForHeaderError::Invalid) => return acting_for_invalid(),
+    }
+    ACTING_FOR_HANDLED
+        .scope(AtomicBool::new(false), async move {
+            let response = next.run(request).await;
+            let handled = ACTING_FOR_HANDLED.with(|flag| flag.load(Ordering::Relaxed));
+            if !handled && response.status().is_success() {
+                return acting_for_not_applicable();
+            }
+            response
+        })
+        .await
+}
+
+/// Route layer for endpoints that never accept `Registry-Acting-For` (discovery
+/// metadata, GIS metadata, service-only notifier hooks).
+pub(super) async fn refuse_not_applicable_layer(request: Request, next: Next) -> Response {
+    if request
+        .headers()
+        .contains_key(crate::acting_for::ACTING_FOR_HEADER)
+    {
+        mark_acting_for_handled();
+        return match parse_acting_for_header(request.headers()) {
+            Ok(Some(_)) => acting_for_not_applicable(),
+            Ok(None) => next.run(request).await,
+            Err(ActingForHeaderError::Invalid) => acting_for_invalid(),
+        };
+    }
+    next.run(request).await
+}
 
 pub(super) enum ActingForBindingError {
     Invalid,
@@ -66,6 +126,7 @@ pub(super) fn bind_record_acting_for(
     claims: &VerifiedRequestClaims,
     headers: &HeaderMap,
 ) -> Result<(), ActingForBindingError> {
+    mark_acting_for_handled();
     let party = match parse_acting_for_header(headers) {
         Ok(Some(party)) => party,
         Ok(None) => return Ok(()),
@@ -87,6 +148,7 @@ pub(super) fn parse_and_check_target_acting_for<'a>(
     claims: &VerifiedRequestClaims,
     headers: &HeaderMap,
 ) -> Result<Option<Uuid>, ActingForBindingError> {
+    mark_acting_for_handled();
     let party = match parse_acting_for_header(headers) {
         Ok(Some(party)) => party,
         Ok(None) => return Ok(None),
@@ -106,6 +168,7 @@ pub(super) async fn list_parties(
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
+    mark_acting_for_handled();
     match parse_acting_for_header(&headers) {
         Ok(None) => {}
         Ok(Some(party)) => {
@@ -176,6 +239,8 @@ pub(super) async fn list_parties(
     };
 
     let sources = eligible_party_sources(&service.registry, &claims);
+    let claims_for_refusal = claims.clone();
+    let correlation_for_refusal = correlation.clone();
     match service
         .records
         .list_acting_for_parties(ActingForPartiesRequest {
@@ -202,7 +267,16 @@ pub(super) async fn list_parties(
             }
             Err(_) => unavailable(),
         },
-        Err(ReadServiceError::CursorInvalid) => super::cursor_invalid(),
+        Err(ReadServiceError::CursorInvalid) => {
+            audited_parties_refusal(
+                &service,
+                &claims_for_refusal,
+                None,
+                super::cursor_invalid(),
+                &correlation_for_refusal,
+            )
+            .await
+        }
         Err(ReadServiceError::ActingForNotHeld) => acting_for_not_held(),
         Err(_) => unavailable(),
     }
@@ -237,11 +311,13 @@ async fn audited_parties_refusal(
     }
 }
 
-fn parse_parties_query(raw: Option<&str>) -> Result<(u16, Option<String>), Option<&'static str>> {
+fn parse_parties_query(
+    raw: Option<&str>,
+) -> Result<(Option<u16>, Option<String>), Option<&'static str>> {
     let mut limit: Option<u16> = None;
     let mut cursor: Option<String> = None;
     let Some(raw) = raw.filter(|value| !value.is_empty()) else {
-        return Ok((DEFAULT_PARTIES_LIMIT, None));
+        return Ok((None, None));
     };
     for pair in raw.split('&') {
         if pair.is_empty() {
@@ -273,7 +349,7 @@ fn parse_parties_query(raw: Option<&str>) -> Result<(u16, Option<String>), Optio
             _ => return Err(None),
         }
     }
-    Ok((limit.unwrap_or(DEFAULT_PARTIES_LIMIT), cursor))
+    Ok((limit, cursor))
 }
 
 fn percent_decode(input: &str) -> Option<String> {
@@ -378,6 +454,10 @@ fn profile_admits_person_claims(
                 &profile.required_purposes,
                 profile.actor_kind,
                 &profile.requester_clients,
+                profile
+                    .task_grant
+                    .as_ref()
+                    .map(|grant| grant.source_issuer.as_str()),
                 claims,
             );
         }
@@ -394,6 +474,10 @@ fn profile_admits_person_claims(
                 &grant.required_purposes,
                 grant.actor_kind,
                 &grant.requester_clients,
+                grant
+                    .task_grant
+                    .as_ref()
+                    .map(|task_grant| task_grant.source_issuer.as_str()),
                 claims,
             );
         }
@@ -409,6 +493,10 @@ fn profile_admits_person_claims(
                     &grant.required_purposes,
                     grant.actor_kind,
                     &grant.requester_clients,
+                    grant
+                        .task_grant
+                        .as_ref()
+                        .map(|task_grant| task_grant.source_issuer.as_str()),
                     claims,
                 );
             }
@@ -423,6 +511,7 @@ fn matches_person_profile_requirements(
     required_purposes: &std::collections::BTreeSet<String>,
     actor_kind: Option<ActorKindSource>,
     requester_clients: &std::collections::BTreeSet<String>,
+    task_grant_source_issuer: Option<&str>,
     claims: &VerifiedRequestClaims,
 ) -> bool {
     if principal_claim != claims.principal_claim() || claims.principal().is_none() {
@@ -451,6 +540,15 @@ fn matches_person_profile_requirements(
             .is_some_and(|client| requester_clients.contains(client))
     {
         return false;
+    }
+    match (task_grant_source_issuer, claims.grant()) {
+        (Some(source_issuer), Some(_)) => {
+            if super::bind_task_grant(source_issuer, claims).is_err() {
+                return false;
+            }
+        }
+        (Some(_), None) | (None, Some(_)) => return false,
+        (None, None) => {}
     }
     true
 }

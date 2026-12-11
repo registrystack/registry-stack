@@ -108,6 +108,7 @@ async fn authorize<'a>(
     slot: &str,
     claims: &VerifiedRequestClaims,
     selected: Option<&str>,
+    headers: &HeaderMap,
     operation: ProposalOperation,
     context_source: Option<ReviewDocumentSource<'_>>,
     addition: bool,
@@ -124,6 +125,7 @@ async fn authorize<'a>(
         id,
         claims,
         selected,
+        headers,
         operation,
         method,
         correlation,
@@ -227,6 +229,7 @@ async fn mutate(
         &slot,
         &claims,
         selected.as_deref(),
+        &headers,
         if addition {
             ProposalOperation::Add
         } else {
@@ -424,8 +427,9 @@ async fn download(
     Extension(correlation): Extension<RequestCorrelation>,
     Authenticated(claims): Authenticated,
     RawQuery(raw): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
-    download_file(service, id, slot, correlation, claims, raw, false).await
+    download_file(service, id, slot, correlation, claims, raw, headers, false).await
 }
 
 async fn download_addition(
@@ -434,10 +438,12 @@ async fn download_addition(
     Extension(correlation): Extension<RequestCorrelation>,
     Authenticated(claims): Authenticated,
     RawQuery(raw): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
-    download_file(service, id, file, correlation, claims, raw, true).await
+    download_file(service, id, file, correlation, claims, raw, headers, true).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn download_file(
     service: Arc<HttpService>,
     id: String,
@@ -445,6 +451,7 @@ async fn download_file(
     correlation: RequestCorrelation,
     claims: VerifiedRequestClaims,
     raw: Option<String>,
+    headers: HeaderMap,
     addition: bool,
 ) -> Response {
     let Some(mutations) = &service.mutations else {
@@ -474,6 +481,7 @@ async fn download_file(
         &slot,
         &claims,
         query.selected.as_deref(),
+        &headers,
         operation,
         field,
         addition,

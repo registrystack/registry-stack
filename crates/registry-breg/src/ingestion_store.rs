@@ -1266,6 +1266,7 @@ pub(crate) struct RunRequest<'a> {
     pub(crate) entity_id: &'a str,
     pub(crate) profile_id: &'a str,
     pub(crate) principal_reference: &'a str,
+    pub(crate) acting_for_reference: Option<&'a str>,
     pub(crate) correlation: &'a str,
 }
 
@@ -1338,6 +1339,9 @@ pub(crate) async fn begin_run_request(
     if let Some(chunk_index) = request.chunk_index {
         record["chunkIndex"] = json!(chunk_index);
     }
+    if let Some(acting_for_reference) = request.acting_for_reference {
+        record["actingForReference"] = json!(acting_for_reference);
+    }
     let request = audit
         .begin(
             AuditEntry::request(
@@ -1358,6 +1362,7 @@ pub(crate) fn run_audit_record(
     run: &IngestionRunRecord,
     package_revision: &str,
     principal_reference: &str,
+    acting_for_reference: Option<&str>,
     correlation: Option<&str>,
 ) -> Value {
     let mut record = json!({
@@ -1374,6 +1379,9 @@ pub(crate) fn run_audit_record(
         "nextChunkIndex": run.next_chunk_index,
         "status": run.status.as_str(),
     });
+    if let Some(acting_for_reference) = acting_for_reference {
+        record["actingForReference"] = json!(acting_for_reference);
+    }
     if let Some(authority_id) = run.import_authority_id {
         record["importAuthorityId"] = json!(authority_id.to_string());
     }
@@ -1394,6 +1402,7 @@ pub(crate) fn receipt_disclosure_record(
     run: &IngestionRunRecord,
     chunk_index: i64,
     principal_reference: &str,
+    acting_for_reference: Option<&str>,
     correlation: Option<&str>,
 ) -> Value {
     let mut record = json!({
@@ -1408,6 +1417,9 @@ pub(crate) fn receipt_disclosure_record(
         "principalReference": principal_reference,
         "status": run.status.as_str(),
     });
+    if let Some(acting_for_reference) = acting_for_reference {
+        record["actingForReference"] = json!(acting_for_reference);
+    }
     if let Some(correlation) = correlation {
         record["correlation"] = json!(correlation);
     }

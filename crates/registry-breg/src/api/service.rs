@@ -786,7 +786,7 @@ pub struct ActingForSourceQuery {
 pub struct ActingForPartiesRequest {
     pub claims: super::VerifiedRequestClaims,
     pub sources: Vec<ActingForSourceQuery>,
-    pub limit: u16,
+    pub limit: Option<u16>,
     pub cursor: Option<String>,
     pub correlation: crate::correlation::RequestCorrelation,
 }
