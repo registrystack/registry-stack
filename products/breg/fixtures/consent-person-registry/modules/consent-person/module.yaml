@@ -113,6 +113,8 @@ recordTypes:
       key: subject
       principal: principal
       active: active
+      profiles:
+      - person-consent-self
     primaryDataset: consent
     route: person-consent-links
     mutationMode: mutable

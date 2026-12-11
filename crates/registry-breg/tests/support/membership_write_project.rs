@@ -214,6 +214,8 @@ pub(super) fn project() -> Value {
             "targets":[{"recordType":"facility","rowBoundaries":[{"field":"organization","membership":"membership"}]},
                 {"recordType":"organization","rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]}]}),
     );
+    project["recordTypes"]["membership"]["membership"]["profiles"] =
+        json!(["member", "observer", "limited", "maintainer"]);
     project
 }
 
@@ -294,6 +296,7 @@ pub(super) fn steward_project() -> Value {
     let mut stewardship = project["recordTypes"]["membership"].clone();
     stewardship["route"] = json!("stewardships");
     stewardship["indexes"][0]["id"] = json!("stewardship-principal-key");
+    stewardship["membership"]["profiles"] = json!(["organisation-steward"]);
     project["recordTypes"]["stewardship"] = stewardship;
     project["accessProfiles"]["steward"]["permissions"]["records"]
         .as_array_mut()

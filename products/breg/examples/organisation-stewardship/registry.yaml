@@ -51,6 +51,7 @@ recordTypes:
       key: organization
       principal: principal
       active: active
+      profiles: [organisation-steward]
     fields:
       - id: organization
         type: reference
@@ -88,6 +89,7 @@ recordTypes:
       key: organization
       principal: principal
       active: active
+      profiles: [member]
     fields:
       - id: organization
         type: reference

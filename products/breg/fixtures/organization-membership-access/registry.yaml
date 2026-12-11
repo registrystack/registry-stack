@@ -21,6 +21,8 @@ recordTypes:
       key: organization
       principal: principal
       active: active
+      profiles:
+        - member
     primaryDataset: test-dataset
     route: memberships
     mutationMode: mutable

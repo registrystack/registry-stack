@@ -899,8 +899,7 @@ fn the_statistics_dependency_diagnostic_names_row_boundaries_for_a_membership_en
                     "accessRequirements":{"requiredScopes":["membership:use"]}
                 }))
             ]);
-    value["recordTypes"]["membership"]["membership"] =
-        json!({"key":"organization","principal":"principal","active":"active"});
+    value["recordTypes"]["membership"]["membership"] = json!({"key":"organization","principal":"principal","active":"active","profiles":["publisher"]});
     value["accessProfiles"]["publisher"]["requiredScopes"] = json!(["membership:use"]);
     value["accessProfiles"]["publisher"]["permissions"]["records"][0]["rowBoundaries"] =
         json!([{"field":"organization","membership":"membership"}]);

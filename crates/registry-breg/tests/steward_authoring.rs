@@ -77,6 +77,7 @@ fn base() -> Value {
     let mut stewardship = project["recordTypes"]["membership"].clone();
     stewardship["route"] = json!("stewardships");
     stewardship["indexes"][0]["id"] = json!("stewardship-principal-key");
+    stewardship["membership"]["profiles"] = json!([STEWARD]);
     project["recordTypes"]["stewardship"] = stewardship;
     project["recordTypes"]["membership"]["tombstone"] = json!(true);
     project["accessProfiles"][STEWARD] = json!({
@@ -1051,7 +1052,8 @@ fn with_unit_lead() -> Value {
     lead["route"] = json!("unit-leads");
     lead["indexes"][0]["id"] = json!("unit-lead-principal-key");
     lead["indexes"][0]["fields"] = json!(["principal", "unit", "active"]);
-    lead["membership"] = json!({"key":"unit","principal":"principal","active":"active"});
+    lead["membership"] =
+        json!({"key":"unit","principal":"principal","active":"active","profiles":["member"]});
     lead["fields"]
         .as_array_mut()
         .unwrap()
@@ -1075,6 +1077,7 @@ fn a_membership_entry_off_the_key_does_not_check_the_key() {
         "writableFields":["organization","principal","active","unit"]});
     // A separate unit-lead clerk names any organisation it likes.
     let mut project = with_unit_lead();
+    project["recordTypes"]["unit-lead"]["membership"]["profiles"] = json!(["unit-lead-clerk"]);
     project["accessProfiles"]["unit-lead-clerk"] = json!({
         "principalClaim":"principal","requiredScopes":["records:manage","membership:use"],
         "permissions":{"records":[grant.clone()]}

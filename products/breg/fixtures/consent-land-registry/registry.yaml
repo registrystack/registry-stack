@@ -51,7 +51,7 @@ modules:
     digest: sha256:3b04597b187b7085830952c5b76d14ee8f9d48c6395df0b88f7eeb865906c04f
     version: 0.1.0
   consent-tenure-right:
-    digest: sha256:bc22d4efab34bd3a5c9311049c241544137395017b7672776c3f332512c431c8
+    digest: "sha256:d59f20ea3593cd5cdd1066cfad3ef77d941691c04a4eaa65f6db0fcc74332185"
     version: 0.1.0
 recipients:
   organizations:

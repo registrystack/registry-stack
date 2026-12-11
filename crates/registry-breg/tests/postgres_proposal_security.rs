@@ -79,8 +79,7 @@ fn source(membership: bool) -> Value {
                     "proposals":[{"action":"correct-name","operations":["get","edit","submit","get-review-context"],
                         "party":"owner","readableInputs":["target","value"],"readableContextFields":["currentName","proposedName"],"targets":targets}]}}}});
     if membership {
-        source["recordTypes"]["membership"]["membership"] =
-            json!({"key":"organization","principal":"principal","active":"active"});
+        source["recordTypes"]["membership"]["membership"] = json!({"key":"organization","principal":"principal","active":"active","profiles":["clerk","task-reviewer"]});
         separate_membership_admin(&mut source);
     }
     source
@@ -3777,8 +3776,7 @@ async fn record_history_omits_the_proposal_from_a_profile_without_a_proposal_gra
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn record_history_rechecks_proposal_membership_without_hiding_the_revision() {
     let mut project = link_source();
-    project["recordTypes"]["membership"]["membership"] =
-        json!({"key":"organization","principal":"principal","active":"active"});
+    project["recordTypes"]["membership"]["membership"] = json!({"key":"organization","principal":"principal","active":"active","profiles":["clerk"]});
     let clerk_permissions = &mut project["accessProfiles"]["clerk"]["permissions"];
     clerk_permissions["proposals"][0]["targets"][0]["rowBoundaries"]
         .as_array_mut()

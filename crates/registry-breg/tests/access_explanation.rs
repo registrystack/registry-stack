@@ -151,8 +151,7 @@ fn membership_source() -> Value {
     grant["operations"] = json!(["get", "list"]);
     grant["writableFields"] = json!([]);
     grant["rowBoundaries"] = json!([{"field":"organization","membership":"membership"}]);
-    source["recordTypes"]["membership"]["membership"] =
-        json!({"key":"organization","principal":"principal","active":"active"});
+    source["recordTypes"]["membership"]["membership"] = json!({"key":"organization","principal":"principal","active":"active","profiles":["clerk"]});
     source
 }
 
