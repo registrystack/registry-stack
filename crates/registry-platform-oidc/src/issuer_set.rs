@@ -163,29 +163,35 @@ impl IssuerSet {
         self.entries.iter()
     }
 
-    /// Verify `token` with the entry its `iss` names, settle the caller kind,
-    /// and refuse an identity-only token.
+    /// Verify `token` with the entry its `iss` names, refuse any delegated
+    /// token (`act` or `may_act`), settle the caller kind, and refuse an
+    /// identity-only token.
     ///
     /// A credential that is not three dot-separated segments with a readable
     /// header and a JSON object payload is [`OidcError::MalformedToken`]. An
     /// `iss` no entry names is [`OidcError::IssuerNotConfigured`], refused
-    /// before any key is fetched. A kind claim that contradicts the declared
-    /// kind is [`OidcError::ActorKindConflict`], and one that cannot be read is
-    /// [`OidcError::ActorKindMalformed`]. Only `iss` is read before
+    /// before any key is fetched. A token carrying `act` or `may_act` is
+    /// [`OidcError::DelegationNotAccepted`]. A kind claim that contradicts the
+    /// declared kind is [`OidcError::ActorKindConflict`], and one that cannot
+    /// be read is [`OidcError::ActorKindMalformed`]. Only `iss` is read before
     /// verification, so a wrongly typed claim elsewhere is refused by the
     /// entry's own checks.
     pub async fn verify(&self, token: &str) -> Result<VerifiedCaller, CallerRefusal> {
         self.verify_settling(token, None).await
     }
 
-    /// [`Self::verify`] for a product that serves delegated tokens, which
-    /// `delegated` names. A token it accepts is an agent acting for a person:
-    /// it is [`CallerKind::Declared`] [`ActorKind::Agent`] whatever kind it
-    /// claims or its entry declares, because a token exchange copies the
-    /// person's claims into it, and it is not identity only. Its kind claim
-    /// must still be readable. `delegated` sees only a token its entry
-    /// verified, and every other token is settled as [`Self::verify`] settles
-    /// it.
+    /// [`Self::verify`] for a product that declares delegation, admitting a
+    /// verified token carrying a single non-nested `act` claim only when
+    /// `delegated` accepts it. A token carrying `may_act` or a nested `act` is
+    /// always [`OidcError::DelegationNotAccepted`], and a token carrying `act`
+    /// that `delegated` rejects is also [`OidcError::DelegationNotAccepted`].
+    /// An accepted delegated token is an agent acting for a person: it is
+    /// [`CallerKind::Declared`] [`ActorKind::Agent`] whatever kind it claims
+    /// or its entry declares, because a token exchange copies the person's
+    /// claims into it, and it is not identity only. Its kind claim must still
+    /// be readable. `delegated` sees only a token its entry verified that
+    /// carries a single non-nested `act` claim, and every token without `act`
+    /// or `may_act` is settled as [`Self::verify`] settles it.
     pub async fn verify_with_delegation(
         &self,
         token: &str,
@@ -238,7 +244,16 @@ impl IssuerSet {
                 },
             )
         };
-        let kind = if delegated.is_some_and(|delegated| delegated(&verified)) {
+        if verified.claims.extra.contains_key("may_act") {
+            return Err(refused(OidcError::DelegationNotAccepted));
+        }
+        let kind = if let Some(act) = verified.claims.extra.get("act") {
+            if has_nested_delegation(act) {
+                return Err(refused(OidcError::DelegationNotAccepted));
+            }
+            if !delegated.is_some_and(|delegated| delegated(&verified)) {
+                return Err(refused(OidcError::DelegationNotAccepted));
+            }
             // The kind claim describes the person, so it decides nothing, but
             // it must still be readable.
             settle(&DeclaredKinds::None)?;
@@ -254,6 +269,12 @@ impl IssuerSet {
             kind,
         })
     }
+}
+
+/// True when an `act` object carries a nested `act` or `may_act` member.
+fn has_nested_delegation(act: &serde_json::Value) -> bool {
+    act.as_object()
+        .is_some_and(|object| object.contains_key("act") || object.contains_key("may_act"))
 }
 
 /// The `iss` of a credential shaped like a signed token, read before any key

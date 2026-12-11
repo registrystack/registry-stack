@@ -29,6 +29,7 @@ impl OidcError {
                 FailedCheck::ActorKind
             }
             Self::DevelopmentAssertion => FailedCheck::TaskGrantClaims,
+            Self::DelegationNotAccepted => FailedCheck::Delegation,
             Self::AudienceMismatch => FailedCheck::TokenAudience,
             Self::SubjectMismatch => FailedCheck::TokenClaims,
             Self::TokenExpired | Self::TokenNotYetValid | Self::InvalidTimeClaims => {
@@ -108,6 +109,11 @@ impl OidcError {
             Self::TokenExpired => Some(
                 "The token is past the time in its exp claim. Request a new token, or have the \
                  provider issue tokens whose lifetime covers the caller's use.",
+            ),
+            Self::DelegationNotAccepted => Some(
+                "The token carries an act or may_act delegation claim that this service does not \
+                 admit. Use a direct token, or present a single non-nested act claim from a \
+                 trusted actor on a service that declares delegation.",
             ),
             _ => None,
         }
@@ -207,6 +213,7 @@ mod failed_check_tests {
                 OidcError::DevelopmentAssertion,
                 FailedCheck::TaskGrantClaims,
             ),
+            (OidcError::DelegationNotAccepted, FailedCheck::Delegation),
             (OidcError::MissingIssuer, FailedCheck::KeySourceUnavailable),
             (
                 OidcError::ConflictingEndpointConfiguration,
@@ -244,6 +251,7 @@ mod failed_check_tests {
             OidcError::IdentityOnly,
             OidcError::AudienceMismatch,
             OidcError::TokenExpired,
+            OidcError::DelegationNotAccepted,
         ]
         .into_iter()
         .map(|error| {
@@ -267,6 +275,7 @@ mod failed_check_tests {
                     | OidcError::IdentityOnly => &["actorKind", "clientActorKinds"],
                     OidcError::AudienceMismatch => &["aud", "audience"],
                     OidcError::TokenExpired => &["exp"],
+                    OidcError::DelegationNotAccepted => &["act", "may_act"],
                     _ => &[],
                 };
                 for key in keys {

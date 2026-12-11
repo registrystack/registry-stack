@@ -4316,7 +4316,8 @@ fn fixture_verification_error(error: registry_platform_oidc::OidcError) -> Fixtu
         | OidcError::ClientNotAllowed
         | OidcError::AssertionIssuerNotAllowed
         | OidcError::ActorKindConflict
-        | OidcError::ActorKindMalformed => FixtureError::AuthenticationCredentialRefused,
+        | OidcError::ActorKindMalformed
+        | OidcError::DelegationNotAccepted => FixtureError::AuthenticationCredentialRefused,
         OidcError::IdentityOnly => FixtureError::AuthenticationActorKindMissing,
         _ => FixtureError::RequestConstructionRefused,
     }
@@ -6697,6 +6698,7 @@ mod tests {
             registry_platform_oidc::OidcError::InvalidTimeClaims,
             registry_platform_oidc::OidcError::ClientNotAllowed,
             registry_platform_oidc::OidcError::AssertionIssuerNotAllowed,
+            registry_platform_oidc::OidcError::DelegationNotAccepted,
         ] {
             assert_eq!(
                 fixture_verification_error(error),
