@@ -48,6 +48,7 @@ pub enum ProblemCode {
     IngestionRunBlocked,
     IngestionRunNotOpen,
     LookupUnresolved,
+    MembershipValidityOverlap,
     MutationConflict,
     DevelopmentTaskAssertion,
     PreconditionFailed,
@@ -107,6 +108,7 @@ impl ProblemCode {
         Self::IngestionRunBlocked,
         Self::IngestionRunNotOpen,
         Self::LookupUnresolved,
+        Self::MembershipValidityOverlap,
         Self::MutationConflict,
         Self::DevelopmentTaskAssertion,
         Self::PreconditionFailed,
@@ -172,6 +174,7 @@ impl ProblemCode {
         Self::IngestionRunBlocked,
         Self::IngestionRunNotOpen,
         Self::LookupUnresolved,
+        Self::MembershipValidityOverlap,
         Self::MutationConflict,
         Self::PreconditionFailed,
         Self::PreconditionRequired,
@@ -233,6 +236,7 @@ impl ProblemCode {
             Self::IngestionRunBlocked => "ingestion.run-blocked",
             Self::IngestionRunNotOpen => "ingestion.run-not-open",
             Self::LookupUnresolved => "lookup.unresolved",
+            Self::MembershipValidityOverlap => "membership.validity-overlap",
             Self::MutationConflict => "mutation.conflict",
             Self::DevelopmentTaskAssertion => "platform.task-grant.development-assertion",
             Self::PreconditionFailed => "precondition.failed",
@@ -293,6 +297,7 @@ impl ProblemCode {
             | Self::IngestionChunkMismatch
             | Self::IngestionRunBlocked
             | Self::IngestionRunNotOpen
+            | Self::MembershipValidityOverlap
             | Self::MutationConflict
             | Self::ProposalMessageLimitReached
             | Self::ProposalRejected
@@ -398,6 +403,7 @@ impl ProblemCode {
             Self::IngestionRunBlocked => "The ingestion run is blocked and refuses further chunks.",
             Self::IngestionRunNotOpen => "The ingestion run is not open for this transition.",
             Self::LookupUnresolved => "The lookup did not resolve exactly one record.",
+            Self::MembershipValidityOverlap => "Another active membership row for this key and principal overlaps this validity window. Give the new row a from timestamp after the earlier row ends, or end or deactivate the earlier row first.",
             Self::MutationConflict => "The mutation conflicts with current state.",
             Self::DevelopmentTaskAssertion => {
                 "A production registry refuses task assertions issued in development."

@@ -3685,7 +3685,10 @@ mod tests {
             let (registry, actions) = super::membership_targets::proposal(source, automatic);
             let lockable =
                 crate::membership::lockable_membership_tables(registry.entities(), &actions);
-            assert_eq!(lockable.contains_key(&("clerk", "membership")), !automatic);
+            // Both manual-apply and automatic-apply Proposals include membership-bounded
+            // Proposal writes (edit, submit, cancel, apply), each of which locks admitting
+            // membership rows FOR SHARE so audit records their revisions.
+            assert!(lockable.contains_key(&("clerk", "membership")));
             let before = super::proposal::target_policies(
                 &registry.entities()["target"],
                 registry.actions(),
@@ -3737,8 +3740,8 @@ mod tests {
             .filter(|statement| statement.id == format!("registry_context.{name}"));
         let sql = &helper.next().unwrap().sql;
         assert!(helper.next().is_none());
-        assert!(sql.contains("(uuid) RETURNS boolean LANGUAGE plpgsql VOLATILE STRICT SECURITY INVOKER SET search_path = pg_catalog"));
-        assert!(sql.contains("ORDER BY membership.record_id FOR SHARE; authorized := FOUND"));
+        assert!(sql.contains("(uuid) RETURNS TABLE(record_id uuid, record_revision bigint) LANGUAGE plpgsql VOLATILE STRICT SECURITY INVOKER SET search_path = pg_catalog"));
+        assert!(sql.contains("ORDER BY membership.record_id FOR SHARE;"));
     }
 
     #[cfg(feature = "runtime")]

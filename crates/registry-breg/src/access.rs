@@ -1099,20 +1099,13 @@ fn row_reach(
             })
             .collect()
     };
-    let mut reach = Vec::new();
-    let mut add = |entity: &str,
-                   profile: &str,
-                   source_path: String,
-                   surface,
-                   boundaries: &[RowBoundarySource],
-                   memberships: Vec<ExpandedMembershipBoundarySource>,
-                   party: Option<crate::contract::ProposalParty>,
-                   action_target_authority| {
-        let acting_for = if memberships.is_empty() {
-            None
-        } else {
+    let acting_for_for =
+        |memberships: &[ExpandedMembershipBoundarySource]| -> Option<ActingForExplanation> {
+            if memberships.is_empty() {
+                return None;
+            }
             let mut key_record_types = BTreeSet::new();
-            for entry in &memberships {
+            for entry in memberships {
                 if let Some(source) = entities.get(&entry.membership_entity) {
                     if let Some(FieldTypeSource::Reference { target, .. }) = source
                         .fields
@@ -1129,6 +1122,24 @@ fn row_reach(
                 key_record_types,
                 usable,
             })
+        };
+    let mut reach = Vec::new();
+    let mut add = |entity: &str,
+                   profile: &str,
+                   source_path: String,
+                   surface,
+                   boundaries: &[RowBoundarySource],
+                   memberships: Vec<ExpandedMembershipBoundarySource>,
+                   grant_acting_for: Option<Option<ActingForExplanation>>,
+                   party: Option<crate::contract::ProposalParty>,
+                   action_target_authority| {
+        let acting_for = if memberships.is_empty() {
+            None
+        } else {
+            match grant_acting_for {
+                Some(override_value) => override_value,
+                None => acting_for_for(&memberships),
+            }
         };
         reach.push(RowReachExplanation {
             entity: entity.to_owned(),
@@ -1161,6 +1172,7 @@ fn row_reach(
                 record_memberships(&profile.membership_boundaries),
                 None,
                 None,
+                None,
             );
             for grant in &profile.read_paths {
                 let Some(read_path) = entity.read_paths.get(&grant.path) else {
@@ -1175,12 +1187,18 @@ fn row_reach(
                     record_memberships(&profile.membership_boundaries),
                     None,
                     None,
+                    None,
                 );
             }
         }
     }
     for action in &actions.actions {
         for grant in &action.permissions {
+            let grant_memberships: Vec<ExpandedMembershipBoundarySource> = grant
+                .entity_target_locks()
+                .flat_map(|target| target_memberships(&target.membership_boundaries))
+                .collect();
+            let grant_acting_for = acting_for_for(&grant_memberships);
             for target in grant.entity_target_locks() {
                 add(
                     &target.entity_id,
@@ -1192,6 +1210,7 @@ fn row_reach(
                     "action_target",
                     &target.row_boundaries,
                     target_memberships(&target.membership_boundaries),
+                    Some(grant_acting_for.clone()),
                     None,
                     Some(ActionTargetAuthorityExplanation {
                         enforcement: "runtime_enforced",
@@ -1231,6 +1250,12 @@ fn row_reach(
         }
         if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution {
             for grant in &proposal.permissions {
+                let grant_memberships: Vec<ExpandedMembershipBoundarySource> = grant
+                    .targets
+                    .iter()
+                    .flat_map(|target| target_memberships(&target.membership_boundaries))
+                    .collect();
+                let grant_acting_for = acting_for_for(&grant_memberships);
                 for target in &grant.targets {
                     add(
                         &target.entity_id,
@@ -1242,6 +1267,7 @@ fn row_reach(
                         "proposal_target",
                         &target.row_boundaries,
                         target_memberships(&target.membership_boundaries),
+                        Some(grant_acting_for.clone()),
                         grant.party,
                         None,
                     );
