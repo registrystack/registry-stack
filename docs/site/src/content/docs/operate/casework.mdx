@@ -356,8 +356,12 @@ package, so any other plan needs a person and names why in `unattendedReasons`:
 `role-mode-change`, each with the plan member that shows it as its `path`. A deploy job that applies without a person applies only
 when `appliesUnattended` is `true`, which after an image upgrade means there is nothing to apply.
 The answer covers the package and the database, not the runtime file.
+`plan` reads only the runtime credential. It assumes the migration credential still connects as the
+role that owns the activation ledger, not as a superuser or another role. Check that before an apply
+with no person.
 
 {/* Evidence: crates/registry-casework/src/activation.rs, ActivationPlan and unattended_reasons();
+    crates/registry-caseworkctl/src/project.rs, plan() connects with the runtime credential only;
     crates/registry-casework/tests/review_migration_postgres.rs,
     reapplying_the_active_package_is_refused_and_writes_nothing. */}
 `--operator-reference` is stored as a keyed hash;
