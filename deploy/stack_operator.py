@@ -841,12 +841,12 @@ class Installation:
 
     def fence(self):
         """Refuse the next change unless this run renews the Lease it still holds."""
-        if self.holder is None:
-            return
         name = self.lease_name
         stopping = "Stopping before the next change. Inspect the release, its Jobs and the product ledger."
         if self.lease_lost:
             raise OperationError(f"Lease {name} {self.lease_lost}. {stopping}")
+        if self.holder is None:
+            return
         # A renewal write, not only a read: a run whose writes fail while its
         # reads succeed would otherwise start a change that is still running
         # when another operation takes the Lease over.
@@ -983,8 +983,10 @@ class Installation:
         try:
             self.acquire_lease()
         except BaseException:
-            # A run without the Lease must not fence as its holder.
+            # A run without the Lease must not fence as its holder, and a
+            # caller that catches the error must not write unfenced.
             self.holder = None
+            self.lease_lost = "was not acquired"
             raise
         failed = False
         try:
