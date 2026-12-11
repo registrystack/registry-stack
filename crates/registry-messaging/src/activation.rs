@@ -10,7 +10,6 @@ use registry_platform_config::Posture;
 use serde::Serialize;
 use serde_json::json;
 use thiserror::Error;
-use tokio_postgres::GenericClient;
 use uuid::Uuid;
 
 use crate::audit::MessagingAudit;
@@ -118,13 +117,15 @@ pub struct UnattendedReason {
 /// exactly when this list is empty. `active` is the active package's digest
 /// and recorded role mode, and `role` the runtime role as the plan observed
 /// it. An active package whose runtime role was not observed is never
-/// current.
+/// current. `ledger_owner` is whether the runtime role owns the activation
+/// ledger, as the migration role does.
 fn unattended_reasons(
     active: Option<(&str, RoleMode)>,
     package_digest: &str,
     pending_schema_versions: &[i64],
     refusals: &[ActivationRefusal],
     role: Option<RoleObservation>,
+    ledger_owner: bool,
 ) -> Vec<UnattendedReason> {
     let mut reasons = Vec::new();
     let mut reason = |code, path, message| {
@@ -174,6 +175,17 @@ fn unattended_reasons(
                 "apply would record an activation because the runtime role's mode differs from the one the active activation records",
             );
         }
+    }
+    // Apply treats a runtime role other than the ledger's owner as split. It
+    // reissues the grants, then records the split-role mode or refuses the
+    // authority the role keeps, so such a role observed single-role is never
+    // nothing to apply.
+    if role.is_some_and(|role| role.mode == RoleMode::Single) && !ledger_owner {
+        reason(
+            "messaging.unattended.runtime-role-authority",
+            "runtimeRoleMode",
+            "the runtime role can write the activation ledger but is not the migration role that owns it, so apply would reissue its grants, then record the split-role mode or refuse the authority it keeps",
+        );
     }
     match role {
         None if active.is_some() => reason(
@@ -343,32 +355,59 @@ pub async fn plan(
     if let Some(refusal) = schema_history_refusal(&schema) {
         refusals.push(refusal);
     }
+    // Apply refuses a split runtime role that can reach the ledger through
+    // code that runs as the migration role, whatever mode the ledger
+    // records. Before the first apply the ledger names no migration role,
+    // so the check starts once the runtime role is observed against it.
+    let mut stray = Vec::new();
+    let mut ledger_owner = true;
+    if observation.is_some() {
+        // Apply treats a runtime role that is not the migration role, the
+        // ledger's owner, as split, a member of it or a superuser alike.
+        ledger_owner = tx
+            .query_one(
+                "SELECT COALESCE((SELECT relowner FROM pg_class WHERE oid=to_regclass($1))
+                   =(SELECT oid FROM pg_roles WHERE rolname=current_user),false)",
+                &[&layout().ledger_relation()],
+            )
+            .await?
+            .get(0);
+        stray = platform::stray_authority(&*tx, &layout(), None)
+            .await
+            .map_err(platform_error)?;
+        // Apply refuses a split runtime role that a default privilege of the
+        // migration role grants TRIGGER on the tables it creates.
+        if let Some(grant) = platform::default_trigger_grant_to_current_user(&*tx, &layout())
+            .await
+            .map_err(platform_error)?
+        {
+            stray.push(grant.statement());
+        }
+    }
+    if !stray.is_empty() {
+        refusals.push(ActivationRefusal::new(
+            "messagingctl.activation.role-mode-weakened",
+            "database.runtimeUrlRef",
+            format!(
+                "the runtime role has migration authority; apply these corrections first: {}",
+                stray.join("; ")
+            ),
+        ));
+    }
     if let (Some(active), Some(role)) = (&active, observation) {
         if active.role_mode == RoleMode::Split && role.mode == RoleMode::Single {
-            refusals.push(ActivationRefusal::new(
-                "messagingctl.activation.role-mode-weakened",
-                "database.runtimeUrlRef",
-                "the runtime credential gained authority over the activation boundary; restore split-role ownership and apply again",
-            ));
+            if stray.is_empty() {
+                refusals.push(ActivationRefusal::new(
+                    "messagingctl.activation.role-mode-weakened",
+                    "database.runtimeUrlRef",
+                    "the runtime credential gained authority over the activation boundary; restore split-role ownership and apply again",
+                ));
+            }
         } else if role.mode == RoleMode::Split && !role.grants_current {
             refusals.push(ActivationRefusal::new(
                 "messagingctl.activation.grants-stale",
                 "database.runtimeUrlRef",
                 "the runtime credential is missing required grants; apply the package again",
-            ));
-        }
-    }
-    // Apply refuses a split runtime role that a default privilege of the
-    // migration role grants TRIGGER on the tables it creates.
-    if observation.is_some_and(|role| role.mode == RoleMode::Split) {
-        if let Some(grant) = default_trigger_grant_to_current_user(&*tx).await? {
-            refusals.push(ActivationRefusal::new(
-                "messagingctl.activation.role-mode-weakened",
-                "database.runtimeUrlRef",
-                format!(
-                    "the runtime role has migration authority; apply these corrections first: {}",
-                    grant.statement()
-                ),
             ));
         }
     }
@@ -382,6 +421,7 @@ pub async fn plan(
         &schema.pending,
         &refusals,
         observation,
+        ledger_owner,
     );
     let change = if unattended_reasons.is_empty() {
         ActivationChange::None
@@ -407,39 +447,6 @@ pub async fn plan(
     };
     tx.commit().await?;
     Ok(result)
-}
-
-/// The default privilege of the activation ledger's owner, the migration
-/// role, that grants this connection's role TRIGGER on the tables it creates
-/// in the ledger's schema, directly, through `PUBLIC`, or through a role
-/// this one belongs to. It is the grant apply refuses with
-/// [`platform::default_trigger_grant`], read from the runtime role's side.
-async fn default_trigger_grant_to_current_user(
-    client: &impl GenericClient,
-) -> Result<Option<platform::DefaultTriggerGrant>, tokio_postgres::Error> {
-    Ok(client
-        .query_opt(
-            "SELECT quote_ident(current_user::text),quote_ident(pg_get_userbyid(l.relowner)),
-               CASE WHEN d.defaclnamespace=0 THEN '' ELSE ' IN SCHEMA '||quote_ident(n.nspname) END,
-               CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
-             FROM pg_class l JOIN pg_default_acl d ON d.defaclrole=l.relowner
-             CROSS JOIN LATERAL aclexplode(d.defaclacl) a
-             LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
-             WHERE l.oid=to_regclass($1)
-               AND d.defaclobjtype='r' AND (d.defaclnamespace=0 OR d.defaclnamespace=l.relnamespace)
-               AND a.privilege_type='TRIGGER'
-               AND (a.grantee=0 OR pg_has_role(current_user,a.grantee,'MEMBER'))
-             ORDER BY a.grantee=(SELECT oid FROM pg_roles WHERE rolname=current_user) DESC,
-               a.grantee=0 DESC,d.defaclnamespace DESC LIMIT 1",
-            &[&layout().ledger_relation()],
-        )
-        .await?
-        .map(|row| platform::DefaultTriggerGrant {
-            runtime_role: row.get(0),
-            migration_role: row.get(1),
-            scope: row.get(2),
-            grantee: row.get(3),
-        }))
 }
 
 pub async fn status(store: &PostgresStore) -> Result<ActivationStatus, ActivationError> {
@@ -832,6 +839,7 @@ mod tests {
                 pending,
                 refusals,
                 role,
+                true,
             )
             .into_iter()
             .map(|reason| reason.code)
@@ -888,6 +896,7 @@ mod tests {
                 grants_current: true,
                 readable: true,
             }),
+            true,
         );
         assert_eq!(
             moved
@@ -895,6 +904,30 @@ mod tests {
                 .map(|reason| (reason.code, reason.path))
                 .collect::<Vec<_>>(),
             [("messaging.unattended.role-mode-change", "runtimeRoleMode")]
+        );
+        // A single-role runtime role is current only as the ledger's owner.
+        // Apply treats any other role as split.
+        let single = |ledger_owner| {
+            unattended_reasons(
+                Some(("sha256:a", RoleMode::Single)),
+                "sha256:a",
+                &[],
+                &[],
+                Some(RoleObservation {
+                    mode: RoleMode::Single,
+                    grants_current: true,
+                    readable: true,
+                }),
+                ledger_owner,
+            )
+            .into_iter()
+            .map(|reason| reason.code)
+            .collect::<Vec<_>>()
+        };
+        assert!(single(true).is_empty());
+        assert_eq!(
+            single(false),
+            ["messaging.unattended.runtime-role-authority"]
         );
     }
 }

@@ -1297,6 +1297,254 @@ async fn a_default_trigger_grant_to_the_runtime_role_is_refused_at_plan_as_at_ap
     }
 }
 
+/// A single-role activation whose runtime credential then names the
+/// separate runtime role, which still holds the grants an earlier split
+/// apply issued it. Returns the deployment that uses that credential.
+async fn single_activation_with_a_separate_runtime(isolated: &Isolated) -> Deployment {
+    let split = Deployment::new(isolated);
+    let single =
+        Deployment::with_references(&isolated.migration_reference, &isolated.migration_reference);
+    apply_activation(&split.config(), &ApplyRequest::default())
+        .await
+        .expect("the initial split-role activation");
+    let recorded = apply_activation(&single.config(), &ApplyRequest::default())
+        .await
+        .expect("a single-role activation of the same package");
+    assert_eq!(recorded.activation.role_mode.as_str(), "single");
+    split
+}
+
+/// The role-boundary refusal apply returned.
+fn role_mode_weakened(error: RuntimeError) -> String {
+    match error {
+        RuntimeError::Activation(ActivationError::Refused(refusals)) => {
+            assert_eq!(
+                refusals[0].code,
+                "messagingctl.activation.role-mode-weakened"
+            );
+            refusals[0].message.clone()
+        }
+        other => panic!("expected a role-boundary refusal, got {other}"),
+    }
+}
+
+/// A separate runtime role that holds CREATE on the schema or TRIGGER on a
+/// Messaging table is observed single-role, as a single-role activation
+/// records, yet apply refuses that authority. The plan refuses it too and
+/// names the same correction.
+#[tokio::test]
+async fn stray_authority_of_a_separate_runtime_role_is_refused_at_plan_as_at_apply() {
+    let (isolated, _migration_role, runtime_role) = isolated_split_schema().await;
+    let deployment = single_activation_with_a_separate_runtime(&isolated).await;
+    let config = deployment.config();
+    let schema = &isolated.schema;
+    for (grant, revoke) in [
+        (
+            format!("GRANT CREATE ON SCHEMA {schema} TO {runtime_role}"),
+            format!("REVOKE CREATE ON SCHEMA {schema} FROM {runtime_role}"),
+        ),
+        (
+            format!("GRANT TRIGGER ON {schema}.messaging_messages TO {runtime_role}"),
+            format!("REVOKE TRIGGER ON {schema}.messaging_messages FROM {runtime_role}"),
+        ),
+    ] {
+        isolated
+            .admin
+            .batch_execute(&grant)
+            .await
+            .expect("give the runtime role stray authority");
+        let preview = activation_plan(&config)
+            .await
+            .expect("a plan over stray authority");
+        assert_eq!(
+            preview.runtime_role_mode.map(|mode| mode.as_str()),
+            Some("single"),
+            "{grant}"
+        );
+        assert!(!preview.applies_unattended, "{grant}");
+        assert_eq!(preview.change, ActivationChange::Activate, "{grant}");
+        let refusal = preview
+            .refusals
+            .iter()
+            .find(|refusal| refusal.code == "messagingctl.activation.role-mode-weakened")
+            .unwrap_or_else(|| panic!("{grant}: the plan names apply's refusal"));
+        assert!(refusal.message.contains(&revoke), "{}", refusal.message);
+        assert!(
+            reason_codes(&preview).contains(&("messaging.unattended.apply-refused", "refusals")),
+            "{grant}"
+        );
+
+        let refused = apply_activation(&config, &ApplyRequest::default())
+            .await
+            .expect_err("apply refuses the stray authority");
+        let message = role_mode_weakened(refused);
+        assert!(message.contains(&revoke), "{message}");
+        isolated
+            .admin
+            .batch_execute(&revoke)
+            .await
+            .expect("take the stray authority back");
+    }
+}
+
+/// A separate runtime role with direct ledger writes over a single-role
+/// activation is observed single-role, yet apply refuses a default TRIGGER
+/// privilege the migration role grants it. The plan refuses it too.
+#[tokio::test]
+async fn a_default_trigger_grant_to_a_single_role_runtime_is_refused_at_plan_as_at_apply() {
+    let (isolated, migration_role, runtime_role) = isolated_split_schema().await;
+    let deployment = single_activation_with_a_separate_runtime(&isolated).await;
+    let config = deployment.config();
+    let schema = &isolated.schema;
+    isolated
+        .admin
+        .batch_execute(&format!(
+            "GRANT INSERT ON {schema}.messaging_activations TO {runtime_role}; \
+             ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} \
+             GRANT TRIGGER ON TABLES TO {runtime_role}"
+        ))
+        .await
+        .expect("ledger writes and a default TRIGGER grant to the runtime role");
+    let correction = format!(
+        "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} \
+         REVOKE TRIGGER ON TABLES FROM {runtime_role}"
+    );
+
+    let preview = activation_plan(&config)
+        .await
+        .expect("a plan over a default TRIGGER grant");
+    assert_eq!(
+        preview.runtime_role_mode.map(|mode| mode.as_str()),
+        Some("single")
+    );
+    assert!(!preview.applies_unattended);
+    let refusal = preview
+        .refusals
+        .iter()
+        .find(|refusal| refusal.code == "messagingctl.activation.role-mode-weakened")
+        .expect("the plan names apply's refusal");
+    assert!(refusal.message.contains(&correction), "{}", refusal.message);
+
+    let refused = apply_activation(&config, &ApplyRequest::default())
+        .await
+        .expect_err("apply refuses the default TRIGGER grant");
+    let message = role_mode_weakened(refused);
+    assert!(message.contains(&correction), "{message}");
+}
+
+/// A single-role connection is the ledger's owner, the migration role, and
+/// that role's own default privileges list TRIGGER for it. That is no stray
+/// authority: the plan answers that nothing needs applying, and apply
+/// records nothing.
+#[tokio::test]
+async fn the_migration_role_s_own_default_trigger_privilege_refuses_no_single_role_plan() {
+    let (isolated, migration_role, _runtime_role) = isolated_split_schema().await;
+    let single =
+        Deployment::with_references(&isolated.migration_reference, &isolated.migration_reference);
+    let config = single.config();
+    apply_activation(&config, &ApplyRequest::default())
+        .await
+        .expect("the initial single-role activation");
+    isolated
+        .admin
+        .batch_execute(&format!(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} GRANT SELECT ON TABLES TO PUBLIC; \
+             ALTER DEFAULT PRIVILEGES FOR ROLE {migration_role} IN SCHEMA {schema} \
+             GRANT TRIGGER ON TABLES TO {migration_role}",
+            schema = isolated.schema,
+        ))
+        .await
+        .expect("default privileges that list TRIGGER for the migration role");
+
+    let preview = activation_plan(&config).await.expect("a single-role plan");
+    assert!(preview.refusals.is_empty(), "{:?}", preview.refusals);
+    assert_eq!(preview.change, ActivationChange::None);
+    assert!(
+        preview.applies_unattended,
+        "{:?}",
+        preview.unattended_reasons
+    );
+    let again = apply_activation(&config, &ApplyRequest::default())
+        .await
+        .expect("a repeated single-role activation");
+    assert!(!again.recorded);
+}
+
+/// A separate runtime role observed single-role over a single-role
+/// activation is never nothing to apply: apply reissues its grants, then
+/// refuses the authority it keeps, as membership in the migration role, or
+/// records the split-role mode once the grants take a ledger write away.
+#[tokio::test]
+async fn a_separate_runtime_role_with_ledger_authority_is_a_change_the_plan_names() {
+    let (isolated, migration_role, runtime_role) = isolated_split_schema().await;
+    let deployment = single_activation_with_a_separate_runtime(&isolated).await;
+    let config = deployment.config();
+    let schema = &isolated.schema;
+
+    isolated
+        .admin
+        .batch_execute(&format!("GRANT {migration_role} TO {runtime_role}"))
+        .await
+        .expect("make the runtime role a member of the migration role");
+    let preview = activation_plan(&config)
+        .await
+        .expect("a plan as a member of the migration role");
+    assert_eq!(
+        preview.runtime_role_mode.map(|mode| mode.as_str()),
+        Some("single")
+    );
+    assert!(!preview.applies_unattended);
+    assert!(
+        reason_codes(&preview).contains(&(
+            "messaging.unattended.runtime-role-authority",
+            "runtimeRoleMode"
+        )),
+        "{:?}",
+        preview.unattended_reasons
+    );
+    role_mode_weakened(
+        apply_activation(&config, &ApplyRequest::default())
+            .await
+            .expect_err("apply refuses a member of the migration role"),
+    );
+    isolated
+        .admin
+        .batch_execute(&format!("REVOKE {migration_role} FROM {runtime_role}"))
+        .await
+        .expect("take the membership back");
+
+    isolated
+        .admin
+        .batch_execute(&format!(
+            "GRANT INSERT ON {schema}.messaging_activations TO {runtime_role}"
+        ))
+        .await
+        .expect("give the runtime role a ledger write");
+    let preview = activation_plan(&config)
+        .await
+        .expect("a plan over a ledger write");
+    assert_eq!(preview.change, ActivationChange::Activate);
+    assert!(!preview.applies_unattended);
+    assert_eq!(
+        reason_codes(&preview),
+        [(
+            "messaging.unattended.runtime-role-authority",
+            "runtimeRoleMode"
+        )]
+    );
+    let applied = apply_activation(&config, &ApplyRequest::default())
+        .await
+        .expect("apply takes the ledger write away");
+    assert!(applied.recorded, "apply records the role-mode change");
+    assert_eq!(applied.activation.role_mode.as_str(), "split");
+    let settled = activation_plan(&config).await.expect("a settled plan");
+    assert!(
+        settled.applies_unattended,
+        "{:?}",
+        settled.unattended_reasons
+    );
+}
+
 #[tokio::test]
 async fn an_unchanged_apply_answers_its_own_request_and_names_the_active_activation() {
     let isolated = isolated_schema().await;
