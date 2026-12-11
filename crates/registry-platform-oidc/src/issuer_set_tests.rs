@@ -1777,6 +1777,7 @@ async fn verify_with_delegation_refuses_malformed_empty_or_nested_act_before_pre
             "nested may_act",
             json!({"sub": "a", "may_act": {"sub": "b"}}),
         ),
+        ("nested null act", json!({"sub": "a", "act": null})),
     ] {
         let token = raw_token(act);
         let calls = AtomicUsize::new(0);
@@ -1818,7 +1819,12 @@ async fn direct_token_verifier_refuses_act_and_may_act_by_default() {
         vec!["case-portal".to_owned()],
     )
     .await;
-    let plain = sign("a-key", SECRET_A, Some("at+jwt"), claims(ISSUER_A, json!({})));
+    let plain = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(ISSUER_A, json!({})),
+    );
     direct
         .verify(&plain)
         .await
@@ -1855,4 +1861,150 @@ async fn direct_token_verifier_refuses_act_and_may_act_by_default() {
             "TokenVerifier::verify_with_peer_policy must refuse {claim}"
         );
     }
+
+    for confirmation in [
+        json!({"jkt": "thumbprint"}),
+        json!({"x5t#S256": "thumbprint"}),
+    ] {
+        let token = sign(
+            "a-key",
+            SECRET_A,
+            Some("at+jwt"),
+            claims(ISSUER_A, json!({ "cnf": confirmation })),
+        );
+        assert!(
+            matches!(
+                direct.verify(&token).await,
+                Err(OidcError::SenderConstrained)
+            ),
+            "TokenVerifier::verify must refuse cnf"
+        );
+        assert!(
+            matches!(
+                direct
+                    .verify_with_peer_policy(&token, PeerPolicy::RefuseDevelopmentPeer)
+                    .await,
+                Err(OidcError::SenderConstrained)
+            ),
+            "TokenVerifier::verify_with_peer_policy must refuse cnf"
+        );
+    }
+}
+
+/// [`IssuerSet::verify`] refuses `act`, `may_act` and `cnf` under either peer
+/// policy, because its plain path verifies through the same public
+/// [`TokenVerifier`] methods a direct caller uses.
+#[tokio::test]
+async fn the_plain_path_refuses_delegated_and_sender_constrained_tokens_under_any_peer_policy() {
+    for peer_policy in [
+        None,
+        Some(PeerPolicy::AcceptDevelopmentPeer),
+        Some(PeerPolicy::RefuseDevelopmentPeer),
+    ] {
+        let mut set = delegating_entry(DeclaredKinds::None).await;
+        if let Some(peer_policy) = peer_policy {
+            set = set.with_peer_policy(peer_policy);
+        }
+        let plain = delegated_token(json!({"act": null, "registry_actor_kind": "human"}));
+        set.verify(&plain)
+            .await
+            .unwrap_or_else(|refused| panic!("{peer_policy:?}: {refused:?}"));
+        for (claim, value, expected) in [
+            (
+                "act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "may_act",
+                json!({"sub": "assistant-actor"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "cnf",
+                json!({"jkt": "thumbprint"}),
+                FailedCheck::SenderConstraint,
+            ),
+        ] {
+            let mut extra = json!({"act": null, "registry_actor_kind": "human"});
+            extra[claim] = value;
+            let refused = set
+                .verify(&delegated_token(extra))
+                .await
+                .expect_err("the plain path refuses the claim");
+            assert_eq!(refused.failed_check(), expected, "{peer_policy:?} {claim}");
+            assert!(
+                refused.remedy.is_some_and(|remedy| remedy.contains(claim)),
+                "{peer_policy:?} {claim}"
+            );
+        }
+    }
+}
+
+/// A sender-constrained token is refused on both [`IssuerSet::verify`] and
+/// [`IssuerSet::verify_with_delegation`] before the delegation predicate is
+/// asked, because no product checks a proof of possession.
+#[tokio::test]
+async fn both_paths_refuse_a_token_that_carries_cnf() {
+    let set = delegating_entry(DeclaredKinds::None).await;
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let accepting = |_: &VerifiedToken| {
+        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        true
+    };
+    for confirmation in [
+        json!({"jkt": "thumbprint"}),
+        json!({"x5t#S256": "thumbprint"}),
+        json!({}),
+    ] {
+        let undelegated = sign(
+            "a-key",
+            SECRET_A,
+            Some("at+jwt"),
+            claims(
+                ISSUER_A,
+                json!({"client_id": "assistant", "cnf": confirmation}),
+            ),
+        );
+        let delegated = delegated_token(json!({"cnf": confirmation}));
+        for refused in [
+            set.verify(&undelegated).await.unwrap_err(),
+            set.verify_with_delegation(&undelegated, &accepting)
+                .await
+                .unwrap_err(),
+            set.verify_with_delegation(&delegated, &accepting)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(refused.error, OidcError::SenderConstrained),
+                "{confirmation}: {refused:?}"
+            );
+            assert_eq!(refused.failed_check(), FailedCheck::SenderConstraint);
+            assert!(refused.remedy.is_some_and(|remedy| remedy.contains("cnf")));
+        }
+    }
+    // Wire-form null `cnf` is also refused without running the predicate.
+    let raw_null_cnf = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        json!({
+            "iss": ISSUER_A,
+            "aud": "registry-api",
+            "sub": "user-1",
+            "client_id": "assistant",
+            "exp": 4_102_444_800_i64,
+            "iat": 1_700_000_000_i64,
+            "scope": "records.read",
+            "cnf": null,
+        }),
+    );
+    let refused = set
+        .verify_with_delegation(&raw_null_cnf, &accepting)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused.error, OidcError::SenderConstrained));
+    assert_eq!(refused.failed_check(), FailedCheck::SenderConstraint);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
 }

@@ -20,10 +20,13 @@ OIDC discovery, JWKS caching, and JWT verification for registry services.
   contradicts the declaration. `refuse_identity_only` refuses a scopeless token
   unless the operator declared its kind (a kind the token claims itself does not
   lift that rule). `TokenVerifier::verify`, `TokenVerifier::verify_with_peer_policy`,
-  and `IssuerSet::verify` all refuse any access token carrying `act` or
-  `may_act` by default with `OidcError::DelegationNotAccepted` through the
-  shared `refuse_delegated_token` helper. `IssuerSet::verify_with_delegation`
-  is the only entry point for a product that declares delegation: it evaluates
+  and `IssuerSet::verify` all refuse any access token carrying `cnf` with
+  `OidcError::SenderConstrained` (through `refuse_sender_constrained`, since no
+  product checks a proof of possession) and any access token carrying `act` or
+  `may_act` by default with `OidcError::DelegationNotAccepted` (through
+  `refuse_delegated_token`). `IssuerSet::verify_with_delegation`
+  is the only entry point for a product that declares delegation: it refuses
+  `cnf` first, then evaluates
   its predicate only after the matching entry verifies a token carrying a
   single non-empty, non-nested `act` object (and no `may_act`), settling
   matching delegated tokens as a declared `Agent` regardless of copied or
