@@ -3900,7 +3900,6 @@
           "$ref": "#/$defs/LocalId"
         },
         "profiles": {
-          "default": [],
           "description": "Access profiles that rows of this membership source may admit. Required;\nomitting or leaving empty is refused during project check.",
           "items": {
             "$ref": "#/$defs/LocalId"
@@ -3916,7 +3915,8 @@
       "required": [
         "key",
         "principal",
-        "active"
+        "active",
+        "profiles"
       ],
       "type": "object"
     },

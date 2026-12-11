@@ -564,7 +564,7 @@ async fn real_postgres_membership_validity_overlap_conflicts_and_successive_wind
         .await;
     assert_eq!(s, StatusCode::CREATED, "{b}");
 
-    // Overlapping window [2026-05-01, 2026-12-01) -> 409 conflict.
+    // Overlapping window [2026-05-01, 2026-12-01) -> 409 membership.validity-overlap.
     let (s, b) = fixture
         .create_membership(
             &steward,
@@ -576,7 +576,60 @@ async fn real_postgres_membership_validity_overlap_conflicts_and_successive_wind
         )
         .await;
     assert_eq!(s, StatusCode::CONFLICT, "overlap must conflict: {b}");
-    assert_eq!(b["code"], "mutation.conflict");
+    assert_eq!(b["code"], "membership.validity-overlap");
+    let detail = b["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("from") && detail.contains("earlier row"),
+        "overlap detail must explain how to resolve it: {detail}"
+    );
+
+    // Renewal after an expired row WITHOUT `from` overlaps the expired row ->
+    // 409 membership.validity-overlap.
+    let org_c = fixture.create_org(&steward, "Org C", "org-c").await;
+    let (s, b) = fixture
+        .create_membership(
+            &steward,
+            &org_c,
+            "member-renew",
+            Some("2020-01-01T00:00:00Z"),
+            Some("2021-01-01T00:00:00Z"),
+            "renew-expired",
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let (s, b) = fixture
+        .create_membership(
+            &steward,
+            &org_c,
+            "member-renew",
+            None,
+            Some("2099-01-01T00:00:00Z"),
+            "renew-no-from",
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::CONFLICT,
+        "renewal without `from` must conflict with expired row: {b}"
+    );
+    assert_eq!(b["code"], "membership.validity-overlap");
+
+    // Renewal after expiry WITH `from` at or after the earlier row's `until` succeeds.
+    let (s, b) = fixture
+        .create_membership(
+            &steward,
+            &org_c,
+            "member-renew",
+            Some("2021-01-01T00:00:00Z"),
+            Some("2099-01-01T00:00:00Z"),
+            "renew-with-from",
+        )
+        .await;
+    assert_eq!(
+        s,
+        StatusCode::CREATED,
+        "renewal with explicit `from` after expiry succeeds: {b}"
+    );
 
     // Inverted window [2026-08-01, 2026-07-01) -> 409 conflict (order check).
     let (s, b) = fixture
@@ -634,6 +687,7 @@ async fn real_postgres_membership_validity_overlap_conflicts_and_successive_wind
         StatusCode::CONFLICT,
         "duplicate empty window conflicts: {b}"
     );
+    assert_eq!(b["code"], "membership.validity-overlap");
 
     fixture.database.cleanup().await;
 }
@@ -888,4 +942,500 @@ async fn real_postgres_shortening_validity_until_waits_for_locked_write() {
     drop(reader);
     updater_task.abort();
     fixture.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_membership_validity_exact_boundaries_and_single_bounds() {
+    // 1. Exact half-open [from, until) boundary checks at the exact PostgreSQL
+    //    transaction_timestamp(): now == from is admitted, now == until is refused.
+    let fixture = ValidityFixture::create().await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let org_from = fixture
+        .create_org(&steward, "Exact From Org", "exact-from")
+        .await;
+    let org_until = fixture
+        .create_org(&steward, "Exact Until Org", "exact-until")
+        .await;
+    let org_from_uuid = Uuid::parse_str(&org_from).unwrap();
+    let org_until_uuid = Uuid::parse_str(&org_until).unwrap();
+
+    let mem_entity = &fixture.registry.entities()["membership"];
+    let mem_table = &mem_entity.physical_table;
+    let key_col = &mem_entity.fields["organization"].physical_name;
+    let principal_col = &mem_entity.fields["principal"].physical_name;
+    let active_col = &mem_entity.fields["active"].physical_name;
+    let from_col = &mem_entity.fields["valid-from"].physical_name;
+    let until_col = &mem_entity.fields["valid-until"].physical_name;
+    let probe_fn = fixture
+        .registry
+        .ddl()
+        .tables
+        .iter()
+        .find(|t| t.entity_id == "membership")
+        .unwrap()
+        .policies
+        .iter()
+        .find_map(|p| {
+            let using = p.using_expression.as_deref()?;
+            if using.contains("'member'")
+                && p.name.starts_with("registry_membership_")
+                && !p.name.starts_with("registry_membership_lock_")
+                && !p.name.starts_with("registry_membership_target_")
+                && !p.name.starts_with("registry_membership_parties_")
+            {
+                p.name.strip_prefix("registry_").map(str::to_owned)
+            } else {
+                None
+            }
+        })
+        .expect("member probe function");
+
+    // In one single transaction, transaction_timestamp() == now() is fixed:
+    // insert a row with valid-from = now() (inclusive -> true) and a row with
+    // valid-until = now() (exclusive -> false), then probe both inside the same tx!
+    let (mut admin, admin_task) = fixture.database.connect_admin().await;
+    let tx = admin.transaction().await.unwrap();
+    tx.execute(
+        &format!(
+            "INSERT INTO registry_data.\"{mem_table}\"
+                 (record_id, record_revision, record_lifecycle, active_package_revision,
+                  \"{key_col}\", \"{principal_col}\", \"{active_col}\", \"{from_col}\", \"{until_col}\")
+             VALUES
+                 ($1, 1, 'active', 'test', $2, 'boundary-user', true, now(), now() + interval '1 hour'),
+                 ($3, 1, 'active', 'test', $4, 'boundary-user', true, now() - interval '1 hour', now())"
+        ),
+        &[&Uuid::new_v4(), &org_from_uuid, &Uuid::new_v4(), &org_until_uuid],
+    )
+    .await
+    .unwrap();
+    tx.batch_execute(&format!(
+        "SET LOCAL ROLE {};
+         SELECT set_config('registry.principal', 'boundary-user', true),
+                set_config('registry.access_profile', 'member', true);",
+        fixture.database.runtime_role.as_str()
+    ))
+    .await
+    .unwrap();
+    let at_from: bool = tx
+        .query_one(
+            &format!("SELECT registry_context.\"{probe_fn}\"($1)"),
+            &[&org_from_uuid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let at_until: bool = tx
+        .query_one(
+            &format!("SELECT registry_context.\"{probe_fn}\"($1)"),
+            &[&org_until_uuid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(at_from, "now() == valid-from must be INCLUSIVE");
+    assert!(!at_until, "now() == valid-until must be EXCLUSIVE");
+    tx.rollback().await.unwrap();
+    admin_task.abort();
+    fixture.database.cleanup().await;
+
+    // 2. Single-bound membership sources: from-only and until-only compile, install,
+    //    and enforce half-open bounds in PostgreSQL.
+    for (label, validity_json, active_ts, inactive_ts, col_id) in [
+        (
+            "from-only",
+            json!({"from": "valid-from"}),
+            "2020-01-01T00:00:00Z",
+            "2099-01-01T00:00:00Z",
+            "valid-from",
+        ),
+        (
+            "until-only",
+            json!({"until": "valid-until"}),
+            "2099-01-01T00:00:00Z",
+            "2020-01-01T00:00:00Z",
+            "valid-until",
+        ),
+    ] {
+        let mut source = membership_fixture::source("facility");
+        source["recordTypes"]["membership"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": col_id, "type": "timestamp", "classification": "internal"}));
+        source["recordTypes"]["membership"]["membership"]["validity"] = validity_json;
+        let compiled = membership_fixture::compile(&source).unwrap();
+        let db = TestDatabase::create(1).await;
+        db.admin
+            .batch_execute("CREATE EXTENSION btree_gist")
+            .await
+            .unwrap();
+        let (migration, task) = db.connect_migration().await;
+        install_compiled_schema(&migration, &compiled, &db.runtime_role)
+            .await
+            .unwrap();
+
+        let org_ok = Uuid::new_v4();
+        let org_bad = Uuid::new_v4();
+        let org_table = &compiled.entities()["organization"].physical_table;
+        let org_name_col = &compiled.entities()["organization"].fields["name"].physical_name;
+        let mem = &compiled.entities()["membership"];
+        let mtable = &mem.physical_table;
+        let mkey = &mem.fields["organization"].physical_name;
+        let mprin = &mem.fields["principal"].physical_name;
+        let mact = &mem.fields["active"].physical_name;
+        let mts = &mem.fields[col_id].physical_name;
+        db.admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.\"{org_table}\"
+                         (record_id, record_revision, record_lifecycle, active_package_revision, \"{org_name_col}\")
+                     VALUES ($1, 1, 'active', 'test', 'Ok'), ($2, 1, 'active', 'test', 'Bad')"
+                ),
+                &[&org_ok, &org_bad],
+            )
+            .await
+            .unwrap();
+        db.admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.\"{mtable}\"
+                         (record_id, record_revision, record_lifecycle, active_package_revision,
+                          \"{mkey}\", \"{mprin}\", \"{mact}\", \"{mts}\")
+                     VALUES ($1, 1, 'active', 'test', $2, 'single-user', true, '{active_ts}'::timestamptz),
+                            ($3, 1, 'active', 'test', $4, 'single-user', true, '{inactive_ts}'::timestamptz)"
+                ),
+                &[&Uuid::new_v4(), &org_ok, &Uuid::new_v4(), &org_bad],
+            )
+            .await
+            .unwrap();
+
+        let probe_name = compiled
+            .ddl()
+            .tables
+            .iter()
+            .find(|t| t.entity_id == "membership")
+            .unwrap()
+            .policies
+            .iter()
+            .find_map(|p| {
+                let using = p.using_expression.as_deref()?;
+                if using.contains("'member'")
+                    && p.name.starts_with("registry_membership_")
+                    && !p.name.starts_with("registry_membership_lock_")
+                    && !p.name.starts_with("registry_membership_target_")
+                    && !p.name.starts_with("registry_membership_parties_")
+                {
+                    p.name.strip_prefix("registry_").map(str::to_owned)
+                } else {
+                    None
+                }
+            })
+            .expect("probe");
+        let pool = db.runtime_config.build_pool().unwrap();
+        let mut client = pool.get_for_test().await.unwrap();
+        let rtx = client.transaction().await.unwrap();
+        rtx.execute(
+            "SELECT set_config('registry.principal', 'single-user', true),
+                    set_config('registry.access_profile', 'member', true)",
+            &[],
+        )
+        .await
+        .unwrap();
+        let ok: bool = rtx
+            .query_one(
+                &format!("SELECT registry_context.\"{probe_name}\"($1)"),
+                &[&org_ok],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let bad: bool = rtx
+            .query_one(
+                &format!("SELECT registry_context.\"{probe_name}\"($1)"),
+                &[&org_bad],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(ok, "{label}: active single-bound row must admit");
+        assert!(
+            !bad,
+            "{label}: out-of-window single-bound row must not admit"
+        );
+        rtx.rollback().await.unwrap();
+        drop(client);
+        task.abort();
+        db.cleanup().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_membership_validity_migration_refuses_overlaps_and_invalid_order_but_skips_tombstones(
+) {
+    // Base schema already has timestamp columns (without membership.validity yet),
+    // so existing rows can carry timestamps before adding `validity`.
+    let mut base_source = membership_fixture::source("facility");
+    base_source["recordTypes"]["membership"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"id": "valid-from", "type": "timestamp", "classification": "internal"}),
+            json!({"id": "valid-until", "type": "timestamp", "classification": "internal"}),
+        ]);
+    // Remove uniqueness constraint in base by making the second row inactive? No: base
+    // already has a partial unique index for active rows, so two active rows with
+    // identical (key, principal) can't exist there; test BOTH:
+    // (a) an active row with from >= until -> MembershipInvalidValidityWindow
+    // (b) a tombstoned row with from >= until -> migration SUCCEEDS (skips tombstones)
+    // (c) migrating from a non-membership table with overlapping active rows into a
+    //     validity-window membership source -> MembershipDuplicateLiveRows
+    let mut non_member_base = base_source.clone();
+    non_member_base["recordTypes"]["membership"]
+        .as_object_mut()
+        .unwrap()
+        .remove("membership");
+    non_member_base["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("member");
+    let non_member_compiled = membership_fixture::compile(&non_member_base).unwrap();
+
+    let mut candidate_source = base_source.clone();
+    candidate_source["recordTypes"]["membership"]["membership"]["validity"] = json!({
+        "from": "valid-from",
+        "until": "valid-until"
+    });
+    let candidate = membership_fixture::compile(&candidate_source).unwrap();
+
+    let baseline = CompiledRegistryMigrationBaseline::from_compiled("prior", &non_member_compiled);
+    let changes = compiled_registry_change_set_from_baseline(&baseline, &candidate, "prior");
+    let plan = change_set_to_applicable_migration_plan(&changes).unwrap();
+
+    let org_table = &non_member_compiled.entities()["organization"].physical_table;
+    let org_name_col = &non_member_compiled.entities()["organization"].fields["name"].physical_name;
+    let mem = &non_member_compiled.entities()["membership"];
+    let mem_table = &mem.physical_table;
+    let key_col = &mem.fields["organization"].physical_name;
+    let principal_col = &mem.fields["principal"].physical_name;
+    let active_col = &mem.fields["active"].physical_name;
+    let from_col = &mem.fields["valid-from"].physical_name;
+    let until_col = &mem.fields["valid-until"].physical_name;
+
+    // Case (a): active row with from >= until -> MembershipInvalidValidityWindow
+    {
+        let db = TestDatabase::create(1).await;
+        db.admin
+            .batch_execute("CREATE EXTENSION btree_gist")
+            .await
+            .unwrap();
+        let (migration, task) = db.connect_migration().await;
+        install_compiled_schema(&migration, &non_member_compiled, &db.runtime_role)
+            .await
+            .unwrap();
+        let org_id = Uuid::new_v4();
+        db.admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.\"{org_table}\"
+                         (record_id, record_revision, record_lifecycle, active_package_revision, \"{org_name_col}\")
+                     VALUES ($1, 1, 'active', 'prior', 'Org')"
+                ),
+                &[&org_id],
+            )
+            .await
+            .unwrap();
+        db.admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.\"{mem_table}\"
+                         (record_id, record_revision, record_lifecycle, active_package_revision,
+                          \"{key_col}\", \"{principal_col}\", \"{active_col}\", \"{from_col}\", \"{until_col}\")
+                     VALUES ($1, 1, 'active', 'prior', $2, 'bad-order', true,
+                             '2026-06-01T00:00:00Z'::timestamptz, '2026-01-01T00:00:00Z'::timestamptz)"
+                ),
+                &[&Uuid::new_v4(), &org_id],
+            )
+            .await
+            .unwrap();
+        let mut saw_invalid_window = false;
+        for statement in &plan.statements {
+            let membership_source = registry_breg::postgres::compiled_membership_source_for_test(
+                &candidate,
+                &statement.id,
+            );
+            let res = registry_breg::postgres::execute_compiled_ddl_statement_for_test(
+                &migration,
+                &statement.sql,
+                statement.kind,
+                None,
+                membership_source,
+                &db.runtime_role,
+            )
+            .await;
+            if let Err(
+                registry_breg::postgres::PostgresKernelError::MembershipInvalidValidityWindow {
+                    entity_id,
+                },
+            ) = res
+            {
+                assert_eq!(entity_id, "membership");
+                saw_invalid_window = true;
+                break;
+            }
+            res.unwrap();
+        }
+        assert!(
+            saw_invalid_window,
+            "active row with from >= until must produce MembershipInvalidValidityWindow"
+        );
+        task.abort();
+        db.cleanup().await;
+    }
+
+    // Case (b): tombstoned row with from >= until -> migration SUCCEEDS
+    {
+        let db = TestDatabase::create(1).await;
+        db.admin
+            .batch_execute("CREATE EXTENSION btree_gist")
+            .await
+            .unwrap();
+        let (migration, task) = db.connect_migration().await;
+        install_compiled_schema(&migration, &non_member_compiled, &db.runtime_role)
+            .await
+            .unwrap();
+        let org_id = Uuid::new_v4();
+        db.admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.\"{org_table}\"
+                         (record_id, record_revision, record_lifecycle, active_package_revision, \"{org_name_col}\")
+                     VALUES ($1, 1, 'active', 'prior', 'Org')"
+                ),
+                &[&org_id],
+            )
+            .await
+            .unwrap();
+        db.admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.\"{mem_table}\"
+                         (record_id, record_revision, record_lifecycle, active_package_revision,
+                          \"{key_col}\", \"{principal_col}\", \"{active_col}\", \"{from_col}\", \"{until_col}\")
+                     VALUES ($1, 1, 'tombstoned', 'prior', $2, 'old-tombstone', false,
+                             '2026-06-01T00:00:00Z'::timestamptz, '2026-01-01T00:00:00Z'::timestamptz)"
+                ),
+                &[&Uuid::new_v4(), &org_id],
+            )
+            .await
+            .unwrap();
+        for statement in &plan.statements {
+            migration
+                .batch_execute(&statement.sql)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "tombstoned row must not block migration statement {}: {error}",
+                        statement.id
+                    )
+                });
+        }
+        task.abort();
+        db.cleanup().await;
+    }
+
+    // Case (c): overlapping active rows -> MembershipDuplicateLiveRows
+    {
+        let db = TestDatabase::create(1).await;
+        db.admin
+            .batch_execute("CREATE EXTENSION btree_gist")
+            .await
+            .unwrap();
+        let (migration, task) = db.connect_migration().await;
+        install_compiled_schema(&migration, &non_member_compiled, &db.runtime_role)
+            .await
+            .unwrap();
+        let org_id = Uuid::new_v4();
+        db.admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.\"{org_table}\"
+                         (record_id, record_revision, record_lifecycle, active_package_revision, \"{org_name_col}\")
+                     VALUES ($1, 1, 'active', 'prior', 'Org')"
+                ),
+                &[&org_id],
+            )
+            .await
+            .unwrap();
+        db.admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.\"{mem_table}\"
+                         (record_id, record_revision, record_lifecycle, active_package_revision,
+                          \"{key_col}\", \"{principal_col}\", \"{active_col}\", \"{from_col}\", \"{until_col}\")
+                     VALUES ($1, 1, 'active', 'prior', $2, 'overlap-user', true,
+                             '2026-01-01T00:00:00Z'::timestamptz, '2026-06-01T00:00:00Z'::timestamptz),
+                            ($3, 1, 'active', 'prior', $2, 'overlap-user', true,
+                             '2026-05-01T00:00:00Z'::timestamptz, '2026-12-01T00:00:00Z'::timestamptz)"
+                ),
+                &[&Uuid::new_v4(), &org_id, &Uuid::new_v4()],
+            )
+            .await
+            .unwrap();
+        let mut saw_duplicate = false;
+        for statement in &plan.statements {
+            let membership_source = registry_breg::postgres::compiled_membership_source_for_test(
+                &candidate,
+                &statement.id,
+            );
+            let res = registry_breg::postgres::execute_compiled_ddl_statement_for_test(
+                &migration,
+                &statement.sql,
+                statement.kind,
+                None,
+                membership_source,
+                &db.runtime_role,
+            )
+            .await;
+            if let Err(
+                registry_breg::postgres::PostgresKernelError::MembershipDuplicateLiveRows {
+                    entity_id,
+                },
+            ) = res
+            {
+                assert_eq!(entity_id, "membership");
+                saw_duplicate = true;
+                break;
+            }
+            res.unwrap();
+        }
+        assert!(
+            saw_duplicate,
+            "overlapping active rows must produce MembershipDuplicateLiveRows"
+        );
+        task.abort();
+        db.cleanup().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_membership_validity_refuses_missing_btree_gist() {
+    let source = validity_project();
+    let compiled = membership_fixture::compile(&source).unwrap();
+    assert!(compiled.ddl().requires_btree_gist);
+
+    // Do NOT create extension btree_gist in this database.
+    let db = TestDatabase::create(1).await;
+    let (migration, task) = db.connect_migration().await;
+    let err = install_compiled_schema(&migration, &compiled, &db.runtime_role)
+        .await
+        .expect_err("install without btree_gist must be refused");
+    assert!(
+        matches!(
+            err,
+            registry_breg::postgres::PostgresKernelError::CatalogInvariant(message)
+                if message.contains("btree_gist")
+        ),
+        "expected btree_gist missing prerequisite error, got: {err:?}"
+    );
+    task.abort();
+    db.cleanup().await;
 }

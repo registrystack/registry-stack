@@ -13,6 +13,7 @@ A household head acts for a household through a dated `household-headship` membe
 - The headship source binds the head to the `household` record, not directly to each individual member's `person` record.
 - A household head cannot patch or tombstone the `household` record itself through an `id` boundary (`breg.access.membership-key-type`). Changing household details needs a separate authority such as a registrar Action.
 - A household head cannot change, extend, or transfer `household-headship` (`breg.access.membership-source-write`).
+- A delegate's rights come from the delegate's own access profile (`household-head`) and membership row. BReg does not intersect those rights with what the represented household or its members could do.
 
 ## Check and test
 

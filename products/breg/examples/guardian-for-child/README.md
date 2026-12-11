@@ -12,7 +12,8 @@ A legal guardian acts for a child through a dated `guardianship` membership sour
 
 - A guardian cannot directly patch or tombstone the child's own `person` record. An `id` membership entry bounds reads and non-written Action targets only (`breg.access.membership-key-type`). Changes to the child's own `person` record need a separate authority such as a registrar grant or a reviewed Proposal.
 - A guardian cannot create, extend, or reactivate a `guardianship` row (`breg.access.membership-source-write`).
-- A guardianship row outside its `[valid-from, valid-until)` window admits nobody on the next request. Overlapping active windows for the same child and guardian are refused by the database exclusion constraint (`btree_gist`).
+- A guardianship row outside its `[valid-from, valid-until)` window admits nobody on the next request. Overlapping active windows for the same child and guardian are refused by the database exclusion constraint (`btree_gist`) with `409 membership.validity-overlap`.
+- A delegate's rights come from the delegate's own access profile (`guardian`) and membership row. BReg does not intersect those rights with what the represented child could do.
 
 ## Check and test
 

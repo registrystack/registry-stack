@@ -825,3 +825,229 @@ fn explain_access_reports_acting_for_usability_for_single_and_multi_key_grants()
         .unwrap();
     assert!(steward.get("actingFor").is_none());
 }
+
+#[test]
+fn explain_access_computes_acting_for_across_all_action_and_proposal_targets() {
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    source["recordTypes"]["region"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "regions",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "name", "type": "string", "maximumLength": 80, "classification": "internal"}
+        ]
+    });
+    source["recordTypes"]["region-membership"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "region-memberships",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "region", "type": "reference", "target": "region", "classification": "internal", "required": true},
+            {"id": "principal", "type": "string", "maximumLength": 120, "classification": "internal", "required": true},
+            {"id": "active", "type": "boolean", "classification": "internal", "required": true}
+        ],
+        "membership": {
+            "key": "region",
+            "principal": "principal",
+            "active": "active",
+            "profiles": ["split-actor"]
+        }
+    });
+    source["recordTypes"]["regional-note"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "regional-notes",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "region", "type": "reference", "target": "region", "classification": "internal", "required": true},
+            {"id": "summary", "type": "string", "maximumLength": 80, "classification": "internal", "required": true}
+        ]
+    });
+    source["recordTypes"]["membership"]["membership"]["profiles"] =
+        json!(["member", "split-actor"]);
+    source["actions"] = json!({
+        "split-immediate": {
+            "execution": {"mode": "immediate"},
+            "inputs": [
+                {"id": "organization", "type": "reference", "target": "organization", "required": true, "classification": "internal"},
+                {"id": "region", "type": "reference", "target": "region", "required": true, "classification": "internal"},
+                {"id": "summary", "type": "string", "maximumLength": 80, "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [
+                    {
+                        "id": "created-facility",
+                        "target": {"recordType": "facility"},
+                        "operation": "create",
+                        "set": {
+                            "organization": {"fromInput": "organization"},
+                            "label": {"fromInput": "summary"}
+                        }
+                    },
+                    {
+                        "id": "created-note",
+                        "target": {"recordType": "regional-note"},
+                        "operation": "create",
+                        "set": {
+                            "region": {"fromInput": "region"},
+                            "summary": {"fromInput": "summary"}
+                        }
+                    }
+                ]
+            }
+        },
+        "split-proposal": {
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": {"type": "none"},
+                    "application": {"mode": "manual"},
+                    "retention": {"mode": "operator-erase"}
+                }
+            },
+            "inputs": [
+                {"id": "organization", "type": "reference", "target": "organization", "required": true, "classification": "internal"},
+                {"id": "region", "type": "reference", "target": "region", "required": true, "classification": "internal"},
+                {"id": "summary", "type": "string", "maximumLength": 80, "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [
+                    {
+                        "id": "created-facility",
+                        "target": {"recordType": "facility"},
+                        "operation": "create",
+                        "set": {
+                            "organization": {"fromInput": "organization"},
+                            "label": {"fromInput": "summary"}
+                        }
+                    },
+                    {
+                        "id": "created-note",
+                        "target": {"recordType": "regional-note"},
+                        "operation": "create",
+                        "set": {
+                            "region": {"fromInput": "region"},
+                            "summary": {"fromInput": "summary"}
+                        }
+                    }
+                ]
+            }
+        }
+    });
+    source["accessProfiles"]["split-actor"] = json!({
+        "principalClaim": "sub",
+        "actorKind": "human",
+        "requiredScopes": ["split:act", "membership:use"],
+        "permissions": {
+            "actions": [
+                {
+                    "action": "split-immediate",
+                    "operations": ["invoke"],
+                    "targets": [
+                        {
+                            "recordType": "organization",
+                            "rowBoundaries": [{"field": "id", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "region",
+                            "rowBoundaries": [{"field": "id", "membership": "region-membership"}]
+                        },
+                        {
+                            "recordType": "facility",
+                            "rowBoundaries": [{"field": "organization", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "regional-note",
+                            "rowBoundaries": [{"field": "region", "membership": "region-membership"}]
+                        }
+                    ],
+                    "results": ["created-facility", "created-note"]
+                },
+                {
+                    "action": "split-proposal",
+                    "operations": ["start"],
+                    "targets": [
+                        {
+                            "recordType": "organization",
+                            "rowBoundaries": [{"field": "id", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "region",
+                            "rowBoundaries": [{"field": "id", "membership": "region-membership"}]
+                        },
+                        {
+                            "recordType": "facility",
+                            "rowBoundaries": [{"field": "organization", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "regional-note",
+                            "rowBoundaries": [{"field": "region", "membership": "region-membership"}]
+                        }
+                    ]
+                }
+            ],
+            "proposals": [
+                {
+                    "action": "split-proposal",
+                    "party": "owner",
+                    "operations": ["get", "list", "submit", "apply"],
+                    "targets": [
+                        {
+                            "recordType": "organization",
+                            "rowBoundaries": [{"field": "id", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "region",
+                            "rowBoundaries": [{"field": "id", "membership": "region-membership"}]
+                        },
+                        {
+                            "recordType": "facility",
+                            "rowBoundaries": [{"field": "organization", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "regional-note",
+                            "rowBoundaries": [{"field": "region", "membership": "region-membership"}]
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+
+    let compiled = compile(&source);
+    let explained = serde_json::to_value(registry_breg::access::explain_access(&compiled)).unwrap();
+    let row_reach = explained["rowReach"].as_array().unwrap();
+    for (surface, action_id) in [
+        ("action_target", "split-immediate"),
+        ("action_target", "split-proposal"),
+        ("proposal_target", "split-proposal"),
+    ] {
+        for target_type in ["facility", "regional-note"] {
+            let entry = row_reach
+                .iter()
+                .find(|reach| {
+                    reach["surface"] == surface
+                        && reach["profile"] == "split-actor"
+                        && reach["recordType"] == target_type
+                        && reach["sourcePath"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(&format!("actions[id={action_id}]")))
+                })
+                .unwrap_or_else(|| {
+                    panic!("missing rowReach entry for {surface} {action_id} {target_type}")
+                });
+            assert_eq!(
+                entry["actingFor"],
+                json!({"keyRecordTypes": ["organization", "region"], "usable": false}),
+                "grant spanning organization and region targets must report usable: false on {surface} {action_id} {target_type}"
+            );
+        }
+    }
+}

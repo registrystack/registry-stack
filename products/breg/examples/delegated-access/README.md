@@ -12,6 +12,7 @@ The profile decides the rights, the membership decides the party, and the member
 - Do not put both `observer-delegate` and `acting-delegate` in the same source's `profiles` list if you want them separated per person. A single source admits every listed profile for every holder.
 - Pointing `acting-delegate` at `read-only-mandate` fails `bregctl check` with `breg.access.membership-profile-not-listed`.
 - Neither delegate can patch the `organization` record itself through an `id` boundary (`breg.access.membership-key-type`).
+- A delegate's rights come from the delegate's own access profile (`observer-delegate` or `acting-delegate`) and membership row. BReg does not intersect those rights with what the represented organisation could do.
 
 ## Check and test
 

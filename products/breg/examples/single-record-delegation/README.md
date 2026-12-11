@@ -10,6 +10,7 @@ A membership source can key directly on the Record type being delegated, here `c
 
 - An `id` membership entry cannot bound any write to `case` itself. Direct `patch` or `tombstone` on `case`, and any Action or Proposal whose plan writes `case`, fail `bregctl check` with `breg.access.membership-key-type`.
 - To let a delegate edit the case's own fields, model a separate linked record (like `case-note`) or key the delegation on a parent Record type that `case` references.
+- A delegate's rights come from the delegate's own access profile (`case-delegate`) and membership row. BReg does not intersect those rights with what another party on the case could do.
 
 ## Check and test
 

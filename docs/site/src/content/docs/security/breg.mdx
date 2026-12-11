@@ -259,6 +259,36 @@ later rounds that could replay that text.
     crates/registry-casework-breg/tests/context_provider.rs,
     display_passes_the_live_message_thread_through_and_preflight_never_requests_it. */}
 
+### Acting for another party
+
+A verified person acting through a membership source can name one party on each request with `Registry-Acting-For: <uuid>`.
+Every governed BReg route either binds and enforces that header or refuses it explicitly (`BREG-SEC-297`).
+A shared route-layer gate rejects a malformed or repeated header with `400 request.acting-for-invalid` before any handler or database lookup runs, and fails closed with `400 request.acting-for-not-applicable` if any route succeeds without handling the header.
+Routes that never accept the header (discovery metadata, statistics, GIS, Import ingestion runs, external refresh source-change hooks, review completions, non-membership grants, and `GET /v1/acting-for/parties`) always refuse it with `400 request.acting-for-not-applicable`.
+
+On single-Proposal routes, header syntax, route-wide applicability, and route-wide party holding are checked before looking up the Proposal row (`BREG-SEC-298`).
+After lookup, a Proposal the caller cannot see under the named party answers `404 resource.not-found` identically to a Proposal that does not exist, preventing an existence oracle.
+Inside PostgreSQL, `registry.acting_for` is set transaction-locally with `set_config(..., true)` so it cannot leak across requests or after an aborted transaction on a pooled connection (`BREG-SEC-299`).
+
+Every membership source must list the access profiles it admits in `membership.profiles` (`BREG-SEC-300`).
+A profile omitted from that list cannot reference the source on a Record, Action, or Proposal grant, and PostgreSQL row-level security enforces the list inside every membership probe.
+When a source declares `membership.validity`, PostgreSQL evaluates the half-open `[from, until)` window against `now()` on every request and enforces non-overlap among active rows with an administrator-installed `btree_gist` exclusion constraint (`BREG-SEC-301`).
+Overlapping writes answer `409 membership.validity-overlap`.
+
+`GET /v1/acting-for/parties` admits only verified non-delegated human tokens, refuses `Registry-Acting-For`, enforces `accessRequirements` and `taskGrant` bindings per profile, pages in SQL under a statement budget, and audits every refusal including invalid cursors (`BREG-SEC-302`).
+It returns no display labels so field disclosure stays on the Record read routes.
+Committed Record history stores the represented party UUID in `changeContext.actingFor`, never the human actor's principal, and audit records carry a keyed `actingForReference` pseudonym plus the admitting `memberships` rows on every membership-admitted write, including Proposal writes.
+
+Known limit: a delegate's rights come from the delegate's own access profile and membership row.
+BReg does not intersect those rights with what the represented party could do on their own.
+If a delegate profile grants an operation or field, any holder of an active in-window membership for that profile can exercise it for the named party.
+
+{/* Evidence: products/breg/contracts/security-invariant-matrix.yaml, BREG-SEC-297, BREG-SEC-298,
+    BREG-SEC-299, BREG-SEC-300, BREG-SEC-301, BREG-SEC-302;
+    crates/registry-breg/tests/acting_for_route_coverage.rs;
+    crates/registry-breg/tests/support/postgres_acting_for.rs;
+    crates/registry-breg/tests/support/postgres_membership_validity.rs. */}
+
 ### Caller authentication
 
 BReg matches the bearer token to an entry under `authentication.oidc.issuers`.

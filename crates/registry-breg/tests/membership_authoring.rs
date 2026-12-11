@@ -767,6 +767,10 @@ fn membership_validity_refuses_wrong_field_types_and_missing_fields() {
 
 #[test]
 fn membership_validity_refuses_encrypted_fields() {
+    // At the authoring schema level, timestamps cannot declare encrypted: true, so
+    // an encrypted non-timestamp field triggers both membership-validity-encrypted
+    // and membership-validity-type. The model-level unit test in membership::tests
+    // also exercises membership-validity-encrypted directly on an encrypted timestamp.
     let mut project = project();
     project["recordTypes"]["membership"]["fields"]
         .as_array_mut()
@@ -882,6 +886,140 @@ fn standalone_module_allows_forward_profile_reference_in_membership_profiles() {
         .unwrap()
         .profiles
         .contains("project-declared-profile"));
+
+    let digest = registry_breg::compiler::module_digest(&parsed);
+    let mut with_profile = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "module-forward-profile-test",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://module-forward.example.test"
+        },
+        "datasets": {"org-ds": {"label": "Organisations"}},
+        "modules": {"mandate-mod": {"version": "1", "digest": digest}},
+        "accessProfiles": {
+            "project-declared-profile": {
+                "principalClaim": "sub",
+                "actorKind": "human",
+                "requiredScopes": ["org:read"],
+                "permissions": {
+                    "records": [{
+                        "recordType": "organization",
+                        "operations": ["get", "list"],
+                        "rowBoundaries": [{"field": "id", "membership": "mandate"}],
+                        "readableFields": ["name"]
+                    }]
+                }
+            }
+        }
+    });
+    let parsed_project =
+        parse_project_yaml(&serde_json::to_vec(&with_profile).unwrap()).expect("project parses");
+    registry_breg::compiler::compile_project(
+        &parsed_project,
+        std::slice::from_ref(&parsed),
+        CompileProfile::Authoring,
+    )
+    .expect("compiling the module with a project declaring the profile succeeds");
+
+    with_profile["accessProfiles"] = json!({});
+    let parsed_without =
+        parse_project_yaml(&serde_json::to_vec(&with_profile).unwrap()).expect("project parses");
+    let failure = registry_breg::compiler::compile_project(
+        &parsed_without,
+        &[parsed],
+        CompileProfile::Authoring,
+    )
+    .expect_err("compiling the module without declaring the profile must fail");
+    assert!(
+        failure.diagnostics().iter().any(|d| {
+            d.code == "breg.access-profile.unknown"
+                && d.path == "recordTypes[id=mandate].membership.profiles[profile=project-declared-profile]"
+        }),
+        "expected breg.access-profile.unknown for unresolved module forward profile: {failure:?}"
+    );
+}
+
+#[test]
+fn proposal_target_refuses_membership_source_that_does_not_list_the_profile() {
+    let mut project = project();
+    project["actions"] = json!({
+        "propose-note": {
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": {"type": "none"},
+                    "application": {"mode": "manual"},
+                    "retention": {"mode": "operator-erase"}
+                }
+            },
+            "inputs": [
+                {"id": "organization", "type": "reference", "target": "organization", "required": true, "classification": "internal"},
+                {"id": "title", "type": "string", "maximumLength": 80, "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "created",
+                    "target": {"recordType": "facility"},
+                    "operation": "create",
+                    "set": {
+                        "organization": {"fromInput": "organization"},
+                        "label": {"fromInput": "title"}
+                    }
+                }]
+            }
+        }
+    });
+    project["accessProfiles"]["proposer"] = json!({
+        "principalClaim": "sub",
+        "actorKind": "human",
+        "requiredScopes": ["entry:propose"],
+        "permissions": {
+            "actions": [{
+                "action": "propose-note",
+                "operations": ["start"],
+                "targets": [
+                    {
+                        "recordType": "organization",
+                        "rowBoundaries": [{"field": "id", "membership": "membership"}]
+                    },
+                    {
+                        "recordType": "facility",
+                        "rowBoundaries": [{"field": "organization", "membership": "membership"}]
+                    }
+                ]
+            }],
+            "proposals": [{
+                "action": "propose-note",
+                "party": "owner",
+                "operations": ["get", "list", "submit", "apply"],
+                "targets": [
+                    {
+                        "recordType": "organization",
+                        "rowBoundaries": [{"field": "id", "membership": "membership"}]
+                    },
+                    {
+                        "recordType": "facility",
+                        "rowBoundaries": [{"field": "organization", "membership": "membership"}]
+                    }
+                ]
+            }]
+        }
+    });
+    let failure = compile(&project)
+        .expect_err("proposal target referencing a source that omits proposer must be refused");
+    assert!(
+        failure.diagnostics().iter().any(|d| {
+            d.code == "breg.access.membership-profile-not-listed"
+                && d.path.contains(
+                    "accessProfiles[id=proposer].permissions.proposals[action=propose-note]",
+                )
+        }),
+        "expected breg.access.membership-profile-not-listed on proposal target: {failure:?}"
+    );
 }
 
 #[test]
