@@ -705,7 +705,7 @@ fn predecessor_sources_read_the_original_display_shape_and_lock() {
     .unwrap();
     let (module, translated) = PackageSourceMode::Predecessor.module(&module).unwrap();
     assert!(translated.legacy_display);
-    let predecessor_digest = predecessor_module_digest(&module, &translated, &[]).unwrap();
+    let predecessor_digest = predecessor_module_digest(&module, &translated, &[], None).unwrap();
     let mut sealed_form = serde_json::to_value(&module).unwrap();
     let entry = sealed_form["recordTypes"]["entry"].as_object_mut().unwrap();
     entry.remove("label");
@@ -1196,11 +1196,16 @@ fn predecessor_sources_rehearse_a_historically_maintained_membership_source() {
 }
 
 fn prepare_membership_candidate(source: &Value) -> PreparedPackage {
+    prepare_package(membership_request(source))
+        .expect("the maintained membership source compiles for a candidate")
+}
+
+fn membership_request(source: &Value) -> PackageBuildRequest {
     let mut source = source.clone();
     source["package"] = json!({
         "sourceRevision":"0123456789abcdef0123456789abcdef01234567"
     });
-    prepare_package(PackageBuildRequest {
+    PackageBuildRequest {
         from_package_digest: None,
         compiler_source_revision: "0123456789abcdef0123456789abcdef01234567".to_owned(),
         schema_fingerprint:
@@ -1215,8 +1220,7 @@ fn prepare_membership_candidate(source: &Value) -> PreparedPackage {
             bytes: b"journeys: []".to_vec(),
         },
         migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
-    })
-    .expect("the maintained membership source compiles for a candidate")
+    }
 }
 
 #[test]
@@ -1358,6 +1362,114 @@ fn predecessor_sources_still_refuse_an_unrelated_retired_key() {
 }
 
 #[test]
+fn v058_locked_membership_declaration_rehearses_only_with_its_original_digest() {
+    let mut project = membership_source();
+    let record = project["recordTypes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("membership")
+        .unwrap();
+    let mut module = json!({
+        "apiVersion": crate::contract::MODULE_API_VERSION,
+        "kind": crate::contract::MODULE_KIND,
+        "id": "members",
+        "version": "1",
+        "recordTypes": {"membership": record}
+    });
+    let bytes = serde_json::to_vec(&module).unwrap();
+    let parsed = parse_module_yaml(&bytes).unwrap();
+    project["modules"] =
+        json!({"members": {"version":"1", "digest":crate::compiler::module_digest(&parsed)}});
+    let mut request = membership_request(&project);
+    let module_path = "source/modules/members/module.yaml";
+    request.modules.push(PackageModuleSource {
+        id: "members".to_owned(),
+        path: module_path.to_owned(),
+        bytes,
+        assets: Vec::new(),
+    });
+    let mut package = prepare_package(request).unwrap();
+
+    // v0.58 hashed the normalized module with just key, principal and active.
+    let original = "sha256:71b3a7044aaec3a5347cbf54e24f842fcc72947981f6c9ae6057e3f9da79937a";
+    let declaration = "/recordTypes/membership/membership";
+    let omit_profiles = |value: &mut Value| {
+        value
+            .pointer_mut(declaration)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("profiles")
+            .unwrap();
+    };
+    omit_profiles(&mut module);
+    let historical = serde_json::to_vec(&module).unwrap();
+    let defaulted = parse_module_yaml(&historical).unwrap();
+    let changed = crate::compiler::module_digest(&defaulted);
+    assert_ne!(original, changed);
+    let mut normalized = serde_json::to_value(&defaulted).unwrap();
+    assert_eq!(
+        normalized.pointer(declaration).unwrap()["profiles"],
+        json!([])
+    );
+    omit_profiles(&mut normalized);
+    assert_eq!(module_source_digest(&parsed.id, normalized, &[]), original);
+    package.manifest.compiler.release = Some("0.58.0".to_owned());
+    edit_governed_model(&mut package, omit_profiles);
+    let project_path = package.manifest.sources.project.clone();
+    let mut source: Value = serde_json::from_slice(&package.files[&project_path]).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+    module.pointer_mut(declaration).unwrap()["profiles"] = json!([]);
+    let explicit_empty = serde_json::to_vec(&module).unwrap();
+    for (name, lock, bytes) in [
+        ("original", original, &historical),
+        ("tampered", changed.as_str(), &historical),
+        ("explicit-empty", original, &explicit_empty),
+    ] {
+        package.files.insert(module_path.to_owned(), bytes.clone());
+        source["modules"]["members"]["digest"] = json!(lock);
+        package
+            .files
+            .insert(project_path.clone(), serde_json::to_vec(&source).unwrap());
+        // Keep both copies of the lock consistent, even for the wrong digest.
+        edit_governed_model(&mut package, |model| {
+            model["moduleClosure"][0]["digest"] = json!(lock);
+        });
+        // Seal each variant independently so a bad lock reaches the digest check.
+        for entry in &mut package.manifest.files {
+            *entry = file_entry(&entry.path, entry.role, &package.files[&entry.path]).unwrap();
+        }
+        let root = parent.path().join(name);
+        let seal = package.publish_to_directory(&root).unwrap();
+        assert!(load_package(&root, &context).is_err());
+        let result = load_predecessor_rehearsal_baseline(&root, &context);
+        // The previous minor is eligible only at the next minor's .0 release.
+        if env!("CARGO_PKG_VERSION") != "0.59.0" {
+            assert!(matches!(
+                result,
+                Err(PackageError::PredecessorReleaseUnsupported { .. })
+            ));
+            continue;
+        }
+        let predecessor = load_predecessor_package(&root, &context).unwrap();
+        assert_eq!(predecessor.package_digest(), seal.digest());
+        if name == "original" {
+            let (baseline, registry) = result.expect("the sealed v0.58 module lock verifies");
+            assert_eq!(baseline.package_digest(), seal.digest());
+            assert_eq!(
+                registry.entities(),
+                &predecessor.migration_baseline().entities
+            );
+        } else {
+            assert_eq!(result.err(), Some(PackageError::PredecessorUnreadable));
+        }
+    }
+}
+
+#[test]
 fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields() {
     let mut previous = membership_source();
     historical_member_grant(&mut previous);
@@ -1394,7 +1506,7 @@ fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields
         bytes: b"fn plan(ctx) { #{effects: []} }".to_vec(),
     }];
     let original_digest =
-        predecessor_module_digest(&original, &original_memberships, &assets).unwrap();
+        predecessor_module_digest(&original, &original_memberships, &assets, None).unwrap();
     assert_ne!(
         original_digest,
         crate::compiler::module_digest_with_assets(&original, &assets)
@@ -1430,7 +1542,7 @@ fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields
         module_memberships: vec![PredecessorMemberships::default(), changed_memberships],
     };
     assert_eq!(
-        validate_predecessor_module_locks(&changed_sources, &assets),
+        validate_predecessor_module_locks(&changed_sources, &assets, None),
         Err(PackageError::Derivation)
     );
 
@@ -1440,9 +1552,9 @@ fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields
         project_memberships: PredecessorMemberships::default(),
         module_memberships: vec![PredecessorMemberships::default(), original_memberships],
     };
-    validate_predecessor_module_locks(&original_sources, &assets).unwrap();
+    validate_predecessor_module_locks(&original_sources, &assets, None).unwrap();
     assert_eq!(
-        validate_predecessor_module_locks(&original_sources, &[]),
+        validate_predecessor_module_locks(&original_sources, &[], None),
         Err(PackageError::Derivation)
     );
     assert_eq!(
