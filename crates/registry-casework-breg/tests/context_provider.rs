@@ -802,6 +802,7 @@ mod peer_version;
 
 async fn projection_warning_run(
     readable_context_fields: &[&str],
+    review_policy_ids: &[&str],
 ) -> (Vec<usize>, Vec<usize>, Vec<Value>) {
     let server = MockServer::start().await;
     let export = export();
@@ -813,14 +814,21 @@ async fn projection_warning_run(
             .with_token_provider(Arc::new(StaticToken::new("status-bearer").unwrap())),
     )
     .unwrap();
-    let provider = BregContextProvider::new(
+    let mut provider = BregContextProvider::new(
         "provider-canary".into(),
         export.clone(),
         client,
         "status".into(),
     )
-    .unwrap()
-    .with_review_policy_ids(vec!["address-review".into(), "address-appeal".into()]);
+    .unwrap();
+    if !review_policy_ids.is_empty() {
+        provider = provider.with_review_policy_ids(
+            review_policy_ids
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect(),
+        );
+    }
     Mock::given(method("GET"))
         .and(path("/v1/registry"))
         .and(query_param("accessProfile", profile))
@@ -895,12 +903,22 @@ async fn projection_warning_run(
 }
 
 #[tokio::test]
+async fn display_projection_mismatch_without_review_policies_keeps_reads_silent() {
+    let (requests, log_counts, logs) = projection_warning_run(&[], &[]).await;
+    assert_eq!(requests, vec![0, 2, 4, 6]);
+    assert_eq!(log_counts, vec![0, 0, 0, 0]);
+    assert!(logs.is_empty());
+}
+
+#[tokio::test]
 async fn display_projection_mismatch_warns_once_without_changing_reads_or_disclosure() {
+    let policies = ["address-review", "address-appeal"];
     let (matching_requests, matching_log_counts, matching_logs) =
-        projection_warning_run(&["reference"]).await;
-    let (mismatch_requests, mismatch_log_counts, mismatch_logs) = projection_warning_run(&[]).await;
+        projection_warning_run(&["reference"], &policies).await;
+    let (mismatch_requests, mismatch_log_counts, mismatch_logs) =
+        projection_warning_run(&[], &policies).await;
     let (recreated_requests, recreated_log_counts, recreated_logs) =
-        projection_warning_run(&[]).await;
+        projection_warning_run(&[], &policies).await;
 
     assert_eq!(matching_requests, vec![0, 2, 4, 6]);
     assert_eq!(mismatch_requests, matching_requests);
@@ -911,10 +929,7 @@ async fn display_projection_mismatch_warns_once_without_changing_reads_or_disclo
     assert!(matching_logs.is_empty());
     assert!(recreated_logs.is_empty());
     assert_eq!(mismatch_logs.len(), 2);
-    for (log, policy) in mismatch_logs
-        .iter()
-        .zip(["address-review", "address-appeal"])
-    {
+    for (log, policy) in mismatch_logs.iter().zip(policies) {
         assert_eq!(log["level"], "WARN");
         assert_eq!(
             log["fields"],

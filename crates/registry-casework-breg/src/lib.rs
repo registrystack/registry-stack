@@ -168,7 +168,7 @@ impl BregContextProvider {
             return Err(ReviewContextError::Invalid);
         }
         Ok(Self {
-            review_policy_ids: vec![id.clone()],
+            review_policy_ids: Vec::new(),
             id,
             export,
             client,
