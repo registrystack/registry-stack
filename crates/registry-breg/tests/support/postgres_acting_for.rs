@@ -4734,3 +4734,122 @@ async fn real_postgres_acting_for_system_apply_commits_only_a_submission_that_pa
 
     fixture.database.cleanup().await;
 }
+
+/// The system applier does not recheck the submitter's membership: a
+/// submission frozen while the submitter held party A is applied after that
+/// membership has expired, and history still names A.
+#[tokio::test]
+async fn real_postgres_acting_for_system_apply_after_the_submitters_membership_expired() {
+    let fixture = ActingForFixture::create_with(mixed_target_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-exp", "membership:use");
+    let org_a = fixture
+        .create_org_with_owner(&steward, "Exp Org A", Some("member-exp"), "exp-org-a")
+        .await;
+    let (membership, membership_etag) = fixture
+        .create_membership(
+            &steward,
+            &org_a,
+            "member-exp",
+            true,
+            None,
+            Some("2099-01-01T00:00:00Z"),
+            "exp-mem-a",
+        )
+        .await;
+    let (s, h, started) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-facility-auto/proposals?accessProfile=member",
+            &member,
+            &[
+                ("idempotency-key", "exp-start"),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({"input": {"organization": org_a, "label": "exp-facility"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    let id = started["id"].as_str().unwrap().to_owned();
+    let (s, _, submitted) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/submit?accessProfile=member"),
+            &member,
+            &[
+                ("idempotency-key", "exp-submit"),
+                ("if-match", &etag_of(&h)),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{submitted}");
+
+    // The membership expires after Submit and before the worker runs.
+    let (s, _, expired) = fixture
+        .send(
+            Method::PATCH,
+            &format!("/v1/records/memberships/{membership}?accessProfile=steward"),
+            &steward,
+            &[("idempotency-key", "exp-expire"), ("if-match", &membership_etag)],
+            Some(json!([{"op": "replace", "path": "/data/validUntil", "value": "2021-01-01T00:00:00Z"}])),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{expired}");
+    let (s, _, refused) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{id}?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org_a)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["code"], "acting-for.not-held");
+
+    assert!(fixture
+        .mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .unwrap());
+    assert!(!fixture
+        .mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .unwrap());
+
+    // The newest commit is the system Apply; it created one facility for A.
+    let (client, task) = fixture.database.connect_migration().await;
+    let row = client
+        .query_one(
+            "SELECT m.record_id
+               FROM registry_internal.registry_revision_commit_members AS m
+              ORDER BY m.commit_position DESC
+              LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    task.abort();
+    let created = row.get::<_, Uuid>(0).to_string();
+    let newest = fixture
+        .newest_revision(&steward, "facilities", &created, 1)
+        .await;
+    assert_eq!(newest["domainData"]["label"], "exp-facility", "{newest}");
+    assert_eq!(newest["domainData"]["organization"], org_a, "{newest}");
+    assert_eq!(newest["changeContext"]["actingFor"], org_a, "{newest}");
+
+    let [system_apply] = fixture
+        .committed("proposals.propose-facility-auto.apply")
+        .try_into()
+        .unwrap();
+    assert!(
+        system_apply.get("actingForReference").is_none(),
+        "{system_apply}"
+    );
+    assert!(system_apply["memberships"].is_null(), "{system_apply}");
+
+    fixture.database.cleanup().await;
+}
