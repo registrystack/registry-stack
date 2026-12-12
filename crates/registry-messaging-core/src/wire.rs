@@ -445,6 +445,23 @@ mod tests {
     }
 
     #[test]
+    fn preview_person_addresses_are_valid_recipients() {
+        // Native rstack dev signs <people key>@example.invalid. Keep that
+        // fixture here so the development runner links no product crates.
+        for initial in 'a'..='z' {
+            for suffix in ('a'..='z').chain('0'..='9').chain(['-', '_']) {
+                let mut id = initial.to_string();
+                for _ in 1..=64 {
+                    let person = registry_platform_yaml::LocalId::new(&id).unwrap();
+                    let recipient = Recipient::Email(format!("{person}@example.invalid"));
+                    assert!(recipient.is_well_formed(), "local id {id}");
+                    id.push(suffix);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_submission_is_closed_and_selects_exactly_one_content_source() {
         let request = submission(templated()).unwrap();
         assert!(matches!(

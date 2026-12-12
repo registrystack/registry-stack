@@ -3365,6 +3365,7 @@ mod tests {
             assert_eq!(breg_access["client_id"], "breg-authored-client");
             assert_eq!(breg_access["office"], "central");
             assert_eq!(breg_access["rstack_dev_actor"], "breg-only");
+            assert_eq!(claims(breg["id_token"].as_str().unwrap())["email"], "breg-only@example.invalid");
 
             let sso = http
                 .get(authorize("coordinator", "coordinator-service", "coordinator.run", false))
@@ -3468,6 +3469,7 @@ mod tests {
             assert_eq!(coordinator_access["client_id"], "coordinator-authored-client");
             assert_eq!(coordinator_access["workflow_role"], "producer");
             assert_eq!(coordinator_access["rstack_dev_actor"], "coordinator");
+            assert_eq!(claims(coordinator["id_token"].as_str().unwrap())["email"], "coordinator@example.invalid");
         });
     }
 

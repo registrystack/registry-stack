@@ -164,6 +164,7 @@ preview returns these JSON fields on 200.
 
 - `signIn` names the configured sign-in kind. The generated native preview uses `preview`.
 - `claims.sub` is the signed-in person's subject.
+- `claims.email` is `<local-person-id>@example.invalid`.
 - `claims.rstack_dev_actor` is the synthetic person alias in `dev.yaml`, from the run issuer's signed identity token.
 
 A native preview can return this response.
@@ -171,9 +172,18 @@ A native preview can return this response.
 ```json
 {
   "signIn": "preview",
-  "claims": { "sub": "synthetic-person-17", "rstack_dev_actor": "reviewer" }
+  "claims": {
+    "sub": "synthetic-person-17",
+    "email": "reviewer@example.invalid",
+    "rstack_dev_actor": "reviewer"
+  }
 }
 ```
+
+The native preview derives the synthetic address from the local ID under `people` in `dev.yaml`.
+You cannot override it. The issuer omits `email_verified`.
+The reserved `.invalid` domain makes the address undeliverable by design.
+If you configure a real provider, it can still receive the request. Use only synthetic notice content.
 
 After a successful `GET /session/me`, use the alias to pick a development view.
 
@@ -187,9 +197,10 @@ const view = previewViews.get(identity?.claims.rstack_dev_actor) ?? 'home'
 Use the alias for preview UI choices only. BReg checks ownership using the
 verified product token and its access profile.
 
-With an authored Session file, `me.claims` selects which verified claims the
-page receives. Use `claims.name` for display when the verified identity
-supplies it and the allowlist includes it.
+With an authored Session file, `me.claims` still selects which verified claims the
+page receives. Add `email` to that list when the page or a service function needs it.
+Use `claims.name` for display when the verified identity supplies it and the allowlist
+includes it.
 An eSignet stand-in can identify the person by `claims.sub` when the file
 allows it. The stand-in supplies a subject specific to the provider client.
 Treat `401 session.expired` as signed out and offer sign-in again.
@@ -374,11 +385,36 @@ When an answer says the sign-in expired, the invoker checks
 
 A preview with page functions names `preview.actor` or `preview.actors`. The handler receives the
 verified development person's subject, issuer and sign-in kind. For Session-backed previews,
-`ctx.caller.person.claims` contains the allowed identity claims, including `rstack_dev_actor`.
+`ctx.caller.person.claims` contains the allowed identity claims.
+The generated native preview includes `email` and `rstack_dev_actor`.
 In the actor-address compatibility path, the claims object is empty. The handler cannot read
 the page's session cookie or the person's product credentials.
 Its `ctx.asCaller` clients reach the products declared for that function using the
 person's pinned profiles. Casework uses the review door for current source reads under the caller's identity.
+
+For an immediate notice to the person acting now, read
+`ctx.caller.person.claims.email` in the page-called function.
+Check that the claim is a string and refuse the call when it is missing.
+Supply that value as `to.email` to Registry Messaging under the function's declared authority.
+Do not accept an editable page field as the recipient for this use case.
+
+When an officer decides an application later, the caller's address belongs to the officer.
+Read the applicant's address from the current registry record for the decision notice.
+The reviewed-notice example also checks the reviewed revision and current notice permission
+before it maps the record's email to `to.email`.
+
+The shipped `rstack dev` delivery bindings keep the notice on your machine.
+SMTP sends to loopback-only Mailpit, and HTTP sends to the supervisor's loopback mock.
+Inspect the intended recipient and content in that sink.
+
+{/* Evidence: crates/registry-rstack-dev/src/issuer.rs preview_id_token;
+    crates/registry-rstack-dev/src/session_run.rs SessionRuntime;
+    clients/typescript/functions/index.ts GenericFunctionContext;
+    deploy/examples/business-registration/reviewed-notice/intake.mjs noticeAllowed;
+    products/coordinator/examples/reviewed-notice/functions.rhai noticeAllowed;
+    products/coordinator/examples/reviewed-notice/workflow.yaml submit-notice;
+    crates/registry-rstack-dev/src/messaging.rs mailpit;
+    crates/registry-rstack-dev/src/sinks.rs GatewayServer. */}
 
 The deadline starts when the gateway receives the call. It uses `limits.timeoutSeconds`, which
 defaults to 10 seconds. Session can hold up to 16 ongoing page function calls per session.

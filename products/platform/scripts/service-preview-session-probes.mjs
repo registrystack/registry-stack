@@ -309,6 +309,7 @@ async function signIn(context, origin, alias) {
   assert.equal(me.status, 200)
   assert.equal(me.body?.claims?.rstack_dev_actor, alias)
   assert.equal(me.body?.claims?.sub, people[alias])
+  assert.equal(me.body?.claims?.email, `${alias}@example.invalid`)
   return page
 }
 
@@ -638,20 +639,24 @@ async function browserSessionProbe(browser, first, second, auditFile) {
     })
 
     await step('signed-in page function call', async () => {
-      const functionResult = await firstPage.evaluate(async key => {
+      const call = page => page.evaluate(async key => {
         const answer = await fetch('/api/functions/session-probe', {
           method: 'POST',
           headers: { Accept: 'application/json', 'Idempotency-Key': key, 'Registry-Client': 'page' },
         })
         return { status: answer.status, body: await answer.json() }
       }, randomUUID())
-      assert.equal(functionResult.status, 200)
-      assert.equal(functionResult.body?.caller?.kind, 'person')
-      assert.equal(functionResult.body?.caller?.person?.subject, people.registrar)
-      assert.equal(functionResult.body?.caller?.person?.claims?.rstack_dev_actor, 'registrar')
-      assert.ok(functionResult.body?.records >= 1, 'The function did not complete its asCaller BReg read.')
-      assert.equal(functionResult.body?.codeChanged, true)
-      assert.equal(functionResult.body?.secretChanged, true)
+      for (const [page, actor] of [[firstPage, 'registrar'], [secondPage, 'clerk']]) {
+        const { status, body } = await call(page)
+        assert.equal(status, 200)
+        assert.equal(body?.caller?.kind, 'person')
+        assert.equal(body.caller.person.subject, people[actor])
+        assert.equal(body.caller.person.claims.rstack_dev_actor, actor)
+        assert.equal(body.caller.person.claims.email, `${actor}@example.invalid`)
+        assert.ok(body.records >= 1, 'The function did not complete its asCaller BReg read.')
+        assert.equal(body.codeChanged, page === firstPage)
+        assert.equal(body.secretChanged, page === firstPage)
+      }
       await waitForAuditEntries(
         auditFile,
         entries => countAdmissions(entries) === admissionsBefore + 1,
@@ -695,7 +700,7 @@ async function browserSessionProbe(browser, first, second, auditFile) {
         view: 'register',
         body: {
           signIn: 'preview',
-          claims: { sub: people.registrar, rstack_dev_actor: 'registrar' },
+          claims: { sub: people.registrar, email: 'registrar@example.invalid', rstack_dev_actor: 'registrar' },
         },
       })
     })
