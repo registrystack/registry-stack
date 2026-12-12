@@ -501,9 +501,10 @@ signatures, the expected audience and nonce, and independently pinned expectatio
 - A SQLite extract's freshness rests on the publication time its publisher writes into the
   extract. Evidence refuses an extract published more than `maximumExtractAgeSeconds` before the
   evaluation instant, and an extract published more than 10 minutes after it. Within those bounds
-  the publication time is trusted as written: a publisher that back-dates or forward-dates an
-  extract by less than the allowance is not detected. A refusal names only the extract profile,
-  never the publication time or other publisher metadata.
+  the publication time is trusted as written: Evidence cannot tell whether the data is as current
+  as the time claims, so old data labelled with a recent time, or a wrong time that still falls
+  inside the bounds, is not detected. An operator diagnostic names only the extract profile, never
+  the publication time or other publisher metadata.
   {/* Evidence: products/evidence/contracts/sqlite-extract-source-contract.yaml, maximum_extract_age_seconds, future_dated;
        crates/registry-adapter-engine/src/component/sqlite_extract.rs, MAXIMUM_PUBLICATION_SKEW;
        crates/registry-evidence/src/runtime_tests.rs, future_sqlite_extract_has_a_value_free_startup_warning. */}
