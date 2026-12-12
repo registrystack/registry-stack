@@ -283,7 +283,9 @@ If Start recorded no party, omit the header on later requests.
 With the header, BReg returns `400 request.acting-for-not-applicable` only after you pass all visibility checks for the named party.
 Lists with the header include only Proposals that recorded the named party.
 A Proposal started for a party keeps that party's scope through Apply, whoever acts on it.
-A change that would reach a Record outside the party answers `409 acting-for.target-outside-party`, and one that would move a Record of the party to another party, or clear its party, answers `409 acting-for.transfer-refused`.
+A change that would reach a Record outside the party answers `409 acting-for.target-outside-party`, and one that would move a Record of the party out of it, by clearing its party or setting another, answers `409 acting-for.transfer-refused`.
+A move that names the other party's own Record, as a reference input does, answers `409 acting-for.target-outside-party`, because that Record is outside the party.
+Start, Edit, Revise and Rebase check the Records as they are now. Submit and Apply also check them as the change would leave them.
 The same checks apply to an immediate Action sent with the header.
 Make a move between parties as its own Proposal or Action, acting for neither party.
 
@@ -294,7 +296,8 @@ To display a party's name, read that party Record through the normal read route 
 
 Immediate Action receipts and Proposal documents carry `actingFor` when created under `Registry-Acting-For`.
 Every `2xx` response to a request that carried a valid header also carries the response header `Registry-Acting-For`, equal to the value you sent, as confirmation that BReg bound that party.
-A route that would succeed without binding it answers `400 request.acting-for-not-applicable` instead.
+A route that would succeed without binding it answers `400 request.acting-for-not-applicable` instead, and a response whose binding BReg cannot confirm answers `503 source.unavailable`, a recurring server defect with no `Retry-After` that may follow a committed write.
+The echo confirms that the route bound the party, not that every sub-read was narrowed: Record values a grant with no membership boundary reads, such as review context values, are not narrowed to the party.
 The Registry Stack clients do not send the header yet.
 Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals, and committed membership writes record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`).
 Refusals never record `memberships`.

@@ -263,7 +263,7 @@ later rounds that could replay that text.
 
 A verified caller acting through a membership source (a person, service or agent, never a delegated token) can name one party on each request with `Registry-Acting-For: <uuid>`.
 Every governed BReg route either binds and enforces that header or refuses it explicitly (`BREG-SEC-297`).
-A shared route-layer gate rejects a malformed or repeated header with `400 request.acting-for-invalid` before any handler or database lookup runs, and fails closed with `400 request.acting-for-not-applicable` if any route succeeds without handling the header.
+A shared route-layer gate rejects a malformed or repeated header with `400 request.acting-for-invalid` before any handler or database lookup runs, without an audit record, as it would a malformed bearer, and fails closed with `400 request.acting-for-not-applicable` if any route succeeds without handling the header.
 Routes that never accept the header (discovery metadata, statistics, GIS, Import ingestion runs, external refresh source-change hooks, review completions, and `GET /v1/acting-for/parties`) always refuse it with `400 request.acting-for-not-applicable`.
 An Action or Proposal grant accepts the header only if every target has a membership boundary.
 All membership keys must point to the same Record type.
@@ -280,8 +280,13 @@ If Start recorded none, BReg refuses a later request naming a party with `400 re
 Lists with the header omit Proposals that recorded no party or a different party.
 
 Every `2xx` response to a request that carried a valid `Registry-Acting-For` header carries the same header with the party BReg bound, equal to the request value (`BREG-SEC-306`).
-The shared route layer records the party a route binds. A route that succeeds without binding it is answered `400 request.acting-for-not-applicable`, and a bound party that differs from the request value is answered as an internal fault, so a `2xx` never reaches the caller without a matching echo.
-A caller that sends the header can compare the echo to confirm the response was narrowed to that party.
+The shared route layer records the party a route binds when the route admits the request, before the route's queries run.
+After the route answers, a success without a binding is replaced by `400 request.acting-for-not-applicable`, and a bound party that differs from the request value, two different bound parties, or a handler that set the header itself is replaced by `503 source.unavailable` and logged as an error, so a `2xx` never reaches the caller without a matching echo.
+Because the replacement happens after the route answers, a write that already committed stays committed.
+Every write route binds the party before it commits, so only the `503` case can follow a committed write.
+That `503` is a server defect that recurs for the same request, not a transient outage, and carries no `Retry-After`: read the Record before retrying, and resend a keyed write only under its original `Idempotency-Key`.
+The echo confirms that the route bound that party.
+It does not show that every sub-read was narrowed to it: see the known limit below on sub-reads under a grant with no membership boundary.
 
 A Proposal that records a party is visible to an owner-role or membership-bounded caller only when the request names that same party through a membership-bounded grant, whatever the grant's `party`, so neither a request without the header nor an owner grant with no membership boundary can move its targets to another party the caller also reaches.
 A Rebase admits its replacement targets through the profile's Start grant, so a membership-bounded Start grant also requires the recorded party on Rebase.
@@ -291,9 +296,12 @@ A reviewer, steward or subject (`party: subject`) whose grant is membership-boun
 A grant bounded by a different membership source cannot act on a Proposal that records a party.
 A grant that is neither owner-role nor membership-bounded (an officer, reviewer or steward whose targets are `unrestricted` or bounded only by claim or fixed `value` row boundaries) acts in its own right, but a Proposal started for a party keeps that party's scope whoever acts on it (`BREG-SEC-305`).
 Start fixes the scope from the Start grant's membership boundaries, beside the recorded party, and a later package activation does not change it.
-At Start, Edit, Revise, Rebase, Submit and Apply, BReg compares every target Record and every Record a reference input names, as it is now and as the change would leave it, with that scope.
+At Start, Edit, Revise and Rebase, BReg compares every target Record and every Record a reference input names, as it is now, with that scope.
+At Submit and Apply it also compares every Record as the change would leave it, so a proposed value is first checked at Submit, before anything can apply.
+A Record of a type the scope does not name, such as a target that a later package activation added to the Action, is outside the party.
 A change that would reach a Record outside the party answers `409 acting-for.target-outside-party`.
-A change that would move one of the party's Records to another party, or clear its party, answers `409 acting-for.transfer-refused`: a move between parties is its own Proposal or Action, made acting for neither party.
+A change that would move one of the party's Records out of the party, by clearing its party or setting another, answers `409 acting-for.transfer-refused`: a move between parties is its own Proposal or Action, made acting for neither party.
+A change that names the other party's own Record, as a move through a reference input does, meets that Record first and answers `409 acting-for.target-outside-party`.
 Apply checks inside the transaction that writes the effects, after the stale-revision, guard and candidate checks, so a stale target still answers `412 precondition.failed` with Rebase as its recovery.
 A Proposal blocked by either refusal recovers only by Cancel. Its `applicationStatus` names the refusal as `reason` with `recovery: cancel`, the automatic applier blocks on the first attempt, an operator retry is refused, and repeating the refused Apply with the same idempotency key returns the same refusal.
 An immediate Action sent with the header runs the same check in its own transaction.
@@ -318,7 +326,7 @@ A profile omitted from that list cannot reference the source on a Record, Action
 When a source declares `membership.validity`, PostgreSQL evaluates the half-open `[from, until)` window against `now()` on every request and enforces non-overlap among active rows with an administrator-installed `btree_gist` exclusion constraint (`BREG-SEC-301`).
 Overlapping writes answer `409 membership.validity-overlap`.
 
-`GET /v1/acting-for/parties` refuses delegated tokens with `403 profile.not-authorized` (the header answers them with `400 request.acting-for-not-applicable`) and admits a person, service, or agent principal under a profile written for its kind, refuses `Registry-Acting-For`, enforces `accessRequirements` and `taskGrant` bindings per profile, pages in SQL under a statement budget, and audits every refusal including invalid cursors (`BREG-SEC-302`).
+`GET /v1/acting-for/parties` refuses delegated tokens with `403 profile.not-authorized` (the header answers them with `400 request.acting-for-not-applicable`) and admits a person, service, or agent principal under a profile written for its kind, refuses `Registry-Acting-For`, enforces `accessRequirements` and `taskGrant` bindings per profile, pages in SQL under a statement budget, and audits every refusal it makes, including invalid cursors (`BREG-SEC-302`). A malformed header never reaches it: the shared gate refuses that without an audit record.
 It returns no display labels so field disclosure stays on the Record read routes.
 Committed Record history stores the represented party UUID in `changeContext.actingFor`, never the human actor's principal, and audit records carry a keyed `actingForReference` pseudonym plus the admitting `memberships` rows on every membership-admitted write, including Proposal writes.
 When a reviewer, steward or the system applies a Proposal in its own right, history records the Proposal's party and the audit record of that Apply carries no `actingForReference`.

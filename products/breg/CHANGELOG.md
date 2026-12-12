@@ -99,18 +99,27 @@
   header is accepted only on a token that is not delegated, under a grant whose
   every target is bounded by membership sources keying on one Record type.
   Refusals return `400 request.acting-for-invalid`, `400 request.acting-for-not-applicable`,
-  or `403 acting-for.not-held`. A Proposal started without a party answers
-  `400 request.acting-for-not-applicable` to a request carrying the header,
-  after its visibility check, and lists read with the header leave it out.
+  or `403 acting-for.not-held`. A successful response to a request BReg bound
+  to the named party repeats `Registry-Acting-For` with the same value. A
+  successful route that did not bind it answers
+  `400 request.acting-for-not-applicable` instead, and one whose binding BReg
+  cannot confirm answers `503 source.unavailable`, a server defect that recurs
+  and may follow a committed write. A Proposal started without
+  a party answers `400 request.acting-for-not-applicable` to a request
+  carrying the header, after its visibility check, and lists read with the
+  header leave it out.
   A Proposal started for a party fixes its party scope at Start. A change that
   would reach a record outside that party answers
-  `409 acting-for.target-outside-party`. One that would move a record of that
-  party to another party, or clear its party, answers
-  `409 acting-for.transfer-refused`, and such a move is made as its own change,
-  acting for neither party. Both checks run at every Proposal step through
-  Apply and on immediate Actions, and a Proposal they block recovers only by
-  Cancel. Committed writes store the party UUID as
-  `changeContext.actingFor` (disclosed under `provenanceFields: [actingFor]`),
+  `409 acting-for.target-outside-party`, and so does a record of a type the
+  frozen scope does not name. One that would move a record of that party out
+  of it, by clearing its party or setting another, answers
+  `409 acting-for.transfer-refused`, unless it names the other party's own
+  record, which answers `409 acting-for.target-outside-party` first. Such a
+  move is made as its own change, acting for neither party. Start, Edit,
+  Revise and Rebase check records as they are now, and Submit, Apply and
+  immediate Actions also check them as the change would leave them. A
+  Proposal either check blocks recovers only by Cancel. Committed writes store
+  the party UUID as `changeContext.actingFor` (disclosed under `provenanceFields: [actingFor]`),
   taken for a Proposal from the party it recorded at Start, never from the
   applier. Action receipts and Proposal documents carry `actingFor`, and audit
   records carry `actingForReference` plus committed-write `memberships` rows.
@@ -118,8 +127,14 @@
   token may act for now, paginated and without display labels.
   `bregctl explain access` adds `actingFor: {keyRecordTypes, usable,
   unboundedTargets}` to membership-bounded `rowReach` entries. The Rust client
-  and its bindings expose `actingFor` on Proposals, submissions and Action
-  receipts. An older client drops the field and shows no party.
+  and its bindings read `actingFor` on Proposals, submissions and Action
+  receipts. They do not send `Registry-Acting-For`, so an Action receipt
+  returned through them carries no party. An older client drops `actingFor`
+  from a Proposal it can decode, and fails to decode a Proposal that a party
+  scope check blocked, and any Proposal list page holding one, because the
+  blocked reasons `target-outside-party` and `transfer-refused` and the
+  recovery `cancel` are new values of closed client enums. Read such
+  Proposals with a client from the same release as the server or later.
 
 - Added five worked acting-for examples under `products/breg/examples/` with
   production checks, journeys, real-PostgreSQL end-to-end tests, and access
