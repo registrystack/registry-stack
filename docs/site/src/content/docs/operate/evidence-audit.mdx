@@ -627,9 +627,14 @@ A source that reads a SQLite extract declares, in its Adapter pack, a logical ex
 `maximumExtractAgeSeconds`, from one second to 30 days. The runtime file's `sourceExtracts` binds
 each profile to one absolute file path, and startup refuses a missing or unused binding. The extract
 states its own publication time and publisher in a one-row metadata table. Its age is measured from
-that publication time, not from the file's modification time. An extract older than the maximum age
-fails the request as a dependency failure that carries no profile, path, or publisher. The operator
-diagnosis names only the extract profile.
+that publication time, not from the file's modification time. Evidence allows a publication time up
+to and including 10 minutes after the evaluation instant. Evidence refuses a later time as
+`extract-unavailable` before reading any data rows. An extract older than the maximum age also fails
+the request as a dependency failure.
+
+Request failures carry no profile, path, or publisher metadata. For a future extract, deployment
+preflight names only the extract profile and the 10-minute allowance. Check the publisher's clock
+or the extract's publication time, then republish the extract and restart Evidence.
 
 The deployment decides who publishes each extract, how often, and to which path, so that
 publication stays inside that age. It must also ensure that no process changes a mounted extract
@@ -639,10 +644,14 @@ while the source is live.
     maximum_extract_age_seconds bounded 1 to 2,592,000); crates/registry-evidence/src/bundle.rs,
     runtime_binding_findings (source-extract-unbound, source-extract-unused);
     crates/registry-adapter-engine/src/component/sqlite_extract.rs, the one-row metadata query and
-    validate_age; crates/registry-evidence/src/runtime.rs, pack_source_failure (ExtractStale);
-    crates/registry-evidence/tests/statement_source.rs, a_stale_extract_names_only_its_governed_profile;
+    validate_age; crates/registry-evidence/src/runtime.rs, source_freshness_issues;
+    crates/registry-evidence/tests/statement_source.rs,
+    future_extract_skew_is_inclusive_and_checked_before_reading_rows and
+    a_stale_extract_names_only_its_governed_profile;
     crates/registry-platform-sqlite/src/capture.rs, same_file;
-    products/evidence/contracts/runtime.schema.yaml, sourceExtracts. */}
+    products/evidence/contracts/runtime.schema.yaml, sourceExtracts;
+    products/evidence/contracts/sqlite-extract-source-contract.yaml,
+    maximum_extract_age_seconds.future_dated and diagnostics.conformance_requirement. */}
 
 ## Next
 

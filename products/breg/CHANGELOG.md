@@ -14,6 +14,11 @@
 - `bregctl explain access --package DIR` verifies a sealed package before
   reporting the same versioned access explanation as its production project,
   with the verified `packageDigest` in the command report.
+- BReg and its Rust client accept valid CRS84 Point and Polygon positions near
+  zero when the value has no more decimal fraction digits than the declared
+  precision, even when `serde_json` renders the number with an exponent. Values
+  with too many fraction digits and coordinates outside the CRS84 bounds remain
+  refused. This fixes #2645.
 - `bregctl plan` reports `appliesUnattended` and `unattendedReasons`, each
   reason a stable `code`, the plan member as its `path`, and a value-free
   `message`. It is true when nothing is pending and this release would
@@ -58,7 +63,10 @@
   from the immediate predecessor, and a package sealed by a later release is
   still refused. The refusal for a package outside that window now names the
   fix: with the release that follows the sealing release, rebuild against
-  the package and apply, then repeat one release at a time.
+  the package and apply, then repeat one release at a time. Generic
+  predecessor-unreadable guidance also tells the operator to start with the
+  release that follows the sealing release. `bregctl check` gives a distinct,
+  concise next action instead of repeating the refusal message.
 
 - BREAKING: BReg refuses an access token that carries `cnf` with HTTP 401
   under the `sender-constraint` check, because it checks no proof of

@@ -515,7 +515,7 @@ entries:
       - {file: crates/registry-evidence/src/bundle.rs, name: a_bound_extract_refuses_a_path_replaced_before_it_was_opened}
       - {file: crates/registry-evidence/tests/statement_source_pack.rs, name: pack_plan_keeps_the_governed_profile_and_checks_age_before_rows}
   - id: acceptance-row-74
-    summary: Extract publication metadata has exactly one complete valid row, and maximum age is compared against the evaluation instant before a row is read with inclusive boundary behavior and a value-free governed-profile failure.
+    summary: Extract publication metadata has exactly one complete valid row. Maximum age and the inclusive 10-minute future clock-skew allowance are compared against the evaluation instant before a row is read, with value-free governed-profile failures at request time, startup and deployment preflight.
     tests:
       - {file: crates/registry-evidence/tests/sqlite_security_contracts.rs, name: an_extract_without_its_metadata_table_is_refused}
       - {file: crates/registry-evidence/tests/sqlite_security_contracts.rs, name: a_metadata_table_without_exactly_one_row_is_refused}
@@ -524,6 +524,11 @@ entries:
       - {file: crates/registry-evidence/tests/sqlite_security_contracts.rs, name: the_configured_age_bound_refuses_a_stale_extract}
       - {file: crates/registry-evidence/tests/statement_source.rs, name: an_extract_older_than_the_source_allows_fails_before_a_row_is_read}
       - {file: crates/registry-evidence/tests/statement_source.rs, name: a_stale_extract_names_only_its_governed_profile}
+      - {file: crates/registry-evidence/tests/statement_source.rs, name: future_extract_skew_is_inclusive_and_checked_before_reading_rows}
+      - {file: crates/registry-evidence/tests/statement_source.rs, name: extract_publication_skew_matches_the_evidence_source_clock_allowance}
+      - {file: crates/registry-evidence/tests/cli.rs, name: check_refuses_a_future_extract_with_only_its_profile_and_skew}
+      - {file: crates/registry-evidence/src/runtime_tests.rs, name: future_sqlite_extract_has_a_value_free_startup_warning}
+      - {file: crates/registry-evidence/tests/cli.rs, name: preflight_reports_stale_and_future_extracts_together}
   - id: acceptance-row-75
     summary: Statement text, bound and result values, extract paths, and engine messages never reach rendering, diagnostics, logs, snapshots, or audit, while syntax and contract failures remain distinguishable through value-free location and cause.
     tests:

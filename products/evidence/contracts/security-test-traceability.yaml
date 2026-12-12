@@ -668,6 +668,8 @@ entries:
       - {file: crates/registry-evidence/src/bundle.rs, name: an_extract_is_bound_as_a_digest_of_its_bytes}
       - {file: crates/registry-evidence/src/bundle.rs, name: a_bound_extract_refuses_a_path_replaced_before_it_was_opened}
       - {file: crates/registry-evidence/tests/statement_source_pack.rs, name: pack_plan_keeps_the_governed_profile_and_checks_age_before_rows}
+      - {file: crates/registry-evidence/tests/statement_source.rs, name: future_extract_skew_is_inclusive_and_checked_before_reading_rows}
+      - {file: crates/registry-evidence/tests/cli.rs, name: check_refuses_a_future_extract_with_only_its_profile_and_skew}
   - id: sec-holder-bound-binding-derivation
     tests:
       - {file: crates/registry-evidence/src/binding.rs, name: holder_bound_binding_is_stable_and_holder_key_scoped}

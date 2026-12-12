@@ -200,6 +200,8 @@ const MAXIMUM_METADATA_FIELD_BYTES: usize = 1024;
 const MAXIMUM_METADATA_BYTES: usize = 20 * 1024;
 
 /// Maximum publisher clock lead allowed by the Evidence extract profile.
+/// Matches Evidence's status::DEFAULT_CLOCK_SKEW. The engine cannot depend
+/// on Evidence, so Evidence tests the two allowances for equality.
 pub const MAXIMUM_PUBLICATION_SKEW: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
 
 /// Value-free failures at the extract boundary.
@@ -387,10 +389,6 @@ impl SqliteExtractSource {
             maximum_response_bytes,
             metadata,
         })
-    }
-
-    pub(crate) fn published_at(&self) -> DateTime<Utc> {
-        self.published_at
     }
 
     /// Apply inclusive bounds on publisher clock lead and publication age.

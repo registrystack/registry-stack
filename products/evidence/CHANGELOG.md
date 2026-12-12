@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- BREAKING (approved Version 1 SQLite extract contract): Evidence now refuses
+  an extract whose `publishedAt` is more than 10 minutes after the evaluation
+  instant. The 10-minute clock-skew allowance is inclusive. Deployment
+  preflight reports `evidence.deployment.future-extract`, naming only the
+  governed extract profile and the allowance. Check the publisher's clock or
+  the extract's publication time, republish the extract, and restart Evidence.
+
+- Deployment preflight reports `evidence.deployment.stale-extract` once per
+  stale extract profile, naming the governed `extractProfile` instead of the
+  source ID. Startup freshness warnings replace `source_id` with `artifact`
+  (the governed extract profile or statement artifact) and use a distinct
+  message for future-dated extracts.
+
 - BREAKING: Evidence, `evidence-oid4vci`, and `evidence-oid4vp` refuse an
   access token that carries `act` or `may_act` with HTTP 401 under the
   `delegation` check, because none declares delegation. `evidence-oid4vci`

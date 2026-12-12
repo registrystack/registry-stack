@@ -448,8 +448,9 @@ If `bregctl` reports `predecessor-unreadable`, keep the database and the origina
 If the package was sealed by a newer release than the one you have installed, use that
 release's tools. BReg never downgrades.
 
-The supported upgrade floor is the immediately preceding release. Upgrade one release at a
-time, including patch releases. At each step, use that release's tools to
+The supported upgrade floor is the immediately preceding release line. A `.0` release accepts any
+patch from the preceding minor line. A patch release accepts the previous patch from its own minor
+line. Move through the supported releases in order. At each step, use that release's tools to
 [build a successor](../../breg-changes/#test-and-package-the-successor) against the active
 package, then [activate it](../../breg-changes/#activate-the-successor). Verify the active
 digest before taking the next step.
