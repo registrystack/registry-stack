@@ -97,13 +97,9 @@ impl MutationTransaction {
             } else if metadata.len() > slot.maximum_count as usize {
                 // Retained files remain visible after a lower current limit.
                 Some(LinkRefusal::LimitReached)
-            } else if document.blocked_reason.as_deref() == Some("application-refused") {
-                Some(LinkRefusal::ReviseInput)
-            } else if document.blocked_reason.as_deref() == Some("application-rebase") {
-                Some(LinkRefusal::TargetChanged)
-            } else if document.blocked_reason.is_some()
-                || document.action_revision != action.definition_revision
-            {
+            } else if let Some(reason) = document.blocked_reason.as_deref() {
+                Some(blocked_link_refusal(reason))
+            } else if document.action_revision != action.definition_revision {
                 Some(LinkRefusal::PackageChanged)
             } else if !matches!(
                 progress,

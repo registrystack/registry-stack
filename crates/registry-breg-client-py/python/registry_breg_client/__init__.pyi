@@ -493,6 +493,27 @@ class BRegProposalSubmitGuard(TypedDict):
     label: str
     sourceLabel: str
 
+class BRegProposalAutomaticRetry(TypedDict):
+    scheduled: bool
+    attempts: int
+    maximumAttempts: int
+
+class _BRegProposalApplicationProgress(TypedDict):
+    state: Literal["awaiting-review", "pending", "applying", "blocked", "applied", "cancelled", "rejected"]
+    reason: NotRequired[Literal["package-changed", "dependency-outage", "lease-expired", "application-refused",
+                                "target-outside-party", "transfer-refused", "attempts-exhausted"]]
+    recovery: NotRequired[Literal["retry", "rebase", "revise", "cancel", "correct-input"]]
+    automaticRetry: NotRequired[BRegProposalAutomaticRetry]
+
+class BRegProposalApplicationStatus(_BRegProposalApplicationProgress):
+    mode: Literal["automatic", "manual"]
+
+class BRegProposalSubmissionApplication(_BRegProposalApplicationProgress):
+    mode: NotRequired[Literal["automatic", "manual"]]
+    applicationId: NotRequired[str]
+    appliedBy: NotRequired[str]
+    appliedAt: NotRequired[str]
+
 class BRegProposalSubmission(TypedDict):
     id: str
     actionId: str
@@ -501,7 +522,7 @@ class BRegProposalSubmission(TypedDict):
     current: bool
     effectDigest: str
     review: dict[str, JsonValue] | None
-    application: dict[str, JsonValue] | None
+    application: BRegProposalSubmissionApplication | None
     decision: NotRequired[dict[str, JsonValue]]
     handoffRefusal: NotRequired[dict[str, JsonValue]]
     submitGuards: NotRequired[list[BRegProposalSubmitGuard]]

@@ -996,7 +996,7 @@ pub(crate) async fn mark_incompatible_proposals(
             WHERE s.action_id=$1 AND s.state IN ('draft','submitted')
             FOR UPDATE OF s)
             UPDATE registry_internal.registry_proposal_state s
-            SET blocked_reason=CASE WHEN s.blocked_reason IN ('application-refused','application-rebase')
+            SET blocked_reason=CASE WHEN s.blocked_reason IN ('application-refused','application-rebase','target-outside-party','transfer-refused')
                 THEN s.blocked_reason WHEN c.compatible THEN NULL ELSE 'package-changed' END,
                 updated_at=transaction_timestamp()
             FROM compatibility c

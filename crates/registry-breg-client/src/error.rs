@@ -140,6 +140,8 @@ impl std::fmt::Debug for BRegConstraintViolation {
 pub enum BRegProblemCode {
     AccessProfileAmbiguous,
     ActingForNotHeld,
+    ActingForTargetOutsideParty,
+    ActingForTransferRefused,
     ActionEvidenceFailed,
     ActionGuardFailed,
     ActionHandlerFailed,
@@ -198,9 +200,11 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 59] = [
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
+        Self::ActingForTargetOutsideParty,
+        Self::ActingForTransferRefused,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -263,6 +267,8 @@ impl BRegProblemCode {
         match self {
             Self::AccessProfileAmbiguous => "access-profile.ambiguous",
             Self::ActingForNotHeld => "acting-for.not-held",
+            Self::ActingForTargetOutsideParty => "acting-for.target-outside-party",
+            Self::ActingForTransferRefused => "acting-for.transfer-refused",
             Self::ActionEvidenceFailed => "action.evidence-failed",
             Self::ActionGuardFailed => "action.guard-failed",
             Self::ActionHandlerFailed => "action.handler-failed",
@@ -352,8 +358,10 @@ impl BRegProblemCode {
             | Self::MutationConflict
             | Self::ProposalFormLimitReached
             | Self::ProposalMessageLimitReached
+            | Self::ActingForTransferRefused
             | Self::ProposalRejected
             | Self::ProposalSubjectChanged
+            | Self::ActingForTargetOutsideParty
             | Self::StatisticalDatasetVersionConflict => 409,
             Self::IdempotencyExpired
             | Self::IngestionReceiptErased
@@ -484,6 +492,9 @@ impl BRegProblemCode {
             }
             Self::ProposalFormUndeclared => "The Action does not declare this additional form.",
             Self::ProposalMessageLimitReached => "This Proposal's message thread is full.",
+            Self::ActingForTransferRefused => {
+                "A change acting for a party cannot move that party's records to another party. Make the move as its own change, acting for neither party."
+            }
             Self::ProposalSubjectChanged => {
                 "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal."
             }
@@ -498,6 +509,7 @@ impl BRegProblemCode {
             Self::ProposalSubmissionExpired => {
                 "The review result and application receipt of the submission are no longer retained."
             }
+            Self::ActingForTargetOutsideParty => "A change acting for a party cannot reach a record outside that party.",
             Self::QueryCursorInvalid => "The query cursor is invalid.",
             Self::QueryFilterRequired => {
                 "The list did not carry the search criteria its access profile requires."
@@ -981,6 +993,22 @@ mod tests {
         assert!(!bounded_refusal_label(""));
         assert!(!bounded_refusal_label(&"é".repeat(257)));
         assert!(!bounded_refusal_label("label\ncanary"));
+    }
+
+    #[test]
+    fn party_scope_problems_are_registered_conflicts() {
+        for wire_name in [
+            "acting-for.target-outside-party",
+            "acting-for.transfer-refused",
+        ] {
+            let code = BRegProblemCode::ALL
+                .into_iter()
+                .find(|code| code.code() == wire_name)
+                .unwrap_or_else(|| panic!("missing {wire_name}"));
+            assert_eq!(code.status(), 409);
+            assert_eq!(code.title(), "Conflict");
+            assert!(!problem(code).is_outcome_unknown());
+        }
     }
 
     #[test]

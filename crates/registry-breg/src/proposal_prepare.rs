@@ -28,7 +28,7 @@ pub(crate) struct ResolvedProposalTargets {
 
 pub(crate) type ProposalPatchBases = BTreeMap<(String, Uuid), (i64, Map<String, Value>)>;
 
-type ProposalCreateFields = BTreeMap<(String, Uuid), Map<String, Value>>;
+type ProposalCandidateFields = BTreeMap<(String, Uuid), Map<String, Value>>;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProposalTargetSnapshot {
@@ -173,7 +173,7 @@ pub(crate) fn materialize_create_fields(
     registry: &CompiledRegistry,
     input: &Map<String, Value>,
     resolved: &ResolvedProposalTargets,
-) -> Result<ProposalCreateFields, MutationError> {
+) -> Result<ProposalCandidateFields, MutationError> {
     let mut creates = BTreeMap::new();
     for effect in &resolved.effects {
         if effect.operation != Operation::Create {
@@ -235,9 +235,9 @@ pub(crate) async fn authorize_candidates_before_allocation(
     authority: &crate::postgres::ProposalAuthority,
     input: &Map<String, Value>,
     resolved: &ResolvedProposalTargets,
-    creates: &ProposalCreateFields,
+    creates: &ProposalCandidateFields,
     bases: &ProposalPatchBases,
-) -> Result<(), MutationError> {
+) -> Result<ProposalCandidateFields, MutationError> {
     use crate::mutation::probe_action_memberships;
 
     let profile = authority.common.access_profile();
@@ -280,9 +280,9 @@ pub(crate) async fn authorize_candidates_before_allocation(
             }
         }
     }
-    for ((entity, id), snapshot) in patches {
+    for ((entity, id), snapshot) in &patches {
         if !authority
-            .authorizes_snapshot(&registry.entities()[&entity], id, &snapshot)
+            .authorizes_snapshot(&registry.entities()[entity], *id, snapshot)
             .map_err(|_| MutationError::PreconditionFailed)?
         {
             return Err(MutationError::PreconditionFailed);
@@ -290,13 +290,13 @@ pub(crate) async fn authorize_candidates_before_allocation(
         probe_action_memberships(
             tx,
             profile,
-            authority.target_membership(&entity),
-            Some(id),
-            &snapshot,
+            authority.target_membership(entity),
+            Some(*id),
+            snapshot,
         )
         .await?;
     }
-    Ok(())
+    Ok(patches)
 }
 
 fn resolve_plan_value(

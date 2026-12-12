@@ -6624,6 +6624,12 @@ fn mutation_problem_response(error: MutationError) -> Response {
             ProblemCode::ProposalSubjectNotCaller,
             FailedCheck::Ownership,
         ),
+        MutationError::ActingForTargetOutsideParty => {
+            fixed_problem(ProblemCode::ActingForTargetOutsideParty)
+        }
+        MutationError::ActingForTransferRefused => {
+            fixed_problem(ProblemCode::ActingForTransferRefused)
+        }
         MutationError::ProposalSubjectChanged => fixed_problem(ProblemCode::ProposalSubjectChanged),
         MutationError::ProposalMessageLimitReached => {
             fixed_problem(ProblemCode::ProposalMessageLimitReached)

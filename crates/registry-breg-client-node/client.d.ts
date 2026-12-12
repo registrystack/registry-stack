@@ -1101,8 +1101,8 @@ export declare class BaseRegistryClient {
 }
 
 export type BRegProposalTransition = 'edit' | 'submit' | 'revise' | 'rebase' | 'retry' | 'cancel' | 'apply'
-export type BRegAvailabilityReason = 'pending-review' | 'review-rejected' | 'review-changes-requested' | 'review-ended' | 'stale-revision' | 'package-changed' | 'dependency-outage' | 'invalid-input' | 'already-applied' | 'limit-reached' | 'application-pending' | 'attachment-required' | 'attachment-pending' | 'ask-answered' | 'ask-closed' | 'ask-due-passed'
-export type BRegRecoveryHint = 'refresh' | 'revise' | 'retry' | 'rebase' | 'correct-input' | 'receipt-only'
+export type BRegAvailabilityReason = 'pending-review' | 'review-rejected' | 'review-changes-requested' | 'review-ended' | 'stale-revision' | 'package-changed' | 'target-outside-party' | 'transfer-refused' | 'dependency-outage' | 'invalid-input' | 'already-applied' | 'limit-reached' | 'application-pending' | 'attachment-required' | 'attachment-pending' | 'ask-answered' | 'ask-closed' | 'ask-due-passed'
+export type BRegRecoveryHint = 'refresh' | 'revise' | 'retry' | 'rebase' | 'cancel' | 'correct-input' | 'receipt-only'
 export type BRegAvailability =
   | { readonly available: true; readonly observedRevision: number }
   | { readonly available: false; readonly observedRevision: number; readonly reason: BRegAvailabilityReason; readonly recovery: BRegRecoveryHint }
@@ -1131,8 +1131,8 @@ export interface BRegProposalApplication {
 export interface BRegProposalApplicationStatus {
   readonly state: 'awaiting-review' | 'pending' | 'applying' | 'blocked' | 'applied' | 'cancelled' | 'rejected'
   readonly mode: 'automatic' | 'manual'
-  readonly reason?: 'package-changed' | 'dependency-outage' | 'lease-expired' | 'application-refused' | 'attempts-exhausted'
-  readonly recovery?: 'retry' | 'rebase' | 'revise' | 'correct-input'
+  readonly reason?: 'package-changed' | 'dependency-outage' | 'lease-expired' | 'application-refused' | 'target-outside-party' | 'transfer-refused' | 'attempts-exhausted'
+  readonly recovery?: 'retry' | 'rebase' | 'revise' | 'cancel' | 'correct-input'
   readonly automaticRetry?: {readonly scheduled: boolean; readonly attempts: number; readonly maximumAttempts: number}
 }
 export interface BRegProposalMessage {

@@ -69,7 +69,7 @@ pub enum ReviewRecoveryRefusal {
     ProposalNotSubmitted,
     /// Activation blocked the current submission; its requester must Rebase or Cancel.
     PackageChanged,
-    /// A manual Apply was refused for the current submission; its requester must Rebase or Cancel.
+    /// Apply was refused for the current submission. Its status names the recovery.
     ApplicationRefused,
     /// The submission's state and code do not call for this operation.
     SubmissionState,
@@ -495,6 +495,11 @@ async fn retry_application_in_transaction(
         .filter(|_| row.get::<_, bool>(4));
     let reason = if let Some(blocked) = blocked {
         Some(block_refusal(&blocked))
+    } else if matches!(
+        code.as_deref(),
+        Some("target-outside-party" | "transfer-refused")
+    ) {
+        Some(ReviewRecoveryRefusal::ApplicationRefused)
     } else if row.get::<_, bool>(3) {
         Some(ReviewRecoveryRefusal::Withdrawn)
     } else if !row.get::<_, bool>(4) {
@@ -606,7 +611,7 @@ fn eligibility(
 
 /// The refusal for a Proposal whose lifecycle row carries `blocked_reason`.
 fn block_refusal(blocked_reason: &str) -> ReviewRecoveryRefusal {
-    if matches!(blocked_reason, "application-refused" | "application-rebase") {
+    if crate::mutation::ApplicationRefusal::from_storage(blocked_reason).is_some() {
         ReviewRecoveryRefusal::ApplicationRefused
     } else {
         ReviewRecoveryRefusal::PackageChanged
@@ -697,6 +702,12 @@ mod tests {
             block_refusal("application-refused"),
             ReviewRecoveryRefusal::ApplicationRefused
         );
+        for code in ["target-outside-party", "transfer-refused"] {
+            assert_eq!(
+                block_refusal(code),
+                ReviewRecoveryRefusal::ApplicationRefused
+            );
+        }
         assert_eq!(
             block_refusal("package-changed"),
             ReviewRecoveryRefusal::PackageChanged

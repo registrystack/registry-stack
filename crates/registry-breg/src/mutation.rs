@@ -2613,6 +2613,8 @@ impl std::fmt::Debug for ProposalGuardFailure {
 /// still Apply.
 #[derive(Clone, Copy)]
 pub(crate) enum ApplicationRefusal {
+    Outside,
+    Transfer,
     Rebase,
     Revise,
 }
@@ -2624,12 +2626,42 @@ impl ApplicationRefusal {
                 Some(Self::Rebase)
             }
             MutationError::ProposalUniqueConflict => Some(Self::Revise),
+            MutationError::ActingForTargetOutsideParty => Some(Self::Outside),
+            MutationError::ActingForTransferRefused => Some(Self::Transfer),
             _ => None,
+        }
+    }
+
+    pub(crate) fn from_storage(reason: &str) -> Option<Self> {
+        match reason {
+            "application-rebase" => Some(Self::Rebase),
+            "application-refused" => Some(Self::Revise),
+            "target-outside-party" => Some(Self::Outside),
+            "transfer-refused" => Some(Self::Transfer),
+            _ => None,
+        }
+    }
+
+    fn status(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Rebase => ("application-refused", "rebase"),
+            Self::Revise => ("application-refused", "revise"),
+            Self::Outside | Self::Transfer => (self.storage_code(), "cancel"),
+        }
+    }
+
+    fn party_error(self) -> Option<MutationError> {
+        match self {
+            Self::Outside => Some(MutationError::ActingForTargetOutsideParty),
+            Self::Transfer => Some(MutationError::ActingForTransferRefused),
+            Self::Rebase | Self::Revise => None,
         }
     }
 
     pub(crate) fn storage_code(self) -> &'static str {
         match self {
+            Self::Outside => "target-outside-party",
+            Self::Transfer => "transfer-refused",
             Self::Rebase => "application-rebase",
             Self::Revise => "application-refused",
         }
@@ -2681,6 +2713,10 @@ pub enum MutationError {
     /// ordinary precondition problem, but records Rebase as its recovery.
     #[error("mutation precondition failed")]
     ProposalTargetChanged,
+    #[error("the change reaches a record outside the party it acts for")]
+    ActingForTargetOutsideParty,
+    #[error("the change moves a record away from the party it acts for")]
+    ActingForTransferRefused,
     /// Internal cause only. HTTP must retain the generic precondition refusal
     /// unless a fresh, ordinary authorized GET safely confirms the failed guard.
     #[error("mutation precondition failed")]
@@ -2794,6 +2830,15 @@ pub enum MutationError {
     PackagePinMismatch(registry_platform_config::blocks::PackageDigestMismatch),
 }
 
+impl From<crate::acting_for::PartyScopeViolation> for MutationError {
+    fn from(error: crate::acting_for::PartyScopeViolation) -> Self {
+        match error {
+            crate::acting_for::PartyScopeViolation::Outside => Self::ActingForTargetOutsideParty,
+            crate::acting_for::PartyScopeViolation::Transfer => Self::ActingForTransferRefused,
+        }
+    }
+}
+
 impl MutationError {
     /// The check a refused caller failed, for the operator only. `None` for an
     /// error that does not refuse the caller. The match names every variant,
@@ -2824,6 +2869,8 @@ impl MutationError {
             | Self::MembershipValidityOverlap
             | Self::ProposalUniqueConflict
             | Self::ProposalRejected
+            | Self::ActingForTargetOutsideParty
+            | Self::ActingForTransferRefused
             | Self::ProposalSubjectChanged
             | Self::ProposalMessageLimitReached
             | Self::AttachmentSlotWriteOnce

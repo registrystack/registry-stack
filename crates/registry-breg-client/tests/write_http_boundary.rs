@@ -2299,6 +2299,9 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         }
         Code::ProposalFormUndeclared => "The Action does not declare this additional form.",
         Code::ProposalMessageLimitReached => "This Proposal's message thread is full.",
+        Code::ActingForTransferRefused => {
+            "A party transfer requires a separate Proposal started for neither party."
+        }
         Code::ProposalRejected => {
             "The review rejected this Proposal, and a rejection is final. A review result of changes-requested is what lets a Proposal be revised for another attempt."
         }
@@ -2312,6 +2315,7 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::ProposalSubmissionExpired => {
             "The review result and application receipt of the submission are no longer retained."
         }
+        Code::ActingForTargetOutsideParty => "The target is outside the recorded party.",
         Code::QueryCursorInvalid => "The query cursor is invalid.",
         Code::QueryFilterRequired => {
             "The list did not carry the search criteria its access profile requires."

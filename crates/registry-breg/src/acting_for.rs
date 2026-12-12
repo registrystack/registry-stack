@@ -116,10 +116,152 @@ pub(crate) fn check_acting_for_applicable<'a>(
     Ok(())
 }
 
+#[cfg(feature = "runtime")]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PartyScopeViolation {
+    Outside,
+    Transfer,
+}
+
+#[cfg(feature = "runtime")]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PartyScope {
+    key_record_type: String,
+    fields: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[cfg(feature = "runtime")]
+impl PartyScope {
+    pub(crate) fn from_grant(
+        registry: &CompiledRegistry,
+        targets: &BTreeMap<String, Vec<CompiledMembershipBoundary>>,
+    ) -> Result<Self, PartyScopeViolation> {
+        let grant = explain_grant(
+            registry.entities(),
+            targets
+                .iter()
+                .map(|(id, entries)| (id.as_str(), entries.as_slice())),
+        )
+        .filter(|grant| grant.usable)
+        .ok_or(PartyScopeViolation::Outside)?;
+        let key_record_type = grant
+            .key_record_types
+            .into_iter()
+            .next()
+            .ok_or(PartyScopeViolation::Outside)?;
+        let mut fields = BTreeMap::<String, BTreeSet<String>>::new();
+        for (id, entries) in targets {
+            if let Some(membership) = registry
+                .entities()
+                .get(id)
+                .and_then(|entity| entity.membership.as_ref())
+            {
+                fields
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(membership.key.clone());
+            }
+            for entry in entries {
+                fields
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(entry.field.clone());
+                let source = registry
+                    .entities()
+                    .get(&entry.membership_entity)
+                    .and_then(|entity| entity.membership.as_ref())
+                    .ok_or(PartyScopeViolation::Outside)?;
+                fields
+                    .entry(entry.membership_entity.clone())
+                    .or_default()
+                    .insert(source.key.clone());
+            }
+        }
+        Ok(Self {
+            key_record_type,
+            fields,
+        })
+    }
+}
+
+#[cfg(feature = "runtime")]
+type PartyRow<'a> = (
+    &'a str,
+    Uuid,
+    &'a serde_json::Map<String, serde_json::Value>,
+);
+
+/// Every target of an Action accepting the header has a membership boundary
+/// under the strict rule in `explain_grant`. That makes this scope complete.
+/// Loosening that rule requires a declared party key first.
+///
+/// Nobody may transfer a party's record in a Proposal started for that party.
+/// A transfer requires its own Proposal started for neither party.
+#[cfg(feature = "runtime")]
+pub(crate) fn check_party_scope<'a>(
+    registry: &CompiledRegistry,
+    recorded: Option<Uuid>,
+    scope: Option<&PartyScope>,
+    current: impl IntoIterator<Item = PartyRow<'a>>,
+    after: impl IntoIterator<Item = PartyRow<'a>>,
+) -> Result<(), PartyScopeViolation> {
+    use PartyScopeViolation::{Outside, Transfer};
+    let Some(party) = recorded else { return Ok(()) };
+    let scope = scope.ok_or(Outside)?;
+    if !registry.entities().contains_key(&scope.key_record_type) {
+        return Err(Outside);
+    }
+    for (kind, fields) in &scope.fields {
+        let entity = registry.entities().get(kind).ok_or(Outside)?;
+        for field in fields {
+            if field != crate::membership::CANONICAL_ID
+                && !matches!(
+                    entity.fields.get(field).map(|field| &field.field_type),
+                    Some(FieldTypeSource::Reference { target, .. }) if target == &scope.key_record_type
+                )
+            {
+                return Err(Outside);
+            }
+        }
+    }
+    let belongs = |(kind, id, row): PartyRow<'_>| {
+        (kind != scope.key_record_type || id == party)
+            && scope.fields.get(kind).into_iter().flatten().all(|field| {
+                if field == crate::membership::CANONICAL_ID {
+                    id == party
+                } else {
+                    row.get(field)
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|value| Uuid::parse_str(value).ok())
+                        == Some(party)
+                }
+            })
+    };
+    let mut existing = BTreeSet::new();
+    for row in current {
+        if !belongs(row) {
+            return Err(Outside);
+        }
+        existing.insert((row.0, row.1));
+    }
+    for row in after {
+        if !belongs(row) {
+            return Err(if existing.contains(&(row.0, row.1)) {
+                Transfer
+            } else {
+                Outside
+            });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, feature = "runtime"))]
 mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
+    use serde_json::{json, Value};
+    use PartyScopeViolation::{Outside, Transfer};
 
     #[test]
     fn parses_absent_valid_and_invalid_acting_for_headers() {
@@ -174,6 +316,118 @@ mod tests {
         assert_eq!(
             parse_acting_for_header(&garbage),
             Err(ActingForHeaderError::Invalid)
+        );
+    }
+
+    #[test]
+    fn party_scope_binds_the_membership_source_through_its_declared_key() {
+        let project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        ))
+        .unwrap();
+        let registry = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .unwrap();
+        let boundaries = crate::membership::boundaries(&registry.entities()["facility"], "member");
+        let scope = PartyScope::from_grant(
+            &registry,
+            &BTreeMap::from([("facility".to_owned(), boundaries.to_vec())]),
+        )
+        .unwrap();
+        let p = Uuid::new_v4();
+        let row = json!({"organization":p});
+        for (party, expected) in [(p, Ok(())), (Uuid::new_v4(), Err(Outside))] {
+            assert_eq!(
+                check_party_scope(
+                    &registry,
+                    Some(party),
+                    Some(&scope),
+                    [],
+                    [("membership", Uuid::new_v4(), row.as_object().unwrap())]
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn party_scope_checks_current_and_proposed_values() {
+        let registry = crate::action_evidence_fixture::registry(false);
+        let scope = PartyScope {
+            key_record_type: "operator".into(),
+            fields: BTreeMap::from([(
+                "facility-assignment".into(),
+                BTreeSet::from(["operator".into()]),
+            )]),
+        };
+        let p = Uuid::new_v4();
+        let q = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let check = |party, kind, id, before: Option<Value>, after: Option<Value>| {
+            check_party_scope(
+                &registry,
+                party,
+                Some(&scope),
+                before
+                    .iter()
+                    .map(|row| (kind, id, row.as_object().unwrap())),
+                after.iter().map(|row| (kind, id, row.as_object().unwrap())),
+            )
+        };
+        let row = |party| Some(json!({"operator":party}));
+        let kind = "facility-assignment";
+        assert_eq!(check(None, kind, id, row(q), row(q)), Ok(()));
+        assert_eq!(check(Some(p), "facility", id, row(q), row(q)), Ok(()));
+        assert_eq!(check(Some(p), kind, id, row(p), row(p)), Ok(()));
+        assert_eq!(check(Some(p), kind, id, row(p), row(q)), Err(Transfer));
+        let null = Some(json!({"operator":null}));
+        assert_eq!(
+            check(Some(p), kind, id, row(p), null.clone()),
+            Err(Transfer)
+        );
+        assert_eq!(check(Some(p), kind, id, row(q), row(p)), Err(Outside));
+        assert_eq!(check(Some(p), kind, id, null, None), Err(Outside));
+        assert_eq!(
+            check(Some(p), kind, id, None, Some(json!({}))),
+            Err(Outside)
+        );
+        assert_eq!(check(Some(p), kind, id, None, row(q)), Err(Outside));
+        assert_eq!(check(Some(p), kind, id, None, row(p)), Ok(()));
+        assert_eq!(
+            check(Some(p), "operator", p, Some(json!({})), Some(json!({}))),
+            Ok(())
+        );
+        assert_eq!(
+            check(Some(p), "operator", q, Some(json!({})), None),
+            Err(Outside)
+        );
+        let created = json!({"operator":q});
+        let empty = json!({});
+        assert_eq!(
+            check_party_scope(
+                &registry,
+                Some(p),
+                Some(&scope),
+                [],
+                [
+                    (kind, id, created.as_object().unwrap()),
+                    ("operator", q, empty.as_object().unwrap())
+                ]
+            ),
+            Err(Outside)
+        );
+        let mut missing = scope;
+        missing
+            .fields
+            .get_mut(kind)
+            .unwrap()
+            .insert("missing".into());
+        assert_eq!(
+            check_party_scope(&registry, Some(p), Some(&missing), [], []),
+            Err(Outside)
         );
     }
 }
