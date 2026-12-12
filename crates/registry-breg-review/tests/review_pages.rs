@@ -901,6 +901,18 @@ async fn a_terminal_audit_refusal_withholds_the_protected_page() {
 }
 
 #[tokio::test]
+async fn an_access_token_expired_during_redemption_is_audited_as_refused() {
+    let provider = support::start_expired_access_token_provider().await;
+    let page = start_custom_issuer_page(&provider.issuer).await;
+    let response = sign_in_to(&page.http, &page.origin, CITIZEN_A, REQUEST_ID).await;
+    let journal = std::fs::read_to_string(&page.audit_path).unwrap();
+    assert_eq!(response_outcomes(&journal, "sign-in"), ["refused"]);
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert_eq!(response.error_code(), Some("sign-in-refused"));
+    assert!(response.set_cookie("breg-review-session").is_none());
+}
+
+#[tokio::test]
 async fn the_session_ends_with_the_access_token() {
     let harness = Harness::start_with(Options {
         token_lifetime: Duration::from_secs(10),
@@ -1426,12 +1438,13 @@ async fn limited_sessions(maximum_sessions: u32) -> Harness {
 
 #[tokio::test]
 async fn a_sign_in_when_sessions_are_full_records_no_succeeded_sign_in() {
-    let harness = limited_sessions(1).await;
-    harness.sign_in(CITIZEN_A).await;
+    let harness = limited_sessions(u32::try_from(SESSIONS_PER_CITIZEN).unwrap()).await;
+    for _ in 0..SESSIONS_PER_CITIZEN {
+        harness.sign_in(CITIZEN_A).await;
+    }
 
-    // The one session slot is already spent, so this callback cannot open a
-    // second session. It must not have audited one either: the audit and
-    // the session it describes stand or fall together.
+    // The store is full, so another citizen cannot open a session. The
+    // audit and the session it describes stand or fall together.
     let second = harness.sign_in_page(CITIZEN_B).await;
     assert_eq!(
         second.status,
@@ -1448,7 +1461,7 @@ async fn a_sign_in_when_sessions_are_full_records_no_succeeded_sign_in() {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["record"].clone())
         .filter(|record| record["action"] == "sign-in" && record["outcome"] == "ok")
         .count();
-    assert_eq!(succeeded_sign_ins, 1, "{journal}");
+    assert_eq!(succeeded_sign_ins, SESSIONS_PER_CITIZEN, "{journal}");
     let refused_sign_ins = journal
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["record"].clone())
@@ -1519,7 +1532,10 @@ async fn a_session_replaced_by_the_same_citizen_signing_in_again_is_refused() {
 async fn an_audit_failure_during_sign_in_leaves_no_session_behind() {
     use std::os::unix::fs::PermissionsExt;
 
-    let harness = limited_sessions(1).await;
+    let harness = limited_sessions(u32::try_from(SESSIONS_PER_CITIZEN).unwrap()).await;
+    for _ in 1..SESSIONS_PER_CITIZEN {
+        harness.sign_in(CITIZEN_A).await;
+    }
     let audit_path = &harness.environment.audit_path;
     let original = std::fs::metadata(audit_path)
         .expect("audit file metadata")
@@ -1540,7 +1556,7 @@ async fn an_audit_failure_during_sign_in_leaves_no_session_behind() {
     // The audit sink refuses every write for the rest of this process once
     // one durable write has failed, so this second sign-in fails on the
     // audit too, never on session capacity. If the first attempt's session
-    // had leaked, the one slot would already be spent and this would report
+    // had leaked, the last slot would already be spent and this would report
     // sessions-exhausted instead.
     let second = harness.sign_in_page(CITIZEN_B).await;
     assert_eq!(

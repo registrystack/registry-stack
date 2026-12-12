@@ -96,6 +96,10 @@ citizen's own linked record, and any other reference input would be a record the
 When the Action declares one, the gateway refuses the contract: it logs `registry contract refused`
 with the Action and the input, fails the tool list, and answers each tool that reads the registry with
 `service-unavailable` until the Action is changed.
+The gateway also refuses the contract if Proposal Get hides the target input.
+Include its identifier in `readableInputs` for the Action under the agent profile's
+`permissions.proposals` so the gateway can check ownership.
+
 [Actions and Proposals](../breg-actions/#proposals) shows the Action. The gateway's agent profile
 carries a task grant:
 
@@ -156,7 +160,8 @@ task grant. It adds `submit` and `cancel` on the Proposal.
 
 {/* Evidence: crates/registry-breg-mcp/tests/support/citizen_project.rs, project;
     crates/registry-breg-mcp/src/contract.rs, ContractError::ExtraReferenceInput,
-    a_second_record_reference_input_is_refused;
+    a_second_record_reference_input_is_refused, ContractError::TargetInputUnreadable,
+    proposal_get_must_disclose_the_target_even_when_start_accepts_it;
     crates/registry-breg/src/immediate_actions.rs, standing-agent-operation-forbidden;
     crates/registry-breg/src/compiler.rs, task-grant-binding-required,
     task-grant-direct-mutation-forbidden;
@@ -435,14 +440,18 @@ Rules that span keys or services:
 - The page fetches the issuer's discovery document over HTTPS at any address except a
   cloud-metadata address, or over plain HTTP on loopback. An endpoint that discovery names on
   another origin must use HTTPS at a public address.
+- Set `rateLimits.globalSignIn.burst` to at least 2 because the page counts both `/signin` and
+  `/signin/callback`.
 - `session.maximumPendingSignIns` must hold every sign-in that `rateLimits.globalSignIn` admits
   within `session.signInLifetimeSeconds`.
+- Set `session.maximumSessions` to at least 3 to fit one citizen's full share.
 - One citizen holds at most three sessions, and a fourth sign-in ends the oldest.
 - An HTTP `publicOrigin`, which only development accepts, drops the `Secure` attribute and the
   `__Host-` prefix from the session cookie.
 
 {/* Evidence: crates/registry-breg-review/src/config.rs, RuntimeConfig, REMOVED_KEYS, CALLBACK_PATH,
-    findings, openid-scope, pending-sign-ins-fillable;
+    findings, openid-scope, pending-sign-ins-fillable, MINIMUM_SIGN_IN_BURST,
+    the_session_store_must_hold_one_citizens_full_share;
     crates/registry-breg-review/src/session.rs, MAXIMUM_SESSIONS_PER_CITIZEN, insert;
     crates/registry-breg-review/src/lib.rs, router_with_posture, FetchUrlPolicy, Cookies;
     crates/registry-platform-oidc/src/lib.rs, issuer_fetch_policy, discovered_endpoint_fetch_policy. */}

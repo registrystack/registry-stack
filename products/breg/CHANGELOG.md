@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- BREAKING: Before upgrading `breg-review`, raise `session.maximumSessions` to
+  at least 3 and `rateLimits.globalSignIn.burst` to at least 2 if you set
+  lower values. The defaults already meet both limits. Run `breg-review
+  --runtime-config /etc/breg-review/runtime.yaml check` with your file's path.
+- `breg-review` refuses a sign-in if the access token has expired before the
+  session opens. A live session gets at least one second of cookie lifetime.
+- `breg-mcp` refuses a contract that advertises Proposal Get but hides the
+  target. Include the target input identifier in the agent profile's
+  `readableInputs` for that Action.
+
 - `bregctl plan` reports `appliesUnattended` and `unattendedReasons`, each
   reason a stable `code`, the plan member as its `path`, and a value-free
   `message`. It is true when nothing is pending and this release would

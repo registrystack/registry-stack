@@ -44,6 +44,13 @@ pub(crate) enum ContractError {
     ActionMissing,
     #[error("the target input does not reference the citizen's own record type")]
     TargetInputInvalid,
+    #[error("profile `{profile}` cannot read target input `{input}` for Record type `{record_type}` on Proposal Get. Add `{input}` to readableInputs in the profile's permissions.proposals entry for Action `{action}`")]
+    TargetInputUnreadable {
+        profile: String,
+        action: String,
+        record_type: String,
+        input: String,
+    },
     #[error("the Action offers no editable input")]
     NothingEditable,
     #[error("rename the Action input with API name startAttemptId; it is reserved for the MCP start attempt")]
@@ -113,6 +120,24 @@ impl Contract {
                     })
             })
             .ok_or(ContractError::TargetInputInvalid)?;
+        // A Start-only task grant has no Proposal Get yet. When Get is
+        // advertised, ownership depends on the target in its input projection.
+        if metadata.proposal_actions().iter().any(|grant| {
+            grant.action_identifier() == spec.action
+                && grant.access_profile() == spec.access_profile
+                && grant
+                    .operations()
+                    .iter()
+                    .any(|operation| operation == "get")
+                && !grant.readable_inputs().contains(&spec.target_input)
+        }) {
+            return Err(ContractError::TargetInputUnreadable {
+                profile: spec.access_profile.clone(),
+                action: spec.action.clone(),
+                record_type: spec.details_record_type.clone(),
+                input: spec.target_input.clone(),
+            });
+        }
         // The target is the only record the gateway lets the Action reference,
         // and it fills that one itself; any other reference input would be a
         // record the model chooses.
@@ -185,6 +210,7 @@ pub(crate) mod tests {
         let mut value: Value = serde_json::from_slice(FIXTURE).unwrap();
         value["actions"][0]["inputs"][0]["id"] = json!("target-ref");
         value["actions"][0]["referenceInputs"][0]["input"] = json!("target-ref");
+        value["proposals"]["actions"][0]["readableInputs"][0] = json!("target-ref");
         serde_json::to_vec(&value).unwrap()
     }
     #[test]
@@ -278,6 +304,38 @@ pub(crate) mod tests {
                 assert!(message.contains(named), "{message}");
             }
         }
+    }
+
+    #[test]
+    fn proposal_get_must_disclose_the_target_even_when_start_accepts_it() {
+        let mut value: Value = serde_json::from_slice(FIXTURE).unwrap();
+        let grant = &mut value["proposals"]["actions"][0];
+        grant["operations"] = json!(["get", "list"]);
+        grant["readableInputs"] = json!(["new-address-line"]);
+        let metadata = BRegMetadata::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap();
+        let result = Contract::derive(&metadata, &spec());
+        assert!(matches!(
+            result,
+            Err(ContractError::TargetInputUnreadable { .. })
+        ));
+        let message = result.unwrap_err().to_string();
+        for name in [
+            "citizen-agent",
+            "correct-address",
+            "person-address",
+            "`address`",
+            "readableInputs",
+        ] {
+            assert!(message.contains(name), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_start_only_grant_needs_no_proposal_get_projection() {
+        let mut value: Value = serde_json::from_slice(FIXTURE).unwrap();
+        value.as_object_mut().unwrap().remove("proposals");
+        let metadata = BRegMetadata::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap();
+        Contract::derive(&metadata, &spec()).expect("Start before any instance grant");
     }
 
     #[test]

@@ -266,6 +266,20 @@ mod tests {
     }
 
     #[test]
+    fn sign_in_minimums_match_the_reader() {
+        let validator = validator();
+        for (maximum, burst, accepted) in [(3, 2, true), (2, 2, false), (3, 1, false)] {
+            let text = format!(
+                "{}session:\n  maximumSessions: {maximum}\n\
+                 rateLimits:\n  globalSignIn: {{ requestsPerMinute: 1, burst: {burst} }}\n",
+                document()
+            );
+            assert_eq!(reader_accepts(&text), accepted);
+            assert_eq!(validator.is_valid(&as_json(text.as_bytes())), accepted);
+        }
+    }
+
+    #[test]
     fn runtime_members_are_judged_alike_by_schema_and_reader() {
         let validator = validator();
         for (from, to, accepted) in [

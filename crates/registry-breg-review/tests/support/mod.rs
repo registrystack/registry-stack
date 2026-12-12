@@ -828,6 +828,7 @@ type IssueIdToken = dyn Fn(&str, NarrowScopeCode) -> String + Send + Sync;
 struct CallbackTokens {
     jwks: Value,
     issue: Box<IssueIdToken>,
+    expire_during_redemption: bool,
 }
 
 /// A minimal OpenID Connect provider for callback responses the shared
@@ -881,6 +882,13 @@ pub async fn start_narrow_scope_provider() -> NarrowScopeProvider {
     start_narrow_scope_provider_with_authorization(None).await
 }
 
+/// Keep the ID token valid while the access token expires in transit.
+pub async fn start_expired_access_token_provider() -> NarrowScopeProvider {
+    let mut tokens = synthetic_callback_tokens(false);
+    tokens.expire_during_redemption = true;
+    start_custom_provider(None, SCOPE, tokens).await
+}
+
 pub async fn start_narrow_scope_provider_with_authorization(
     authorization_endpoint: Option<&str>,
 ) -> NarrowScopeProvider {
@@ -922,6 +930,7 @@ pub async fn start_callback_corpus_provider(
     use registry_platform_testing::{BindTarget, Binding, ClaimValue};
 
     let tokens = CallbackTokens {
+        expire_during_redemption: false,
         jwks: signer.public_key_set(),
         issue: Box::new(move |issuer, pending| {
             let mut projected = fixture.clone();
@@ -1094,12 +1103,18 @@ async fn narrow_scope_token(State(state): State<Arc<NarrowScopeState>>, body: By
         );
     };
     let id_token = (state.tokens.issue)(&state.issuer, pending);
+    let expires_in = if state.tokens.expire_during_redemption {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        1
+    } else {
+        300
+    };
     json_response(
         StatusCode::OK,
         &json!({
             "access_token": "narrow-scope-access-token",
             "token_type": "Bearer",
-            "expires_in": 300,
+            "expires_in": expires_in,
             "scope": state.scope,
             "id_token": id_token,
         }),
@@ -1110,6 +1125,7 @@ async fn narrow_scope_token(State(state): State<Arc<NarrowScopeState>>, body: By
 fn synthetic_callback_tokens(development: bool) -> CallbackTokens {
     let (signing_key, _) = fixtures::ed25519_pair();
     CallbackTokens {
+        expire_during_redemption: false,
         jwks: registry_platform_testing::jwks_from_private_jwk(&signing_key),
         issue: Box::new(move |issuer, pending| {
             let now = narrow_scope_unix_now();

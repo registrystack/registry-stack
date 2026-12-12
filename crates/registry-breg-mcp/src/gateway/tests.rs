@@ -509,6 +509,22 @@ async fn a_draft_naming_another_target_is_neither_changed_nor_shown() {
 }
 
 #[tokio::test]
+async fn an_unreadable_proposal_target_refuses_the_contract_before_start() {
+    let fixture = Fixture::start().await;
+    let mut metadata: Value = serde_json::from_slice(crate::mock_registry::METADATA).unwrap();
+    let grant = &mut metadata["proposals"]["actions"][0];
+    grant["operations"] = json!(["get"]);
+    grant["readableInputs"] = json!(["new-locality"]);
+    fixture.registry.publish_metadata(metadata);
+    let caller = fixture.caller(CITIZEN_A);
+    let result = fixture
+        .call(&caller, START_APPLICATION, start_arguments())
+        .await;
+    assert!(fixture.writes().is_empty(), "an unusable draft was started");
+    assert_eq!(error_code(&result), "service-unavailable");
+}
+
+#[tokio::test]
 async fn a_retained_application_is_not_interpreted_under_a_changed_action_revision() {
     let fixture = Fixture::start().await;
     let application = fixture.registry.add_application(
