@@ -3703,7 +3703,7 @@ pub(crate) fn append_acting_for_parties_openapi(
         json!({
             "get": {
                 "operationId": "acting-for.parties.list",
-                "description": "List the parties the verified person may act for now across eligible membership sources.",
+                "description": "List the parties the non-delegated caller may act for now across eligible membership sources.",
                 "security": bearer_security(),
                 "parameters": [
                     header_parameter(
