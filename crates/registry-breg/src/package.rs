@@ -907,10 +907,16 @@ pub const FRESH_DATABASE_PATH: &str = "create a fresh database, rebuild the pack
 /// the package refusal and `bregctl` guidance share this text.
 pub const PREDECESSOR_SUCCESSOR_PATH: &str = "the package was sealed by a supported predecessor release in the authored `display` format, which this release reads only as the baseline for a successor. Keep the database. Convert the authored project with this release's `convert-display.py`, build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the original package, run `bregctl verify` on the successor, then `bregctl plan` and `bregctl apply` it";
 
+/// Recovery for a retained database when the reader cannot identify the cause.
+pub const PREDECESSOR_UPGRADE_PATH: &str = "Keep the original seal and inspect it with the release line that sealed it. For a supported upgrade, move one release at a time. Use each intervening release's tools in turn to build and activate a successor. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database";
+
+/// Alpha packages need the stable format conversion before later upgrades.
+pub const PREDECESSOR_ALPHA_PATH: &str = "Inspect the original package with the release line that sealed it (v0.52.x for packages sealed on that line). Follow the stable format conversion, then upgrade one release at a time. Use each intervening release's tools to build and activate a successor. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#move-to-stable-format-identifiers";
+
 /// The refusal and recovery path for an unmarked v1 seal from v0.53.0 or
 /// v0.54.0. Startup, the package refusal and `bregctl` guidance share this
 /// text.
-pub const PREDECESSOR_UNMARKED_V1_BRIDGE_PATH: &str = "this release cannot read a v1 package sealed without a recorded compiler release (v0.53.0 or v0.54.0). Retain the database and original seal. Use the supported BReg v0.55.1 bridge to activate a successor from the original seal, then upgrade from that successor";
+pub const PREDECESSOR_UNMARKED_V1_BRIDGE_PATH: &str = "this release cannot read a v1 package sealed without a recorded compiler release (v0.53.0 or v0.54.0). Retain the database and original seal. Use the supported BReg v0.55.1 bridge to activate a successor from the original seal. Then upgrade one release at a time, using each release's tools to build and activate a successor. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#recover-retained-breg-state-with-v0551";
 
 /// Value-free failures. Paths, source values, SQL, key material, signatures,
 /// and deployment bindings are deliberately absent from both Display and Debug.
@@ -941,9 +947,9 @@ pub enum PackageError {
     Derivation,
     #[error("the sealed sources use historical Action Plan or Proposal grant spelling, or the generated artifacts differ from this release's compiler output")]
     GeneratedArtifactsMismatch,
-    #[error("this release cannot read the sealed predecessor. Use the Registry Stack release line that sealed it to inspect the original package, then follow that release's supported upgrade path")]
+    #[error("this release cannot read the sealed predecessor. {path}", path = PREDECESSOR_UPGRADE_PATH)]
     PredecessorUnreadable,
-    #[error("this release cannot read the predecessor's v1alpha1 project or module format. Inspect the original package with the BReg release line that sealed it (v0.52.x for packages sealed on that line), then follow that release's supported upgrade path")]
+    #[error("this release cannot read the predecessor's v1alpha1 project or module format. {path}", path = PREDECESSOR_ALPHA_PATH)]
     PredecessorAlphaFormat,
     #[error("{path}", path = PREDECESSOR_UNMARKED_V1_BRIDGE_PATH)]
     PredecessorReleaseUnmarked,
@@ -1012,7 +1018,7 @@ fn predecessor_release_unsupported(major: u64, minor: u64, patch: u64) -> String
         )
     } else {
         format!(
-            "the package was sealed by BReg v{major}.{minor}.{patch}, outside this release's supported upgrade path: this release does not rebuild its sealed sources to the same bytes, and it reads another release's package only when that release is its immediate predecessor. With the release that follows v{major}.{minor}.{patch}, its next patch or the next minor release, rebuild the project against this package with `bregctl package --baseline-package <this package directory>` and apply the result with `bregctl apply`; repeat with each later release, one release at a time, up to this one"
+            "the package was sealed by BReg v{major}.{minor}.{patch}, outside this release's supported upgrade path. Only the immediate predecessor is supported. With the release that follows v{major}.{minor}.{patch}, its next patch or the next minor release, rebuild the project using `bregctl package --baseline-package <this package directory>` and activate the successor with `bregctl apply`. Repeat with each release's tools, one release at a time, up to this one. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database"
         )
     }
 }

@@ -5660,11 +5660,10 @@ fn valid_crs84_linear_ring(
         if position.len() != 2 {
             return false;
         }
-        let Some(longitude) = polygon_coordinate_number(&position[0], precision, -180.0, 180.0)
-        else {
+        let Some(longitude) = coordinate_number(&position[0], precision, -180.0, 180.0) else {
             return false;
         };
-        let Some(latitude) = polygon_coordinate_number(&position[1], precision, -90.0, 90.0) else {
+        let Some(latitude) = coordinate_number(&position[1], precision, -90.0, 90.0) else {
             return false;
         };
         if bounds.is_some_and(|(west, south, east, north)| {
@@ -5683,12 +5682,8 @@ fn valid_crs84_linear_ring(
     first == last
 }
 
-fn polygon_coordinate_number(
-    value: &Value,
-    precision: u8,
-    minimum: f64,
-    maximum: f64,
-) -> Option<f64> {
+// Display on f64 keeps small JSON numbers in decimal notation for the precision check.
+fn coordinate_number(value: &Value, precision: u8, minimum: f64, maximum: f64) -> Option<f64> {
     let value = value.as_f64()?;
     parse_coordinate(&value.to_string(), precision, minimum, maximum)
 }
@@ -5752,14 +5747,6 @@ fn parse_coordinate(value: &str, precision: u8, minimum: f64, maximum: f64) -> O
     }
     let parsed = value.parse::<f64>().ok()?;
     (parsed >= minimum && parsed <= maximum).then_some(parsed)
-}
-
-#[cfg_attr(not(feature = "runtime"), allow(dead_code))]
-fn coordinate_number(value: &Value, precision: u8, minimum: f64, maximum: f64) -> Option<f64> {
-    value
-        .is_number()
-        .then(|| parse_coordinate(&value.to_string(), precision, minimum, maximum))
-        .flatten()
 }
 
 fn schema_refs_are_local(value: &Value) -> bool {
@@ -9089,12 +9076,25 @@ mod tests {
     }
 
     #[test]
+    fn crs84_point_validates_near_zero_coordinates() {
+        let point = json!({"type":"Point","coordinates":[0.000000001,-0.000000001]});
+        assert!(!valid_crs84_point(&point, 8, None));
+        let outside = json!({"type":"Point","coordinates":[0.000000001,91]});
+        assert!(!valid_crs84_point(&outside, 9, None));
+        assert!(valid_crs84_point(&point, 9, None));
+    }
+
+    #[test]
     fn crs84_polygon_validator_accepts_nine_place_near_zero_wire_coordinates() {
         let polygon: Value = serde_json::from_str(
             r#"{"type":"Polygon","coordinates":[[[0.000000001,0.000000001],[0.000000002,0.000000001],[0.000000001,0.000000002],[0.000000001,0.000000001]]]}"#,
         )
         .expect("wire polygon parses");
         assert!(valid_crs84_polygon(&polygon, 9, None, 4));
+        assert!(!valid_crs84_polygon(&polygon, 8, None, 4));
+        let mut outside = polygon;
+        outside["coordinates"][0][1][1] = json!(91);
+        assert!(!valid_crs84_polygon(&outside, 9, None, 4));
     }
 
     #[test]

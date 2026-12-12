@@ -1345,7 +1345,7 @@ fn check_package(package: &Path, outcome: &mut Outcome) {
                 package,
                 None,
                 &error.to_string(),
-                package_action(&error),
+                &package_action(&error),
             ));
         }
     }
@@ -1386,7 +1386,7 @@ pub(crate) fn package_code(error: &PackageError) -> &'static str {
 /// `registry_breg::package::FRESH_DATABASE_PATH`.
 const PREVIOUS_RELEASE_ACTION: &str = "Create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`.";
 
-fn package_action(error: &PackageError) -> &'static str {
+fn package_action(error: &PackageError) -> String {
     match error {
         PackageError::UnsafePath => {
             "Point --package at the package directory itself, by a path without symbolic links."
@@ -1414,13 +1414,12 @@ fn package_action(error: &PackageError) -> &'static str {
         PackageError::PredecessorReleaseUnmarked => {
             registry_breg::package::PREDECESSOR_UNMARKED_V1_BRIDGE_PATH
         }
-        PackageError::PredecessorUnreadable
-        | PackageError::PredecessorReleaseUnsupported { .. }
-        | PackageError::PredecessorAlphaFormat => {
-            "Keep the original seal and inspect it with the Registry Stack release line that wrote it."
-        }
+        PackageError::PredecessorUnreadable => registry_breg::package::PREDECESSOR_UPGRADE_PATH,
+        PackageError::PredecessorAlphaFormat => registry_breg::package::PREDECESSOR_ALPHA_PATH,
+        // The reader distinguishes a newer seal from a skipped upgrade.
+        PackageError::PredecessorReleaseUnsupported { .. } => return error.to_string(),
         _ => REBUILD_PACKAGE,
-    }
+    }.to_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -2027,7 +2026,7 @@ mod tests {
             package_code(&error),
             "breg.package.predecessor-successor-required"
         );
-        for text in [package_action(&error).to_owned(), error.to_string()] {
+        for text in [package_action(&error), error.to_string()] {
             assert!(
                 text.contains(registry_breg::package::PREDECESSOR_SUCCESSOR_PATH),
                 "{text}"
@@ -2038,16 +2037,61 @@ mod tests {
     }
 
     #[test]
+    fn predecessor_check_names_the_next_step_for_each_format() {
+        for (error, section) in [
+            (
+                PackageError::PredecessorUnreadable,
+                "#upgrade-a-retained-breg-database",
+            ),
+            (
+                PackageError::PredecessorAlphaFormat,
+                "#move-to-stable-format-identifiers",
+            ),
+            (
+                PackageError::PredecessorReleaseUnsupported {
+                    major: 0,
+                    minor: 53,
+                    patch: 0,
+                },
+                "#upgrade-a-retained-breg-database",
+            ),
+        ] {
+            assert_eq!(package_code(&error), "breg.package.predecessor-unreadable");
+            for text in [package_action(&error), error.to_string()] {
+                assert!(text.contains("one release at a time"), "{text}");
+                assert!(text.contains(section), "{text}");
+                if matches!(error, PackageError::PredecessorReleaseUnsupported { .. }) {
+                    assert!(
+                        text.contains("the release that follows v0.53.0, its next patch or the next minor release"),
+                        "{text}"
+                    );
+                    assert!(
+                        text.contains(
+                            "bregctl package --baseline-package <this package directory>"
+                        ),
+                        "{text}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn an_unmarked_v1_seal_directs_check_to_retain_the_database_and_use_v0551() {
         let error = PackageError::PredecessorReleaseUnmarked;
         assert_eq!(package_code(&error), "breg.package.predecessor-unreadable");
-        for text in [package_action(&error).to_owned(), error.to_string()] {
+        for text in [package_action(&error), error.to_string()] {
             assert!(
                 text.contains(registry_breg::package::PREDECESSOR_UNMARKED_V1_BRIDGE_PATH),
                 "{text}"
             );
             assert!(text.contains("Retain the database"), "{text}");
             assert!(text.contains("v0.55.1"), "{text}");
+            assert!(text.contains("one release at a time"), "{text}");
+            assert!(
+                text.contains("#recover-retained-breg-state-with-v0551"),
+                "{text}"
+            );
             assert!(!text.to_lowercase().contains("fresh database"), "{text}");
             assert!(!text.contains("--initial"), "{text}");
         }

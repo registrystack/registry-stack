@@ -35,7 +35,6 @@ authentication:
         issuer: https://issuer.example.com
         audience: urn:breg:local-directory
         allowedAlgorithm: EdDSA
-        accessTokenType: JWT
         scopeClaim: scope
         scopeSeparator: " "
         allowedClients: [directory-client]

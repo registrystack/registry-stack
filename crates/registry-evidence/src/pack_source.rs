@@ -228,15 +228,21 @@ impl From<SubjectInputsError> for PackSourceError {
 #[derive(Clone, Eq, PartialEq)]
 pub struct PackSourceFailure {
     category: PackSourceError,
-    artifact_fault: Option<ArtifactFault>,
+    sqlite_diagnostic: Option<Box<SqliteDiagnostic>>,
     http_diagnostic: Option<Box<(String, EvidenceHttpDiagnostic)>>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct SqliteDiagnostic {
+    fault: ArtifactFault,
+    future_publication: Option<DateTime<Utc>>,
 }
 
 impl PackSourceFailure {
     fn categorical(category: PackSourceError) -> Self {
         Self {
             category,
-            artifact_fault: None,
+            sqlite_diagnostic: None,
             http_diagnostic: None,
         }
     }
@@ -245,10 +251,10 @@ impl PackSourceFailure {
         let category = sqlite_category(fault.code());
         Self {
             category,
-            artifact_fault: Some(ArtifactFault::new(
-                fault.artifact(),
-                SchemaFault::because(fault.code()),
-            )),
+            sqlite_diagnostic: Some(Box::new(SqliteDiagnostic {
+                fault: ArtifactFault::new(fault.artifact(), SchemaFault::because(fault.code())),
+                future_publication: fault.future_publication(),
+            })),
             http_diagnostic: None,
         }
     }
@@ -260,7 +266,7 @@ impl PackSourceFailure {
     ) -> Self {
         Self {
             category,
-            artifact_fault: None,
+            sqlite_diagnostic: None,
             http_diagnostic: Some(Box::new((endpoint.into(), diagnostic))),
         }
     }
@@ -273,7 +279,16 @@ impl PackSourceFailure {
     /// The reviewed artifact or governed runtime binding an operator can fix.
     #[must_use]
     pub fn artifact_fault(&self) -> Option<&ArtifactFault> {
-        self.artifact_fault.as_ref()
+        self.sqlite_diagnostic
+            .as_ref()
+            .map(|diagnostic| &diagnostic.fault)
+    }
+
+    /// The governed profile and parsed timestamp for operator preflight only.
+    #[must_use]
+    pub fn future_publication(&self) -> Option<(&str, DateTime<Utc>)> {
+        let diagnostic = self.sqlite_diagnostic.as_ref()?;
+        Some((diagnostic.fault.artifact(), diagnostic.future_publication?))
     }
 
     pub(crate) fn http_diagnostic(&self) -> Option<EvidenceHttpDiagnostic> {
