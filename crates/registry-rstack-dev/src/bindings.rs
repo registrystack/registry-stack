@@ -2636,6 +2636,7 @@ mod tests {
                 (
                     "producer".to_owned(),
                     TestPerson {
+                        email_verified: None,
                         client_credentials: false,
                         project_grants: Default::default(),
                         subject: "review-producer".to_owned(),
@@ -2650,6 +2651,7 @@ mod tests {
                 (
                     "context-reader".to_owned(),
                     TestPerson {
+                        email_verified: None,
                         client_credentials: false,
                         project_grants: Default::default(),
                         subject: "context-reader".to_owned(),
@@ -2735,6 +2737,7 @@ mod tests {
         plan.function_identities.insert(
             "claim-service".to_owned(),
             TestPerson {
+                email_verified: None,
                 client_credentials: false,
                 subject: client.to_owned(),
                 client: client.to_owned(),
@@ -3732,6 +3735,7 @@ mod tests {
         dev_plan.people.insert(
             "citizen".to_owned(),
             TestPerson {
+                email_verified: None,
                 client_credentials: false,
                 project_grants: Default::default(),
                 subject: "citizen-subject-42".to_owned(),
@@ -4070,6 +4074,7 @@ mod tests {
         dev_plan.people.insert(
             "duplicate-producer".to_owned(),
             TestPerson {
+                email_verified: None,
                 client_credentials: false,
                 project_grants: Default::default(),
                 subject: "other-producer".to_owned(),
@@ -4113,6 +4118,7 @@ mod tests {
         dev_plan.people.insert(
             "staff".to_owned(),
             TestPerson {
+                email_verified: None,
                 client_credentials: false,
                 project_grants: Default::default(),
                 subject: "staff-subject".to_owned(),
@@ -4136,6 +4142,7 @@ mod tests {
         dev_plan.people.insert(
             "minimal-staff".to_owned(),
             TestPerson {
+                email_verified: None,
                 client_credentials: false,
                 project_grants: Default::default(),
                 subject: "minimal-staff-subject".to_owned(),
@@ -4665,6 +4672,7 @@ mod tests {
         value.people = BTreeMap::from([(
             "coordinator-producer".to_owned(),
             TestPerson {
+                email_verified: None,
                 client_credentials: false,
                 project_grants: Default::default(),
                 subject: "coordinator-producer".to_owned(),
@@ -4989,6 +4997,7 @@ mod tests {
         value.people = BTreeMap::from([(
             "coordinator-service".to_owned(),
             TestPerson {
+                email_verified: None,
                 client_credentials: false,
                 project_grants: Default::default(),
                 subject: "coordinator-service".to_owned(),

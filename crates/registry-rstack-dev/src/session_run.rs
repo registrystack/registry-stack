@@ -162,7 +162,7 @@ impl SessionRuntime<'_> {
                     "scopes": self.scopes,
                 }
             },
-            "me": {"claims": ["sub", "name", "email", "rstack_dev_actor"]},
+            "me": {"claims": ["sub", "name", "email", "email_verified", "rstack_dev_actor"]},
             "audit": {
                 "hashKeyRef": format!("secret:file/{AUDIT_KEY}"),
                 "path": run.join("session-audit.jsonl"),
@@ -254,7 +254,7 @@ mod tests {
         let document = runtime.document(Path::new("/private/run"));
         assert_eq!(
             document["me"]["claims"],
-            json!(["sub", "name", "email", "rstack_dev_actor"])
+            json!(["sub", "name", "email", "email_verified", "rstack_dev_actor"])
         );
         assert_eq!(document["reviewCheckListener"], "127.0.0.1:41004");
         assert_eq!(

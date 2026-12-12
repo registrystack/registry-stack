@@ -884,7 +884,7 @@ impl Issuer {
         &self,
         issuer: &str,
         client_id: &str,
-        subject: &str,
+        person: &TestPerson,
         nonce: &str,
         alias: &str,
         run_expires: u64,
@@ -892,7 +892,7 @@ impl Issuer {
         self.runtime.block_on(self.sign_preview_id_token(
             issuer,
             client_id,
-            subject,
+            person,
             nonce,
             alias,
             run_expires,
@@ -903,13 +903,20 @@ impl Issuer {
         &self,
         issuer: &str,
         client_id: &str,
-        subject: &str,
+        person: &TestPerson,
         nonce: &str,
         alias: &str,
         run_expires: u64,
     ) -> Result<Zeroizing<String>> {
-        self.sign_browser_id_token(issuer, client_id, subject, nonce, Some(alias), run_expires)
-            .await
+        self.sign_browser_id_token(
+            issuer,
+            client_id,
+            &person.subject,
+            nonce,
+            Some((alias, person.email_verified)),
+            run_expires,
+        )
+        .await
     }
 
     async fn sign_browser_id_token(
@@ -918,7 +925,7 @@ impl Issuer {
         client_id: &str,
         subject: &str,
         nonce: &str,
-        preview_alias: Option<&str>,
+        preview: Option<(&str, Option<bool>)>,
         run_expires: u64,
     ) -> Result<Zeroizing<String>> {
         let now = clock()?;
@@ -933,9 +940,12 @@ impl Issuer {
             "exp": expires,
             "registry_posture": registry_platform_config::DEVELOPMENT,
         });
-        if let Some(alias) = preview_alias {
+        if let Some((alias, email_verified)) = preview {
             claims["rstack_dev_actor"] = json!(alias);
             claims["email"] = json!(format!("{alias}@example.invalid"));
+            if let Some(verified) = email_verified {
+                claims["email_verified"] = json!(verified);
+            }
         }
         let header = json!({"typ": "JWT"});
         let token = sign_compact_jws(
@@ -1034,7 +1044,8 @@ mod tests {
     fn browser_access_token_uses_declared_client_and_one_resource() {
         let scratch = tempfile::tempdir().unwrap();
         let issuer = Issuer::create(scratch.path()).unwrap();
-        let input = browser_input();
+        let mut input = browser_input();
+        input.plan.people.get_mut("person").unwrap().email_verified = Some(true);
         let token = issuer
             .browser_access_token(
                 &input,
@@ -1052,6 +1063,7 @@ mod tests {
         assert_eq!(claims["registry_principal"], "subject-1");
         assert_eq!(claims["name"], "person");
         assert!(claims.get("email").is_none());
+        assert!(claims.get("email_verified").is_none());
         assert_eq!(claims["scope"], "registry.read");
         assert_eq!(claims["registry_scopes"], "registry.read");
         assert_eq!(claims["registry_posture"], "development");
@@ -1065,6 +1077,7 @@ mod tests {
             .unwrap();
         let cli_claims = payload(&cli);
         assert!(cli_claims.get("email").is_none());
+        assert!(cli_claims.get("email_verified").is_none());
         assert!(cli_claims.get("registry_scopes").is_none());
         assert_eq!(cli_claims["registry_posture"], "development");
     }
@@ -1116,6 +1129,7 @@ mod tests {
         assert_eq!(claims["client_id"], "cli-client");
         assert_eq!(claims["rstack_dev_actor"], "person");
         assert!(claims.get("email").is_none());
+        assert!(claims.get("email_verified").is_none());
         assert_eq!(claims["registry_actor_kind"], "human");
         assert_eq!(claims["role"], "viewer");
 
@@ -1132,6 +1146,7 @@ mod tests {
         assert_eq!(claims["registry_principal"], "subject-1");
         assert_eq!(claims["rstack_dev_actor"], "person");
         assert!(claims.get("email").is_none());
+        assert!(claims.get("email_verified").is_none());
         assert_eq!(claims["scope"], "");
         assert_eq!(claims["registry_scopes"], "");
         assert_eq!(claims["registry_posture"], "development");
@@ -1142,7 +1157,7 @@ mod tests {
             .preview_id_token(
                 &input.plan.issuer,
                 "browser-client",
-                "subject-1",
+                &input.plan.people["person"],
                 "nonce-1",
                 "person",
                 expires,
@@ -1156,6 +1171,35 @@ mod tests {
     }
 
     #[test]
+    fn preview_id_token_preserves_explicit_email_verification() {
+        let scratch = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(scratch.path()).unwrap();
+        let mut input = browser_input();
+        let expires = clock().unwrap() + 1800;
+        for verified in [true, false] {
+            let person = input.plan.people.get_mut("person").unwrap();
+            person.email_verified = Some(verified);
+            let identity = issuer
+                .preview_id_token(
+                    &input.plan.issuer,
+                    "browser-client",
+                    person,
+                    "nonce-1",
+                    "person",
+                    expires,
+                )
+                .unwrap();
+            let claims = payload(&identity);
+            assert_eq!(claims["email"], "person@example.invalid");
+            assert_eq!(claims["email_verified"], verified);
+            let access = issuer
+                .preview_browser_access_token(&input, "person", "breg", &[], expires)
+                .unwrap();
+            assert!(payload(&access).get("email_verified").is_none());
+        }
+    }
+
+    #[test]
     fn preview_email_follows_the_local_id_across_runs_and_subjects() {
         let email = |alias: &str, subject: &str| {
             assert!(plan::identifier(alias));
@@ -1164,11 +1208,14 @@ mod tests {
             let mut nonce_bytes = [0_u8; 32];
             getrandom::fill(&mut nonce_bytes).unwrap();
             let nonce = URL_SAFE_NO_PAD.encode(nonce_bytes);
+            let mut input = browser_input();
+            let person = input.plan.people.get_mut("person").unwrap();
+            person.subject = subject.to_owned();
             let token = issuer
                 .preview_id_token(
-                    &browser_input().plan.issuer,
+                    &input.plan.issuer,
                     "browser-client",
-                    subject,
+                    person,
                     &nonce,
                     alias,
                     clock().unwrap() + 1800,
@@ -1207,6 +1254,7 @@ mod tests {
                 subject: "administrator-subject".to_owned(),
                 display_name: None,
                 client: "casework-administrator".to_owned(),
+                email_verified: None,
                 client_credentials: false,
                 grants: Default::default(),
                 project_grants: Default::default(),
@@ -1330,6 +1378,7 @@ mod tests {
         assert_eq!(claims["sub"], "subject-1");
         assert_eq!(claims["nonce"], nonce);
         assert!(claims.get("email").is_none());
+        assert!(claims.get("email_verified").is_none());
         assert_eq!(claims["registry_posture"], "development");
     }
 

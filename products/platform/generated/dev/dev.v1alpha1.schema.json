@@ -198,6 +198,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "emailVerified": {
+          "description": "Set the synthetic email_verified claim in this native preview actor's ID token. Omit to leave the claim out.",
+          "type": "boolean"
+        },
         "purposes": {
           "additionalProperties": false,
           "default": {},

@@ -969,6 +969,8 @@ formats:
         whenOmitted: refused
       - pointer: /people/*/claims
         whenOmitted: closed
+      - pointer: /people/*/emailVerified
+        whenOmitted: closed
       - pointer: /people/*/purposes
         whenOmitted: closed
       - pointer: /people/*/tokenFixtures
