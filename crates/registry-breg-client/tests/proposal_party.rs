@@ -31,3 +31,24 @@ fn party_role_decodes_and_stays_closed() {
     assert_eq!(decode(&proposal(None)).unwrap().party_role(), None);
     assert!(decode(&proposal(Some("representative"))).is_err());
 }
+
+#[test]
+fn a_proposal_started_for_a_party_names_that_party() {
+    let party = "00000000-0000-4000-8000-0000000000a1";
+    let mut value = proposal(Some("owner"));
+    value["actingFor"] = json!(party);
+    let decoded = decode(&value).unwrap();
+    assert_eq!(decoded.acting_for().unwrap().to_string(), party);
+    assert_eq!(serde_json::to_value(&decoded).unwrap()["actingFor"], party);
+    // A staff read of a Proposal started without a party carries none.
+    assert_eq!(decode(&proposal(None)).unwrap().acting_for(), None);
+    for malformed in [
+        json!("not-a-uuid"),
+        json!("00000000-0000-4000-8000-0000000000A1"),
+        json!("00000000-0000-0000-0000-000000000000"),
+        json!(7),
+    ] {
+        value["actingFor"] = malformed.clone();
+        assert!(decode(&value).is_err(), "{malformed}");
+    }
+}

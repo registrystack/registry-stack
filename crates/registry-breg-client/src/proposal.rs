@@ -546,6 +546,9 @@ pub struct BRegProposalReviewResult {
 pub struct BRegProposalSubmission {
     pub id: String,
     pub action_id: String,
+    /// The party the Proposal recorded at Start, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<String>,
     pub submission_version: u32,
     pub current: bool,
     pub effect_digest: String,
@@ -680,6 +683,8 @@ pub struct BRegProposal {
     turn: Option<BRegProposalTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     party_role: Option<BRegProposalPartyRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acting_for: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -716,6 +721,15 @@ impl BRegProposal {
     pub const fn party_role(&self) -> Option<BRegProposalPartyRole> {
         self.party_role
     }
+
+    /// The party named with `Registry-Acting-For` when the Proposal was
+    /// started. `None` when Start named no party.
+    #[must_use]
+    pub fn acting_for(&self) -> Option<Uuid> {
+        self.acting_for
+            .as_deref()
+            .and_then(|party| Uuid::parse_str(party).ok())
+    }
     /// Only input fields explicitly disclosed to the selected caller profile.
     pub fn input(&self) -> Option<&serde_json::Map<String, Value>> {
         self.input.as_ref()
@@ -749,6 +763,10 @@ impl BRegProposal {
 
     fn validate(&self) -> Result<(), BaseRegistryClientError> {
         if !canonical_proposal_id(&self.id)
+            || self
+                .acting_for
+                .as_deref()
+                .is_some_and(|party| !canonical_proposal_id(party))
             || self.submission_version == 0
             || self.revision == 0
             || self.state == BRegProposalState::Submitted && self.effect_digest.is_none()
@@ -2200,6 +2218,7 @@ impl BaseRegistryClient {
                 .map_err(|_| refusal())?;
         if submission.id != proposal.id
             || submission.action_id != proposal.action_id
+            || submission.acting_for != proposal.acting_for
             || submission.submission_version != version
             || !digest(&submission.effect_digest)
             // A submission's frozen effects never change, so the current one
@@ -2899,6 +2918,26 @@ mod tests {
     const REVISION: &str =
         "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn http_projections_keep_the_party_a_proposal_recorded() {
+        let party = "00000000-0000-4000-8000-0000000000a1";
+        let digest = format!("sha256:{}", "b".repeat(64));
+        let proposal = json!({"id":ID,"actionId":"apply-for-licence","actionRevision":REVISION,
+            "submissionVersion":1,"revision":2,"state":"submitted","turn":"official",
+            "effectDigest":digest,"links":{},"actingFor":party});
+        let decoded = BRegProposal::from_response(&serde_json::to_vec(&proposal).unwrap()).unwrap();
+        assert_eq!(decoded.acting_for().unwrap().to_string(), party);
+        let submission = json!({"id":ID,"actionId":"apply-for-licence","actingFor":party,
+            "submissionVersion":1,"current":true,"effectDigest":digest,
+            "review":null,"application":null});
+        let decoded: BRegProposalSubmission = response::decode(
+            &serde_json::to_vec(&submission).unwrap(),
+            response::retained_submission,
+        )
+        .unwrap();
+        assert_eq!(decoded.acting_for.as_deref(), Some(party));
+    }
 
     #[test]
     fn task_context_request_is_closed_bounded_and_exact() {

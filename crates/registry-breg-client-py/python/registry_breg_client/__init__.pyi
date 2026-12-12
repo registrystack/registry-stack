@@ -496,6 +496,7 @@ class BRegProposalSubmitGuard(TypedDict):
 class BRegProposalSubmission(TypedDict):
     id: str
     actionId: str
+    actingFor: NotRequired[str]
     submissionVersion: int
     current: bool
     effectDigest: str
