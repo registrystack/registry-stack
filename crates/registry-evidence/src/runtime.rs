@@ -494,10 +494,21 @@ impl std::fmt::Debug for ReleasedEvidence {
 }
 
 /// A value-free operator diagnosis over a captured extract's publication metadata.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SourceFreshnessIssue {
     Stale,
+    Future,
     Unavailable,
+}
+
+impl SourceFreshnessIssue {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Stale => "the mounted extract is older than this source allows",
+            Self::Future => "the mounted extract is dated after the evaluation time beyond the allowed clock skew",
+            Self::Unavailable => "the mounted extract metadata or reviewed statement is unavailable",
+        }
+    }
 }
 
 /// All runtime state is derived from one captured immutable package.
@@ -1015,15 +1026,29 @@ impl EvidenceRuntime {
     /// Operator-only extract diagnostics. Freshness does not decide readiness;
     /// a stale snapshot is refused by the acquisition that reads it. Probe
     /// failures remain visible and never become a false current result.
-    pub fn source_freshness_issues(&self) -> Vec<(&str, SourceFreshnessIssue)> {
+    pub fn source_freshness_issues(&self) -> Vec<(String, SourceFreshnessIssue)> {
         let instant = Utc::now();
         self.sources
             .iter()
-            .filter_map(|(id, source)| match source.extract_is_stale(instant) {
-                Ok(false) => None,
-                Ok(true) => Some((id.as_str(), SourceFreshnessIssue::Stale)),
-                Err(_) => Some((id.as_str(), SourceFreshnessIssue::Unavailable)),
+            .flat_map(|(id, source)| {
+                source
+                    .extract_freshness_failures(instant)
+                    .map(move |failure| {
+                        let issue = if failure.future_extract_profile().is_some() {
+                            SourceFreshnessIssue::Future
+                        } else if failure.category() == PackSourceError::ExtractStale {
+                            SourceFreshnessIssue::Stale
+                        } else {
+                            SourceFreshnessIssue::Unavailable
+                        };
+                        let artifact = failure
+                            .artifact_fault()
+                            .map_or(id.as_str(), |fault| fault.artifact());
+                        (artifact.to_owned(), issue)
+                    })
             })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect()
     }
 

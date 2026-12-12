@@ -1391,9 +1391,10 @@ existence-disclosure, and anti-reconstruction behavior without a running
 source.
  `evidence check --require-runtime-dependencies` is the target-host and
 pre-routing container form. In addition to what `evidence check` verifies, it
-refuses a writable deployment input, refuses a stale extract, resolves and
-validates the mounted audit, subject-binding, and signer secrets exactly as
-startup does, opens and verifies the audit writer, requires the asynchronous
+refuses writable deployment inputs and extracts that are stale or more than
+10 minutes ahead of the evaluation instant. It resolves and validates the
+mounted audit, subject-binding, and signer secrets exactly as startup does,
+opens and verifies the audit writer, requires the asynchronous
 provider sign-and-verify self-test, resolves source credentials without
 sending an evidence-data request, and requires the configured access-token
 JWKS endpoint to provide a usable key set. A deployment whose secret or
@@ -1480,26 +1481,23 @@ that reads it, with `source.unavailable` at the boundary and the
 `source-extract-stale` audit category, while `/ready` stays `200` and the
 requirements on other sources keep being served. Every replica may mount the
 same file, so removing all of them from rotation would turn one stale source
-into a full service outage. The deployment preflight is
-`evidence check --require-runtime-dependencies`: it refuses an extract that is
-already stale before traffic is routed. A later
-transition to stale remains visible through the safe startup diagnostic and
-audit category. Version 1 operator conformance additionally requires every
-stale-extract fault to identify only the governed source or extract profile,
-never the publisher's `extractId`, filesystem path, or another metadata value.
-Alert on that safe diagnostic and audit category, not on readiness. The cure is
-to publish a fresh extract and restart. Startup itself does not refuse an
-already-stale extract because a restart racing a republish would otherwise
-crashloop.
+into a full service outage. Before routing traffic, run
+`evidence check --require-runtime-dependencies`. It reports all stale extracts
+and those that exceed the clock-skew allowance. Startup warns about either
+condition and keeps serving other sources. Alert on the warning and the audit
+category so you also catch extracts that become stale after startup.
 
-Age is measured from the extract's `publishedAt` to the evaluation instant. An
-extract whose `publishedAt` is in the future counts as fresh: its age is
-negative, so it passes the check until that instant plus
-`maximumExtractAgeSeconds`. Evidence does not allow for clock skew or refuse a
-future date. The publisher's clock is therefore yours to run: keep it
-synchronised (NTP), and treat a `publishedAt` ahead of the time you published
-as a publishing fault. A wrong publisher clock can make an old extract look
-fresh and Evidence will not notice.
+Version 1 operator diagnostics for either fault identify only the governed
+extract profile. They never include the publisher's `extractId`, publication
+time, filesystem path, or any other metadata value.
+
+Evidence measures age from the extract's `publishedAt` to the evaluation instant.
+It allows up to and including 10 minutes of clock skew ahead of that instant.
+Beyond that limit, Evidence refuses the extract before reading any data rows
+and records `source-extract-unavailable` in the audit log. Deployment preflight
+reports `evidence.deployment.future-extract` with the extract profile
+and the allowance, without publisher metadata. Check the publisher's clock or
+the extract's publication time, republish the extract and restart Evidence.
 
 The access-token issuer's `jwksSource.uri` is retrieved once at startup and again on
 each readiness check, subject to the verifier cache lifecycle and a short

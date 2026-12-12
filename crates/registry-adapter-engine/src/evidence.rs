@@ -679,6 +679,7 @@ impl EvidenceSqliteFault {
         let extract_artifact = matches!(
             cause,
             SqliteExtractError::InvalidMetadata
+                | SqliteExtractError::Future
                 | SqliteExtractError::Stale
                 | SqliteExtractError::Statement(
                     ErrorKind::DatabaseUnavailable
@@ -1538,16 +1539,32 @@ impl EvidenceProgram {
         &self,
         evaluation_instant: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), EvidenceReadinessError> {
-        let sources = self.prepare_sqlite_sources_for_operator()?;
-        for (endpoint, source) in sources.iter() {
-            source.validate_age(evaluation_instant).map_err(|cause| {
-                self.sqlite_fault(endpoint, cause).map_or(
+        self.extract_freshness_failures(evaluation_instant)
+            .into_iter()
+            .next()
+            .map_or(Ok(()), Err)
+    }
+
+    /// Inspect all captured extracts at one instant, without reading data rows.
+    #[cfg(feature = "sqlite-extract")]
+    pub fn extract_freshness_failures(
+        &self,
+        evaluation_instant: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<EvidenceReadinessError> {
+        let sources = match self.prepare_sqlite_sources_for_operator() {
+            Ok(sources) => sources,
+            Err(error) => return vec![error],
+        };
+        sources
+            .iter()
+            .filter_map(|(endpoint, source)| {
+                let cause = source.validate_age(evaluation_instant).err()?;
+                Some(self.sqlite_fault(endpoint, cause).map_or(
                     EvidenceReadinessError::Endpoint,
                     EvidenceReadinessError::Sqlite,
-                )
-            })?;
-        }
-        Ok(())
+                ))
+            })
+            .collect()
     }
 
     /// Execute one route call inside an already-authorized acquisition. The

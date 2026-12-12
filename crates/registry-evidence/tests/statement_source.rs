@@ -672,6 +672,43 @@ async fn an_extract_older_than_the_source_allows_fails_before_a_row_is_read() {
     );
 }
 
+#[test]
+fn extract_publication_skew_matches_the_evidence_source_clock_allowance() {
+    assert_eq!(
+        registry_adapter_engine::component::sqlite_extract::MAXIMUM_PUBLICATION_SKEW
+            .to_std()
+            .unwrap(),
+        registry_evidence::status::DEFAULT_CLOCK_SKEW
+    );
+}
+
+#[tokio::test]
+async fn future_extract_skew_is_inclusive_and_checked_before_reading_rows() {
+    let plan = Plan::default().rows(1).extract_age(3_600);
+    let live = compile_live(&plan, &extract_seed(PUBLISHED_AT)).unwrap();
+    let limit = instant(PUBLISHED_AT) - registry_evidence::status::DEFAULT_CLOCK_SKEW;
+    assert!(live.executor.diagnose_extract_freshness(limit).is_ok());
+    assert_eq!(
+        run(&live.executor, json!({}), "2026-08-07T01:50:00Z").await,
+        Err(PackSourceError::StatementResult)
+    );
+    assert_eq!(
+        run(&live.executor, json!({}), "2026-08-07T01:49:59Z").await,
+        Err(PackSourceError::ExtractUnavailable)
+    );
+    let failure = live
+        .executor
+        .diagnose_extract_freshness(limit - chrono::Duration::seconds(1))
+        .unwrap_err();
+    assert_eq!(
+        failure.artifact_fault().unwrap().artifact(),
+        EXTRACT_PROFILE
+    );
+    let rendered = format!("{failure:?} {failure}");
+    assert!(!rendered.contains(PUBLISHED_AT));
+    assert!(!rendered.contains(EXTRACT_PROFILE));
+}
+
 /// A stale-extract diagnostic names the governed runtime binding an adopter can
 /// act on, not publisher-controlled metadata read from the source.
 #[tokio::test]

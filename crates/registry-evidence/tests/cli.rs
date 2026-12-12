@@ -22,6 +22,9 @@ use std::{
 
 use serde_json::{json, Value};
 
+#[path = "support/shared_extract.rs"]
+mod shared_extract;
+
 /// A value planted in every mutated artifact so a diagnostic that leaks a
 /// document value fails loudly instead of quietly.
 const CANARY: &str = "s3cr3t-canary-value";
@@ -1301,7 +1304,65 @@ fn check_accepts_the_lock_free_form_only_with_the_dependency_check() {
 }
 
 #[test]
-fn check_refuses_an_already_stale_bound_extract_with_only_the_governed_source() {
+fn check_refuses_an_already_stale_bound_extract_with_only_the_governed_profile() {
+    let output = check_extract_publication("2000-01-01T00:00:00Z", None);
+    assert_one_check_error(
+        &output,
+        3,
+        "evidence.deployment.stale-extract",
+        "extract licence-register-extract is stale",
+    );
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("2000-01-01"));
+}
+
+#[test]
+fn check_refuses_a_future_extract_with_only_its_profile_and_skew() {
+    let output = check_extract_publication("2999-01-01T00:00:00Z", None);
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(!diagnostic.contains("2999-01-01"));
+    assert!(!diagnostic.contains("publishedAt"));
+    assert!(diagnostic.contains("publisher's clock"));
+    assert!(diagnostic.contains("republish"));
+    assert_one_check_error(
+        &output,
+        3,
+        "evidence.deployment.future-extract",
+        "extract licence-register-extract exceeds the allowed clock skew of 10 minutes",
+    );
+}
+
+#[test]
+fn preflight_reports_stale_and_future_extracts_together() {
+    let output = check_extract_publication("2000-01-01T00:00:00Z", Some("2999-01-01T00:00:00Z"));
+    let diagnostic = legacy_diagnostics(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{diagnostic}");
+    assert_eq!(
+        diagnostic
+            .matches("evidence.deployment.stale-extract")
+            .count(),
+        1,
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("extract licence-register-extract is stale"),
+        "{diagnostic}"
+    );
+    assert_eq!(
+        diagnostic
+            .matches("evidence.deployment.future-extract")
+            .count(),
+        1,
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("extract second-extract exceeds"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("2000-01-01"));
+    assert!(!diagnostic.contains("2999-01-01"));
+}
+
+fn check_extract_publication(published_at: &str, second: Option<&str>) -> Output {
     let root = tempfile::tempdir().expect("temporary deployment");
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../products/evidence/reference/request-adapter/deployment-projects/sqlite-extract-evidence",
@@ -1334,14 +1395,16 @@ fn check_refuses_an_already_stale_bound_extract_with_only_the_governed_source() 
     let seed = fixture
         .pointer("/common/extract")
         .and_then(serde_json::Value::as_str)
-        .expect("fixture carries extract seed")
-        .replacen("2026-08-01T00:00:00Z", "2000-01-01T00:00:00Z", 1);
+        .expect("fixture carries extract seed");
+    let write_extract = |path: &Path, publication: &str| {
+        rusqlite::Connection::open(path)
+            .expect("create extract")
+            .execute_batch(&seed.replacen("2026-08-01T00:00:00Z", publication, 1))
+            .expect("materialize extract");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o444)).expect("seal extract");
+    };
     let extract_path = root.path().join("licence-register.sqlite");
-    rusqlite::Connection::open(&extract_path)
-        .expect("create extract")
-        .execute_batch(&seed)
-        .expect("materialize extract");
-    fs::set_permissions(&extract_path, fs::Permissions::from_mode(0o444)).expect("seal extract");
+    write_extract(&extract_path, published_at);
 
     let runtime = fs::read_to_string(project.join("runtime.yaml")).expect("read runtime template");
     let runtime = runtime
@@ -1373,6 +1436,40 @@ fn check_refuses_an_already_stale_bound_extract_with_only_the_governed_source() 
             "signer:\n  type: local-jwk\n  privateKeyRef: secret:file/evidence-signing",
             1,
         );
+    let runtime = if let Some(publication) = second {
+        let source = "licence-register";
+        let path = source_pack_root(&bundle, source).join("pack.yaml");
+        let mut pack: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let mut endpoint = pack["endpoints"][0].clone();
+        endpoint["id"] = json!("second");
+        endpoint["sqliteExtract"]["extractProfile"] = json!("second-extract");
+        pack["endpoints"].as_array_mut().unwrap().push(endpoint);
+        let steps = pack["sourceRoutes"][0]["steps"].as_array_mut().unwrap();
+        let mut lookup = steps[1].clone();
+        lookup["to"]["uri"] = json!("sqlite-extract:second");
+        steps.insert(2, lookup);
+        repin_source_pack(&bundle, source, &pack);
+        // Both sources read the same stale and future extract profiles.
+        let mut document: Value =
+            serde_norway::from_slice(&fs::read(&bundle_configuration).unwrap()).unwrap();
+        shared_extract::add_shared_source(&mut document, "licence-verifier-v1");
+        fs::write(
+            &bundle_configuration,
+            serde_norway::to_string(&document).unwrap(),
+        )
+        .unwrap();
+        let path = root.path().join("second.sqlite");
+        write_extract(&path, publication);
+        runtime.replace(
+            "sourceExtracts:",
+            &format!(
+                "sourceExtracts:\n  second-extract:\n    path: {}",
+                path.display()
+            ),
+        )
+    } else {
+        runtime
+    };
     let runtime_path = root.path().join("runtime.yaml");
     fs::write(&runtime_path, runtime).expect("stage runtime");
     refresh_package_envelope(&bundle);
@@ -1384,16 +1481,11 @@ fn check_refuses_an_already_stale_bound_extract_with_only_the_governed_source() 
     set_tree_mode(&bundle, 0o755, 0o644);
     fs::set_permissions(&runtime_path, fs::Permissions::from_mode(0o644)).expect("unseal runtime");
     fs::set_permissions(&extract_path, fs::Permissions::from_mode(0o644)).expect("unseal extract");
-    assert_one_check_error(
-        &output,
-        3,
-        "evidence.deployment.stale-extract",
-        "bound extract is stale for source licence-register",
-    );
     let diagnostic = String::from_utf8_lossy(&output.stderr);
-    assert!(!diagnostic.contains("2000-01-01"));
+    assert!(!diagnostic.contains("urn:gov:example:publisher:licence-authority"));
     assert!(!diagnostic.contains("2026-08-01-licence-register"));
     assert!(!diagnostic.contains(extract_path.to_string_lossy().as_ref()));
+    output
 }
 
 #[test]
@@ -7068,8 +7160,7 @@ fn source_pack_root(bundle: &Path, source_id: &str) -> PathBuf {
 /// Replace one captured pack artifact and move the complete closure under the
 /// digest-derived prefix the Source binding pins.
 fn repin_source_pack_artifact(bundle: &Path, source_id: &str, artifact: &str, contents: &[u8]) {
-    let (pack_id, old_prefix) = source_pack_binding(bundle, source_id);
-    let old_root = bundle.join(&old_prefix);
+    let old_root = source_pack_root(bundle, source_id);
     let artifact_path = old_root.join(artifact);
     assert!(artifact_path.is_file(), "the captured pack owns {artifact}");
     fs::write(&artifact_path, contents).expect("write staged source pack artifact");
@@ -7084,7 +7175,14 @@ fn repin_source_pack_artifact(bundle: &Path, source_id: &str, artifact: &str, co
         1,
         "the source pack pins the staged artifact exactly once"
     );
-    let pack_bytes = serde_json::to_vec_pretty(&pack).expect("serialize staged source pack");
+    repin_source_pack(bundle, source_id, &pack);
+}
+
+fn repin_source_pack(bundle: &Path, source_id: &str, pack: &Value) {
+    let (pack_id, old_prefix) = source_pack_binding(bundle, source_id);
+    let old_root = bundle.join(&old_prefix);
+    let pack_path = old_root.join("pack.yaml");
+    let pack_bytes = serde_json::to_vec_pretty(pack).expect("serialize staged source pack");
     fs::write(&pack_path, &pack_bytes).expect("write staged source pack document");
 
     let pack_digest = registry_platform_config::sha256_uri(&pack_bytes);

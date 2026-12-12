@@ -442,6 +442,34 @@ so a binary that cannot run leaves the installed toolset selected.
     release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (rehearses each product alone, not
     this composition). */}
 
+## Upgrade a retained BReg database
+
+If `bregctl` reports `predecessor-unreadable`, keep the database and the original seal.
+If the package was sealed by a newer release than the one you have installed, use that
+release's tools. BReg never downgrades.
+
+The supported upgrade floor is the immediately preceding release line. A `.0` release accepts any
+patch from the preceding minor line. A patch release accepts the previous patch from its own minor
+line. Move through the supported releases in order. At each step, use that release's tools to
+[build a successor](../../breg-changes/#test-and-package-the-successor) against the active
+package, then [activate it](../../breg-changes/#activate-the-successor). Verify the active
+digest before taking the next step.
+
+For a `v1alpha1` package, follow [Move to stable format identifiers](#move-to-stable-format-identifiers).
+For an unmarked v1 seal or the v0.55.0 generated identifier defect, follow
+[Recover retained BReg state with v0.55.1](#recover-retained-breg-state-with-v0551) first.
+
+On an empty database, `bregctl apply --initial` can accept an older release's package.
+BReg refuses the package if the current compiler cannot reproduce its generated files byte for byte.
+Even if all checks pass, this fresh installation falls outside the upgrade floor.
+Use the release you plan to run to [test and package the project](../../breg/#check-test-package),
+then [activate that package](../../breg/#activate-and-serve) with `--initial`.
+
+{/* Evidence: crates/registry-bregctl/src/apply_lifecycle.rs, StartupInputs::load_for_activation;
+    crates/registry-breg/src/runtime_config.rs, load_verified_startup_config;
+    crates/registry-breg/src/package.rs, rederive and validate_predecessor_compiler_release;
+    release/notes/v0.55.0.md and release/notes/v0.57.0.md. */}
+
 ## Retain BReg state when upgrading to v0.55.0
 
 :::caution[Retained packages with generated Record identifiers]

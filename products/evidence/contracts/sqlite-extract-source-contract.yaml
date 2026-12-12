@@ -127,8 +127,8 @@ extract:
     range: [1, 2592000]
     applied: Against the evaluation instant this evaluation carries, before a single row is read.
     inclusive: An extract published exactly the bound before the evaluation instant is still current.
-    future_dated: An extract published after the evaluation instant is not old, so it passes. Whether a publisher may date an extract forward is a question for the publisher.
-    failure: A stale extract is a dependency failure naming only the governed extractProfile. The publisher-controlled extract identifier is source data and reaches no error, log, audit record, or operator diagnostic.
+    future_dated: Evidence allows a publication time up to 10 minutes after the evaluation instant, inclusive. A later extract is refused as extract-unavailable before any data row is read.
+    failure: An extract older than the maximum age or ahead by more than the clock-skew allowance is a dependency failure naming only the governed extractProfile. Publisher-controlled metadata is source data and reaches no error, log, audit record, or operator diagnostic.
 statement_authorizer:
   owner: Core runtime.
   stage: While SQLite prepares the statement, so every action the compiled statement would take is decided before a row moves. This is a safety boundary that refuses whole categories of SQL, not a per-table or per-column declaration of what may be read; review of the statement is the disclosure control.

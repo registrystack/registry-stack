@@ -16,7 +16,8 @@ Set `audience` to the receiving API's resource audience and list the OAuth clien
 `allowedClients`. Use HTTPS for production and assign only the scopes the caller needs.
 
 The runtime selects the issuer entry by exact `iss` and verifies the token against that entry's
-keys and audience. By default, it requires the `at+jwt` token type and reads scopes from `scope`.
+keys and audience. By default, it accepts `at+jwt` and `application/at+jwt` case-insensitively
+and reads scopes from `scope`.
 Set `accessTokenType` or `scopeClaim` on the entry when your access token contract requires a
 different value.
 
@@ -84,6 +85,21 @@ Add the recipe settings to the issuer entry for the API you call. Keep the other
 product requires. Replace the sample issuer, audience and client IDs with your deployment values.
 Keep a resource audience and an explicit client list. Use a separate client and a matching kind declaration for each type of caller.
 
+Issuers such as ThunderID send RFC 9068 access tokens with `typ: at+jwt`, so omit
+`accessTokenType` as shown here and set `accessTokenType: JWT` only for plain JWT access tokens.
+
+```yaml
+issuer: https://issuer.example.test
+audience: urn:example:records
+allowedClients: [records-service]
+scopeClaim: scope
+clientActorKinds:
+  records-service: service
+```
+
+{/* Evidence: crates/registry-platform-oidc/src/caller_issuer_tests.rs;
+    crates/registry-thunderid-tooling/examples/contextual-exchange.rs. */}
+
 The tables report production results for synthetic test fixtures. OID4VP entries describe
 the applicant role. The `default` configuration uses
 the standard token type and scope claim. The `recipe` configuration tests the fixture's token
@@ -125,7 +141,6 @@ on the catalogue route.
 issuer: https://issuer.example.test
 audience: urn:example:records
 allowedClients: [records-portal]
-accessTokenType: at+jwt
 scopeClaim: scope
 clientActorKinds:
   records-portal: human

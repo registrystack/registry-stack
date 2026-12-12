@@ -118,9 +118,10 @@ enum CommandError {
     Package(registry_platform_config::PackageError),
     /// One or more governed extract sources cannot answer at check time.
     ///
-    /// Source identifiers come from the reviewed bundle. Publisher metadata
-    /// and filesystem paths stay out of the diagnostic.
-    StaleExtracts(Vec<String>),
+    /// Only governed profiles are named. Publisher metadata and filesystem
+    /// paths stay out of the diagnostic.
+    StaleExtract(String),
+    FutureExtract(String),
     /// The audit boundary refused, with the value-free cause it reported.
     ///
     /// It separates its causes because an out-of-range destination, a
@@ -154,12 +155,13 @@ impl fmt::Display for CommandError {
             Self::Cli(error) => fmt::Display::fmt(error, formatter),
             Self::Deployment(message, fault) => write!(formatter, "{message}: {fault}"),
             Self::Package(error) => fmt::Display::fmt(error, formatter),
-            Self::StaleExtracts(sources) => write!(
+            Self::FutureExtract(profile) => write!(
                 formatter,
-                "bound extract is stale for source{} {}",
-                if sources.len() == 1 { "" } else { "s" },
-                sources.join(", ")
+                "extract {profile} exceeds the allowed clock skew of {} minutes",
+                registry_adapter_engine::component::sqlite_extract::MAXIMUM_PUBLICATION_SKEW
+                    .num_minutes()
             ),
+            Self::StaleExtract(profile) => write!(formatter, "extract {profile} is stale"),
             Self::Audit(message, fault) => write!(formatter, "{message}: {fault}"),
             Self::Signing(fault) => {
                 write!(formatter, "runtime signing initialization failed: {fault}")
@@ -1066,8 +1068,13 @@ async fn run_check(request: CheckRequest) -> ExitCode {
                 }
             }
         } else if !check.has_errors() && !check.is_unavailable() {
-            if let Err(error) =
-                prove_runtime_dependencies(&request.runtime_config, proof, request.declared).await
+            if let Err(error) = prove_runtime_dependencies(
+                &request.runtime_config,
+                proof,
+                request.declared,
+                &mut check,
+            )
+            .await
             {
                 push_dependency_error(&mut check, error);
             }
@@ -1213,6 +1220,7 @@ async fn prove_runtime_dependencies(
     runtime_config: &Path,
     proof: &DependencyProof,
     declared: DeclaredPosture,
+    check: &mut OfflineCheck,
 ) -> Result<(), CommandError> {
     // The inputs are captured once. Every proof below, and the runtime the
     // dependency check initializes, reads this capture rather than the
@@ -1223,24 +1231,35 @@ async fn prove_runtime_dependencies(
     let bundle = Arc::new(deployment.bundle().clone());
     let source_plans = compile_source_plans(&bundle, &runtime)?;
     let now = Utc::now();
-    let mut stale_sources = Vec::new();
-    for (source_id, source) in &source_plans {
-        if let Err(failure) = source.diagnose_extract_freshness(now) {
+    let mut reported_profiles = BTreeSet::new();
+    for failure in source_plans
+        .values()
+        .flat_map(|source| source.extract_freshness_failures(now))
+    {
+        let error = if let Some(profile) = failure.future_extract_profile() {
+            CommandError::FutureExtract(profile.to_owned())
+        } else if let Some(fault) = failure.artifact_fault() {
             if failure.category() == PackSourceError::ExtractStale {
-                stale_sources.push(source_id.clone());
-                continue;
-            }
-            if let Some(fault) = failure.artifact_fault() {
-                return Err(CommandError::Deployment(
+                CommandError::StaleExtract(fault.artifact().to_owned())
+            } else {
+                CommandError::Deployment(
                     "the governed extract source is unavailable",
                     fault.clone(),
-                ));
+                )
             }
-            return Err(CliError(DEPENDENCY_UNAVAILABLE).into());
+        } else {
+            CliError(DEPENDENCY_UNAVAILABLE).into()
+        };
+        if let CommandError::StaleExtract(profile) | CommandError::FutureExtract(profile) = &error {
+            if !reported_profiles.insert(profile.clone()) {
+                continue;
+            }
         }
+        push_dependency_error(check, error);
     }
-    if !stale_sources.is_empty() {
-        return Err(CommandError::StaleExtracts(stale_sources));
+    // Every failed profile is already in the report. Stop before opening the audit writer.
+    if check.has_errors() {
+        return Ok(());
     }
     // Deployment secret material is validated exactly as startup validates
     // it, before the audit destination is opened.
@@ -1333,11 +1352,17 @@ fn push_dependency_error(check: &mut OfflineCheck, error: CommandError) {
             error.naming_root_as("package.root").to_string(),
             "Deploy the whole package directory `evidencectl package` built, unchanged.",
         ),
-        CommandError::StaleExtracts(sources) => unavailable(
+        future @ CommandError::FutureExtract(..) => unavailable(
+            check,
+            "evidence.deployment.future-extract",
+            future.to_string(),
+            "Check the publisher's clock or the extract's publication time, then republish the extract and restart Evidence.",
+        ),
+        stale @ CommandError::StaleExtract(_) => unavailable(
             check,
             "evidence.deployment.stale-extract",
-            CommandError::StaleExtracts(sources).to_string(),
-            "Publish a current extract for each named source, or bind one in sourceExtracts.",
+            stale.to_string(),
+            "Publish a current extract for the named profile or bind one in sourceExtracts.",
         ),
         CommandError::Audit(message, fault) => {
             let action = match &fault {

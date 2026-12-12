@@ -176,7 +176,6 @@ authentication:
         issuer: https://issuer.example.com
         audience: urn:breg:facility-registry
         allowedAlgorithm: EdDSA
-        accessTokenType: JWT
         scopeClaim: scope
         scopeSeparator: " "
         allowedClients: [operator-editor, registrar, reader]
@@ -191,6 +190,9 @@ audit:
 cursor:
   secretRef: secret:file/cursor-key
 ```
+
+The issuer entry accepts `at+jwt` and `application/at+jwt` by default. For plain JWT access
+tokens, set `accessTokenType: JWT` under `main`.
 
 The [configuration reference](../../reference/breg-configuration/) lists every key. What the
 schema cannot tell you:
