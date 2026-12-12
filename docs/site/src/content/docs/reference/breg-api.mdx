@@ -571,7 +571,7 @@ audit stay.
 
 `GET /v1/records/{route}/{record_id}/revisions` returns a collection of the record's revisions,
 at most 100 per read, and `.../revisions/{revision}` returns one. Revisions show stored field
-values only; derived fields and read paths are not evaluated over history. Correction context from a batch, and `actingFor` from `Registry-Acting-For` writes, appear only when the `revisions` grant lists `provenanceFields` (from `kind`, `reasonCode`, `reasonText`, `sourceReferences`, `actingFor`).
+values only. Derived fields and read paths are not evaluated over history. Correction context from a batch, and `actingFor` from `Registry-Acting-For` writes, appear only when the `revisions` grant lists `provenanceFields` (from `kind`, `reasonCode`, `reasonText`, `sourceReferences`, `actingFor`).
 For a batch correction, every revision that batch produced must also be visible to the caller.
 History records the party UUID in `changeContext.actingFor`, never the human actor's principal, and callers cannot supply `actingFor` in a request body.
 
