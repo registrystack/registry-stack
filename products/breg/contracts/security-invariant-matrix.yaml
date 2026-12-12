@@ -425,3 +425,19 @@ invariants:
     refusal: Answer 400 request.acting-for-not-applicable to a caller who can see the Proposal and its targets for the named party, and 404 resource.not-found otherwise.
     negativeId: BREG-NEG-304
     negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_proposal_without_a_party_requires_headerless_requests}
+  - id: BREG-SEC-305
+    state: enforced
+    targetWave: W5
+    threat: A grant acting in its own right, or a later step of a Proposal started for a party, changes or creates a Record outside that party, or moves one of the party's Records to another party, while history attributes the change to the party.
+    enforcementPoint: Start freezes the party scope from the Start grant beside the recorded party. One check compares current and proposed Records with that scope at Start, Edit, Revise, Rebase, Submit, inside the Apply effects transaction, and on an immediate Action sent with the header. History attribution uses only the recorded party.
+    refusal: Answer 409 acting-for.target-outside-party or 409 acting-for.transfer-refused with no Record values. A blocked Proposal recovers only by Cancel and the automatic applier blocks on the first attempt.
+    negativeId: BREG-NEG-305
+    negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: party_scope_steward_edit_rebase_and_submit_refuse_moved_input}
+  - id: BREG-SEC-306
+    state: enforced
+    targetWave: W5
+    threat: A route succeeds on a request naming a party without binding that party, or binds another one, so the caller believes the response was narrowed to the party it named.
+    enforcementPoint: The shared route layer records the party each route binds and sets the Registry-Acting-For response header on a 2xx only when the bound party equals the request value. A handler cannot set the header itself.
+    refusal: Answer 400 request.acting-for-not-applicable when a 2xx route bound no party, and fail closed as an internal fault when the bound party differs or a handler set the header.
+    negativeId: BREG-NEG-306
+    negativeTest: {path: crates/registry-breg/src/api/acting_for.rs, name: handled_without_binding_is_not_applicable}

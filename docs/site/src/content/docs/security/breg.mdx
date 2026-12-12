@@ -273,10 +273,15 @@ On single-Proposal routes, header syntax, route-wide applicability, and route-wi
 If none of the caller's grants for that operation accept the header, BReg returns `400 request.acting-for-not-applicable` before lookup.
 After lookup, BReg returns `404 resource.not-found` if the selected Proposal grant cannot accept the header or the Proposal records a different party.
 The same response covers a missing Proposal and any Proposal or target hidden from the caller under the named party.
+The rule behind both answers: BReg answers `400` only where the cause reveals nothing about the Proposal, before lookup or after every visibility check has passed, and `404` everywhere else.
 
 Only Start can record a party.
 If Start recorded none, BReg refuses a later request naming a party with `400 request.acting-for-not-applicable` only after all visibility checks pass.
 Lists with the header omit Proposals that recorded no party or a different party.
+
+Every `2xx` response to a request that carried a valid `Registry-Acting-For` header carries the same header with the party BReg bound, equal to the request value (`BREG-SEC-306`).
+The shared route layer records the party a route binds. A route that succeeds without binding it is answered `400 request.acting-for-not-applicable`, and a bound party that differs from the request value is answered as an internal fault, so a `2xx` never reaches the caller without a matching echo.
+A caller that sends the header can compare the echo to confirm the response was narrowed to that party.
 
 A Proposal that records a party is visible to an owner-role or membership-bounded caller only when the request names that same party through a membership-bounded grant, whatever the grant's `party`, so neither a request without the header nor an owner grant with no membership boundary can move its targets to another party the caller also reaches.
 A Rebase admits its replacement targets through the profile's Start grant, so a membership-bounded Start grant also requires the recorded party on Rebase.
@@ -284,8 +289,15 @@ A profile whose Proposal entry cannot be narrowed to the party therefore cannot 
 In the reverse case, a membership-bounded Proposal entry beside a Start grant that cannot be narrowed to the party, a Rebase answers `400 request.acting-for-not-applicable` with the header and `404 resource.not-found` without it.
 A reviewer, steward or subject (`party: subject`) whose grant is membership-bounded must therefore name the recorded party and hold a membership for it.
 A grant bounded by a different membership source cannot act on a Proposal that records a party.
-A grant that is neither owner-role nor membership-bounded (an officer, reviewer or steward whose targets are `unrestricted` or bounded only by claim or fixed `value` row boundaries) acts in its own right and can change the targets of a Proposal started for a party, or submit it with a create keyed outside that party.
-History then still records the party named when the Proposal was started, and the member who started the Proposal may no longer see it if the new target is outside that party.
+A grant that is neither owner-role nor membership-bounded (an officer, reviewer or steward whose targets are `unrestricted` or bounded only by claim or fixed `value` row boundaries) acts in its own right, but a Proposal started for a party keeps that party's scope whoever acts on it (`BREG-SEC-305`).
+Start fixes the scope from the Start grant's membership boundaries, beside the recorded party, and a later package activation does not change it.
+At Start, Edit, Revise, Rebase, Submit and Apply, BReg compares every target Record and every Record a reference input names, as it is now and as the change would leave it, with that scope.
+A change that would reach a Record outside the party answers `409 acting-for.target-outside-party`.
+A change that would move one of the party's Records to another party, or clear its party, answers `409 acting-for.transfer-refused`: a move between parties is its own Proposal or Action, made acting for neither party.
+Apply checks inside the transaction that writes the effects, after the stale-revision, guard and candidate checks, so a stale target still answers `412 precondition.failed` with Rebase as its recovery.
+A Proposal blocked by either refusal recovers only by Cancel. Its `applicationStatus` names the refusal as `reason` with `recovery: cancel`, the automatic applier blocks on the first attempt, an operator retry is refused, and repeating the refused Apply with the same idempotency key returns the same refusal.
+An immediate Action sent with the header runs the same check in its own transaction.
+Neither refusal carries a Record value or identifier.
 On a reviewer, steward, or system Apply, `changeContext.actingFor` is the party named when the Proposal was started: the applying actor's own grant admits the Apply, BReg does not recheck the submitter's membership at that point, and the Apply records no `memberships` rows.
 An immediate Action or a Proposal Apply that changes several Record types writes one commit with a shared change context.
 The revisions route withholds that context for every Record in such a commit.
@@ -295,7 +307,7 @@ If a reference identifies the party through a membership boundary on `id`, Start
 Submit checks the membership key of the Record to create.
 If the input checks allow a draft keyed to a different party, a membership-bounded Submit returns `412 precondition.failed`.
 Without the header, the same refusal applies to a key outside the caller's memberships.
-Submit checks the key only against the submitting grant's own boundaries, so a grant that acts in its own right and holds `submit` can submit such a draft, and an Apply can then commit it.
+Submit checks the key against the submitting grant's own boundaries. On a Proposal started for a party, the party scope check above also refuses a create keyed outside that party, whatever grant submits it.
 Revise and Rebase return a submitted Proposal to draft, where a changed key meets the Submit check again, only while it is `awaiting-party` or `in-review`, and answer `412 precondition.failed` in any other status.
 An immediate Action refuses such a create at write time with `412 precondition.failed`.
 A guard observation or Proposal target title read through a Get grant that cannot be narrowed to the named party is refused with `400 request.acting-for-not-applicable`, never read unnarrowed.
@@ -317,8 +329,8 @@ If a delegate profile grants an operation or field, any holder of an active in-w
 Sub-reads that run under a grant with no membership boundary, such as Record values in a review context or the reference checks a write makes, are not scoped to the named party, because that grant admits the caller whatever party is named.
 
 {/* Evidence: products/breg/contracts/security-invariant-matrix.yaml, BREG-SEC-297, BREG-SEC-298,
-    BREG-SEC-299, BREG-SEC-300, BREG-SEC-301, BREG-SEC-302;
-    crates/registry-breg/src/acting_for.rs, grant_supports_acting_for;
+    BREG-SEC-299, BREG-SEC-300, BREG-SEC-301, BREG-SEC-302, BREG-SEC-303, BREG-SEC-304, BREG-SEC-305, BREG-SEC-306;
+    crates/registry-breg/src/acting_for.rs, grant_supports_acting_for, check_party_scope;
     crates/registry-breg/src/api/proposals.rs, authorize_target;
     crates/registry-breg/src/mutation/proposal.rs, proposal_party_mismatch, authorize_start_inputs;
     crates/registry-breg/tests/acting_for_route_coverage.rs;
