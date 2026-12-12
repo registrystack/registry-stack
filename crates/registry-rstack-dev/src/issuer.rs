@@ -1182,12 +1182,15 @@ mod tests {
         for verified in [true, false] {
             let person = input.plan.people.get_mut("person").unwrap();
             person.email_verified = Some(verified);
+            let mut nonce_bytes = [0_u8; 32];
+            getrandom::fill(&mut nonce_bytes).unwrap();
+            let nonce = URL_SAFE_NO_PAD.encode(nonce_bytes);
             let identity = issuer
                 .preview_id_token(
                     &input.plan.issuer,
                     "browser-client",
                     person,
-                    "nonce-1",
+                    &nonce,
                     "person",
                     expires,
                 )
