@@ -6609,6 +6609,7 @@ fn mutation_problem_response(error: MutationError) -> Response {
             refusal_problem(ProblemCode::WriteOutsideBoundary, FailedCheck::Membership)
         }
         MutationError::ActingForNotHeld => acting_for::acting_for_not_held(),
+        MutationError::ActingForNotApplicable => acting_for::acting_for_not_applicable(),
         MutationError::WriteOutsideBoundary => {
             refusal_problem(ProblemCode::WriteOutsideBoundary, FailedCheck::RowBoundary)
         }

@@ -13772,6 +13772,9 @@ fn push_row_reach(row_reach: &Value, lines: &mut report::Lines) {
                 reach["sourcePath"].as_str().unwrap_or("").to_owned(),
             ),
         ];
+        if let Some(targets) = reach["actingFor"]["unboundedTargets"].as_array() {
+            fields.push(("targets without membership", joined_strings(targets)));
+        }
         if reach["surface"] == "proposal_target" {
             fields.push((
                 "Proposal party",

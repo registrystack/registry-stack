@@ -687,7 +687,12 @@ BReg sets `registry.acting_for` inside the PostgreSQL transaction so every membe
 Refusals are explicit:
 
 - A repeated header or a value that is not a canonical lowercase UUID returns `400 request.acting-for-invalid`.
-- Sending the header on a grant with no membership boundary, on a grant whose membership sources key on more than one Record type, on a delegated actor token, or on `GET /v1/acting-for/parties` returns `400 request.acting-for-not-applicable`. A named party on a non-membership grant is refused, never ignored.
+- The header requires a membership boundary on every target of the grant.
+  All membership keys must point to the same Record type.
+  If none of your grants for the route meet both conditions, BReg returns `400 request.acting-for-not-applicable`.
+  You get the same response with a delegated actor token or on `GET /v1/acting-for/parties`.
+- On a single-Proposal route, when a grant on another Action lets you send the header, BReg checks the grant of the requested Proposal's own Action after lookup.
+  If that grant cannot accept the header, you get `404 resource.not-found`, as for a missing Proposal.
 - Naming a party for which the caller holds no active, in-window membership under the selected profile returns `403 acting-for.not-held`.
 - Among the tokens BReg admits, a delegated actor token is the only kind the header refuses for its kind. A service or agent principal that holds membership rows in its own right, under a profile written for its kind, names its parties with the header and lists them on `GET /v1/acting-for/parties` exactly as a person does.
 - A request whose reads include a guard observation (Action availability) or Proposal target titles (`include=targets`) through a Get grant that cannot be narrowed to the named party returns `400 request.acting-for-not-applicable` instead of reading that Record unnarrowed.
@@ -695,16 +700,36 @@ Refusals are explicit:
 
 When `Registry-Acting-For` is present:
 
-- Reads, lists, lookups, snapshots, revision reads, direct writes, batches, membership-bounded ingestion runs, external views over membership-bounded roots, immediate Actions, Action availability, and Proposals (including messages, attachments, review status, and review context) are narrowed to that party on their membership-bounded targets. Routes that do not accept `Registry-Acting-For` (discovery metadata, statistics, GIS, Import ingestion runs, non-membership grants, and `GET /v1/acting-for/parties`) refuse it with `400 request.acting-for-not-applicable`.
-- Known limit: a grant can combine membership-bounded targets with targets bounded another way (`unrestricted`, or claim or fixed `value` row boundaries). BReg accepts the header on such a grant and narrows only the membership-bounded targets. The other targets are not narrowed. An immediate Action or a Proposal Apply that changes Records of more than one Record type writes one commit with one change context, so the stored `changeContext.actingFor` names the party on every Record it changed, the targets the header did not narrow included, and the audit entry of a membership-admitted request carries the party's `actingForReference`. The revisions route shows no change context on any Record of a commit that spans more than one Record type, the membership-bounded target included, so a history read shows no party for that change. The audit entry of a reviewer, steward or system Apply carries no `actingForReference`.
-- Known limit: a Proposal draft can hold a membership-bounded create keyed to another party than the one named, because Start, Edit and Rebase do not check the create key. A Submit through a membership-bounded grant refuses it with `412 precondition.failed`, the same answer a draft without the header gets for a key outside the caller's memberships. Submit checks the key only against the submitting grant's own boundaries, so a grant that acts in its own right and holds `submit` can submit such a draft, and an Apply can then commit it. Revise and Rebase return a submitted Proposal to draft, where a changed key meets the Submit check again, only while it is `awaiting-party` or `in-review`. In any other status they answer `412 precondition.failed`. An immediate Action refuses such a create at write time with `412 precondition.failed`.
+- Reads, lists, lookups, snapshots, revision reads, direct writes, batches, membership-bounded ingestion runs, external views over membership-bounded roots, immediate Actions, Action availability, and Proposals (including messages, attachments, review status, and review context) are narrowed to that party on their membership-bounded targets. Routes that do not accept `Registry-Acting-For` (discovery metadata, statistics, GIS, Import ingestion runs, and `GET /v1/acting-for/parties`) refuse it with `400 request.acting-for-not-applicable`.
+- An Action or Proposal grant cannot accept the header if even one target is `unrestricted` or uses only claim or fixed `value` boundaries.
+  Without the header, BReg checks each target against its configured boundaries.
+  Every input that references an existing Record is a target, even one used only as a link, so an Action that references a Record type without a membership boundary (a fee schedule or another list held as Records) cannot take the header.
+  To let a member act for a party, split such an Action so the party's changes sit in an Action whose targets are all membership-bounded, or hold the list as a `vocabulary-code` field instead of Records.
+  `bregctl explain access` lists the targets without a membership boundary in `actingFor.unboundedTargets`.
+- Start, Edit and Rebase check references to existing Records in the Proposal input.
+  For example, a membership boundary on the organisation's `id` restricts the organisation you can name.
+  If you name party A but supply a reference to organisation B, Start and Rebase return `412 precondition.failed`.
+  The membership check on the Record to create runs at Submit.
+  If the input checks allow a draft keyed to another party, a membership-bounded Submit refuses it with `412 precondition.failed`.
+  Without the header, you get the same response for a key outside your memberships.
+  Submit checks only the submitting grant's boundaries.
+  A grant that acts in its own right and holds `submit` can submit such a draft, and an Apply can then commit it.
+  Revise and Rebase return a submitted Proposal to draft only while it is `awaiting-party` or `in-review`.
+  Submit then checks the key again.
+  In any other status Revise and Rebase answer `412 precondition.failed`.
+  An immediate Action refuses such a create at write time with `412 precondition.failed`.
 - List cursors, `Idempotency-Key` records, ingestion runs, and Proposal `ETag` values are bound to the party, so replaying them under a different party or without the header is refused.
 - A Proposal started with the header records that party. Every later request on it through an owner grant or a membership-bounded grant (Get, Edit, Submit, Apply, answers, additions, additional forms, messages, attachments) must name the same party through a membership-bounded grant: a different party, no header, or an owner grant with no membership boundary answers `404 resource.not-found`, as for a Proposal that does not exist, and a list without the header omits it. The rule applies to a membership-bounded entry whatever its `party`, because an entry with no `party` can also govern the caller who drafts the Proposal. A Rebase admits its replacement targets through the profile's Start grant, so when that Start grant is membership-bounded the Rebase must name the recorded party even if the Proposal entry itself is not. A profile whose Proposal entry cannot be narrowed to the party therefore cannot rebase such a Proposal: the Rebase answers `404 resource.not-found` without the header, and `400 request.acting-for-not-applicable`, `403 acting-for.not-held` or `404 resource.not-found` with it. In the reverse case, a membership-bounded Proposal entry beside a Start grant that cannot be narrowed to the party, a Rebase answers `400 request.acting-for-not-applicable` with the header and `404 resource.not-found` without it. Only grants that are neither `party: owner` nor membership-bounded, such as an officer, reviewer or steward grant whose targets are `unrestricted` or bounded only by claim or fixed `value` row boundaries, and system Apply act in their own right and do not need the header.
 - Known limit: a reviewer, steward or subject (`party: subject`) whose grant is membership-bounded must name the recorded party, and so must hold a membership for it. A grant bounded by a different membership source cannot act on a Proposal that records a party.
 - Known limit: the header at Start is checked against the Action's Start grant, not against the owner's Proposal entry. If the Start grant is membership-bounded and the owner is governed by a `party: owner` Proposal entry for that Action that is not membership-bounded on the same key Record type, the Proposal records the party and the owner can no longer reach it: later requests answer `404 resource.not-found` without the header, and `400 request.acting-for-not-applicable`, `403 acting-for.not-held` (an entry bounded on another key Record type) or `404 resource.not-found` with it. The compiler refuses a second entry for the same `party` and an entry with no `party` beside any other entry for the Action in one profile (`breg.proposal.permission-invalid`), so no entry without `party` can reach the Proposal for the owner. A `party: subject` entry may sit beside the owner entry, but the owner entry governs the caller who filed the Proposal. No check in `bregctl check` catches this. Give the owner's Proposal entry the same membership boundary as the Start grant.
 - Known limit: a grant that acts in its own right can change the targets of a Proposal started for a party, or submit it with a create keyed outside that party. History still records the party named when the Proposal was started, and the member who started the Proposal may no longer see it if the new target is outside that party.
 - On a reviewer, steward, or system Apply, `changeContext.actingFor` records the party named when the Proposal was started. The applying actor's own grant admits the Apply. BReg does not recheck that the submitter still holds that party, and records no `memberships` rows for the Apply.
-- Known limit: a Proposal started without the header records no party. Later requests may carry the header and are narrowed by it, but the Proposal does not record it, so when a reviewer, steward or the system applies in its own right, history carries no party. An Apply through a membership-bounded grant that names a party records that party.
+- If you start a Proposal without the header, omit it on later requests too.
+  Only Start can record a party.
+  If you name a party later, BReg checks whether you can see the Proposal and all its targets for that party.
+  If you can, BReg returns `400 request.acting-for-not-applicable`.
+  If any are hidden, you get `404 resource.not-found`.
+  Lists with the header omit the Proposal.
 - Immediate Action receipts, Proposal documents, and Proposal submission reads (`GET /v1/proposals/{id}/submissions/{version}`) carry `actingFor` with the party UUID.
 - Committed Record revisions store the party UUID as `changeContext.actingFor`, never the human actor's principal. Disclose it on history reads by listing `actingFor` in `provenanceFields`, except on a commit that spans more than one Record type, which history reads show without a change context. Callers cannot supply `actingFor` in a request body.
 - Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals. Committed membership writes, including every membership-admitted Proposal write, also record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`). Refusals never record `memberships`.
@@ -719,6 +744,8 @@ To show a party's name, read that party Record through the normal read route und
 
 {/* Evidence: crates/registry-breg/src/acting_for.rs;
     crates/registry-breg/src/api/acting_for.rs;
+    crates/registry-breg/src/api/proposals.rs, authorize_target;
+    crates/registry-breg/src/mutation/proposal.rs, proposal_party_mismatch, authorize_start_inputs;
     crates/registry-breg/src/audit.rs, acting_for_reference and terminal_record;
     crates/registry-breg/src/history_context.rs, ChangeContext::attach_acting_for;
     crates/registry-breg/tests/support/postgres_acting_for.rs. */}
@@ -1105,8 +1132,10 @@ submission and has no caller membership to lock.
 
 Use `bregctl explain access` to inspect the expanded predicate, `membershipSources` (each source's
 admitted `profiles`, appointing Actions, and optional `validity` fields), and `rowReach[].actingFor`
-(`keyRecordTypes` and whether `Registry-Acting-For` is `usable` on that grant). Its output retains the
-`membershipBoundaries` property and can show an empty claim-boundary array for a
+(`keyRecordTypes` and whether `Registry-Acting-For` is `usable` on that grant).
+When only some targets have membership boundaries, `actingFor.usable` is `false`.
+`actingFor.unboundedTargets` lists the target Record types that lack a membership boundary.
+The output retains the `membershipBoundaries` property and can show an empty claim-boundary array for a
 membership-only grant.
 
 {/* Evidence: crates/registry-breg/src/generated_ddl.rs, security_invoker;
@@ -1120,7 +1149,8 @@ membership-only grant.
     proposal_membership_refusals_match_the_claim_boundary_answer,
     proposal_apply_refuses_a_key_move_when_only_the_old_key_is_admitted,
     automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lock;
-    products/breg/contracts/explain/AccessExplanation.schema.json, membershipBoundaries. */}
+    crates/registry-breg/src/access.rs, ActingForExplanation;
+    products/breg/contracts/explain/AccessExplanation.schema.json, membershipBoundaries, unboundedTargets. */}
 
 ## Require the subject's consent
 

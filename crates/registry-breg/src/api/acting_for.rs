@@ -132,10 +132,9 @@ pub(super) fn bind_record_acting_for(
         Ok(None) => return Ok(()),
         Err(ActingForHeaderError::Invalid) => return Err(ActingForBindingError::Invalid),
     };
-    let boundaries =
-        crate::membership::boundaries(surface.entity, surface.context.selected_profile());
-    if check_acting_for_applicable(registry, boundaries, claims.actor_subject().is_some()).is_err()
-    {
+    let targets =
+        crate::acting_for::record_target(surface.entity, surface.context.selected_profile());
+    if check_acting_for_applicable(registry, targets, claims.actor_subject().is_some()).is_err() {
         return Err(ActingForBindingError::NotApplicable(party));
     }
     surface.context = surface.context.clone().with_acting_for(Some(party));
@@ -144,7 +143,7 @@ pub(super) fn bind_record_acting_for(
 
 pub(super) fn parse_and_check_target_acting_for<'a>(
     registry: &CompiledRegistry,
-    boundaries: impl IntoIterator<Item = &'a CompiledMembershipBoundary>,
+    targets: impl IntoIterator<Item = (&'a str, &'a [CompiledMembershipBoundary])>,
     claims: &VerifiedRequestClaims,
     headers: &HeaderMap,
 ) -> Result<Option<Uuid>, ActingForBindingError> {
@@ -154,8 +153,7 @@ pub(super) fn parse_and_check_target_acting_for<'a>(
         Ok(None) => return Ok(None),
         Err(ActingForHeaderError::Invalid) => return Err(ActingForBindingError::Invalid),
     };
-    if check_acting_for_applicable(registry, boundaries, claims.actor_subject().is_some()).is_err()
-    {
+    if check_acting_for_applicable(registry, targets, claims.actor_subject().is_some()).is_err() {
         return Err(ActingForBindingError::NotApplicable(party));
     }
     Ok(Some(party))

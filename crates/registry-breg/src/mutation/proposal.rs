@@ -178,8 +178,10 @@ pub(crate) fn for_same_request(
     derived
 }
 
-/// Whether the request names a different party than the one the Proposal
-/// records. A non-system request whose authority is owner-role or bounded by
+/// Only Start records a party. A header on a Proposal that records none
+/// is inapplicable, but that answer must wait until the caller can see the
+/// document and its targets. A different recorded party is concealed.
+/// A non-system request whose authority is owner-role or bounded by
 /// a membership source must name the recorded party on every request, so an
 /// absent `Registry-Acting-For` header counts as a different party: without
 /// it the caller's memberships, or an owner grant with no membership
@@ -189,18 +191,27 @@ pub(crate) fn for_same_request(
 /// neither owner-role nor membership-bounded, and system Apply, act in their
 /// own right; for them only a header they do send is compared.
 /// Every party check on a Proposal document goes through this function.
-fn proposal_party_mismatch(document: &ProposalDocument, authority: &ProposalAuthority) -> bool {
+fn proposal_party_mismatch(
+    document: &ProposalDocument,
+    authority: &ProposalAuthority,
+) -> Option<MutationError> {
     let Some(recorded) = document.header.acting_for_party else {
-        return false;
+        return authority
+            .common
+            .acting_for()
+            .map(|_| MutationError::ActingForNotApplicable);
     };
-    match authority.common.acting_for() {
+    let mismatch = match authority.common.acting_for() {
         Some(party) => party != recorded,
         None => {
             !authority.is_system()
                 && (authority.party == Some(ProposalParty::Owner)
                     || !authority.target_memberships().is_empty())
         }
-    }
+    };
+    mismatch.then_some(MutationError::AuthorizationRefused(
+        registry_platform_authcommon::FailedCheck::RowBoundary,
+    ))
 }
 
 fn proposal_mutation_target_error(
@@ -1258,13 +1269,25 @@ impl MutationTransaction {
         ) {
             return Err(MutationError::AuthorizationRefused(check));
         }
-        if proposal_party_mismatch(document, authority) {
-            return Err(MutationError::AuthorizationRefused(
-                registry_platform_authcommon::FailedCheck::RowBoundary,
-            ));
+        let mismatch = proposal_party_mismatch(document, authority);
+        if let Some(error @ MutationError::AuthorizationRefused(_)) = mismatch {
+            return Err(error);
         }
-        self.check_proposal_targets(tx, registry, document, authority, lock_targets)
-            .await
+        let targets = self
+            .check_proposal_targets(tx, registry, document, authority, lock_targets)
+            .await;
+        if let Some(error) = mismatch {
+            return match targets {
+                Ok(()) => Err(error),
+                Err(
+                    MutationError::PreconditionFailed | MutationError::MembershipPreconditionFailed,
+                ) => Err(MutationError::AuthorizationRefused(
+                    registry_platform_authcommon::FailedCheck::Visibility,
+                )),
+                Err(error) => Err(error),
+            };
+        }
+        targets
     }
 
     async fn check_proposal_targets(
@@ -2317,10 +2340,8 @@ impl MutationTransaction {
                             }
                             // The Start authority admits the replacement
                             // targets, so it answers to the recorded party.
-                            if proposal_party_mismatch(document, start) {
-                                return Err(MutationError::AuthorizationRefused(
-                                    registry_platform_authcommon::FailedCheck::RowBoundary,
-                                ));
+                            if let Some(error) = proposal_party_mismatch(document, start) {
+                                return Err(error);
                             }
                             check_current_proposal_grant(start)?;
                             proposal_store::clear_rebase_block(tx, &action.id, id).await?;
@@ -3377,17 +3398,16 @@ impl MutationTransaction {
         // can answer for a target it may not read. A Rebase authorises its
         // replacement targets through the Start authority, so that authority
         // must name the recorded party too.
-        if document.as_ref().is_some_and(|document| {
-            std::iter::once(input.authority)
-                .chain(input.rebase_start_authority)
-                .any(|authority| proposal_party_mismatch(document, authority))
-        }) {
-            return Err(proposal_mutation_target_error(
-                input.operation,
-                MutationError::AuthorizationRefused(
-                    registry_platform_authcommon::FailedCheck::RowBoundary,
-                ),
-            ));
+        if let Some(document) = &document {
+            for authority in std::iter::once(input.authority).chain(input.rebase_start_authority) {
+                if let Some(error) = proposal_party_mismatch(document, authority) {
+                    if error == MutationError::ActingForNotApplicable {
+                        self.check_proposal_visibility(tx, registry, document, input.authority)
+                            .await?;
+                    }
+                    return Err(error);
+                }
+            }
         }
         let values = input
             .input
@@ -5601,6 +5621,7 @@ pub(crate) fn link_readable(outcome: Result<(), MutationError>) -> Result<bool, 
         Ok(()) => Ok(true),
         Err(
             MutationError::AuthorizationRefused(_)
+            | MutationError::ActingForNotApplicable
             | MutationError::PreconditionFailed
             | MutationError::MembershipPreconditionFailed,
         ) => Ok(false),

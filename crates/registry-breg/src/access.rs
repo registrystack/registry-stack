@@ -1038,6 +1038,8 @@ pub struct RowReachExplanation {
 pub struct ActingForExplanation {
     pub key_record_types: Vec<String>,
     pub usable: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unbounded_targets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1099,30 +1101,6 @@ fn row_reach(
             })
             .collect()
     };
-    let acting_for_for =
-        |memberships: &[ExpandedMembershipBoundarySource]| -> Option<ActingForExplanation> {
-            if memberships.is_empty() {
-                return None;
-            }
-            let mut key_record_types = BTreeSet::new();
-            for entry in memberships {
-                if let Some(source) = entities.get(&entry.membership_entity) {
-                    if let Some(FieldTypeSource::Reference { target, .. }) = source
-                        .fields
-                        .get(&entry.membership_key_field)
-                        .map(|field| &field.field_type)
-                    {
-                        key_record_types.insert(target.clone());
-                    }
-                }
-            }
-            let key_record_types: Vec<String> = key_record_types.into_iter().collect();
-            let usable = key_record_types.len() == 1;
-            Some(ActingForExplanation {
-                key_record_types,
-                usable,
-            })
-        };
     let mut reach = Vec::new();
     let mut add = |entity: &str,
                    profile: &str,
@@ -1130,17 +1108,9 @@ fn row_reach(
                    surface,
                    boundaries: &[RowBoundarySource],
                    memberships: Vec<ExpandedMembershipBoundarySource>,
-                   grant_acting_for: Option<Option<ActingForExplanation>>,
+                   acting_for: Option<ActingForExplanation>,
                    party: Option<crate::contract::ProposalParty>,
                    action_target_authority| {
-        let acting_for = if memberships.is_empty() {
-            None
-        } else {
-            match grant_acting_for {
-                Some(override_value) => override_value,
-                None => acting_for_for(&memberships),
-            }
-        };
         reach.push(RowReachExplanation {
             entity: entity.to_owned(),
             profile: profile.to_owned(),
@@ -1163,6 +1133,10 @@ fn row_reach(
     for entity in entities.values() {
         for profile in entity.access_profiles.values() {
             let path = profile_path(&entity.id, &profile.id);
+            let acting_for = crate::acting_for::explain_grant(
+                entities,
+                crate::acting_for::record_target(entity, &profile.id),
+            );
             add(
                 &entity.id,
                 &profile.id,
@@ -1170,7 +1144,7 @@ fn row_reach(
                 "record",
                 &profile.row_boundaries,
                 record_memberships(&profile.membership_boundaries),
-                None,
+                acting_for.clone(),
                 None,
                 None,
             );
@@ -1185,7 +1159,7 @@ fn row_reach(
                     "read_path",
                     &profile.row_boundaries,
                     record_memberships(&profile.membership_boundaries),
-                    None,
+                    acting_for.clone(),
                     None,
                     None,
                 );
@@ -1194,11 +1168,15 @@ fn row_reach(
     }
     for action in &actions.actions {
         for grant in &action.permissions {
-            let grant_memberships: Vec<ExpandedMembershipBoundarySource> = grant
-                .entity_target_locks()
-                .flat_map(|target| target_memberships(&target.membership_boundaries))
-                .collect();
-            let grant_acting_for = acting_for_for(&grant_memberships);
+            let grant_acting_for = crate::acting_for::explain_grant(
+                entities,
+                grant.entity_target_locks().map(|target| {
+                    (
+                        target.entity_id.as_str(),
+                        target.membership_boundaries.as_slice(),
+                    )
+                }),
+            );
             for target in grant.entity_target_locks() {
                 add(
                     &target.entity_id,
@@ -1210,7 +1188,7 @@ fn row_reach(
                     "action_target",
                     &target.row_boundaries,
                     target_memberships(&target.membership_boundaries),
-                    Some(grant_acting_for.clone()),
+                    grant_acting_for.clone(),
                     None,
                     Some(ActionTargetAuthorityExplanation {
                         enforcement: "runtime_enforced",
@@ -1250,12 +1228,15 @@ fn row_reach(
         }
         if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution {
             for grant in &proposal.permissions {
-                let grant_memberships: Vec<ExpandedMembershipBoundarySource> = grant
-                    .targets
-                    .iter()
-                    .flat_map(|target| target_memberships(&target.membership_boundaries))
-                    .collect();
-                let grant_acting_for = acting_for_for(&grant_memberships);
+                let grant_acting_for = crate::acting_for::explain_grant(
+                    entities,
+                    grant.targets.iter().map(|target| {
+                        (
+                            target.entity_id.as_str(),
+                            target.membership_boundaries.as_slice(),
+                        )
+                    }),
+                );
                 for target in &grant.targets {
                     add(
                         &target.entity_id,
@@ -1267,7 +1248,7 @@ fn row_reach(
                         "proposal_target",
                         &target.row_boundaries,
                         target_memberships(&target.membership_boundaries),
-                        Some(grant_acting_for.clone()),
+                        grant_acting_for.clone(),
                         grant.party,
                         None,
                     );

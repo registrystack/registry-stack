@@ -461,7 +461,10 @@ pub(super) async fn dispatch(
     };
     let acting_for = match super::acting_for::parse_and_check_target_acting_for(
         &service.registry,
-        surface.context.target_memberships().values().flatten(),
+        surface.context.target_authority().keys().map(|id| {
+            let memberships = surface.context.target_memberships().get(id);
+            (id.as_str(), memberships.map_or(&[][..], Vec::as_slice))
+        }),
         &claims,
         &headers,
     ) {

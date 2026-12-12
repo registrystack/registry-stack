@@ -373,6 +373,15 @@
               },
               "usable": {
                 "type": "boolean"
+              },
+              "unboundedTargets": {
+                "description": "Target Record types without a membership boundary on a mixed grant.",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/LocalId"
+                }
               }
             }
           },

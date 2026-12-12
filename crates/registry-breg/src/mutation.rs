@@ -2669,6 +2669,8 @@ pub enum MutationError {
         "the caller does not hold an active membership for the party named in Registry-Acting-For"
     )]
     ActingForNotHeld,
+    #[error("Registry-Acting-For does not apply to this request")]
+    ActingForNotApplicable,
     #[error("mutation precondition failed")]
     PreconditionFailed,
     #[error("mutation precondition failed")]
@@ -2810,6 +2812,7 @@ impl MutationError {
                 Some(FailedCheck::ActionGuard)
             }
             Self::InvalidRequest
+            | Self::ActingForNotApplicable
             | Self::InvalidRequestAt(_)
             | Self::InvalidTimerWindow { .. }
             | Self::PreconditionFailed

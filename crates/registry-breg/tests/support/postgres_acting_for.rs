@@ -32,6 +32,16 @@ const TRUSTED_AGENT_ACTOR: &str = "00000000-0000-4000-8000-0000000000aa";
 
 fn acting_for_project() -> Value {
     let mut project = membership_write_project::proposal_project();
+    let permissions = &mut project["accessProfiles"]["member"]["permissions"];
+    for kind in ["actions", "proposals"] {
+        for grant in permissions[kind].as_array_mut().unwrap() {
+            for target in grant["targets"].as_array_mut().unwrap() {
+                if target["recordType"] == "organization" {
+                    target["rowBoundaries"] = json!([{"field": "id", "membership": "membership"}]);
+                }
+            }
+        }
+    }
     let fields = project["recordTypes"]["membership"]["fields"]
         .as_array_mut()
         .unwrap();
@@ -3622,8 +3632,8 @@ async fn real_postgres_acting_for_headerless_write_is_concealed_before_membershi
 }
 
 #[tokio::test]
-async fn real_postgres_acting_for_etag_binds_the_party_on_a_proposal_that_records_none() {
-    let fixture = ActingForFixture::create().await;
+async fn real_postgres_acting_for_no_party_checks_target_visibility_before_refusing() {
+    let fixture = ActingForFixture::create_with(member_rebase_project()).await;
     let steward = fixture.token("steward", "records:manage membership:use");
     let member = fixture.token("member-et", "membership:use");
     let org_a = fixture
@@ -3638,7 +3648,7 @@ async fn real_postgres_acting_for_etag_binds_the_party_on_a_proposal_that_record
             .await;
     }
     // Started without the header, the Proposal records no party.
-    let (s, _, started) = fixture
+    let (s, start_headers, started) = fixture
         .send(
             Method::POST,
             "/v1/actions/propose-facility/proposals?accessProfile=member",
@@ -3650,52 +3660,247 @@ async fn real_postgres_acting_for_etag_binds_the_party_on_a_proposal_that_record
     assert_eq!(s, StatusCode::CREATED, "{started}");
     assert!(started.get("actingFor").is_none(), "{started}");
     let id = started["id"].as_str().unwrap().to_owned();
-    let (s, headers, got) = fixture
+    // Both memberships are current, but only A can see the draft's target.
+    for (party, status, code) in [
+        (&org_b, StatusCode::NOT_FOUND, "resource.not-found"),
+        (
+            &org_a,
+            StatusCode::BAD_REQUEST,
+            "request.acting-for-not-applicable",
+        ),
+    ] {
+        let (s, headers, refused) = fixture
+            .send(
+                Method::GET,
+                &format!("/v1/proposals/{id}?accessProfile=member"),
+                &member,
+                &[("registry-acting-for", party)],
+                None,
+            )
+            .await;
+        assert_eq!(s, status, "{refused}");
+        assert_eq!(refused["code"], code);
+        assert!(headers.get("etag").is_none());
+        for operation in ["edit", "rebase"] {
+            let (s, _, refused) = fixture
+                .send(
+                    Method::POST,
+                    &format!("/v1/proposals/{id}/{operation}?accessProfile=member"),
+                    &member,
+                    &[
+                        ("registry-acting-for", party),
+                        ("if-match", &etag_of(&start_headers)),
+                        ("idempotency-key", &format!("et-{operation}-{party}")),
+                    ],
+                    Some(json!({"input": {"organization": party, "label": "Edited"}})),
+                )
+                .await;
+            assert_eq!(s, status, "{operation}: {refused}");
+            assert_eq!(refused["code"], code);
+        }
+    }
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn real_postgres_acting_for_get_conceals_a_mixed_grant_after_route_admission() {
+    let mut project = acting_for_project();
+    // The member's propose-move Get admits the header at the route-wide check.
+    let grant = &mut project["accessProfiles"]["member"]["permissions"]["proposals"][0];
+    assert_eq!(grant["action"], "propose-facility");
+    let organization = grant["targets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|target| target["recordType"] == "organization")
+        .unwrap();
+    organization["rowBoundaries"] = json!([{"field":"owner","claim":"sub","operator":"equals"}]);
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-lc", "membership:use");
+    let org = fixture
+        .create_org_with_owner(&steward, "LC Org", Some("member-lc"), "lc-org")
+        .await;
+    fixture
+        .create_membership(&steward, &org, "member-lc", true, None, None, "lc-mem")
+        .await;
+    let party = ("registry-acting-for", org.as_str());
+    let (s, _, started) = fixture
         .send(
-            Method::GET,
-            &format!("/v1/proposals/{id}?accessProfile=member"),
+            Method::POST,
+            "/v1/actions/propose-facility/proposals?accessProfile=member",
             &member,
-            &[("registry-acting-for", &org_a)],
-            None,
+            &[("idempotency-key", "lc-start")],
+            Some(json!({"input": {"organization": org, "label": "Draft"}})),
         )
         .await;
-    assert_eq!(s, StatusCode::OK, "{got}");
-    let etag_a = etag_of(&headers);
-    let edit = json!({"input": {"organization": org_a, "label": "Edited"}});
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    let id = started["id"].as_str().unwrap();
+    let missing = Uuid::new_v4().to_string();
+    let trace = (
+        "traceparent",
+        "00-11111111111111111111111111111111-00f067aa0ba902b7-01",
+    );
+    for (profile, token, status, code) in [
+        (
+            "member",
+            &member,
+            StatusCode::NOT_FOUND,
+            "resource.not-found",
+        ),
+        (
+            "steward",
+            &steward,
+            StatusCode::BAD_REQUEST,
+            "request.acting-for-not-applicable",
+        ),
+    ] {
+        let get = async |proposal: &str| {
+            let path = format!("/v1/proposals/{proposal}?accessProfile={profile}");
+            let (s, _, body) = fixture
+                .send(Method::GET, &path, token, &[party, trace], None)
+                .await;
+            assert_eq!(s, status, "{profile}: {body}");
+            assert_eq!(body["code"], code);
+            body
+        };
+        assert_eq!(get(id).await, get(&missing).await);
+    }
+    fixture.database.cleanup().await;
+}
 
-    // The ETag issued under party A is refused headerless and under party B.
-    for (party, key) in [(None, "et-edit-none"), (Some(org_b.as_str()), "et-edit-b")] {
-        let mut headers = vec![("idempotency-key", key), ("if-match", etag_a.as_str())];
-        if let Some(party) = party {
-            headers.push(("registry-acting-for", party));
+#[tokio::test]
+async fn real_postgres_acting_for_proposal_without_a_party_requires_headerless_requests() {
+    let fixture = ActingForFixture::create().await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-np", "membership:use");
+    let org = fixture
+        .create_org_with_owner(&steward, "NP Org", Some("member-np"), "np-org")
+        .await;
+    fixture
+        .create_membership(&steward, &org, "member-np", true, None, None, "np-mem")
+        .await;
+    let (s, _, started) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-facility/proposals?accessProfile=member",
+            &member,
+            &[("idempotency-key", "np-start")],
+            Some(json!({"input": {"organization": org, "label": "Draft"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    assert!(started.get("actingFor").is_none(), "{started}");
+    let id = started["id"].as_str().unwrap();
+    let party = ("registry-acting-for", org.as_str());
+    for (method, route) in [
+        (Method::GET, "messages"),
+        (Method::PATCH, "attachments/support"),
+    ] {
+        let before = fixture.audit_capture.entries().len();
+        let (s, _, refused) = fixture
+            .send(
+                method,
+                &format!("/v1/proposals/{id}/{route}?accessProfile=member"),
+                &member,
+                &[party],
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{route}: {refused}");
+        assert_eq!(refused["code"], "request.acting-for-not-applicable");
+        assert!(fixture.audit_capture.entries().len() > before);
+        fixture.assert_party_refusal();
+    }
+    for headers in [&[party][..], &[]] {
+        let (s, _, listed) = fixture
+            .send(
+                Method::GET,
+                "/v1/proposals?accessProfile=member",
+                &member,
+                headers,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{listed}");
+        let items = listed["items"].as_array().unwrap();
+        if headers.is_empty() {
+            assert_eq!(items.len(), 1, "{listed}");
+            assert_eq!(items[0]["id"], id);
+        } else {
+            assert!(items.is_empty(), "{listed}");
         }
+    }
+
+    let path = format!("/v1/proposals/{id}?accessProfile=member");
+    let other = fixture.token("other-np", "membership:use");
+    fixture
+        .create_membership(&steward, &org, "other-np", true, None, None, "np-other")
+        .await;
+    let (s, _, hidden) = fixture
+        .send(Method::GET, &path, &other, &[party], None)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{hidden}");
+    assert_eq!(hidden["code"], "resource.not-found");
+    let (s, _, refused) = fixture
+        .send(Method::GET, &path, &member, &[party], None)
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["code"], "request.acting-for-not-applicable");
+    fixture.assert_party_refusal();
+    let (s, headers, got) = fixture.send(Method::GET, &path, &member, &[], None).await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+
+    let transition = async |operation: &str, etag: String, body: Value| {
+        let path = format!("/v1/proposals/{id}/{operation}?accessProfile=member");
         let (s, _, refused) = fixture
             .send(
                 Method::POST,
-                &format!("/v1/proposals/{id}/edit?accessProfile=member"),
+                &path,
                 &member,
-                &headers,
-                Some(edit.clone()),
+                &[
+                    ("idempotency-key", &format!("np-{operation}-party")),
+                    ("if-match", &etag),
+                    party,
+                ],
+                Some(body.clone()),
             )
             .await;
-        assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
-        assert_eq!(refused["code"], "precondition.failed");
-    }
-    let (s, _, edited) = fixture
-        .send(
-            Method::POST,
-            &format!("/v1/proposals/{id}/edit?accessProfile=member"),
-            &member,
-            &[
-                ("idempotency-key", "et-edit-a"),
-                ("if-match", &etag_a),
-                ("registry-acting-for", &org_a),
-            ],
-            Some(edit),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{edited}");
-
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{operation}: {refused}");
+        assert_eq!(refused["code"], "request.acting-for-not-applicable");
+        fixture.assert_party_refusal();
+        let (s, headers, result) = fixture
+            .send(
+                Method::POST,
+                &path,
+                &member,
+                &[
+                    ("idempotency-key", &format!("np-{operation}")),
+                    ("if-match", &etag),
+                ],
+                Some(body),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{operation}: {result}");
+        assert!(result.get("actingFor").is_none(), "{result}");
+        (headers, result)
+    };
+    let (edited, _) = transition(
+        "edit",
+        etag_of(&headers),
+        json!({"input": {"organization": org, "label": "Edited"}}),
+    )
+    .await;
+    let (headers, submitted) = transition("submit", etag_of(&edited), json!({})).await;
+    transition(
+        "apply",
+        etag_of(&headers),
+        json!({
+            "submissionVersion": submitted["submissionVersion"],
+            "effectDigest": submitted["effectDigest"]
+        }),
+    )
+    .await;
     fixture.database.cleanup().await;
 }
 
@@ -4035,10 +4240,7 @@ async fn real_postgres_acting_for_headerless_rebase_cannot_move_a_party_recorded
     assert_eq!(s, StatusCode::NOT_FOUND, "{refused}");
     assert_eq!(refused["code"], "resource.not-found");
 
-    // A draft's create key is checked at Submit, not at Start or Rebase:
-    // Start for A accepts B's organization, and so does a Rebase with the
-    // header for A. The Proposal keeps party A, and its Submit is refused
-    // (see the create-keyed test below).
+    // Both Start and Rebase check the organization reference under party A.
     let (s, _, started_b) = fixture
         .send(
             Method::POST,
@@ -4051,8 +4253,8 @@ async fn real_postgres_acting_for_headerless_rebase_cannot_move_a_party_recorded
             Some(json!({"input": {"organization": org_b, "label": "Party A Clinic"}})),
         )
         .await;
-    assert_eq!(s, StatusCode::CREATED, "{started_b}");
-    assert_eq!(started_b["actingFor"], org_a.as_str(), "{started_b}");
+    assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{started_b}");
+    assert_eq!(started_b["code"], "precondition.failed");
     let owned = start("rb-start-owned", "member").await;
     let (s, _, moved) = rebase_as(
         "member",
@@ -4062,8 +4264,8 @@ async fn real_postgres_acting_for_headerless_rebase_cannot_move_a_party_recorded
         Some(org_a.clone()),
     )
     .await;
-    assert_eq!(s, StatusCode::OK, "{moved}");
-    assert_eq!(moved["actingFor"], org_a.as_str(), "{moved}");
+    assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{moved}");
+    assert_eq!(moved["code"], "precondition.failed");
     let (s, _, rebased) = rebase_as(
         "member",
         owned.clone(),
@@ -4100,10 +4302,8 @@ fn member_rebase_project() -> Value {
     project
 }
 
-/// A membership-bounded create keyed to another party than the one named is
-/// refused at Submit, before any Apply can commit it, and at write time for
-/// an immediate Action. A draft may hold such a key until then, as a
-/// headerless draft may hold a key outside the caller's memberships.
+/// The organization reference must be visible to the named party or, without
+/// a header, through one of the caller's memberships.
 #[tokio::test]
 async fn real_postgres_acting_for_create_keyed_to_another_party_is_refused_before_apply() {
     let fixture = ActingForFixture::create_with(member_rebase_project()).await;
@@ -4140,8 +4340,7 @@ async fn real_postgres_acting_for_create_keyed_to_another_party_is_refused_befor
                     Some(json!({"input": {"organization": organization, "label": "Keyed"}})),
                 )
                 .await;
-            assert_eq!(s, StatusCode::CREATED, "{started}");
-            (started["id"].as_str().unwrap().to_owned(), etag_of(&h))
+            (s, h, started)
         }
     };
     let member_send = |method: Method,
@@ -4198,38 +4397,21 @@ async fn real_postgres_acting_for_create_keyed_to_another_party_is_refused_befor
     assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
     assert_eq!(refused["code"], "precondition.failed");
 
-    // Start for A with a create keyed to B is a draft; its Submit is refused
-    // with the same answer a headerless draft keyed outside the caller's
-    // memberships gets.
-    let (id, etag) = start("ck-start-b", org_b.clone(), Some(org_a.clone())).await;
-    let (s, _, refused) = member_send(
-        Method::POST,
-        format!("/v1/proposals/{id}/submit?accessProfile=member"),
-        "ck-submit-b",
-        Some(etag),
-        Some(org_a.clone()),
-        Some(json!({})),
-    )
-    .await;
+    // Start checks the existing organization before creating a draft.
+    let (s, _, refused) = start("ck-start-b", org_b.clone(), Some(org_a.clone())).await;
     assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
     assert_eq!(refused["code"], "precondition.failed");
-    let (unheld, etag) = start("ck-start-c", org_c.clone(), None).await;
-    let (s, _, refused) = member_send(
-        Method::POST,
-        format!("/v1/proposals/{unheld}/submit?accessProfile=member"),
-        "ck-submit-c",
-        Some(etag),
-        None,
-        Some(json!({})),
-    )
-    .await;
+    let (s, _, refused) = start("ck-start-c", org_c, None).await;
     assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
     assert_eq!(refused["code"], "precondition.failed");
 
     // Without review, a submitted Proposal is not in a status that allows
     // changing a submission, so a Rebase is refused with 412 before any key
     // is read: its key cannot change after Submit in this fixture.
-    let (id, etag) = start("ck-start-a", org_a.clone(), Some(org_a.clone())).await;
+    let (s, headers, started) = start("ck-start-a", org_a.clone(), Some(org_a.clone())).await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    let id = started["id"].as_str().unwrap().to_owned();
+    let etag = etag_of(&headers);
     let (s, _, submitted) = member_send(
         Method::POST,
         format!("/v1/proposals/{id}/submit?accessProfile=member"),
@@ -4256,11 +4438,10 @@ async fn real_postgres_acting_for_create_keyed_to_another_party_is_refused_befor
     fixture.database.cleanup().await;
 }
 
-/// An Action whose grant mixes a membership-bounded target (facility) and a
-/// claim-bounded target (organization, `owner == sub`) and writes both, as an
-/// immediate Action, a manually applied Proposal and an automatically
-/// applied one. The steward reads both histories and may apply in its own
-/// right.
+/// The immediate Action and manual Proposal write a membership-bounded
+/// facility and a claim-bounded organization (`owner == sub`). The automatic
+/// Proposal uses the membership boundaries of `propose-facility`. The steward
+/// reads both histories and may apply the manual Proposal in its own right.
 fn mixed_target_project() -> Value {
     let mut project = acting_for_project();
     let touch = json!({
@@ -4406,6 +4587,17 @@ impl ActingForFixture {
             .map_or(Value::Null, |bytes| serde_json::from_slice(&bytes).unwrap())
     }
 
+    fn assert_party_refusal(&self) {
+        let entries = self.audit_capture.entries();
+        let record = &entries.last().unwrap()["record"];
+        assert!(
+            record["phase"] == "refusal" || record["outcome"] == "refused",
+            "{record}"
+        );
+        assert!(record["actingForReference"].is_string(), "{record}");
+        assert!(record.get("memberships").is_none(), "{record}");
+    }
+
     /// The committed terminal audit records for one operation.
     fn committed(&self, operation: &str) -> Vec<Value> {
         self.audit_capture
@@ -4421,15 +4613,11 @@ impl ActingForFixture {
     }
 }
 
-/// One grant bounds the facility target by membership and the organization
-/// target by the caller's subject claim. With the header naming A, only the
-/// facility is narrowed to A. The organization written is the caller's own
-/// and not A's, and the write still succeeds. Every write here lands in one
-/// commit spanning both record types, so the one stored change context names
-/// A for both records, and the revisions route withholds that context from
-/// both because the commit is not wholly of the record type being read.
+/// The facility is membership-bounded but the organization is claim-bounded.
+/// The grant can change both only without a named party.
 #[tokio::test]
-async fn real_postgres_acting_for_mixed_target_grant_records_the_party_on_the_unnarrowed_target() {
+async fn real_postgres_acting_for_mixed_target_grant_refuses_action_and_proposal_start_only_with_header(
+) {
     let fixture = ActingForFixture::create_with(mixed_target_project()).await;
     let steward = fixture.token("steward", "records:manage membership:use");
     let member = fixture.token("member-mx", "membership:use");
@@ -4458,39 +4646,74 @@ async fn real_postgres_acting_for_mixed_target_grant_records_the_party_on_the_un
         .await;
     assert_eq!(s, StatusCode::CREATED, "{facility}");
     let facility = facility["data"]["recordId"].as_str().unwrap().to_owned();
-    let expected = json!({"actingFor": org_a});
-
-    // Immediate Action naming A.
     let input = json!({"facility": facility, "organization": org_z, "label": "MX Act"});
+    let condition_input = json!({"input": {"facility": facility, "organization": org_z}});
+    let conditions_path = "/v1/actions/touch-pair/target-conditions?accessProfile=member";
     let (s, _, conditions) = fixture
         .send(
             Method::POST,
-            "/v1/actions/touch-pair/target-conditions?accessProfile=member",
+            conditions_path,
             &member,
-            &[("registry-acting-for", &org_a)],
-            Some(json!({"input": {"facility": facility, "organization": org_z}})),
+            &[],
+            Some(condition_input.clone()),
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{conditions}");
+    let action_path = "/v1/actions/touch-pair?accessProfile=member";
+    let action_body = json!({"input": input, "preconditions": conditions["preconditions"]});
+    let start_path = "/v1/actions/propose-touch/proposals?accessProfile=member";
+    for (path, key, body) in [
+        (conditions_path, "mx-conditions", condition_input),
+        (action_path, "mx-act-party", action_body.clone()),
+        (start_path, "mx-start-party", json!({"input": input})),
+    ] {
+        let (s, _, refused) = fixture
+            .send(
+                Method::POST,
+                path,
+                &member,
+                &[("idempotency-key", key), ("registry-acting-for", &org_a)],
+                Some(body),
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{path}: {refused}");
+        assert_eq!(refused["code"], "request.acting-for-not-applicable");
+    }
+    fixture
+        .newest_revision(&steward, "facilities", &facility, 1)
+        .await;
+    fixture
+        .newest_revision(&steward, "organizations", &org_z, 1)
+        .await;
+    let (client, task) = fixture.database.connect_migration().await;
+    let drafts: i64 = client
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_state",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    task.abort();
+    assert_eq!(drafts, 0);
+    assert!(fixture.committed("actions.touch-pair.invoke").is_empty());
+
     let (s, _, receipt) = fixture
         .send(
             Method::POST,
-            "/v1/actions/touch-pair?accessProfile=member",
+            action_path,
             &member,
-            &[
-                ("idempotency-key", "mx-act"),
-                ("registry-acting-for", &org_a),
-            ],
-            Some(json!({"input": input, "preconditions": conditions["preconditions"]})),
+            &[("idempotency-key", "mx-act")],
+            Some(action_body),
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{receipt}");
-    assert_eq!(receipt["actingFor"], org_a, "{receipt}");
+    assert!(receipt.get("actingFor").is_none(), "{receipt}");
     for (collection, id, field) in [
         ("facilities", &facility, "label"),
         ("organizations", &org_z, "name"),
     ] {
-        assert_eq!(fixture.stored_change_context(id).await, expected, "{id}");
+        assert_eq!(fixture.stored_change_context(id).await, Value::Null, "{id}");
         let newest = fixture.newest_revision(&steward, collection, id, 2).await;
         assert_eq!(newest["domainData"][field], "MX Act", "{newest}");
         assert!(newest.get("changeContext").is_none(), "{newest}");
@@ -4499,25 +4722,21 @@ async fn real_postgres_acting_for_mixed_target_grant_records_the_party_on_the_un
         .committed("actions.touch-pair.invoke")
         .try_into()
         .unwrap();
-    assert!(invoked["actingForReference"].is_string(), "{invoked}");
+    assert!(invoked.get("actingForReference").is_none(), "{invoked}");
     let memberships = invoked["memberships"].as_array().unwrap();
     assert_eq!(memberships.len(), 1, "{invoked}");
     assert_eq!(memberships[0]["recordType"], "membership", "{invoked}");
 
-    // A Proposal started and submitted naming A, applied once by the member
-    // naming A and once by the steward in its own right.
+    // A headerless Proposal can be applied by either the member or the steward.
     for (round, applier, revisions) in [("m", "member", 3), ("s", "steward", 4)] {
         let label = format!("MX Proposal {round}");
         let start_key = format!("mx-start-{round}");
         let (s, h, started) = fixture
             .send(
                 Method::POST,
-                "/v1/actions/propose-touch/proposals?accessProfile=member",
+                start_path,
                 &member,
-                &[
-                    ("idempotency-key", &start_key),
-                    ("registry-acting-for", &org_a),
-                ],
+                &[("idempotency-key", &start_key)],
                 Some(
                     json!({"input": {"facility": facility, "organization": org_z, "label": label}}),
                 ),
@@ -4531,11 +4750,7 @@ async fn real_postgres_acting_for_mixed_target_grant_records_the_party_on_the_un
                 Method::POST,
                 &format!("/v1/proposals/{id}/submit?accessProfile=member"),
                 &member,
-                &[
-                    ("idempotency-key", &submit_key),
-                    ("if-match", &etag_of(&h)),
-                    ("registry-acting-for", &org_a),
-                ],
+                &[("idempotency-key", &submit_key), ("if-match", &etag_of(&h))],
                 Some(json!({})),
             )
             .await;
@@ -4545,28 +4760,22 @@ async fn real_postgres_acting_for_mixed_target_grant_records_the_party_on_the_un
         } else {
             &steward
         };
-        let party: Vec<(&str, &str)> = if applier == "member" {
-            vec![("registry-acting-for", org_a.as_str())]
-        } else {
-            Vec::new()
-        };
         let (s, h, got) = fixture
             .send(
                 Method::GET,
                 &format!("/v1/proposals/{id}?accessProfile={applier}"),
                 token,
-                &party,
+                &[],
                 None,
             )
             .await;
         assert_eq!(s, StatusCode::OK, "{got}");
         let etag = etag_of(&h);
         let apply_key = format!("mx-apply-{round}");
-        let mut headers = vec![
+        let headers = [
             ("idempotency-key", apply_key.as_str()),
             ("if-match", etag.as_str()),
         ];
-        headers.extend(party.iter().copied());
         let (s, _, applied) = fixture
             .send(
                 Method::POST,
@@ -4584,7 +4793,7 @@ async fn real_postgres_acting_for_mixed_target_grant_records_the_party_on_the_un
             ("facilities", &facility, "label"),
             ("organizations", &org_z, "name"),
         ] {
-            assert_eq!(fixture.stored_change_context(id).await, expected, "{id}");
+            assert_eq!(fixture.stored_change_context(id).await, Value::Null, "{id}");
             let newest = fixture
                 .newest_revision(&steward, collection, id, revisions)
                 .await;
@@ -4592,12 +4801,12 @@ async fn real_postgres_acting_for_mixed_target_grant_records_the_party_on_the_un
             assert!(newest.get("changeContext").is_none(), "{newest}");
         }
     }
-    // Audit names the party on the member's Apply and not on the steward's.
+    // Both Apply operations commit without a party reference.
     let [by_member, by_steward] = fixture
         .committed("proposals.propose-touch.apply")
         .try_into()
         .unwrap();
-    assert!(by_member["actingForReference"].is_string(), "{by_member}");
+    assert!(by_member.get("actingForReference").is_none(), "{by_member}");
     assert_eq!(by_member["memberships"].as_array().unwrap().len(), 1);
     assert!(
         by_steward.get("actingForReference").is_none(),
@@ -4609,9 +4818,8 @@ async fn real_postgres_acting_for_mixed_target_grant_records_the_party_on_the_un
 }
 
 /// The automatic applier is the system. It commits only what Submit froze,
-/// and Submit probed the create's key under the submitter's memberships
-/// narrowed to the header's party, so a draft keyed to another party the
-/// submitter also belongs to never reaches the system. History of what the
+/// and Start checks the organization reference under the named party,
+/// so another party's organization never reaches the system. History of what the
 /// system applied names the recorded party. Audit of the system Apply
 /// carries no party reference and no memberships.
 #[tokio::test]
@@ -4630,14 +4838,8 @@ async fn real_postgres_acting_for_system_apply_commits_only_a_submission_that_pa
             .create_membership(&steward, org, "member-sys", true, None, None, key)
             .await;
     }
-    // Both drafts are started and submitted naming A; one creates a facility
-    // keyed to A, the other one keyed to B.
-    let mut drafts = Vec::new();
-    for (key, organization, submit_key) in [
-        ("sys-a", &org_a, "sys-submit-a"),
-        ("sys-b", &org_b, "sys-submit-b"),
-    ] {
-        let (s, h, started) = fixture
+    let start = async |key: &str, organization: &str| {
+        fixture
             .send(
                 Method::POST,
                 "/v1/actions/propose-facility-auto/proposals?accessProfile=member",
@@ -4645,32 +4847,28 @@ async fn real_postgres_acting_for_system_apply_commits_only_a_submission_that_pa
                 &[("idempotency-key", key), ("registry-acting-for", &org_a)],
                 Some(json!({"input": {"organization": organization, "label": key}})),
             )
-            .await;
-        assert_eq!(s, StatusCode::CREATED, "{started}");
-        let id = started["id"].as_str().unwrap().to_owned();
-        let (s, _, submitted) = fixture
-            .send(
-                Method::POST,
-                &format!("/v1/proposals/{id}/submit?accessProfile=member"),
-                &member,
-                &[
-                    ("idempotency-key", submit_key),
-                    ("if-match", &etag_of(&h)),
-                    ("registry-acting-for", &org_a),
-                ],
-                Some(json!({})),
-            )
-            .await;
-        drafts.push((id, s, submitted));
-    }
-    assert_eq!(drafts[0].1, StatusCode::OK, "{}", drafts[0].2);
-    assert_eq!(
-        drafts[1].1,
-        StatusCode::PRECONDITION_FAILED,
-        "{}",
-        drafts[1].2
-    );
-    assert_eq!(drafts[1].2["code"], "precondition.failed");
+            .await
+    };
+    let (s, _, refused) = start("sys-b", &org_b).await;
+    assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(refused["code"], "precondition.failed");
+    let (s, h, started) = start("sys-a", &org_a).await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    let id = started["id"].as_str().unwrap();
+    let (s, _, submitted) = fixture
+        .send(
+            Method::POST,
+            &format!("/v1/proposals/{id}/submit?accessProfile=member"),
+            &member,
+            &[
+                ("idempotency-key", "sys-submit-a"),
+                ("if-match", &etag_of(&h)),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{submitted}");
 
     // The worker finds exactly one submission to apply.
     assert!(fixture
@@ -4684,29 +4882,17 @@ async fn real_postgres_acting_for_system_apply_commits_only_a_submission_that_pa
         .await
         .unwrap());
 
-    let state = |id: String| {
-        let member = member.clone();
-        let org_a = org_a.clone();
-        let fixture = &fixture;
-        async move {
-            let (s, _, got) = fixture
-                .send(
-                    Method::GET,
-                    &format!("/v1/proposals/{id}?accessProfile=member"),
-                    &member,
-                    &[("registry-acting-for", &org_a)],
-                    None,
-                )
-                .await;
-            assert_eq!(s, StatusCode::OK, "{got}");
-            got
-        }
-    };
-    let applied = state(drafts[0].0.clone()).await;
+    let (s, _, applied) = fixture
+        .send(
+            Method::GET,
+            &format!("/v1/proposals/{id}?accessProfile=member"),
+            &member,
+            &[("registry-acting-for", &org_a)],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{applied}");
     assert_eq!(applied["state"], "applied", "{applied}");
-    let refused = state(drafts[1].0.clone()).await;
-    assert_eq!(refused["state"], "draft", "{refused}");
-    assert!(refused["application"].is_null(), "{refused}");
 
     let created = applied["application"]["resultLinks"][0]["recordId"]
         .as_str()

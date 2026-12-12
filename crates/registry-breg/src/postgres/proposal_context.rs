@@ -347,6 +347,14 @@ impl ProposalAuthority {
         &self.target_memberships
     }
 
+    pub(crate) fn acting_for_targets(
+        &self,
+    ) -> impl Iterator<Item = (&str, &[CompiledMembershipBoundary])> {
+        self.targets
+            .keys()
+            .map(|id| (id.as_str(), self.target_membership(id)))
+    }
+
     pub(crate) fn locks_membership(&self) -> bool {
         self.operation == ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply)
             && !self.target_memberships.is_empty()

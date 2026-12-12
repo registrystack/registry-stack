@@ -135,15 +135,16 @@ pub(super) async fn visibility_refusal(
     error: MutationError,
 ) -> Response {
     match error {
-        MutationError::PreconditionFailed
+        MutationError::ActingForNotApplicable
+        | MutationError::PreconditionFailed
         | MutationError::AuthorizationRefused(_)
         | MutationError::MembershipPreconditionFailed => {
-            let check = if matches!(error, MutationError::MembershipPreconditionFailed) {
-                FailedCheck::Membership
-            } else {
-                FailedCheck::Visibility
+            let response = match error {
+                MutationError::MembershipPreconditionFailed => concealed(FailedCheck::Membership),
+                MutationError::PreconditionFailed => concealed(FailedCheck::Visibility),
+                error => proposal_target_problem(error),
             };
-            admitted_http_refusal(mutations, authority, method, correlation, concealed(check)).await
+            admitted_http_refusal(mutations, authority, method, correlation, response).await
         }
         error => proposal_problem(error),
     }

@@ -257,7 +257,7 @@ pub(in crate::api) async fn observe_target(
     if let Some(party) = acting_for {
         if !crate::acting_for::grant_supports_acting_for(
             &service.registry,
-            crate::membership::boundaries(surface.entity, surface.context.selected_profile()),
+            crate::acting_for::record_target(surface.entity, surface.context.selected_profile()),
         ) {
             return Err(super::super::acting_for::acting_for_not_applicable());
         }
