@@ -224,8 +224,13 @@ pub(crate) fn check_party_scope<'a>(
             }
         }
     }
+    // A Record type the frozen scope does not name, such as a target a later
+    // package activation added to the Action, cannot be shown to belong to
+    // the party and is outside it.
     let belongs = |(kind, id, row): PartyRow<'_>| {
-        (kind != scope.key_record_type || id == party)
+        let known = kind == scope.key_record_type || scope.fields.contains_key(kind);
+        known
+            && (kind != scope.key_record_type || id == party)
             && scope.fields.get(kind).into_iter().flatten().all(|field| {
                 if field == crate::membership::CANONICAL_ID {
                     id == party
@@ -380,7 +385,14 @@ mod tests {
         let row = |party| Some(json!({"operator":party}));
         let kind = "facility-assignment";
         assert_eq!(check(None, kind, id, row(q), row(q)), Ok(()));
-        assert_eq!(check(Some(p), "facility", id, row(q), row(q)), Ok(()));
+        // A Record type the frozen scope does not name is outside the party,
+        // whatever its values, and an unnamed type is never a transfer.
+        assert_eq!(check(Some(p), "facility", id, row(q), row(q)), Err(Outside));
+        assert_eq!(check(Some(p), "facility", id, None, row(p)), Err(Outside));
+        assert_eq!(
+            check(Some(p), "facility", id, Some(json!({})), Some(json!({}))),
+            Err(Outside)
+        );
         assert_eq!(check(Some(p), kind, id, row(p), row(p)), Ok(()));
         assert_eq!(check(Some(p), kind, id, row(p), row(q)), Err(Transfer));
         let null = Some(json!({"operator":null}));
