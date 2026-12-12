@@ -273,14 +273,16 @@ A Rebase admits its replacement targets through the profile's Start grant, so a 
 A profile whose Proposal entry cannot be narrowed to the party therefore cannot rebase such a Proposal: the Rebase answers `404 resource.not-found` without the header, and `400 request.acting-for-not-applicable`, `403 acting-for.not-held` or `404 resource.not-found` with it.
 In the reverse case, a membership-bounded Proposal entry beside a Start grant that cannot be narrowed to the party, a Rebase answers `400 request.acting-for-not-applicable` with the header and `404 resource.not-found` without it.
 A reviewer, steward or subject (`party: subject`) whose grant is membership-bounded must therefore name the recorded party and hold a membership for it; a grant bounded by a different membership source cannot act on a Proposal that records a party.
-A grant that is neither owner-role nor membership-bounded (an officer, reviewer or steward whose targets are `unrestricted` or bounded only by claim or fixed `value` row boundaries) acts in its own right and can change the targets of a Proposal started for a party.
+A grant that is neither owner-role nor membership-bounded (an officer, reviewer or steward whose targets are `unrestricted` or bounded only by claim or fixed `value` row boundaries) acts in its own right and can change the targets of a Proposal started for a party, or submit it with a create keyed outside that party.
 History then still records the party named when the Proposal was started, and the member who started the Proposal may no longer see it if the new target is outside that party.
 On a reviewer, steward, or system Apply, `changeContext.actingFor` is the party named when the Proposal was started: the applying actor's own grant admits the Apply, BReg does not recheck the submitter's membership at that point, and the Apply records no `memberships` rows.
 A Proposal started without the header records no party: later requests may carry the header and are narrowed by it, but when a reviewer, steward or the system applies in its own right, history carries no party.
 A grant that combines membership-bounded targets with targets bounded another way (`unrestricted`, or claim or fixed `value` row boundaries) accepts the header, but only its membership-bounded targets are narrowed.
 History and audit still record the named party on changes to the other targets.
-A Proposal draft can hold a membership-bounded create keyed to another party than the one named, because Start and Rebase do not check the create key.
-Submit refuses it with `412 precondition.failed`, as it does a draft without the header keyed outside the caller's memberships, and Revise and Rebase return a submitted Proposal to draft, so no Apply commits it.
+A Proposal draft can hold a membership-bounded create keyed to another party than the one named, because Start, Edit and Rebase do not check the create key.
+A Submit through a membership-bounded grant refuses it with `412 precondition.failed`, as it does a draft without the header keyed outside the caller's memberships.
+Submit checks the key only against the submitting grant's own boundaries, so a grant that acts in its own right and holds `submit` can submit such a draft, and an Apply can then commit it.
+Revise and Rebase return a submitted Proposal to draft, where a changed key meets the Submit check again, only while it is `awaiting-party` or `in-review`, and answer `412 precondition.failed` in any other status.
 An immediate Action refuses such a create at write time with `412 precondition.failed`.
 A guard observation or Proposal target title read through a Get grant that cannot be narrowed to the named party is refused with `400 request.acting-for-not-applicable`, never read unnarrowed.
 Inside PostgreSQL, `registry.acting_for` is set transaction-locally with `set_config(..., true)` so it cannot leak across requests or after an aborted transaction on a pooled connection (`BREG-SEC-299`).
