@@ -12,6 +12,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
+import { replaceFile } from './service-preview-session-probes.mjs'
 import { editAfterBuild, editBeforeCapture, failedStart } from './service-preview-supervisor-probes.mjs'
 
 import {
@@ -34,13 +35,19 @@ const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', im
 const referenceHost = fileURLToPath(new URL('../../../deploy/examples/business-registration/', import.meta.url))
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu
 
-async function command(program, args, env = process.env) {
+export async function command(program, args, env = process.env) {
   try {
     const { stdout } = await execute(program, args, { env, timeout: 240_000 })
     return stdout
   } catch (error) {
-    // Child diagnostics may contain developer-local values. Keep the driver output bounded.
-    throw new Error(`${program} ${args.slice(0, 2).join(' ')} failed (${error.code ?? error.signal}).`)
+    // Managed rstack invocations put installation flags before the dev command.
+    const start = Math.max(0, args.indexOf('dev'))
+    const action = args.slice(start, start + 2).join(' ')
+    const message = `${program} ${action} failed (${error.code ?? error.signal}).`
+    // Only the synthetic rstack commands have diagnostic output suitable for CI.
+    if (!['dev', 'service'].includes(args[start])) throw new Error(message)
+    const tail = value => Buffer.from(value ?? '').subarray(-4096).toString()
+    throw new Error(`${message}\nstdout:\n${tail(error.stdout)}\nstderr:\n${tail(error.stderr)}`)
   }
 }
 
@@ -1603,7 +1610,9 @@ async function checkBuiltReload(browser, dev, report, source, versions, broken, 
     await page.goto(origin.href)
     await title(versions[0])
     assert.equal(await generation(), 1)
-    await writeFile(source, original.replace(versions[0], versions[1]))
+    // The watcher keeps the pre-build file stamp. A truncate followed by a
+    // write can look like two saves, so publish each complete edit by rename.
+    await replaceFile(source, original.replace(versions[0], versions[1]))
     if (!watched) {
       assert.equal(await page.locator('script[src^="/_rstack/reload.js"]').count(), 0)
       await page.waitForTimeout(1700)
@@ -1613,9 +1622,9 @@ async function checkBuiltReload(browser, dev, report, source, versions, broken, 
       return
     }
     await title(versions[1])
-    assert.equal(await generation(), 2)
-    const goodLoads = loads
-    await writeFile(source, broken)
+    assert.equal(await generation(), 2, `${versions[1]} should activate generation 2.`)
+    assert.equal(loads, 2, `${versions[1]} should reload the page once.`)
+    await replaceFile(source, broken)
     let failed
     for (let attempt = 0; attempt < 60 && !failed; attempt++) {
       const status = await dev('status', runId)
@@ -1623,20 +1632,21 @@ async function checkBuiltReload(browser, dev, report, source, versions, broken, 
       if (!failed) await page.waitForTimeout(500)
     }
     assert.ok(failed, 'The broken build never appeared in dev status.')
-    assert.equal(await generation(), 2)
+    assert.equal(await generation(), 2, `The broken build should keep ${versions[1]} active.`)
     assert.equal(await page.title(), versions[1])
-    assert.equal(loads, goodLoads)
-    await writeFile(source, original.replace(versions[0], versions[2]))
+    assert.equal(loads, 2, 'The broken build should not reload the page.')
+    await replaceFile(source, original.replace(versions[0], versions[2]))
     await title(versions[2])
-    assert.equal(await generation(), 4)
+    // The failed build consumes attempt 3 without activating it.
+    assert.equal(await generation(), 4, `${versions[2]} should activate generation 4.`)
     assert.equal((await dev('status', runId)).functionReload.buildError, undefined)
-    const recoveredLoads = loads
+    assert.equal(loads, 3, `${versions[2]} should reload the page once.`)
     await page.waitForTimeout(1700)
-    assert.equal(await generation(), 4)
-    assert.equal(loads, recoveredLoads)
+    assert.equal(await generation(), 4, `${versions[2]} should remain at generation 4.`)
+    assert.equal(loads, 3, `${versions[2]} reloaded again after recovery.`)
   } finally {
     await page.close()
-    await writeFile(source, original)
+    await replaceFile(source, original)
   }
 }
 

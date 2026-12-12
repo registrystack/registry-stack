@@ -4617,6 +4617,7 @@ jobs:
           RSTACK_TEST_MULTI_PROJECT_BIN="${GITHUB_WORKSPACE}/target/debug/rstack" \
             RSTACK_TEST_MULTI_PROJECT_CLIENT="${RUNNER_TEMP}/${name}" \
             node --test "${client_dir}/preview/tests/multi-project.test.mjs"
+          node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs"
           node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
             "${GITHUB_WORKSPACE}/target/debug/rstack" \
             "${client_dir}/node_modules/playwright-core/index.mjs" \
