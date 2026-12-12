@@ -11,7 +11,6 @@
 - `breg-mcp` refuses a contract that advertises Proposal Get but hides the
   target. Include the target input identifier in the agent profile's
   `readableInputs` for that Action.
-
 - `bregctl plan` reports `appliesUnattended` and `unattendedReasons`, each
   reason a stable `code`, the plan member as its `path`, and a value-free
   `message`. It is true when nothing is pending and this release would
