@@ -3052,9 +3052,10 @@ class LeaseTest(unittest.TestCase):
         self.assertEqual(clock.monotonic(), 0)
 
     def test_a_takeover_cannot_overlap_a_step_admitted_while_renewals_fail(self):
-        # The holder's renewal writes fail while its reads still succeed. A
-        # long step admitted now would still run when another operation takes
-        # the Lease over after its full duration, so the fence refuses it.
+        # The holder's renewal writes start to fail once it holds the Lease,
+        # while its reads still succeed. A long step admitted now would still
+        # run when another operation takes the Lease over after its full
+        # duration, so the fence refuses it.
         self.args.timeout = 300
         holder, contender = self.installation(), self.installation()
 
@@ -3062,8 +3063,6 @@ class LeaseTest(unittest.TestCase):
             if command == "replace" and json.loads(data)["spec"].get("holderIdentity") == holder.holder:
                 raise CommandFailed("kubectl replace failed", TRANSIENT)
             return self.kubectl(command, *args, data=data, **kwargs)
-
-        holder.kubectl.side_effect = holder_writes_fail
 
         def renewals_fail(seconds):
             # The holder's renewal thread keeps trying while time passes.
@@ -3088,6 +3087,9 @@ class LeaseTest(unittest.TestCase):
                 redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(OperationError, "could not be renewed.*Stopping before the next change"):
                 with holder.lock():
+                    # Acquisition renews the Lease once, so the writes fail
+                    # only from here on.
+                    holder.kubectl.side_effect = holder_writes_fail
                     # Younger than the three quarters of the duration that
                     # the age check alone admits.
                     clock.sleep(30)
@@ -3434,8 +3436,9 @@ class LeaseTest(unittest.TestCase):
                 self.assertFalse(fencing.is_alive())
                 self.assertEqual(refusals, [])
         replaces = [body for verb, body in self.store.calls if verb == "replace"]
-        self.assertEqual(len(replaces), 2)
-        self.assertNotEqual(replaces[0]["metadata"]["resourceVersion"], replaces[1]["metadata"]["resourceVersion"])
+        # The renewal at acquisition, the background renewal and the fence's own.
+        self.assertEqual(len(replaces), 3)
+        self.assertNotEqual(replaces[1]["metadata"]["resourceVersion"], replaces[2]["metadata"]["resourceVersion"])
         self.assertIsNone(self.store.lease)
 
     def test_lease_taken_over_meanwhile_is_not_released_by_the_old_holder(self):
