@@ -6733,9 +6733,11 @@ fn generated_openapi_pairs_acting_for_parameters_with_success_headers() {
                     let header = response["headers"].get(HEADER);
                     if accepts && status.starts_with('2') {
                         assert_eq!(header, Some(&expected), "{method} {path} {status}");
+                        // Proposal routes name their operation by operationId.
                         covered.insert(
                             operation["x-registry-operation"]
                                 .as_str()
+                                .or_else(|| operation["operationId"].as_str())
                                 .unwrap()
                                 .to_owned(),
                         );
@@ -6746,7 +6748,16 @@ fn generated_openapi_pairs_acting_for_parameters_with_success_headers() {
             }
         }
     }
-    for operation in ["get", "create", "invoke", "start"] {
+    for operation in [
+        "get",
+        "create",
+        "invoke",
+        "start",
+        "proposals.get",
+        "proposals.list",
+        "proposals.submit",
+        "proposals.apply",
+    ] {
         assert!(covered.contains(operation), "missing {operation} coverage");
     }
 }

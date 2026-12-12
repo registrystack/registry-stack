@@ -9,7 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     if args.next().as_deref() != Some(std::ffi::OsStr::new("--output")) {
         return Err(
-            "usage: example-artifacts --output DIRECTORY [--project minimal|facility|required-attachment]".into(),
+            "usage: example-artifacts --output DIRECTORY [--project minimal|facility|required-attachment|household-head]".into(),
         );
     }
     let output = PathBuf::from(args.next().ok_or("missing output directory")?);
@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(flag) if flag == "--project" => args
             .next()
             .and_then(|value| value.into_string().ok())
-            .ok_or("--project requires minimal, facility or required-attachment")?,
+            .ok_or("--project requires minimal, facility, required-attachment or household-head")?,
         _ => return Err("unexpected argument".into()),
     };
     if args.next().is_some() {
@@ -33,6 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             include_bytes!("../../../products/breg/examples/required-attachment/registry.yaml"),
             Vec::new(),
         ),
+        "household-head" => (
+            include_bytes!("../../../products/breg/examples/household-head/registry.yaml"),
+            Vec::new(),
+        ),
         "facility" => (
             include_bytes!("../../../products/breg/examples/facility/registry.yaml"),
             vec![ModuleAssetSource {
@@ -44,7 +48,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .to_vec(),
             }],
         ),
-        _ => return Err("--project requires minimal, facility or required-attachment".into()),
+        _ => {
+            return Err(
+                "--project requires minimal, facility, required-attachment or household-head"
+                    .into(),
+            )
+        }
     };
     let project = parse_project_yaml(source)?;
     let model = compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring)?;
