@@ -56,7 +56,7 @@ pub(crate) async fn install(
              blocked_reason text
                  CONSTRAINT registry_proposal_state_blocked_reason_values
                  CHECK (blocked_reason IS NULL OR blocked_reason IN
-                     ('package-changed','application-refused','application-rebase')),
+                     ('package-changed','application-refused','application-rebase','target-outside-party','transfer-refused')),
              detail_erased_at timestamptz,
              created_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
              updated_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
@@ -82,7 +82,7 @@ pub(crate) async fn install(
                  SELECT 1 FROM pg_catalog.pg_constraint
                   WHERE conname = 'registry_proposal_state_blocked_reason_values'
                     AND conrelid = 'registry_internal.registry_proposal_state'::regclass
-                    AND position('application-rebase' IN pg_get_constraintdef(oid)) = 0
+                    AND position('transfer-refused' IN pg_get_constraintdef(oid)) = 0
              ) THEN
                  ALTER TABLE registry_internal.registry_proposal_state
                      DROP CONSTRAINT registry_proposal_state_blocked_reason_values;
@@ -95,7 +95,7 @@ pub(crate) async fn install(
                  ALTER TABLE registry_internal.registry_proposal_state
                      ADD CONSTRAINT registry_proposal_state_blocked_reason_values
                      CHECK (blocked_reason IS NULL OR blocked_reason IN
-                         ('package-changed','application-refused','application-rebase'));
+                         ('package-changed','application-refused','application-rebase','target-outside-party','transfer-refused'));
              END IF;
          END;
          $proposal_state_blocked_reason$;
@@ -269,7 +269,11 @@ async fn install_party_storage(client: &impl GenericClient) -> Result<(), Mutati
              ADD COLUMN IF NOT EXISTS party_read_position bigint NOT NULL DEFAULT 0
                  CHECK (party_read_position >= 0),
              ADD COLUMN IF NOT EXISTS official_read_position bigint NOT NULL DEFAULT 0
-                 CHECK (official_read_position >= 0);
+                 CHECK (official_read_position >= 0),
+             ADD COLUMN IF NOT EXISTS acting_for_party uuid,
+             ADD COLUMN IF NOT EXISTS party_refusal_binding text,
+             ADD COLUMN IF NOT EXISTS party_scope jsonb
+                 CHECK ((acting_for_party IS NULL) = (party_scope IS NULL));
          CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_messages (
              action_id text NOT NULL,
              proposal_id uuid NOT NULL,
@@ -449,6 +453,8 @@ pub(crate) struct ProposalWorkflowHeader {
     pub current_proposal_erased: bool,
     pub applier_reference: Option<String>,
     pub application_reason_present: bool,
+    pub acting_for_party: Option<Uuid>,
+    pub party_scope: Option<crate::acting_for::PartyScope>,
 }
 
 impl std::fmt::Debug for ProposalWorkflowHeader {
@@ -466,6 +472,7 @@ impl std::fmt::Debug for ProposalWorkflowHeader {
                 "application_reason_present",
                 &self.application_reason_present,
             )
+            .field("has_acting_for_party", &self.acting_for_party.is_some())
             .finish()
     }
 }
@@ -484,14 +491,23 @@ pub(crate) async fn initialize_draft(
     entity_id: &str,
     record_id: Uuid,
     owner_reference: &str,
+    party: Option<(Uuid, crate::acting_for::PartyScope)>,
 ) -> Result<(), MutationError> {
+    let (acting_for_party, party_scope) = party.unzip();
+    let party_scope = party_scope.map(tokio_postgres::types::Json);
     transaction
         .execute(
             "INSERT INTO registry_internal.registry_proposal_state
              (action_id, proposal_id, owner_reference, state,
-              submission_version, workflow_revision)
-         VALUES ($1, $2, $3, 'draft', 1, 1)",
-            &[&entity_id, &record_id, &owner_reference],
+              submission_version, workflow_revision, acting_for_party, party_scope)
+         VALUES ($1, $2, $3, 'draft', 1, 1, $4, $5)",
+            &[
+                &entity_id,
+                &record_id,
+                &owner_reference,
+                &acting_for_party,
+                &party_scope,
+            ],
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
@@ -571,7 +587,7 @@ pub(crate) async fn clear_rebase_block(
     let changed = transaction
         .execute(
             "UPDATE registry_internal.registry_proposal_state
-        SET blocked_reason=NULL WHERE action_id=$1 AND proposal_id=$2 AND state='draft'
+        SET blocked_reason=NULL, party_refusal_binding=NULL WHERE action_id=$1 AND proposal_id=$2 AND state='draft'
         AND detail_erased_at IS NULL",
             &[&action_id, &proposal_id],
         )
@@ -593,11 +609,12 @@ pub(crate) async fn block_manual_application_refusal(
     proposal_id: Uuid,
     previous_revision: i64,
     refusal: crate::mutation::ApplicationRefusal,
+    party_refusal_binding: Option<String>,
 ) -> Result<(), MutationError> {
     let changed = transaction
         .execute(
             "UPDATE registry_internal.registry_proposal_state
-                SET blocked_reason=$4,
+                SET blocked_reason=$4, party_refusal_binding=$5,
                     workflow_revision=workflow_revision+1,
                     updated_at=transaction_timestamp()
               WHERE action_id=$1 AND proposal_id=$2 AND state='submitted'
@@ -608,6 +625,7 @@ pub(crate) async fn block_manual_application_refusal(
                 &proposal_id,
                 &previous_revision,
                 &refusal.storage_code(),
+                &party_refusal_binding,
             ],
         )
         .await
@@ -641,6 +659,7 @@ pub(crate) struct ProposalDocument {
     pub input: Option<Map<String, Value>>,
     pub input_targets: Vec<(String, Uuid)>,
     pub blocked_reason: Option<String>,
+    pub party_refusal_binding: Option<String>,
     pub ask_open: bool,
     /// An office message on the thread the party has not read.
     pub party_message_unread: bool,
@@ -682,7 +701,7 @@ pub(crate) async fn load_document_with_ask(
         "SELECT action_id, action_revision, action_title, input, blocked_reason, input_targets,
                 to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
                 CASE WHEN $2::bigint=p.workflow_revision THEN $3::boolean ELSE ({OPEN_ASK_SQL}) END,
-                {PARTY_UNREAD_SQL}
+                {PARTY_UNREAD_SQL}, p.party_refusal_binding
            FROM registry_internal.registry_proposal_state p WHERE proposal_id=$1{lock}",
         PARTY_UNREAD_SQL = crate::proposal_messages::PARTY_UNREAD_SQL,
         lock = match lock {
@@ -716,6 +735,7 @@ pub(crate) async fn load_document_with_ask(
         action_title: row.get(2),
         input,
         blocked_reason: row.get(4),
+        party_refusal_binding: row.get(9),
         created_at: row.get(6),
         ask_open: row.get(7),
         party_message_unread: row.get(8),
@@ -895,7 +915,7 @@ pub(crate) async fn load_header(
         "SELECT s.owner_reference, s.state, s.submission_version, s.workflow_revision,
                 COALESCE(s.detail_erased_at IS NOT NULL, false)
                     OR COALESCE(p.erased_at IS NOT NULL, false), a.applied_by,
-                a.reason_present, s.subject_reference
+                a.reason_present, s.subject_reference, s.acting_for_party, s.party_scope
            FROM registry_internal.registry_proposal_state s
            LEFT JOIN registry_internal.registry_proposal_submissions p
              ON p.action_id = s.action_id
@@ -931,6 +951,11 @@ pub(crate) async fn load_header(
         // no reason to record.
         application_reason_present: row.get::<_, Option<bool>>(6).unwrap_or(false),
         subject_reference: row.get(7),
+        acting_for_party: row.get(8),
+        party_scope: row
+            .try_get::<_, Option<tokio_postgres::types::Json<crate::acting_for::PartyScope>>>(9)
+            .map_err(|_| MutationError::Unavailable)?
+            .map(|scope| scope.0),
     })
 }
 
@@ -1587,6 +1612,8 @@ mod tests {
             applier_reference: Some("private-applier-reference-canary".to_owned()),
             application_reason_present: true,
             subject_reference: Some("private-subject-reference-canary".to_owned()),
+            acting_for_party: None,
+            party_scope: None,
         };
         let debug = format!("{header:?}");
         assert!(!debug.contains("private-owner-reference-canary"));
@@ -1759,7 +1786,7 @@ mod tests {
             "expiresAt": chrono::Utc::now().timestamp() + 900,
         })).expect("binding");
         let tx = migration.transaction().await.expect("transaction");
-        initialize_draft(&tx, REQUEST_ENTITY, proposal_id, "submitter")
+        initialize_draft(&tx, REQUEST_ENTITY, proposal_id, "submitter", None)
             .await
             .expect("draft");
         save(&tx, REQUEST_ENTITY, proposal_id, 1, &submitted)
@@ -1794,7 +1821,7 @@ mod tests {
         let (database, mut migration, migration_task) = install_schema().await;
         let proposal_id = Uuid::new_v4();
         let transaction = migration.transaction().await.expect("draft transaction");
-        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter")
+        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter", None)
             .await
             .expect("draft initializes");
         transaction.commit().await.expect("draft commits");
@@ -1824,7 +1851,7 @@ mod tests {
         let (database, mut migration, migration_task) = install_schema().await;
         let id = Uuid::new_v4();
         let tx = migration.transaction().await.unwrap();
-        initialize_draft(&tx, REQUEST_ENTITY, id, "submitter")
+        initialize_draft(&tx, REQUEST_ENTITY, id, "submitter", None)
             .await
             .unwrap();
         let input = Map::from_iter([
@@ -1871,7 +1898,7 @@ mod tests {
         let target_id = Uuid::new_v4();
 
         let transaction = migration.transaction().await.expect("draft transaction");
-        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter")
+        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter", None)
             .await
             .expect("draft initializes");
         transaction
@@ -2052,7 +2079,7 @@ mod tests {
             .into_workflow();
 
         let transaction = migration.transaction().await.expect("draft transaction");
-        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter")
+        initialize_draft(&transaction, REQUEST_ENTITY, proposal_id, "submitter", None)
             .await
             .expect("draft initializes");
         save(&transaction, REQUEST_ENTITY, proposal_id, 1, &submitted)

@@ -793,6 +793,7 @@ fn proposal_submission_schema() -> Value {
     json!({"type":"object","additionalProperties":false,
     "required":["id","actionId","submissionVersion","current","effectDigest","review","application"],
     "properties":{"id":{"type":"string","format":"uuid"},"actionId":{"type":"string"},
+        "actingFor":{"type":"string","format":"uuid"},
         "submissionVersion":{"type":"integer","minimum":1,"maximum":u32::MAX},
         "current":{"type":"boolean"},
         "effectDigest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
@@ -1060,6 +1061,21 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
     }
     if id == "proposals.get-submission" {
         codes.push(ProblemCode::ProposalSubmissionExpired);
+    }
+    if start
+        || matches!(
+            id.as_str(),
+            "proposals.edit"
+                | "proposals.revise"
+                | "proposals.rebase"
+                | "proposals.submit"
+                | "proposals.apply"
+        )
+    {
+        codes.push(ProblemCode::ActingForTargetOutsideParty);
+    }
+    if matches!(id.as_str(), "proposals.submit" | "proposals.apply") {
+        codes.push(ProblemCode::ActingForTransferRefused);
     }
     // Submit binds the subject of an Action that declares one.
     if id == "proposals.submit" {

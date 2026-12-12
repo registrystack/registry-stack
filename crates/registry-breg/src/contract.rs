@@ -6163,6 +6163,7 @@ pub enum ProvenanceFieldSource {
     ReasonCode,
     ReasonText,
     SourceReferences,
+    ActingFor,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -6233,6 +6234,30 @@ impl RowBoundarySource {
     }
 }
 
+/// Validity window fields on a membership source. At least one of `from` or
+/// `until` must be declared. Both name plaintext `timestamp` fields and may be
+/// nullable.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(extend("minProperties" = 1)))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MembershipValiditySource {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_local_id"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
+    pub from: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_local_id"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
+    pub until: Option<String>,
+}
+
 /// Stored fields that establish a current membership fact.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -6247,6 +6272,26 @@ pub struct MembershipDeclarationSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub active: String,
+    /// Access profiles that rows of this membership source may admit. Required;
+    /// omitting or leaving empty is refused during project check.
+    #[serde(default, deserialize_with = "unique_local_id_set")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(required, !default, schema_with = "membership_profiles_schema")
+    )]
+    pub profiles: UniqueSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validity: Option<MembershipValiditySource>,
+}
+
+#[cfg(feature = "schema")]
+fn membership_profiles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": generator.subschema_for::<LocalId>()
+    })
 }
 
 /// A membership check on one field of the protected Record type.
@@ -6302,6 +6347,10 @@ pub struct ExpandedMembershipBoundarySource {
     pub membership_key_field: String,
     pub principal_field: String,
     pub active_field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until_field: Option<String>,
 }
 
 impl MembershipBoundarySource {
@@ -7063,7 +7112,7 @@ const RETIRED_ACTION_PLAN_KEYS: [RemovedKey<'static>; 2] = [
 
 /// Members `registry.yaml` no longer accepts, each with the member that
 /// replaced it.
-const MEMBERSHIP_BOUNDARIES_REPLACEMENT: &str = "Declare membership: {key, principal, active} on the membership Record type and write each boundary as a rowBoundaries entry {field, membership}.";
+const MEMBERSHIP_BOUNDARIES_REPLACEMENT: &str = "Declare membership: {key, principal, active, profiles} on the membership Record type and write each boundary as a rowBoundaries entry {field, membership}.";
 
 const RETIRED_PROPOSAL_OWNERSHIP: RemovedKey<'static> = RemovedKey {
     pointer: "/accessProfiles/*/permissions/proposals/*/ownership",
@@ -8688,6 +8737,16 @@ pub(crate) fn optional_local_id<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     Ok(Option::<LocalId>::deserialize(deserializer)?.map(LocalId::into_string))
+}
+
+/// A duplicate-free list of local identifiers (CFG-ID-1, CFG-ID-6).
+pub(crate) fn unique_local_id_set<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<UniqueSet<String>, D::Error> {
+    Ok(UniqueSet::<LocalId>::deserialize(deserializer)?
+        .into_iter()
+        .map(LocalId::into_string)
+        .collect())
 }
 
 /// A mapping keyed by local identifiers the file defines (CFG-ID-1): each

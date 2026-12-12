@@ -1,0 +1,197 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: guardian-for-child
+  canonicalBaseIri: https://guardianship.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  label: Guardian acting for a child
+  description: A legal guardian reads a child record and manages child enrolments while a dated guardianship holds.
+
+package:
+  sourceRevision: guardian-for-child-0.1.0
+
+datasets:
+  guardianship:
+    label: Guardianship
+    description: Children, dated guardianships, and child enrolments.
+
+recordTypes:
+  person:
+    route: persons
+    primaryDataset: guardianship
+    mutationMode: mutable
+    label: Person
+    description: A registered person.
+    fields:
+      - id: full-name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: restricted
+      - id: birth-date
+        type: date
+        required: true
+        classification: restricted
+
+  guardianship:
+    route: guardianships
+    primaryDataset: guardianship
+    mutationMode: mutable
+    classification: restricted
+    label: Guardianship
+    description: A dated authority naming one guardian for one child.
+    membership:
+      key: person
+      principal: guardian-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - guardian
+    fields:
+      - id: person
+        type: reference
+        target: person
+        required: true
+        classification: internal
+      - id: guardian-principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 120
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: valid-from
+        type: timestamp
+        classification: internal
+      - id: valid-until
+        type: timestamp
+        classification: internal
+
+  enrolment:
+    route: enrolments
+    primaryDataset: guardianship
+    mutationMode: mutable
+    label: Enrolment
+    description: A school or service enrolment linked to one child.
+    fields:
+      - id: person
+        type: reference
+        target: person
+        required: true
+        classification: internal
+      - id: school-name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: status
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+
+actions:
+  submit-enrolment:
+    label: Submit enrolment
+    description: Create an enrolment for a child under an active guardianship.
+    execution:
+      mode: immediate
+    inputs:
+      - id: person
+        apiName: personId
+        type: reference
+        target: person
+        required: true
+        classification: internal
+      - id: school-name
+        apiName: schoolName
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+    plan:
+      type: fixed
+      effects:
+        - id: enrolment
+          target:
+            recordType: enrolment
+          operation: create
+          set:
+            person:
+              fromInput: person
+            school-name:
+              fromInput: school-name
+            status:
+              value: submitted
+
+accessProfiles:
+  registrar:
+    label: Registrar
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:guardianship:register
+    permissions:
+      records:
+        - recordType: person
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [full-name, birth-date]
+          writableFields: [full-name, birth-date]
+        - recordType: guardianship
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [person, guardian-principal, active, valid-from, valid-until]
+          writableFields: [person, guardian-principal, active, valid-from, valid-until]
+        - recordType: enrolment
+          rowBoundaries: unrestricted
+          operations: [get, list]
+          readableFields: [person, school-name, status]
+
+  guardian:
+    label: Guardian
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:guardianship:act
+    permissions:
+      records:
+        - recordType: person
+          rowBoundaries:
+            - field: id
+              membership: guardianship
+          operations: [get, list]
+          readableFields: [full-name, birth-date]
+        - recordType: enrolment
+          rowBoundaries:
+            - field: person
+              membership: guardianship
+          operations: [get, list, create, patch, revisions]
+          readableFields: [person, school-name, status]
+          writableFields: [person, school-name, status]
+          revisionAccess: true
+          provenanceFields: [actingFor]
+      actions:
+        - action: submit-enrolment
+          operations: [invoke]
+          targets:
+            - recordType: person
+              rowBoundaries:
+                - field: id
+                  membership: guardianship
+            - recordType: enrolment
+              rowBoundaries:
+                - field: person
+                  membership: guardianship
+          results: [enrolment]

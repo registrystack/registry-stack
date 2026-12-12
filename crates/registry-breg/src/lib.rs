@@ -5,6 +5,7 @@
 pub mod access;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub mod access_preview;
+pub(crate) mod acting_for;
 pub mod authority;
 #[cfg(feature = "runtime")]
 mod subject_access_log;

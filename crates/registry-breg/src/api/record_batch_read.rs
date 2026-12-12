@@ -43,6 +43,25 @@ pub(super) async fn dispatch(
             .await;
         }
     };
+    if let Err(error) = super::acting_for::bind_record_acting_for(
+        &service.registry,
+        &mut surface,
+        &claims,
+        &headers,
+    ) {
+        surface.context = surface
+            .context
+            .with_acting_for(super::acting_for::acting_for_binding_party(&error));
+        return audited_read_refusal(
+            &service,
+            &route,
+            &surface,
+            None,
+            super::acting_for::acting_for_binding_problem(&error),
+            &correlation,
+        )
+        .await;
+    }
     let ids = match batch_input(&mut surface, raw_query.as_deref(), &headers, body).await {
         Ok(ids) => ids,
         Err(refusal) => {
@@ -60,6 +79,7 @@ pub(super) async fn dispatch(
     let outcomes = match service.records.get_many(requests).await {
         Ok(outcomes) if outcomes.len() == ids.len() => outcomes,
         Err(ReadServiceError::FieldEncryptionUnavailable) => return field_encryption_unavailable(),
+        Err(ReadServiceError::ActingForNotHeld) => return super::acting_for::acting_for_not_held(),
         _ => return unavailable(),
     };
     let mut items = Vec::with_capacity(ids.len());

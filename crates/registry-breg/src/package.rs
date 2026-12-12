@@ -2789,6 +2789,21 @@ fn additive_migration_plan(
         {
             new_statement_ids.insert((*id).to_owned());
             if previous_probe_functions.contains_key(id) {
+                if let Some(name) = id.strip_prefix("registry_context.") {
+                    if name.starts_with("membership_lock_") {
+                        // Lock helpers changed return type from boolean to TABLE;
+                        // drop and recreate rather than CREATE OR REPLACE.
+                        removed_dependency_statements.push(DdlStatement {
+                            id: format!("{id}.drop"),
+                            kind: DdlStatementKind::Function,
+                            sql: format!(
+                                "DROP FUNCTION IF EXISTS registry_context.{}(uuid)",
+                                quote_identifier(name),
+                            ),
+                        });
+                        continue;
+                    }
+                }
                 replacement_statement_ids.insert((*id).to_owned());
             }
         }
@@ -3206,23 +3221,34 @@ fn additive_migration_plan(
                 new_statement_ids.insert(id.clone());
             }
         }
-        let previous_index = crate::membership::index_statement(previous_entity);
-        let candidate_index = crate::membership::index_statement(candidate_entity);
+        let previous_membership = crate::membership::uniqueness_statements(previous_entity);
+        let candidate_membership = crate::membership::uniqueness_statements(candidate_entity);
         // A baseline compiled without the index still projects it when
-        // regenerated here. Refresh it on compiler drift even if the model
+        // regenerated here. Refresh on compiler drift even if the model
         // declares the same membership columns.
-        if refresh_compiler_owned_ddl || previous_index != candidate_index {
-            if let Some((id, name, _)) = previous_index {
-                removed_dependency_statements.push(DdlStatement {
-                    id: format!("{id}.drop"),
-                    kind: DdlStatementKind::Index,
-                    sql: format!(
-                        "DROP INDEX IF EXISTS registry_data.{}",
+        if refresh_compiler_owned_ddl || previous_membership != candidate_membership {
+            let table = quote_identifier(&previous_entity.physical_table);
+            for (id, kind, name, _) in previous_membership {
+                let sql = match kind {
+                    DdlStatementKind::Index => {
+                        format!(
+                            "DROP INDEX IF EXISTS registry_data.{}",
+                            quote_identifier(&name)
+                        )
+                    }
+                    DdlStatementKind::Constraint => format!(
+                        "ALTER TABLE registry_data.{table} DROP CONSTRAINT IF EXISTS {}",
                         quote_identifier(&name)
                     ),
+                    _ => unreachable!("membership uniqueness emits only index or constraint"),
+                };
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("{id}.drop"),
+                    kind,
+                    sql,
                 });
             }
-            if let Some((id, _, _)) = candidate_index {
+            for (id, _, _, _) in candidate_membership {
                 new_statement_ids.insert(id);
             }
         }
@@ -6111,6 +6137,25 @@ fn verify_predecessor_membership_columns(
             return Err(PackageError::Derivation);
         }
     }
+    for (logical_field, physical_column) in [
+        (&logical.valid_from_field, &physical.valid_from_column),
+        (&logical.valid_until_field, &physical.valid_until_column),
+    ] {
+        match (logical_field, physical_column) {
+            (None, None) => {}
+            (Some(id), Some(column)) => {
+                let validity_field = field(id)?;
+                if validity_field.field_type != FieldTypeSource::Timestamp
+                    || validity_field.encryption.is_some()
+                    || &validity_field.physical_name != column
+                    || names.fields.get(&validity_field.id) != Some(column)
+                {
+                    return Err(PackageError::Derivation);
+                }
+            }
+            _ => return Err(PackageError::Derivation),
+        }
+    }
     Ok(())
 }
 
@@ -7242,6 +7287,8 @@ mod entity_authority_tests {
                     key: "jurisdiction".to_owned(),
                     principal: "name".to_owned(),
                     active: "email".to_owned(),
+                    profiles: Default::default(),
+                    validity: None,
                 });
             }),
             (Code::EntityConsentRequirementsChanged, |entity| {

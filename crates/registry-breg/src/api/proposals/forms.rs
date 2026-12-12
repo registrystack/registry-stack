@@ -37,6 +37,7 @@ pub(in crate::api) async fn add_form(
         id,
         &claims,
         selected.as_deref(),
+        &headers,
         ProposalOperation::Add,
         HttpMethod::Post,
         &correlation,

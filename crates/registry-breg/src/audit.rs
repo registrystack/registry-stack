@@ -17,7 +17,6 @@ use registry_platform_audit::{
 };
 use registry_platform_hooks::delivery::{hook_audit_entry, DeliveryAuditRecord};
 use serde_json::{json, Value};
-#[cfg(test)]
 use uuid::Uuid;
 
 use crate::correlation::RequestCorrelation;
@@ -34,9 +33,32 @@ pub const HOOK_AUDIT_EVENT: &str = "breg.hook-delivery";
 const HOOK_EVENT_REFERENCE_DOMAIN: &str = "breg-hook-event-v1";
 /// Keyed-reference domain of one compiled hook delivery.
 const HOOK_DELIVERY_REFERENCE_DOMAIN: &str = "breg-hook-delivery-v1";
+/// Keyed-reference domain of the party a caller acts for on one request.
+const ACTING_FOR_REFERENCE_DOMAIN: &str = "breg-acting-for-v1";
 /// The process role operator commands append under, beside the runtime's
 /// destination.
 pub const COMPANION_PROCESS_ROLE: &str = "bregctl";
+
+/// One membership row locked to admit a write, projected into the terminal
+/// audit entry as keyed references.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct AuditedMembershipRow {
+    pub record_type: String,
+    pub record_id: Uuid,
+    pub record_revision: i64,
+}
+
+/// Keyed reference for the party named in `Registry-Acting-For`.
+#[doc(hidden)]
+pub fn acting_for_reference(
+    hasher: &AuditKeyHasher,
+    scope: &str,
+    party: Uuid,
+) -> Result<String, RegistryAuditError> {
+    hasher
+        .audit_reference_hash(ACTING_FOR_REFERENCE_DOMAIN, scope, &party.to_string())
+        .map_err(|_| RegistryAuditError::InvalidContext)
+}
 
 /// The keyed reference profile and the audit writer one process audits with.
 ///
@@ -438,6 +460,7 @@ pub(crate) struct HttpRefusalAudit<'a> {
     pub caller_issuer: Option<&'a str>,
     pub selected_access_profile: Option<&'a str>,
     pub purpose_present: bool,
+    pub acting_for: Option<Uuid>,
     pub correlation: &'a RequestCorrelation,
 }
 
@@ -466,6 +489,8 @@ pub(crate) struct TerminalAudit {
     pub record_revision: Option<i64>,
     pub result_count: Option<usize>,
     pub field_set_reference: Option<String>,
+    pub acting_for: Option<Uuid>,
+    pub memberships: Vec<AuditedMembershipRow>,
     pub correlation: RequestCorrelation,
 }
 
@@ -567,6 +592,139 @@ pub(crate) async fn begin_statistics_pre_io_audit(
         None,
     )?;
     begin_attempt(audit, event.correlation, record).await
+}
+
+/// Attempt entry for `GET /v1/acting-for/parties`, which spans all reachable
+/// profiles of the verified person rather than selecting one access profile.
+pub(crate) async fn begin_acting_for_parties_pre_io_audit(
+    audit: &RegistryAudit,
+    expected: &ExpectedRegistryIdentity,
+    claims: &crate::api::VerifiedRequestClaims,
+    correlation: &RequestCorrelation,
+) -> Result<AuditRequest, RegistryAuditError> {
+    let profile = audit.profile();
+    let Some(principal) = claims.principal() else {
+        return Err(RegistryAuditError::InvalidContext);
+    };
+    if !profile_is_keyed(profile) {
+        return Err(RegistryAuditError::InvalidContext);
+    }
+    expected
+        .validate()
+        .map_err(|_| RegistryAuditError::InvalidContext)?;
+    let principal_reference = principal_pseudonym(
+        &profile.key_hasher(),
+        &expected.activation_id,
+        principal,
+        claims.caller_issuer(),
+    )?;
+    let event = PreIoAudit {
+        kind: PreIoAuditKind::Attempt,
+        method: HttpMethod::Get,
+        operation_id: "acting-for.parties.list",
+        target_record: None,
+        refusal_reason: None,
+        correlation,
+    };
+    let mut record = json!({
+        "phase": "attempt",
+        "method": "GET",
+        "operationId": event.operation_id,
+        "requestId": correlation.request_id().to_string(),
+        "traceId": correlation.trace_id().as_str(),
+        "activationId": expected.activation_id,
+        "purposePresent": claims.purpose().is_some(),
+        "principalReference": principal_reference,
+    });
+    let audit_context = RequestAuditContext::from_claims(claims);
+    extend_pre_io_context(
+        &mut record,
+        audit_context.as_ref(),
+        profile,
+        expected,
+        &event,
+        None,
+    )?;
+    begin_attempt(audit, correlation, record).await
+}
+
+/// Terminal entry for `GET /v1/acting-for/parties`.
+pub(crate) fn acting_for_parties_terminal_entry(
+    profile: &AuditProfile,
+    expected: &ExpectedRegistryIdentity,
+    claims: &crate::api::VerifiedRequestClaims,
+    result_count: usize,
+    correlation: RequestCorrelation,
+) -> Result<AuditEntry, RegistryAuditError> {
+    let Some(principal) = claims.principal() else {
+        return Err(RegistryAuditError::InvalidContext);
+    };
+    if !profile_is_keyed(profile) {
+        return Err(RegistryAuditError::InvalidContext);
+    }
+    expected
+        .validate()
+        .map_err(|_| RegistryAuditError::InvalidContext)?;
+    let principal_reference = principal_pseudonym(
+        &profile.key_hasher(),
+        &expected.activation_id,
+        principal,
+        claims.caller_issuer(),
+    )?;
+    let outcome = if result_count == 0 {
+        TerminalAuditOutcome::Empty
+    } else {
+        TerminalAuditOutcome::Returned
+    };
+    let audit_context = RequestAuditContext::from_claims(claims);
+    let context = RequestAuditContext::fields(
+        audit_context.as_ref(),
+        profile,
+        &expected.activation_id,
+        "acting-for.parties.list",
+        Some(true),
+    )?;
+    let mut record = serde_json::Map::from_iter([
+        ("phase".to_owned(), Value::String("terminal".to_owned())),
+        (
+            "outcome".to_owned(),
+            Value::String(
+                match outcome {
+                    TerminalAuditOutcome::Empty => "empty",
+                    _ => "returned",
+                }
+                .to_owned(),
+            ),
+        ),
+        ("method".to_owned(), Value::String("GET".to_owned())),
+        (
+            "operationId".to_owned(),
+            Value::String("acting-for.parties.list".to_owned()),
+        ),
+        (
+            "requestId".to_owned(),
+            Value::String(correlation.request_id().to_string()),
+        ),
+        (
+            "traceId".to_owned(),
+            Value::String(correlation.trace_id().as_str().to_owned()),
+        ),
+        (
+            "activationId".to_owned(),
+            Value::String(expected.activation_id.clone()),
+        ),
+        (
+            "purposePresent".to_owned(),
+            Value::Bool(claims.purpose().is_some()),
+        ),
+        (
+            "principalReference".to_owned(),
+            Value::String(principal_reference),
+        ),
+        ("resultCount".to_owned(), json!(result_count)),
+    ]);
+    record.extend(context);
+    Ok(response_entry(correlation.request_id().to_string(), record))
 }
 
 pub(crate) struct StatisticsTerminalAudit<'a> {
@@ -675,6 +833,10 @@ fn pre_io_record(
         "principalReference": principal_reference,
         "recordReference": record_reference,
     });
+    if let Some(party) = claims.acting_for() {
+        let reference = acting_for_reference(&key_hasher, &expected.activation_id, party)?;
+        record["actingForReference"] = Value::String(reference);
+    }
     extend_pre_io_context(
         &mut record,
         claims.audit_context(),
@@ -829,6 +991,10 @@ fn action_resource_pre_io_record(
         "principalReference": principal_reference,
         "actionId": claims.action_id(),
     });
+    if let Some(party) = claims.acting_for() {
+        let reference = acting_for_reference(&key_hasher, &expected.activation_id, party)?;
+        record["actingForReference"] = Value::String(reference);
+    }
     extend_pre_io_context(
         &mut record,
         claims.audit_context(),
@@ -1035,6 +1201,10 @@ async fn record_http_refusal_audit_inner(
     if let Some(action_id) = event.action_id {
         record.insert("actionId".to_owned(), Value::String(action_id.to_owned()));
     }
+    if let Some(party) = event.acting_for {
+        let reference = acting_for_reference(&key_hasher, &expected.activation_id, party)?;
+        record.insert("actingForReference".to_owned(), Value::String(reference));
+    }
     audit
         .append(response_entry(
             event.correlation.request_id().to_string(),
@@ -1168,6 +1338,37 @@ fn terminal_record(
     terminal: TerminalAudit,
     profile: &AuditProfile,
 ) -> Result<serde_json::Map<String, Value>, RegistryAuditError> {
+    let key_hasher = profile.key_hasher();
+    let acting_for_reference = terminal
+        .acting_for
+        .map(|party| acting_for_reference(&key_hasher, &terminal.package_revision, party))
+        .transpose()?;
+    let memberships =
+        if terminal.outcome != TerminalAuditOutcome::Refused && !terminal.memberships.is_empty() {
+            let mut rows = terminal.memberships;
+            rows.sort();
+            rows.dedup();
+            let projected = rows
+                .into_iter()
+                .map(|row| {
+                    let record_reference = key_hasher
+                        .audit_reference_hash(
+                            "breg-record-v1",
+                            &terminal.package_revision,
+                            &row.record_id.to_string(),
+                        )
+                        .map_err(|_| RegistryAuditError::InvalidContext)?;
+                    Ok(json!({
+                        "recordType": row.record_type,
+                        "recordReference": record_reference,
+                        "recordRevision": row.record_revision,
+                    }))
+                })
+                .collect::<Result<Vec<_>, RegistryAuditError>>()?;
+            Some(Value::Array(projected))
+        } else {
+            None
+        };
     let context = RequestAuditContext::fields(
         terminal.context.as_ref(),
         profile,
@@ -1250,6 +1451,15 @@ fn terminal_record(
             "fieldSetReference".to_owned(),
             Value::String(field_set_reference),
         );
+    }
+    if let Some(acting_for_reference) = acting_for_reference {
+        record.insert(
+            "actingForReference".to_owned(),
+            Value::String(acting_for_reference),
+        );
+    }
+    if let Some(memberships) = memberships {
+        record.insert("memberships".to_owned(), memberships);
     }
     Ok(record)
 }
@@ -1467,6 +1677,8 @@ mod action_terminal_tests {
             record_revision: None,
             result_count: Some(0),
             field_set_reference: None,
+            acting_for: None,
+            memberships: Vec::new(),
             correlation: RequestCorrelation::breg_created(),
         }
     }
@@ -1724,6 +1936,8 @@ mod delegated_actor_audit_tests {
             record_revision: Some(1),
             result_count: None,
             field_set_reference: None,
+            acting_for: None,
+            memberships: Vec::new(),
             correlation: RequestCorrelation::breg_created(),
         }
     }
@@ -1944,6 +2158,50 @@ mod delegated_actor_audit_tests {
                 .key_hasher()
                 .audit_reference_hash("breg-actor-v1", REVISION, ACTOR)
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn acting_for_terminal_records_reference_and_keeps_memberships_to_committed_writes() {
+        let party = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+        let membership_id = Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
+        let row = AuditedMembershipRow {
+            record_type: "membership".to_owned(),
+            record_id: membership_id,
+            record_revision: 4,
+        };
+        let mut committed = terminal(None, TerminalAuditOutcome::Committed);
+        committed.acting_for = Some(party);
+        committed.memberships = vec![row.clone()];
+        let committed_entry = terminal_record(committed, &profile()).expect("committed entry");
+        let hasher = profile().key_hasher();
+        assert_eq!(
+            committed_entry["actingForReference"],
+            acting_for_reference(&hasher, REVISION, party).unwrap()
+        );
+        assert_eq!(
+            committed_entry["memberships"],
+            json!([{
+                "recordType": "membership",
+                "recordReference": hasher.audit_reference_hash("breg-record-v1", REVISION, &membership_id.to_string()).unwrap(),
+                "recordRevision": 4
+            }])
+        );
+        let serialized = Value::Object(committed_entry).to_string();
+        assert!(!serialized.contains(&party.to_string()));
+        assert!(!serialized.contains(&membership_id.to_string()));
+
+        let mut refused = terminal(None, TerminalAuditOutcome::Refused);
+        refused.acting_for = Some(party);
+        refused.memberships = vec![row];
+        let refused_entry = terminal_record(refused, &profile()).expect("refused entry");
+        assert_eq!(
+            refused_entry["actingForReference"],
+            acting_for_reference(&hasher, REVISION, party).unwrap()
+        );
+        assert!(
+            refused_entry.get("memberships").is_none(),
+            "refusals must never record membership rows: {refused_entry:?}"
         );
     }
 }

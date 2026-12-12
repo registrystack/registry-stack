@@ -50,6 +50,7 @@ pub fn immediate(with_steward: bool) -> (CompiledRegistry, CompiledActionInvento
         source["accessProfiles"]["steward"] = steward;
     }
     source["recordTypes"]["membership"]["fields"][0]["target"] = json!("parent");
+    source["recordTypes"]["membership"]["membership"]["profiles"] = json!(["registrar"]);
     source["recordTypes"]["membership"]
         .as_object_mut()
         .unwrap()
@@ -85,6 +86,7 @@ pub fn proposal(mut source: Value, automatic: bool) -> (CompiledRegistry, Compil
     }
     source["recordTypes"]["membership"]["accessRequirements"]["requiredScopes"] =
         json!(["proposal:manage"]);
+    source["recordTypes"]["membership"]["membership"]["profiles"] = json!(["clerk"]);
     source["recordTypes"]["target"]["fields"].as_array_mut().unwrap().push(
         json!({"id":"organization","type":"reference","target":"organization","classification":"internal"}),
     );
@@ -121,5 +123,7 @@ fn boundary(registry: &CompiledRegistry, field: &str) -> CompiledMembershipBound
         membership_key_column: column("organization"),
         principal_column: column("principal"),
         active_column: column("active"),
+        valid_from_column: None,
+        valid_until_column: None,
     }
 }

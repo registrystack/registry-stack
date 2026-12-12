@@ -268,6 +268,7 @@
   "evaluation": "configuration inspection only; credentials and record access are not evaluated",
   "externalViews": [],
   "kind": "BRegAccessExplanation",
+  "membershipSources": [],
   "missingClaims": "missing required direct claims cannot satisfy their row boundary or verified-claim lookup; types and scalar/set shape are listed in claimContract",
   "profileSelection": "one profile per request; selecting its name never grants authority and profiles are not merged",
   "purposeMatching": "one allowed purpose must match; a profile that names none accepts every purpose",

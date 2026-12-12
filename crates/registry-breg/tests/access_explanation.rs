@@ -151,8 +151,7 @@ fn membership_source() -> Value {
     grant["operations"] = json!(["get", "list"]);
     grant["writableFields"] = json!([]);
     grant["rowBoundaries"] = json!([{"field":"organization","membership":"membership"}]);
-    source["recordTypes"]["membership"]["membership"] =
-        json!({"key":"organization","principal":"principal","active":"active"});
+    source["recordTypes"]["membership"]["membership"] = json!({"key":"organization","principal":"principal","active":"active","profiles":["clerk"]});
     source
 }
 
@@ -714,5 +713,386 @@ fn adding_a_membership_entry_to_an_action_target_reads_as_narrowing() {
                 .collect::<Vec<_>>(),
             [expected],
         );
+    }
+}
+
+#[cfg(feature = "tooling")]
+#[test]
+fn explain_access_reports_acting_for_usability_for_single_and_multi_key_grants() {
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    source["recordTypes"]["region"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "regions",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "name", "type": "string", "maximumLength": 80, "classification": "internal"}
+        ]
+    });
+    source["recordTypes"]["region-membership"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "region-memberships",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "region", "type": "reference", "target": "region", "classification": "internal", "required": true},
+            {"id": "principal", "type": "string", "maximumLength": 120, "classification": "internal", "required": true},
+            {"id": "active", "type": "boolean", "classification": "internal", "required": true}
+        ],
+        "membership": {
+            "key": "region",
+            "principal": "principal",
+            "active": "active",
+            "profiles": ["dual-key"]
+        }
+    });
+    source["recordTypes"]["cross-site"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "cross-sites",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "organization", "type": "reference", "target": "organization", "classification": "internal", "required": true},
+            {"id": "region", "type": "reference", "target": "region", "classification": "internal", "required": true},
+            {"id": "label", "type": "string", "maximumLength": 80, "classification": "internal"}
+        ]
+    });
+    source["recordTypes"]["membership"]["membership"]["profiles"] = json!(["member", "dual-key"]);
+    source["accessProfiles"]["dual-key"] = json!({
+        "principalClaim": "sub",
+        "actorKind": "human",
+        "requiredScopes": ["dual:read", "membership:use"],
+        "permissions": {
+            "records": [{
+                "recordType": "cross-site",
+                "operations": ["get", "list"],
+                "rowBoundaries": [
+                    {"field": "organization", "membership": "membership"},
+                    {"field": "region", "membership": "region-membership"}
+                ],
+                "readableFields": ["organization", "region", "label"]
+            }]
+        }
+    });
+
+    let explained = checked_access_explanation(&source);
+    let row_reach = explained["rowReach"].as_array().unwrap();
+    let member = row_reach
+        .iter()
+        .find(|reach| reach["profile"] == "member" && reach["recordType"] == "facility")
+        .unwrap();
+    assert_eq!(
+        member["actingFor"],
+        json!({"keyRecordTypes": ["organization"], "usable": true})
+    );
+
+    let dual = row_reach
+        .iter()
+        .find(|reach| reach["profile"] == "dual-key" && reach["recordType"] == "cross-site")
+        .unwrap();
+    assert_eq!(
+        dual["actingFor"],
+        json!({"keyRecordTypes": ["organization", "region"], "usable": false})
+    );
+
+    let steward = row_reach
+        .iter()
+        .find(|reach| reach["profile"] == "steward" && reach["recordType"] == "facility")
+        .unwrap();
+    assert!(steward.get("actingFor").is_none());
+}
+
+fn checked_access_explanation(source: &Value) -> Value {
+    let compiled = compile(source);
+    let mut explained =
+        serde_json::to_value(registry_breg::access::explain_access(&compiled)).unwrap();
+    explained["apiVersion"] = json!("id.registrystack.org/formats/breg/access-explanation/v2");
+    explained["kind"] = json!("BRegAccessExplanation");
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../products/breg/contracts/explain/AccessExplanation.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .unwrap();
+    assert!(
+        validator.is_valid(&explained),
+        "explain access output must match AccessExplanation.schema.json: {:?}",
+        validator
+            .validate(&explained)
+            .err()
+            .map(|errs| errs.map(|e| e.to_string()).collect::<Vec<_>>())
+    );
+    explained
+}
+
+fn split_target_source() -> Value {
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    source["recordTypes"]["region"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "regions",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "name", "type": "string", "maximumLength": 80, "classification": "internal"}
+        ]
+    });
+    source["recordTypes"]["region-membership"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "region-memberships",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "region", "type": "reference", "target": "region", "classification": "internal", "required": true},
+            {"id": "principal", "type": "string", "maximumLength": 120, "classification": "internal", "required": true},
+            {"id": "active", "type": "boolean", "classification": "internal", "required": true}
+        ],
+        "membership": {
+            "key": "region",
+            "principal": "principal",
+            "active": "active",
+            "profiles": ["split-actor"]
+        }
+    });
+    source["recordTypes"]["regional-note"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "regional-notes",
+        "mutationMode": "mutable",
+        "fields": [
+            {"id": "region", "type": "reference", "target": "region", "classification": "internal", "required": true},
+            {"id": "summary", "type": "string", "maximumLength": 80, "classification": "internal", "required": true}
+        ]
+    });
+    source["recordTypes"]["membership"]["membership"]["profiles"] =
+        json!(["member", "split-actor"]);
+    source["actions"] = json!({
+        "split-immediate": {
+            "execution": {"mode": "immediate"},
+            "inputs": [
+                {"id": "organization", "type": "reference", "target": "organization", "required": true, "classification": "internal"},
+                {"id": "region", "type": "reference", "target": "region", "required": true, "classification": "internal"},
+                {"id": "summary", "type": "string", "maximumLength": 80, "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [
+                    {
+                        "id": "created-facility",
+                        "target": {"recordType": "facility"},
+                        "operation": "create",
+                        "set": {
+                            "organization": {"fromInput": "organization"},
+                            "label": {"fromInput": "summary"}
+                        }
+                    },
+                    {
+                        "id": "created-note",
+                        "target": {"recordType": "regional-note"},
+                        "operation": "create",
+                        "set": {
+                            "region": {"fromInput": "region"},
+                            "summary": {"fromInput": "summary"}
+                        }
+                    }
+                ]
+            }
+        },
+        "split-proposal": {
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": {"type": "none"},
+                    "application": {"mode": "manual"},
+                    "retention": {"mode": "operator-erase"}
+                }
+            },
+            "inputs": [
+                {"id": "organization", "type": "reference", "target": "organization", "required": true, "classification": "internal"},
+                {"id": "region", "type": "reference", "target": "region", "required": true, "classification": "internal"},
+                {"id": "summary", "type": "string", "maximumLength": 80, "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [
+                    {
+                        "id": "created-facility",
+                        "target": {"recordType": "facility"},
+                        "operation": "create",
+                        "set": {
+                            "organization": {"fromInput": "organization"},
+                            "label": {"fromInput": "summary"}
+                        }
+                    },
+                    {
+                        "id": "created-note",
+                        "target": {"recordType": "regional-note"},
+                        "operation": "create",
+                        "set": {
+                            "region": {"fromInput": "region"},
+                            "summary": {"fromInput": "summary"}
+                        }
+                    }
+                ]
+            }
+        }
+    });
+    source["accessProfiles"]["split-actor"] = json!({
+        "principalClaim": "sub",
+        "actorKind": "human",
+        "requiredScopes": ["split:act", "membership:use"],
+        "permissions": {
+            "actions": [
+                {
+                    "action": "split-immediate",
+                    "operations": ["invoke"],
+                    "targets": [
+                        {
+                            "recordType": "organization",
+                            "rowBoundaries": [{"field": "id", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "region",
+                            "rowBoundaries": [{"field": "id", "membership": "region-membership"}]
+                        },
+                        {
+                            "recordType": "facility",
+                            "rowBoundaries": [{"field": "organization", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "regional-note",
+                            "rowBoundaries": [{"field": "region", "membership": "region-membership"}]
+                        }
+                    ],
+                    "results": ["created-facility", "created-note"]
+                },
+                {
+                    "action": "split-proposal",
+                    "operations": ["start"],
+                    "targets": [
+                        {
+                            "recordType": "organization",
+                            "rowBoundaries": [{"field": "id", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "region",
+                            "rowBoundaries": [{"field": "id", "membership": "region-membership"}]
+                        },
+                        {
+                            "recordType": "facility",
+                            "rowBoundaries": [{"field": "organization", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "regional-note",
+                            "rowBoundaries": [{"field": "region", "membership": "region-membership"}]
+                        }
+                    ]
+                }
+            ],
+            "proposals": [
+                {
+                    "action": "split-proposal",
+                    "party": "owner",
+                    "operations": ["get", "list", "submit", "apply"],
+                    "targets": [
+                        {
+                            "recordType": "organization",
+                            "rowBoundaries": [{"field": "id", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "region",
+                            "rowBoundaries": [{"field": "id", "membership": "region-membership"}]
+                        },
+                        {
+                            "recordType": "facility",
+                            "rowBoundaries": [{"field": "organization", "membership": "membership"}]
+                        },
+                        {
+                            "recordType": "regional-note",
+                            "rowBoundaries": [{"field": "region", "membership": "region-membership"}]
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+
+    source
+}
+
+#[test]
+fn explain_access_computes_acting_for_across_all_action_and_proposal_targets() {
+    let explained = checked_access_explanation(&split_target_source());
+    let row_reach = explained["rowReach"].as_array().unwrap();
+    for (surface, action_id) in [
+        ("action_target", "split-immediate"),
+        ("action_target", "split-proposal"),
+        ("proposal_target", "split-proposal"),
+    ] {
+        for target_type in ["facility", "regional-note"] {
+            let entry = row_reach
+                .iter()
+                .find(|reach| {
+                    reach["surface"] == surface
+                        && reach["profile"] == "split-actor"
+                        && reach["recordType"] == target_type
+                        && reach["sourcePath"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(&format!("actions[id={action_id}]")))
+                })
+                .unwrap_or_else(|| {
+                    panic!("missing rowReach entry for {surface} {action_id} {target_type}")
+                });
+            assert_eq!(
+                entry["actingFor"],
+                json!({"keyRecordTypes": ["organization", "region"], "usable": false}),
+                "grant spanning organization and region targets must report usable: false on {surface} {action_id} {target_type}"
+            );
+        }
+    }
+}
+
+#[test]
+fn explain_access_names_targets_without_membership_on_mixed_acting_for_grants() {
+    let mut source = split_target_source();
+    let permissions = &mut source["accessProfiles"]["split-actor"]["permissions"];
+    let targets = json!([
+        {"recordType": "regional-note", "rowBoundaries": "unrestricted"},
+        {"recordType": "region", "rowBoundaries": [{"field": "name", "claim": "sub", "operator": "equals"}]},
+        {"recordType": "facility", "rowBoundaries": [{"field": "label", "value": "north", "operator": "equals"}]},
+        {"recordType": "organization", "rowBoundaries": [{"field": "id", "membership": "membership"}]}
+    ]);
+    for kind in ["actions", "proposals"] {
+        for grant in permissions[kind].as_array_mut().unwrap() {
+            grant["targets"] = targets.clone();
+        }
+    }
+
+    let explained = checked_access_explanation(&source);
+    let rows = explained["rowReach"].as_array().unwrap();
+    for (surface, grants) in [("action_target", 2), ("proposal_target", 1)] {
+        let entries: Vec<_> = rows
+            .iter()
+            .filter(|row| row["surface"] == surface && row["profile"] == "split-actor")
+            .collect();
+        assert_eq!(entries.len(), grants * targets.as_array().unwrap().len());
+        for entry in entries {
+            assert_eq!(
+                entry["actingFor"],
+                json!({
+                    "keyRecordTypes": ["organization"],
+                    "usable": false,
+                    "unboundedTargets": ["facility", "region", "regional-note"]
+                }),
+                "{entry}"
+            );
+        }
     }
 }

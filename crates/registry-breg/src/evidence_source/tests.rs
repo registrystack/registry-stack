@@ -532,8 +532,7 @@ fn membership_project() -> Value {
             {"id":"active","type":"boolean","classification":"internal"},
             {"id":"other-active","type":"boolean","classification":"internal"}]}))
     ]);
-    source["recordTypes"]["membership"]["membership"] =
-        json!({"key":"organization","principal":"principal","active":"active"});
+    source["recordTypes"]["membership"]["membership"] = json!({"key":"organization","principal":"principal","active":"active","profiles":["evidence-source"]});
     let grant = &mut source["accessProfiles"]["evidence-source"]["permissions"]["records"][0];
     grant["rowBoundaries"]
         .as_array_mut()

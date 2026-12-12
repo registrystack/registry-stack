@@ -1265,6 +1265,15 @@ impl MutationTransaction {
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+        if let Some(party) = request.claims.acting_for() {
+            membership::verify_record_acting_for_held(
+                transaction.transaction(),
+                &request.plan.entity,
+                request.claims.access_profile(),
+                party,
+            )
+            .await?;
+        }
         let timer_staging = begin_record_timer_staging(
             transaction.transaction(),
             std::iter::once(&request.plan.entity),
@@ -1328,6 +1337,8 @@ impl MutationTransaction {
                     },
                     result_count: None,
                     field_set_reference: None,
+                    acting_for: request.claims.acting_for(),
+                    memberships: Vec::new(),
                     correlation: request.correlation.clone(),
                 },
             )?;
@@ -1477,6 +1488,8 @@ impl MutationTransaction {
             record_id: current.record_uuid,
             record_revision: current.record_revision,
         }];
+        let change_context = ChangeContext::attach_acting_for(None, request.claims.acting_for())
+            .map_err(|_| MutationError::InvalidRequest)?;
         allocate_revision_commit(
             transaction.transaction(),
             CommitAllocation {
@@ -1485,7 +1498,7 @@ impl MutationTransaction {
                     actor_reference: &binding.principal_reference,
                     request_reference: &binding.request_reference,
                 },
-                change_context: None,
+                change_context: change_context.as_ref(),
                 members: &members,
             },
         )
@@ -1509,6 +1522,10 @@ impl MutationTransaction {
                 record_revision: Some(current.record_revision),
                 result_count: None,
                 field_set_reference: None,
+                acting_for: request.claims.acting_for(),
+                memberships: membership
+                    .as_ref()
+                    .map_or_else(Vec::new, RecordMembership::audited_memberships),
                 correlation: request.correlation.clone(),
             },
         )?;
@@ -1561,6 +1578,7 @@ impl MutationTransaction {
         run: &crate::ingestion_store::IngestionRunRecord,
         chunk_index: i64,
         reason: crate::ingestion_store::IngestionBlockedReason,
+        acting_for_reference: Option<&str>,
         correlation: &RequestCorrelation,
     ) -> Result<(IngestionRefusal, Option<Value>), MutationError> {
         let (outcome, refusal) = match reason {
@@ -1598,6 +1616,7 @@ impl MutationTransaction {
             &audited_run,
             &self.expected.package_digest,
             &run.created_principal_reference,
+            acting_for_reference,
             Some(&correlation.request_id().to_string()),
         );
         Ok((refusal, Some(blocked_record)))
@@ -1643,6 +1662,15 @@ impl MutationTransaction {
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+        if let Some(party) = request.claims.acting_for() {
+            membership::verify_record_acting_for_held(
+                transaction.transaction(),
+                &request.plan.entity,
+                request.claims.access_profile(),
+                party,
+            )
+            .await?;
+        }
         // Participating writers acquire timer control immediately after the
         // registry activation lock, before ingestion-run/import parents or
         // any Record row. Exact receipt/idempotency replay still takes this
@@ -1661,6 +1689,19 @@ impl MutationTransaction {
         // digest refuses divergent bytes, and a changed active package blocks
         // the run instead of reinterpreting the remaining source bytes.
         let mut ingestion_run = None;
+        let ingestion_acting_for_reference = request
+            .claims
+            .acting_for()
+            .filter(|_| request.ingestion.is_some())
+            .map(|party| {
+                crate::audit::acting_for_reference(
+                    &self.audit.profile().key_hasher(),
+                    &self.expected.activation_id,
+                    party,
+                )
+                .map_err(|_| MutationError::Unavailable)
+            })
+            .transpose()?;
         if let Some(chunk_binding) = request.ingestion {
             if !chunk_binding.shape_is_valid() {
                 return Err(MutationError::InvalidRequest);
@@ -1714,6 +1755,7 @@ impl MutationTransaction {
                         &run,
                         chunk_binding.chunk_index,
                         &run.created_principal_reference,
+                        ingestion_acting_for_reference.as_deref(),
                         Some(&request.correlation.request_id().to_string()),
                     )
                 });
@@ -1768,6 +1810,7 @@ impl MutationTransaction {
                         &run,
                         chunk_binding.chunk_index,
                         crate::ingestion_store::IngestionBlockedReason::ActivePackageChanged,
+                        ingestion_acting_for_reference.as_deref(),
                         &request.correlation,
                     )
                     .await?;
@@ -1815,6 +1858,7 @@ impl MutationTransaction {
                             &run,
                             chunk_binding.chunk_index,
                             crate::ingestion_store::IngestionBlockedReason::ImportAuthorityClosed,
+                            ingestion_acting_for_reference.as_deref(),
                             &request.correlation,
                         )
                         .await?;
@@ -1941,6 +1985,8 @@ impl MutationTransaction {
                     record_revision: None,
                     result_count: Some(usize::from(result_count)),
                     field_set_reference: None,
+                    acting_for: request.claims.acting_for(),
+                    memberships: Vec::new(),
                     correlation: request.correlation.clone(),
                 },
             )?;
@@ -2168,6 +2214,11 @@ impl MutationTransaction {
         .await?;
         let result_count =
             u16::try_from(held_items.len()).map_err(|_| MutationError::Unavailable)?;
+        let change_context = ChangeContext::attach_acting_for(
+            request.change_context.as_ref(),
+            request.claims.acting_for(),
+        )
+        .map_err(|_| MutationError::InvalidRequest)?;
         let committed = allocate_revision_commit(
             transaction.transaction(),
             CommitAllocation {
@@ -2176,7 +2227,7 @@ impl MutationTransaction {
                     actor_reference: &binding.principal_reference,
                     request_reference: &binding.request_reference,
                 },
-                change_context: request.change_context.as_ref(),
+                change_context: change_context.as_ref(),
                 members: &commit_members,
             },
         )
@@ -2207,6 +2258,10 @@ impl MutationTransaction {
                 record_revision: None,
                 result_count: Some(usize::from(result_count)),
                 field_set_reference: None,
+                acting_for: request.claims.acting_for(),
+                memberships: membership
+                    .as_ref()
+                    .map_or_else(Vec::new, RecordMembership::audited_memberships),
                 correlation: request.correlation.clone(),
             },
         )?;
@@ -2266,6 +2321,7 @@ impl MutationTransaction {
                 &audited_run,
                 &self.expected.package_digest,
                 &chunk_binding.created_principal_reference,
+                ingestion_acting_for_reference.as_deref(),
                 Some(&request.correlation.request_id().to_string()),
             ));
         }
@@ -2557,6 +2613,8 @@ impl std::fmt::Debug for ProposalGuardFailure {
 /// still Apply.
 #[derive(Clone, Copy)]
 pub(crate) enum ApplicationRefusal {
+    Outside,
+    Transfer,
     Rebase,
     Revise,
 }
@@ -2568,12 +2626,42 @@ impl ApplicationRefusal {
                 Some(Self::Rebase)
             }
             MutationError::ProposalUniqueConflict => Some(Self::Revise),
+            MutationError::ActingForTargetOutsideParty => Some(Self::Outside),
+            MutationError::ActingForTransferRefused => Some(Self::Transfer),
             _ => None,
+        }
+    }
+
+    pub(crate) fn from_storage(reason: &str) -> Option<Self> {
+        match reason {
+            "application-rebase" => Some(Self::Rebase),
+            "application-refused" => Some(Self::Revise),
+            "target-outside-party" => Some(Self::Outside),
+            "transfer-refused" => Some(Self::Transfer),
+            _ => None,
+        }
+    }
+
+    fn status(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Rebase => ("application-refused", "rebase"),
+            Self::Revise => ("application-refused", "revise"),
+            Self::Outside | Self::Transfer => (self.storage_code(), "cancel"),
+        }
+    }
+
+    fn party_error(self) -> Option<MutationError> {
+        match self {
+            Self::Outside => Some(MutationError::ActingForTargetOutsideParty),
+            Self::Transfer => Some(MutationError::ActingForTransferRefused),
+            Self::Rebase | Self::Revise => None,
         }
     }
 
     pub(crate) fn storage_code(self) -> &'static str {
         match self {
+            Self::Outside => "target-outside-party",
+            Self::Transfer => "transfer-refused",
             Self::Rebase => "application-rebase",
             Self::Revise => "application-refused",
         }
@@ -2609,6 +2697,12 @@ pub enum MutationError {
     WriteOutsideBoundary,
     #[error("the resulting record is outside the selected access profile's row boundary")]
     MembershipWriteOutsideBoundary,
+    #[error(
+        "the caller does not hold an active membership for the party named in Registry-Acting-For"
+    )]
+    ActingForNotHeld,
+    #[error("Registry-Acting-For does not apply to this request")]
+    ActingForNotApplicable,
     #[error("mutation precondition failed")]
     PreconditionFailed,
     #[error("mutation precondition failed")]
@@ -2619,6 +2713,10 @@ pub enum MutationError {
     /// ordinary precondition problem, but records Rebase as its recovery.
     #[error("mutation precondition failed")]
     ProposalTargetChanged,
+    #[error("the change reaches a record outside the party it acts for")]
+    ActingForTargetOutsideParty,
+    #[error("the change moves a record away from the party it acts for")]
+    ActingForTransferRefused,
     /// Internal cause only. HTTP must retain the generic precondition refusal
     /// unless a fresh, ordinary authorized GET safely confirms the failed guard.
     #[error("mutation precondition failed")]
@@ -2632,6 +2730,8 @@ pub enum MutationError {
     ProposalReviewResultMismatch,
     #[error("mutation conflicts with current state")]
     Conflict,
+    #[error("membership validity window overlaps an active row")]
+    MembershipValidityOverlap,
     /// A Proposal application reached a PostgreSQL unique constraint. The
     /// public problem stays the generic value-free mutation conflict, while
     /// the Proposal controller may durably close this exact Apply attempt.
@@ -2730,6 +2830,15 @@ pub enum MutationError {
     PackagePinMismatch(registry_platform_config::blocks::PackageDigestMismatch),
 }
 
+impl From<crate::acting_for::PartyScopeViolation> for MutationError {
+    fn from(error: crate::acting_for::PartyScopeViolation) -> Self {
+        match error {
+            crate::acting_for::PartyScopeViolation::Outside => Self::ActingForTargetOutsideParty,
+            crate::acting_for::PartyScopeViolation::Transfer => Self::ActingForTransferRefused,
+        }
+    }
+}
+
 impl MutationError {
     /// The check a refused caller failed, for the operator only. `None` for an
     /// error that does not refuse the caller. The match names every variant,
@@ -2741,11 +2850,14 @@ impl MutationError {
             Self::AuthorizationRefused(check) => Some(*check),
             Self::WriteOutsideBoundary => Some(FailedCheck::RowBoundary),
             Self::ProposalSubjectNotCaller => Some(FailedCheck::Ownership),
-            Self::MembershipWriteOutsideBoundary => Some(FailedCheck::Membership),
+            Self::MembershipWriteOutsideBoundary | Self::ActingForNotHeld => {
+                Some(FailedCheck::Membership)
+            }
             Self::FieldGuardFailed { .. } | Self::ProposalGuardFailed(_) => {
                 Some(FailedCheck::ActionGuard)
             }
             Self::InvalidRequest
+            | Self::ActingForNotApplicable
             | Self::InvalidRequestAt(_)
             | Self::InvalidTimerWindow { .. }
             | Self::PreconditionFailed
@@ -2754,8 +2866,11 @@ impl MutationError {
             | Self::ProposalTargetChanged
             | Self::ProposalReviewResultMismatch
             | Self::Conflict
+            | Self::MembershipValidityOverlap
             | Self::ProposalUniqueConflict
             | Self::ProposalRejected
+            | Self::ActingForTargetOutsideParty
+            | Self::ActingForTransferRefused
             | Self::ProposalSubjectChanged
             | Self::ProposalMessageLimitReached
             | Self::AttachmentSlotWriteOnce
@@ -5135,12 +5250,22 @@ fn map_database_error(error: tokio_postgres::Error) -> MutationError {
         {
             MutationError::RetryableConflict
         }
+        Some(code) if code == &SqlState::EXCLUSION_VIOLATION => {
+            if error
+                .as_db_error()
+                .and_then(|db| db.constraint())
+                .is_some_and(|name| name.starts_with("breg_membership_window_"))
+            {
+                MutationError::MembershipValidityOverlap
+            } else {
+                MutationError::Conflict
+            }
+        }
         Some(code)
             if code == &SqlState::UNIQUE_VIOLATION
                 || code == &SqlState::FOREIGN_KEY_VIOLATION
                 || code == &SqlState::CHECK_VIOLATION
-                || code == &SqlState::NOT_NULL_VIOLATION
-                || code == &SqlState::EXCLUSION_VIOLATION =>
+                || code == &SqlState::NOT_NULL_VIOLATION =>
         {
             MutationError::Conflict
         }

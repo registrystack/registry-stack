@@ -79,11 +79,31 @@ fn source(membership: bool) -> Value {
                     "proposals":[{"action":"correct-name","operations":["get","edit","submit","get-review-context"],
                         "party":"owner","readableInputs":["target","value"],"readableContextFields":["currentName","proposedName"],"targets":targets}]}}}});
     if membership {
-        source["recordTypes"]["membership"]["membership"] =
-            json!({"key":"organization","principal":"principal","active":"active"});
+        source["recordTypes"]["membership"]["membership"] = json!({"key":"organization","principal":"principal","active":"active","profiles":["clerk","task-reviewer"]});
         separate_membership_admin(&mut source);
     }
     source
+}
+
+/// Remove a profile from the project and from the membership source that
+/// lists it, so the source keeps naming only declared profiles.
+fn remove_profile(project: &mut Value, id: &str) {
+    project["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove(id);
+    project["recordTypes"]["membership"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|profile| profile != id);
+}
+
+/// List a profile on the membership source its grants are bounded by.
+fn list_membership_profile(project: &mut Value, id: &str) {
+    project["recordTypes"]["membership"]["membership"]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(id));
 }
 
 /// A profile bounded through `membership` cannot also write it, so a
@@ -1989,6 +2009,7 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
             "operations":["get","get-task-grant-context"],"party":"owner",
             "readableContextFields":["changes","currentName","proposedName"],
             "targets":[{"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]}]}]}}));
+    list_membership_profile(&mut source, "task-context");
     let fixture =
         client_http::ClientFixture::start_with_mutations(compile(source), clerk(), |service| {
             service.with_review_result_source(review_binding())
@@ -2790,8 +2811,9 @@ async fn frozen_changes_inspection_covers_patch_and_create_without_applying_or_r
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review_context_checks_each_frozen_membership_and_saved_document() {
     let mut project = source(true);
+    remove_profile(&mut project, "task-reviewer");
+    list_membership_profile(&mut project, "member-review");
     let profiles = project["accessProfiles"].as_object_mut().unwrap();
-    profiles.remove("task-reviewer");
     let clerk_permissions = &mut profiles.get_mut("clerk").unwrap()["permissions"];
     clerk_permissions["actions"][0]["targets"]
         .as_array_mut()
@@ -3023,10 +3045,7 @@ async fn attachment_membership_accounting_requires_accepted_refusal_audit() {
     }
 
     let mut project = source(true);
-    project["accessProfiles"]
-        .as_object_mut()
-        .unwrap()
-        .remove("task-reviewer");
+    remove_profile(&mut project, "task-reviewer");
     // A submitted Create checks membership against the frozen after-image.
     // Loading an existing target can return a generic 412 before that probe.
     let action = &mut project["actions"]["correct-name"];
@@ -3171,10 +3190,7 @@ async fn attachment_membership_accounting_requires_accepted_refusal_audit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn submitted_create_membership_controls_attachments_answers_and_commands() {
     let mut project = source(true);
-    project["accessProfiles"]
-        .as_object_mut()
-        .unwrap()
-        .remove("task-reviewer");
+    remove_profile(&mut project, "task-reviewer");
     project["reviewAuthorities"] =
         json!({"casework":{"protocol":"id.registrystack.org/protocols/review/v1"}});
     let action = &mut project["actions"]["correct-name"];
@@ -3213,6 +3229,7 @@ async fn submitted_create_membership_controls_attachments_answers_and_commands()
         "permissions":{"proposals":[{"action":"correct-name","operations":["get-task-grant-context"],
             "readableContextFields":["proposedName"],"targets":targets}]}
     });
+    list_membership_profile(&mut project, "task-context");
     let fixture = client_http::ClientFixture::start_with_mutations(
         compile(project),
         human_clerk(),
@@ -3777,8 +3794,7 @@ async fn record_history_omits_the_proposal_from_a_profile_without_a_proposal_gra
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn record_history_rechecks_proposal_membership_without_hiding_the_revision() {
     let mut project = link_source();
-    project["recordTypes"]["membership"]["membership"] =
-        json!({"key":"organization","principal":"principal","active":"active"});
+    project["recordTypes"]["membership"]["membership"] = json!({"key":"organization","principal":"principal","active":"active","profiles":["clerk"]});
     let clerk_permissions = &mut project["accessProfiles"]["clerk"]["permissions"];
     clerk_permissions["proposals"][0]["targets"][0]["rowBoundaries"]
         .as_array_mut()
@@ -4749,4 +4765,286 @@ async fn an_identity_only_token_reaches_only_its_own_rows_when_anyone_can_sign_u
     assert_eq!(problem["code"], "write.outside-boundary");
 
     fixture.finish().await;
+}
+
+/// Send with an optional `Registry-Acting-For` header.
+async fn send_for(
+    http: &client_http::ClientHttp,
+    method: Method,
+    path: &str,
+    body: Value,
+    key: Option<&str>,
+    etag: Option<&str>,
+    party: Option<&str>,
+) -> (StatusCode, Value, Option<String>) {
+    let mut request = reqwest::Client::new()
+        .request(method, format!("{}{path}", http.base_url))
+        .header("content-type", "application/json");
+    if let Some(key) = key {
+        request = request.header("idempotency-key", key);
+    }
+    if let Some(etag) = etag {
+        request = request.header("if-match", etag);
+    }
+    if let Some(party) = party {
+        request = request.header("registry-acting-for", party);
+    }
+    if !body.is_null() {
+        request = request.json(&body);
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let etag = response
+        .headers()
+        .get("etag")
+        .map(|value| value.to_str().unwrap().to_owned());
+    let value = response.json::<Value>().await.unwrap_or(Value::Null);
+    (status, value, etag)
+}
+
+#[tokio::test]
+async fn party_recorded_proposal_serves_asks_forms_and_additions_to_the_named_party_only() {
+    let mut project = source(true);
+    remove_profile(&mut project, "task-reviewer");
+    project["reviewAuthorities"] =
+        json!({"casework":{"protocol":"id.registrystack.org/protocols/review/v1"}});
+    let action = &mut project["actions"]["correct-name"];
+    action.as_object_mut().unwrap().remove("commitGuards");
+    action["inputs"][0] = json!({"id":"organization","type":"reference","target":"organization",
+        "required":true,"classification":"internal"});
+    action["plan"]["effects"] = json!([{
+        "id":"record","target":{"recordType":"target"},"operation":"create",
+        "set":{"name":{"fromInput":"value"},"jurisdiction":{"value":"zone-a"},
+            "organization":{"fromInput":"organization"}}
+    }]);
+    let proposal = &mut action["execution"]["proposal"];
+    proposal["review"] = json!({"type":"required","authority":"casework","source":"proposal-security",
+        "policy":{"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))}});
+    proposal["reviewContext"]["fields"] = json!({"proposedName":{"type":"input","input":"value"}});
+    proposal["additions"] = json!({"id":"other","maximumBytes":64,"maximumCount":3,
+        "contentTypes":["text/plain"],"classification":"restricted"});
+    proposal["additionalForms"] = json!({"household-details":{"maximumCount":1,
+        "inputs":[{"id":"household-size","type":"int64","required":true,"classification":"restricted"}]}});
+    let targets = json!([
+        {"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]},
+        {"recordType":"organization","rowBoundaries":[{"field":"id","membership":"membership"}]}
+    ]);
+    let permissions = &mut project["accessProfiles"]["clerk"]["permissions"];
+    permissions["actions"][0]["targets"] = targets.clone();
+    permissions["proposals"][0] = json!({
+        "action":"correct-name","party":"owner","targets":targets,
+        "operations":["get","list","edit","submit","answer","add"],
+        "readableInputs":["organization","value"],
+        "readableAttachments":["other"],"writableAttachments":["other"],
+        "readableForms":["household-details"],"writableForms":["household-details"]
+    });
+    let fixture = client_http::ClientFixture::start_with_mutations(
+        compile(project),
+        human_clerk(),
+        |service| service.with_review_result_source(review_binding()),
+    )
+    .await;
+    let party_a = create(
+        &fixture.http,
+        "organizations",
+        json!({"name":"Unit A"}),
+        "party-a",
+    )
+    .await;
+    let party_b = create(
+        &fixture.http,
+        "organizations",
+        json!({"name":"Unit B"}),
+        "party-b",
+    )
+    .await;
+    for (party, key) in [(&party_a, "party-a-member"), (&party_b, "party-b-member")] {
+        create(
+            &fixture.http,
+            "memberships",
+            json!({"organization":party,"principal":"author","active":true}),
+            key,
+        )
+        .await;
+    }
+    let (status, draft, etag) = send_for(
+        &fixture.http,
+        Method::POST,
+        "/v1/actions/correct-name/proposals?accessProfile=clerk",
+        json!({"input":{"organization":party_a,"value":"Proposed"}}),
+        Some("party-start"),
+        None,
+        Some(&party_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{draft}");
+    assert_eq!(draft["actingFor"], party_a.as_str());
+    let id = uuid::Uuid::parse_str(draft["id"].as_str().unwrap()).unwrap();
+    let base = format!("/v1/proposals/{id}");
+    let (status, submitted, _) = send_for(
+        &fixture.http,
+        Method::POST,
+        &format!("{base}/submit?accessProfile=clerk"),
+        json!({}),
+        Some("party-submit"),
+        etag.as_deref(),
+        Some(&party_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{submitted}");
+    // Install the synthetic review acceptance and a mirrored ask, as the
+    // attachment test above does.
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT create_request,expected_policy,expected_submission_digest
+         FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let create_request: registry_review_client::ReviewCreateRequest =
+        serde_json::from_value(row.get(0)).unwrap();
+    let accepted = registry_review_client::ReviewRequestAccepted {
+        request_id: uuid::Uuid::new_v4(),
+        subject: create_request.subject,
+        policy: serde_json::from_value(row.get(1)).unwrap(),
+        submission_digest: registry_review_client::SubmissionDigest::parse(
+            row.get::<_, String>(2).as_str(),
+        )
+        .unwrap(),
+    };
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+         SET state='accepted',accepted_binding=$1 WHERE proposal_id=$2",
+            &[&serde_json::to_value(&accepted).unwrap(), &id],
+        )
+        .await
+        .unwrap();
+    let as_of = chrono::Utc::now();
+    let ask = uuid::Uuid::new_v4();
+    fixture.database.admin.execute(
+        "INSERT INTO registry_internal.registry_proposal_review_asks
+         (authority,review_request_id,ask_id,action_id,proposal_id,submission_version,text,wants,asked_at,asked_at_wire,state)
+         VALUES ('casework',$1,$2,'correct-name',$3,1,'Synthetic question',$4,$5,$6,'open')",
+        &[&accepted.request_id,&ask,&id,&json!([{"kind":"answer"}]),&as_of,&as_of.to_rfc3339()]
+    ).await.unwrap();
+
+    let get = |party: Option<String>| {
+        let http = &fixture.http;
+        let path = format!("{base}?accessProfile=clerk");
+        async move {
+            send_for(
+                http,
+                Method::GET,
+                &path,
+                Value::Null,
+                None,
+                None,
+                party.as_deref(),
+            )
+            .await
+        }
+    };
+    // Without the header, or for another party, the Proposal stays concealed.
+    for party in [None, Some(party_b.clone())] {
+        let (status, hidden, etag) = get(party).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{hidden}");
+        assert_eq!(hidden["code"], "resource.not-found");
+        assert!(etag.is_none());
+    }
+    // With the recorded party, the ask, the additional form and the addition
+    // slot appear with their write links.
+    let (status, value, _) = get(Some(party_a.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let answer = &value["asks"][0]["links"]["answer"];
+    assert!(answer.is_object(), "{value}");
+    assert!(
+        value["additionalForms"]["household-details"]["links"]["add"].is_object(),
+        "{value}"
+    );
+    assert!(
+        value["additions"]["other"]["links"]["add"].is_object(),
+        "{value}"
+    );
+
+    let answer_path = format!("{base}/asks/{ask}/answer?accessProfile=clerk");
+    let answer_etag = answer["ifMatch"].as_str().unwrap().to_owned();
+    for (party, key) in [(None, "answer-none"), (Some(party_b.as_str()), "answer-b")] {
+        let (status, refused, _) = send_for(
+            &fixture.http,
+            Method::POST,
+            &answer_path,
+            json!({"text":"Synthetic answer"}),
+            Some(key),
+            Some(&answer_etag),
+            party,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+        assert_eq!(refused["code"], "resource.not-found");
+    }
+    let (status, answered, _) = send_for(
+        &fixture.http,
+        Method::POST,
+        &answer_path,
+        json!({"text":"Synthetic answer"}),
+        Some("answer-a"),
+        Some(&answer_etag),
+        Some(&party_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+
+    let (status, value, _) = get(Some(party_a.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let form_etag = value["additionalForms"]["household-details"]["links"]["add"]["ifMatch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, added, _) = send_for(
+        &fixture.http,
+        Method::POST,
+        &format!("{base}/additional-forms/household-details?accessProfile=clerk"),
+        json!({"input":{"householdSize":4}}),
+        Some("form-a"),
+        Some(&form_etag),
+        Some(&party_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+
+    let (status, value, _) = get(Some(party_a.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let addition_etag = value["additions"]["other"]["links"]["add"]["ifMatch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{}{base}/additions/other?accessProfile=clerk",
+            fixture.http.base_url
+        ))
+        .header("if-match", &addition_etag)
+        .header("idempotency-key", "addition-a")
+        .header("registry-acting-for", &party_a)
+        .header("content-type", "text/plain")
+        .body("Synthetic document")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let value: Value = response.json().await.unwrap();
+    assert_eq!(
+        value["additions"]["other"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "{value}"
+    );
 }

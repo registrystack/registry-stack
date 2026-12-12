@@ -47,6 +47,7 @@ pub enum BRegRecoveryHint {
     Revise,
     Retry,
     Rebase,
+    Cancel,
     CorrectInput,
     ReceiptOnly,
 }
@@ -60,6 +61,8 @@ pub enum BRegAvailabilityReason {
     ReviewEnded,
     StaleRevision,
     PackageChanged,
+    TargetOutsideParty,
+    TransferRefused,
     DependencyOutage,
     InvalidInput,
     AlreadyApplied,
@@ -211,6 +214,8 @@ pub enum BRegProposalApplicationReason {
     DependencyOutage,
     LeaseExpired,
     ApplicationRefused,
+    TargetOutsideParty,
+    TransferRefused,
     AttemptsExhausted,
 }
 /// What a caller does about application progress. Review outcomes are
@@ -222,6 +227,7 @@ pub enum BRegApplicationRecoveryHint {
     Revise,
     Retry,
     Rebase,
+    Cancel,
     CorrectInput,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -546,6 +552,9 @@ pub struct BRegProposalReviewResult {
 pub struct BRegProposalSubmission {
     pub id: String,
     pub action_id: String,
+    /// The party the Proposal recorded at Start, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<String>,
     pub submission_version: u32,
     pub current: bool,
     pub effect_digest: String,
@@ -680,6 +689,8 @@ pub struct BRegProposal {
     turn: Option<BRegProposalTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     party_role: Option<BRegProposalPartyRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acting_for: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -716,6 +727,15 @@ impl BRegProposal {
     pub const fn party_role(&self) -> Option<BRegProposalPartyRole> {
         self.party_role
     }
+
+    /// The party named with `Registry-Acting-For` when the Proposal was
+    /// started. `None` when Start named no party.
+    #[must_use]
+    pub fn acting_for(&self) -> Option<Uuid> {
+        self.acting_for
+            .as_deref()
+            .and_then(|party| Uuid::parse_str(party).ok())
+    }
     /// Only input fields explicitly disclosed to the selected caller profile.
     pub fn input(&self) -> Option<&serde_json::Map<String, Value>> {
         self.input.as_ref()
@@ -749,6 +769,10 @@ impl BRegProposal {
 
     fn validate(&self) -> Result<(), BaseRegistryClientError> {
         if !canonical_proposal_id(&self.id)
+            || self
+                .acting_for
+                .as_deref()
+                .is_some_and(|party| !canonical_proposal_id(party))
             || self.submission_version == 0
             || self.revision == 0
             || self.state == BRegProposalState::Submitted && self.effect_digest.is_none()
@@ -2200,6 +2224,7 @@ impl BaseRegistryClient {
                 .map_err(|_| refusal())?;
         if submission.id != proposal.id
             || submission.action_id != proposal.action_id
+            || submission.acting_for != proposal.acting_for
             || submission.submission_version != version
             || !digest(&submission.effect_digest)
             // A submission's frozen effects never change, so the current one
@@ -2442,7 +2467,9 @@ fn valid_application_shape(
     recovery: Option<BRegApplicationRecoveryHint>,
     automatic_retry: Option<&BRegProposalAutomaticRetry>,
 ) -> bool {
-    use BRegProposalApplicationReason::{DependencyOutage, LeaseExpired, PackageChanged};
+    use BRegProposalApplicationReason::{
+        DependencyOutage, LeaseExpired, PackageChanged, TargetOutsideParty, TransferRefused,
+    };
     use BRegProposalApplicationState::{
         Applied, Applying, AwaitingReview, Blocked, Cancelled, Pending, Rejected,
     };
@@ -2456,10 +2483,12 @@ fn valid_application_shape(
             == reason.map(|reason| match reason {
                 DependencyOutage | LeaseExpired => BRegApplicationRecoveryHint::Retry,
                 PackageChanged => BRegApplicationRecoveryHint::Rebase,
+                TargetOutsideParty | TransferRefused => BRegApplicationRecoveryHint::Cancel,
                 _ => BRegApplicationRecoveryHint::CorrectInput,
             });
     let reason = reason.is_some();
     paired
+        && (recovery != Some(BRegApplicationRecoveryHint::Cancel) || state == Blocked)
         && (state != Blocked || reason)
         && !(state == AwaitingReview && reason)
         && !(matches!(state, Applied | Cancelled | Rejected)
@@ -2613,6 +2642,10 @@ fn valid_availability_pair(availability: &BRegAvailability, revision: u64) -> bo
                         | Reason::AskDuePassed,
                     Recovery::ReceiptOnly
                 ) | (Reason::PackageChanged, Recovery::Rebase)
+                    | (
+                        Reason::TargetOutsideParty | Reason::TransferRefused,
+                        Recovery::Cancel
+                    )
                     | (Reason::DependencyOutage, Recovery::Retry)
                     | (Reason::StaleRevision, Recovery::Rebase)
                     | (
@@ -2645,6 +2678,8 @@ fn valid_availability(
                 (
                     Some(
                         Reason::ApplicationPending
+                        | Reason::TargetOutsideParty
+                        | Reason::TransferRefused
                         | Reason::AskAnswered
                         | Reason::AskClosed
                         | Reason::AskDuePassed,
@@ -2852,6 +2887,12 @@ fn unavailable(availability: &BRegAvailability) -> BaseRegistryClientError {
         (Some(Reason::PackageChanged), Some(Recovery::Rebase)) => {
             named!("package-changed", "rebase")
         }
+        (Some(Reason::TargetOutsideParty), Some(Recovery::Cancel)) => {
+            named!("target-outside-party", "cancel")
+        }
+        (Some(Reason::TransferRefused), Some(Recovery::Cancel)) => {
+            named!("transfer-refused", "cancel")
+        }
         (Some(Reason::DependencyOutage), Some(Recovery::Retry)) => {
             named!("dependency-outage", "retry")
         }
@@ -2899,6 +2940,47 @@ mod tests {
     const REVISION: &str =
         "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn http_projections_keep_the_party_a_proposal_recorded() {
+        let party = "00000000-0000-4000-8000-0000000000a1";
+        let digest = format!("sha256:{}", "b".repeat(64));
+        let proposal = json!({"id":ID,"actionId":"apply-for-licence","actionRevision":REVISION,
+            "submissionVersion":1,"revision":2,"state":"submitted","turn":"official",
+            "effectDigest":digest,"links":{},"actingFor":party});
+        let decoded = BRegProposal::from_response(&serde_json::to_vec(&proposal).unwrap()).unwrap();
+        assert_eq!(decoded.acting_for().unwrap().to_string(), party);
+        let submission = json!({"id":ID,"actionId":"apply-for-licence","actingFor":party,
+            "submissionVersion":1,"current":true,"effectDigest":digest,
+            "review":null,"application":null});
+        let decoded: BRegProposalSubmission = response::decode(
+            &serde_json::to_vec(&submission).unwrap(),
+            response::retained_submission,
+        )
+        .unwrap();
+        assert_eq!(decoded.acting_for.as_deref(), Some(party));
+    }
+
+    #[test]
+    fn a_future_server_field_is_dropped_while_the_party_is_kept() {
+        let party = "00000000-0000-4000-8000-0000000000a1";
+        let digest = format!("sha256:{}", "b".repeat(64));
+        let future = json!({"nested":["value"]});
+        let proposal = json!({"id":ID,"actionId":"apply-for-licence","actionRevision":REVISION,
+            "submissionVersion":1,"revision":2,"state":"submitted","turn":"official",
+            "effectDigest":digest,"links":{},"actingFor":party,"futureField":future});
+        let decoded = BRegProposal::from_response(&serde_json::to_vec(&proposal).unwrap()).unwrap();
+        assert_eq!(decoded.acting_for().unwrap().to_string(), party);
+        let submission = json!({"id":ID,"actionId":"apply-for-licence","actingFor":party,
+            "submissionVersion":1,"current":true,"effectDigest":digest,
+            "review":null,"application":null,"futureField":future});
+        let decoded: BRegProposalSubmission = response::decode(
+            &serde_json::to_vec(&submission).unwrap(),
+            response::retained_submission,
+        )
+        .unwrap();
+        assert_eq!(decoded.acting_for.as_deref(), Some(party));
+    }
 
     #[test]
     fn task_context_request_is_closed_bounded_and_exact() {
@@ -4305,6 +4387,26 @@ mod tests {
             }
             let decoded = BRegProposal::from_slice(&serde_json::to_vec(&erased).unwrap()).unwrap();
             assert!(decoded.application_status().is_none(), "{state}");
+        }
+    }
+
+    #[test]
+    fn party_scope_refusals_are_blocked_with_cancel_recovery() {
+        for reason in ["target-outside-party", "transfer-refused"] {
+            let mut value = application_status_document("blocked", "manual");
+            value["applicationStatus"]["reason"] = json!(reason);
+            value["applicationStatus"]["recovery"] = json!("cancel");
+            value["links"]["apply"]["availability"] = json!({
+                "available": false, "observedRevision": 2, "reason": reason, "recovery": "cancel"
+            });
+            let decoded = BRegProposal::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap();
+            let link = &decoded.links["apply"];
+            let error = unavailable(link.availability().unwrap());
+            assert!(error
+                .to_string()
+                .contains(&format!("reason {reason}, recovery cancel")));
+            value["applicationStatus"]["state"] = json!("pending");
+            assert!(BRegProposal::from_slice(&serde_json::to_vec(&value).unwrap()).is_err());
         }
     }
 

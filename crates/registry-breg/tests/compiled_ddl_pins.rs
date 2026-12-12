@@ -120,6 +120,21 @@
 //! Batch Record Get routes contribute to the OpenAPI bytes hashed into every
 //! fixture revision. Proposal list projections contribute where that route is
 //! exposed.
+//! Acting-for enforcement adds `acting-for.not-held`,
+//! `membership.validity-overlap`, `request.acting-for-invalid`, and
+//! `request.acting-for-not-applicable` to the shared OpenAPI Problem schema and
+//! optional `actingFor` to Proposal submissions, moving every fixture's
+//! artifact revision while leaving non-membership DDL digests and Action
+//! contract fingerprints unchanged. For `organization-membership-access`, the
+//! membership probe function and RLS policy deliberately add the
+//! `registry.acting_for` narrowing predicate and the `membership_parties_*`
+//! function and policy for `GET /v1/acting-for/parties`, moving that fixture's
+//! DDL digest and pre-index baseline digest as well. That route refuses only
+//! delegated tokens, and its OpenAPI 403 description says so, which moves only
+//! that fixture's artifact revision.
+//! The party-scope refusal codes in the shared OpenAPI Problem schema affect
+//! all four artifact revisions. The Registry-Acting-For response header also
+//! affects the membership fixture. DDL and Action fingerprints stay fixed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -153,7 +168,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:db50dccc643f67c409d5951272e30d4a9b7e0c75242d4f768ee9f6e4a215d7c0",
+        revision: "sha256:f76076f28ca52e65761ff6813f41de628ccc06a484e88e6e692dbeb936083d9f",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -164,7 +179,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:2773417cf155ef1db49c945f26e8343ab7fd00aae4d9a5fe726782f234a103d3",
+        revision: "sha256:dcb673436d985461fa970ba59b4a367272e3df7f74333c99a885729f1d3534bc",
     },
     Fixture {
         name: "household-contact-actions",
@@ -175,7 +190,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:4c80b3ada841648d14e468fe005c2c37028db0d158584f48851f1a7b8f30d60d",
+        revision: "sha256:204917e177a60d6e9c0b7f15ffa14e6e49b03de438bf5b4c7d94b01faea870c3",
     },
 ];
 
@@ -352,7 +367,7 @@ fn an_unchanged_membership_declaration_acquires_its_index_over_a_pre_index_basel
     let old_digest = format!("sha256:{}", sha256(old_ddl.script().as_bytes()));
     assert_eq!(
         old_digest,
-        "sha256:88ce9380a31f7201ccda598870579c46fba1352db5598b0eb667bbb23bf68042"
+        "sha256:7f1187b42fd40a2ca7227ccda168c2e63c470f5a613127baca56f2e35ad14220"
     );
     baseline.generated_ddl_sha256 = Some(old_digest);
     let changes = compiled_registry_change_set_from_baseline(&baseline, &registry, "prior");

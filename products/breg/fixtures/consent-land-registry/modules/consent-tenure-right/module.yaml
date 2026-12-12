@@ -111,6 +111,8 @@ recordTypes:
       key: subject
       principal: principal
       active: active
+      profiles:
+        - tenure-right-consent-self
     primaryDataset: consent
     route: tenure-right-consent-links
     mutationMode: mutable

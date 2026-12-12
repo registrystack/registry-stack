@@ -103,6 +103,7 @@ projection!(pub(super) proposal {
     "applicationStatus" => optional(application_status),
     "turn" => string,
     "partyRole" => string,
+    "actingFor" => string,
     "status" => string,
     "decision" => optional(decision),
     "handoffRefusal" => optional(handoff_refusal),
@@ -329,7 +330,7 @@ pub(super) fn retained_submission(value: &mut Value) -> Result<(), ()> {
 }
 
 projection!(submission {
-    "id", "actionId", "submissionVersion", "current", "effectDigest",
+    "id", "actionId", "actingFor" => string, "submissionVersion", "current", "effectDigest",
     "review" => optional(review_result), "application" => optional(submission_application),
     "decision" => optional(decision), "handoffRefusal" => optional(handoff_refusal),
     "submitGuards" => array(submit_guard),

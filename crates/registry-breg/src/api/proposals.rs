@@ -954,6 +954,7 @@ async fn known_action_refusal(
                 caller_issuer: claims.caller_issuer(),
                 selected_access_profile: profile,
                 purpose_present: claims.purpose().is_some(),
+                acting_for: None,
                 correlation,
             },
         )
@@ -1004,6 +1005,7 @@ async fn audited_list_concealment(
             caller_issuer: claims.caller_issuer(),
             selected_access_profile,
             purpose_present: claims.purpose().is_some(),
+            acting_for: None,
             correlation,
         })
         .await
@@ -1013,18 +1015,21 @@ async fn audited_list_concealment(
     }
 }
 
-/// Verify that at least one compiled Proposal action admits the caller for
-/// `operation` before looking up the Proposal. Route-wide refusal or ambiguity
-/// does not depend on any Proposal ID.
-async fn ensure_proposal_route_admitted(
+/// Collect all route-wide Proposal authorities admitted for `operation` before
+/// looking up any Proposal ID. Route-wide refusal or ambiguity does not depend
+/// on any Proposal ID.
+#[allow(clippy::too_many_arguments)]
+async fn admitted_proposal_route_authorities(
     service: &HttpService,
     mutations: &crate::postgres::PostgresRecordMutationService,
     claims: &VerifiedRequestClaims,
     selected: Option<&str>,
     operation: ProposalOperation,
     method: HttpMethod,
+    acting_for: Option<Uuid>,
     correlation: &RequestCorrelation,
-) -> Result<(), Response> {
+) -> Result<Vec<(ProposalAuthority, Option<ProposalAuthority>)>, Response> {
+    let mut admitted = Vec::new();
     let mut first_refusal = None;
     let mut ambiguous_profiles = BTreeSet::new();
     for action in &service.registry.actions().actions {
@@ -1051,12 +1056,13 @@ async fn ensure_proposal_route_admitted(
                     None,
                     PartySelection::Any,
                 )
+                .map(|start| (authority, Some(start)))
             } else {
-                Ok(authority)
+                Ok((authority, None))
             }
         });
         match admission {
-            Ok(_) => return Ok(()),
+            Ok(pair) => admitted.push(pair),
             Err(ProposalAdmissionError::Ambiguous(ids)) => {
                 ambiguous_profiles.extend(ids);
             }
@@ -1064,6 +1070,9 @@ async fn ensure_proposal_route_admitted(
                 first_refusal.get_or_insert(check);
             }
         }
+    }
+    if !admitted.is_empty() {
+        return Ok(admitted);
     }
     if !ambiguous_profiles.is_empty() {
         return Err(crate::correlation::ambiguous_access_profile_response(
@@ -1078,6 +1087,7 @@ async fn ensure_proposal_route_admitted(
         selected,
         operation,
         method,
+        acting_for,
         correlation,
         profile_not_authorized(check),
     )
@@ -1092,6 +1102,7 @@ async fn audited_proposal_route_refusal(
     selected: Option<&str>,
     operation: ProposalOperation,
     method: HttpMethod,
+    acting_for: Option<Uuid>,
     correlation: &RequestCorrelation,
     response: Response,
 ) -> Response {
@@ -1120,6 +1131,7 @@ async fn audited_proposal_route_refusal(
             caller_issuer: claims.caller_issuer(),
             selected_access_profile,
             purpose_present: claims.purpose().is_some(),
+            acting_for,
             correlation,
         })
         .await
@@ -1129,9 +1141,44 @@ async fn audited_proposal_route_refusal(
     }
 }
 
+pub(super) async fn bind_proposal_acting_for(
+    service: &HttpService,
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    authority: &mut ProposalAuthority,
+    claims: &VerifiedRequestClaims,
+    headers: &HeaderMap,
+    method: HttpMethod,
+    correlation: &RequestCorrelation,
+) -> Result<(), Response> {
+    if let Err(error) = super::acting_for::bind_target_acting_for(headers, |party| {
+        crate::acting_for::check_acting_for_applicable(
+            &service.registry,
+            authority.acting_for_targets(),
+            claims.actor_subject().is_some(),
+        )?;
+        authority.common = authority.common.clone().with_acting_for(Some(party));
+        Ok(())
+    }) {
+        let mut refused = authority.clone();
+        refused.common = refused
+            .common
+            .with_acting_for(super::acting_for::acting_for_binding_party(&error));
+        return Err(admitted_http_refusal(
+            mutations,
+            &refused,
+            method,
+            correlation,
+            super::acting_for::acting_for_binding_problem(&error),
+        )
+        .await);
+    }
+    Ok(())
+}
+
 /// Authorize a route named by Proposal ID. Only route-wide admission may
-/// report a profile error. Once the lookup starts, a missing or inaccessible
-/// Proposal gives the same refusal, including its development detail.
+/// report a profile error, header invalidity, route-wide non-applicability, or
+/// unheld party. Once the lookup starts, a missing or inaccessible Proposal
+/// gives the exact same concealed 404 refusal, including its development detail.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn authorize_target<'a>(
     service: &'a HttpService,
@@ -1139,20 +1186,95 @@ pub(super) async fn authorize_target<'a>(
     id: Uuid,
     claims: &VerifiedRequestClaims,
     selected: Option<&str>,
+    headers: &HeaderMap,
     operation: ProposalOperation,
     method: HttpMethod,
     correlation: &RequestCorrelation,
 ) -> Result<(&'a CompiledAction, ProposalAuthority), Response> {
-    ensure_proposal_route_admitted(
+    super::acting_for::mark_acting_for_handled();
+    let acting_for = match crate::acting_for::parse_acting_for_header(headers) {
+        Ok(party) => party,
+        Err(crate::acting_for::ActingForHeaderError::Invalid) => {
+            return Err(audited_proposal_route_refusal(
+                service,
+                mutations,
+                claims,
+                selected,
+                operation,
+                method,
+                None,
+                correlation,
+                super::acting_for::acting_for_invalid(),
+            )
+            .await);
+        }
+    };
+    let admitted = admitted_proposal_route_authorities(
         service,
         mutations,
         claims,
         selected,
         operation,
         method,
+        acting_for,
         correlation,
     )
     .await?;
+    if let Some(party) = acting_for {
+        let delegated = claims.actor_subject().is_some();
+        let applicable = admitted
+            .iter()
+            .filter(|(authority, start)| {
+                crate::acting_for::check_acting_for_applicable(
+                    &service.registry,
+                    authority.acting_for_targets(),
+                    delegated,
+                )
+                .is_ok()
+                    && start.as_ref().is_none_or(|start| {
+                        crate::acting_for::check_acting_for_applicable(
+                            &service.registry,
+                            start.acting_for_targets(),
+                            delegated,
+                        )
+                        .is_ok()
+                    })
+            })
+            .map(|(authority, _)| authority.clone())
+            .collect::<Vec<_>>();
+        if applicable.is_empty() {
+            return Err(audited_proposal_route_refusal(
+                service,
+                mutations,
+                claims,
+                selected,
+                operation,
+                method,
+                Some(party),
+                correlation,
+                super::acting_for::acting_for_not_applicable(),
+            )
+            .await);
+        }
+        let held = mutations
+            .verify_any_proposal_acting_for_held(&applicable, party)
+            .await
+            .map_err(proposal_target_problem)?;
+        if !held {
+            return Err(audited_proposal_route_refusal(
+                service,
+                mutations,
+                claims,
+                selected,
+                operation,
+                method,
+                Some(party),
+                correlation,
+                super::acting_for::acting_for_not_held(),
+            )
+            .await);
+        }
+    }
     let target = mutations
         .proposal_route_target(id)
         .await
@@ -1178,6 +1300,7 @@ pub(super) async fn authorize_target<'a>(
             selected,
             operation,
             method,
+            acting_for,
             correlation,
             concealed(FailedCheck::Visibility),
         )
@@ -1185,7 +1308,7 @@ pub(super) async fn authorize_target<'a>(
     };
     let operation = ProposalAuthorityOperation::Lifecycle(operation);
     let parties = mutations.party_selection(claims, &owner, subject.as_deref());
-    let authority = match authorize_checked(
+    let mut authority = match authorize_checked(
         &service.registry,
         action,
         claims,
@@ -1215,6 +1338,40 @@ pub(super) async fn authorize_target<'a>(
             .await);
         }
     };
+    if let Some(party) = acting_for {
+        if crate::acting_for::check_acting_for_applicable(
+            &service.registry,
+            authority.acting_for_targets(),
+            claims.actor_subject().is_some(),
+        )
+        .is_err()
+        {
+            authority.common = authority.common.with_acting_for(Some(party));
+            return Err(admitted_http_refusal(
+                mutations,
+                &authority,
+                method,
+                correlation,
+                concealed(FailedCheck::Visibility),
+            )
+            .await);
+        }
+        authority.common = authority.common.with_acting_for(Some(party));
+        let held = mutations
+            .verify_proposal_acting_for_held(&authority)
+            .await
+            .map_err(proposal_target_problem)?;
+        if !held {
+            return Err(admitted_http_refusal(
+                mutations,
+                &authority,
+                method,
+                correlation,
+                concealed(FailedCheck::Visibility),
+            )
+            .await);
+        }
+    }
     // The task-context service is admitted by the exact accepted review
     // binding, independently of any caller-owned Get in the same grant.
     if operation != ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetTaskGrantContext)
@@ -1228,6 +1385,9 @@ pub(super) async fn authorize_target<'a>(
             concealed(FailedCheck::Visibility),
         )
         .await);
+    }
+    if let Some(party) = authority.common.acting_for() {
+        super::acting_for::mark_acting_for_bound(party);
     }
     Ok((action, authority))
 }
@@ -1260,7 +1420,7 @@ pub(super) async fn start(
     if route.operation != Operation::Start || route.path != action.route {
         return concealed(FailedCheck::Visibility);
     }
-    let authority = match authorize_checked(
+    let mut authority = match authorize_checked(
         &service.registry,
         action,
         &claims,
@@ -1288,6 +1448,19 @@ pub(super) async fn start(
             .await;
         }
     };
+    if let Err(response) = bind_proposal_acting_for(
+        &service,
+        mutations,
+        &mut authority,
+        &claims,
+        &headers,
+        HttpMethod::Post,
+        &correlation,
+    )
+    .await
+    {
+        return response;
+    }
     if !single_content_type(&headers, "application/json") {
         return admitted_http_refusal(
             mutations,
@@ -1403,6 +1576,7 @@ pub(super) async fn get(
     Extension(correlation): Extension<RequestCorrelation>,
     Authenticated(claims): Authenticated,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
     let Some(mutations) = &service.mutations else {
         return concealed(FailedCheck::Visibility);
@@ -1419,6 +1593,7 @@ pub(super) async fn get(
         id,
         &claims,
         selected.as_deref(),
+        &headers,
         ProposalOperation::Get,
         HttpMethod::Get,
         &correlation,
@@ -1448,6 +1623,7 @@ pub(super) async fn submission(
     Extension(correlation): Extension<RequestCorrelation>,
     Authenticated(claims): Authenticated,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
     let Some(mutations) = &service.mutations else {
         return concealed(FailedCheck::Visibility);
@@ -1471,6 +1647,7 @@ pub(super) async fn submission(
         id,
         &claims,
         selected.as_deref(),
+        &headers,
         ProposalOperation::Get,
         HttpMethod::Get,
         &correlation,
@@ -1527,6 +1704,7 @@ pub(super) async fn transition(
         id,
         &claims,
         selected.as_deref(),
+        &headers,
         operation,
         HttpMethod::Post,
         &correlation,
@@ -1546,7 +1724,29 @@ pub(super) async fn transition(
             None,
             PartySelection::Any,
         ) {
-            Ok(authority) => Some(authority),
+            Ok(mut start_authority) => {
+                if let Some(party) = authority.common.acting_for() {
+                    if crate::acting_for::check_acting_for_applicable(
+                        &service.registry,
+                        start_authority.acting_for_targets(),
+                        claims.actor_subject().is_some(),
+                    )
+                    .is_err()
+                    {
+                        return admitted_http_refusal(
+                            mutations,
+                            &authority,
+                            HttpMethod::Post,
+                            &correlation,
+                            super::acting_for::acting_for_not_applicable(),
+                        )
+                        .await;
+                    }
+                    start_authority.common = start_authority.common.with_acting_for(Some(party));
+                    super::acting_for::mark_acting_for_bound(party);
+                }
+                Some(start_authority)
+            }
             Err(_) => {
                 return admitted_http_refusal(
                     mutations,
@@ -1785,6 +1985,7 @@ async fn guard_failure_response(
         authority.common.access_profile(),
         claims,
         headers,
+        authority.common.acting_for(),
         entity,
         &failure.record_id.to_string(),
         &BTreeSet::from([guard.field.clone()]),
@@ -1828,6 +2029,7 @@ pub(super) async fn review_context_batch(
     Extension(correlation): Extension<RequestCorrelation>,
     Authenticated(claims): Authenticated,
     RawQuery(raw): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
     let Some(raw) = raw.filter(|raw| raw.len() <= MAX_RAW_QUERY_BYTES) else {
         return concealed(FailedCheck::Visibility);
@@ -1881,6 +2083,7 @@ pub(super) async fn review_context_batch(
             id.to_owned(),
             claims.clone(),
             profile.clone(),
+            headers.clone(),
             ProposalOperation::GetReviewContext,
             ReviewAnswers::Omitted,
             ReviewMessages::Counts,
@@ -1920,12 +2123,14 @@ pub(super) async fn review_context(
     Extension(correlation): Extension<RequestCorrelation>,
     Authenticated(claims): Authenticated,
     RawQuery(raw): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
     review_read(
         service,
         id,
         claims,
         raw,
+        headers,
         ProposalOperation::GetReviewContext,
         ReviewAnswers::Served,
         ReviewMessages::OnRequest,
@@ -1940,12 +2145,14 @@ pub(super) async fn review_status(
     Extension(correlation): Extension<RequestCorrelation>,
     Authenticated(claims): Authenticated,
     RawQuery(raw): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
     review_read(
         service,
         id,
         claims,
         raw,
+        headers,
         ProposalOperation::GetReviewStatus,
         ReviewAnswers::Omitted,
         ReviewMessages::Omitted,
@@ -1979,6 +2186,7 @@ pub(super) async fn task_grant_context(
         id,
         &claims,
         selected.as_deref(),
+        &headers,
         operation,
         HttpMethod::Post,
         &correlation,
@@ -2131,6 +2339,7 @@ async fn review_read(
     id: String,
     claims: VerifiedRequestClaims,
     raw: Option<String>,
+    headers: HeaderMap,
     operation: ProposalOperation,
     answers: ReviewAnswers,
     messages: ReviewMessages,
@@ -2166,6 +2375,7 @@ async fn review_read(
         id,
         &claims,
         selected.as_deref(),
+        &headers,
         operation,
         HttpMethod::Get,
         &correlation,
@@ -2190,7 +2400,10 @@ async fn review_read(
             Some(id),
             PartySelection::Exact(authority.party),
         )
-        .map(|thread| (Box::new(thread), text));
+        .map(|mut thread| {
+            thread.common = thread.common.with_acting_for(authority.common.acting_for());
+            (Box::new(thread), text)
+        });
     }
     if answers == ReviewAnswers::Omitted || !included {
         authority.receives_review_answers = false;
@@ -2295,6 +2508,10 @@ pub(crate) fn review_record_authorities(
             .and_then(|context| context.with_recipients(claims.recipients().clone())) else {
                 return None;
             };
+            if let Some(party) = authority.common.acting_for() {
+                context = context.with_acting_for(Some(party));
+                super::acting_for::mark_acting_for_bound(party);
+            }
             if let Some(binding) = task_grant {
                 let Ok(bound) = context.with_task_grant(binding) else {
                     return None;
@@ -2401,6 +2618,58 @@ pub(super) async fn list(
         )
         .await;
     }
+    super::acting_for::mark_acting_for_handled();
+    let acting_for = match crate::acting_for::parse_acting_for_header(&headers) {
+        Ok(party) => party,
+        Err(crate::acting_for::ActingForHeaderError::Invalid) => {
+            return admitted_http_refusal(
+                mutations,
+                &authorities[0],
+                HttpMethod::Get,
+                &correlation,
+                super::acting_for::acting_for_invalid(),
+            )
+            .await;
+        }
+    };
+    if let Some(party) = acting_for {
+        let mut applicable = Vec::new();
+        for mut authority in authorities {
+            if crate::acting_for::check_acting_for_applicable(
+                &service.registry,
+                authority.acting_for_targets(),
+                claims.actor_subject().is_some(),
+            )
+            .is_ok()
+            {
+                authority.common = authority.common.with_acting_for(Some(party));
+                applicable.push(authority);
+            }
+        }
+        if applicable.is_empty() {
+            return match mutations
+                .record_refusal(crate::audit::HttpRefusalAudit {
+                    refusal_reason: None,
+                    context: crate::audit::RequestAuditContext::from_claims(&claims),
+                    method: HttpMethod::Get.into(),
+                    operation_id: "proposals.list",
+                    target_record: None,
+                    action_id: None,
+                    principal: claims.principal(),
+                    caller_issuer: claims.caller_issuer(),
+                    selected_access_profile: selected.as_deref(),
+                    purpose_present: claims.purpose().is_some(),
+                    acting_for: Some(party),
+                    correlation: &correlation,
+                })
+                .await
+            {
+                Ok(()) => super::acting_for::acting_for_not_applicable(),
+                Err(_) => unavailable(),
+            };
+        }
+        authorities = applicable;
+    }
     let query = match parse_proposal_list_query(raw_query.as_deref()) {
         Ok(query) => query,
         Err(QueryParseError::InvalidAt("top")) => {
@@ -2417,6 +2686,15 @@ pub(super) async fn list(
         headers: &headers,
         claims: &claims,
     });
+    if let Some(refusal) = titles
+        .as_ref()
+        .and_then(|titles| titles.acting_for_refusal(&authorities))
+    {
+        return refusal;
+    }
+    if let Some(party) = acting_for {
+        super::acting_for::mark_acting_for_bound(party);
+    }
     match mutations
         .list_proposals(&authorities, &query, &claims, &correlation, titles)
         .await

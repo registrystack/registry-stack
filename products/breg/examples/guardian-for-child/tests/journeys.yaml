@@ -1,0 +1,129 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: guardian-manages-child-enrolment
+    steps:
+      - id: register-child
+        actor: registrar
+        recordType: person
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:guardianship:register]
+        request:
+          type: create
+          data:
+            fullName: Child One
+            birthDate: "2018-04-12"
+        expect:
+          outcome: success
+          status: 201
+        capture: child
+      - id: register-other-child
+        actor: registrar
+        recordType: person
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:guardianship:register]
+        request:
+          type: create
+          data:
+            fullName: Child Two
+            birthDate: "2019-09-03"
+        expect:
+          outcome: success
+          status: 201
+        capture: other-child
+      - id: grant-active-guardianship
+        actor: registrar
+        recordType: guardianship
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:guardianship:register]
+        request:
+          type: create
+          data:
+            person:
+              recordCapture: child
+            guardianPrincipal: synthetic-guardian
+            active: true
+            validFrom: "2020-01-01T00:00:00Z"
+            validUntil: "2036-04-12T00:00:00Z"
+        expect:
+          outcome: success
+          status: 201
+        capture: guardianship-record
+      - id: guardian-reads-child
+        actor: guardian
+        recordType: person
+        accessProfile: guardian
+        claims:
+          actorKind: human
+          principal: synthetic-guardian
+          scopes: [registry:guardianship:act]
+        request:
+          type: get
+          recordCapture: child
+        expect:
+          outcome: success
+          status: 200
+      - id: guardian-cannot-read-other-child
+        actor: guardian
+        recordType: person
+        accessProfile: guardian
+        claims:
+          actorKind: human
+          principal: synthetic-guardian
+          scopes: [registry:guardianship:act]
+        request:
+          type: get
+          recordCapture: other-child
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
+      - id: guardian-submits-enrolment
+        actor: guardian
+        action: submit-enrolment
+        accessProfile: guardian
+        claims:
+          actorKind: human
+          principal: synthetic-guardian
+          scopes: [registry:guardianship:act]
+        request:
+          type: invoke
+          idempotencyKey: guardian-enrol-child
+          input:
+            personId:
+              recordCapture: child
+            schoolName: River Primary
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          enrolment: enrolment
+      - id: guardian-cannot-submit-for-other-child
+        actor: guardian
+        action: submit-enrolment
+        accessProfile: guardian
+        claims:
+          actorKind: human
+          principal: synthetic-guardian
+          scopes: [registry:guardianship:act]
+        request:
+          type: invoke
+          idempotencyKey: guardian-enrol-other-child
+          input:
+            personId:
+              recordCapture: other-child
+            schoolName: River Primary
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: precondition.failed

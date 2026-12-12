@@ -77,6 +77,7 @@ fn base() -> Value {
     let mut stewardship = project["recordTypes"]["membership"].clone();
     stewardship["route"] = json!("stewardships");
     stewardship["indexes"][0]["id"] = json!("stewardship-principal-key");
+    stewardship["membership"]["profiles"] = json!([STEWARD]);
     project["recordTypes"]["stewardship"] = stewardship;
     project["recordTypes"]["membership"]["tombstone"] = json!(true);
     project["accessProfiles"][STEWARD] = json!({
@@ -328,6 +329,148 @@ fn the_organisation_stewardship_example_and_its_journey_validate_for_production(
         registry_breg::fixtures::validate_fixture_journeys(&read("tests/journeys.yaml"), &registry)
             .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(suite.journey_ids(), ["organisation-steward"]);
+}
+
+#[test]
+fn acting_for_worked_examples_validate_for_production_and_enforce_documented_limits() {
+    let examples_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/breg/examples");
+    for (example, journey_id) in [
+        ("guardian-for-child", "guardian-manages-child-enrolment"),
+        ("household-head", "household-head-manages-applications"),
+        ("service-agent", "tax-agent-limited-to-tax-service"),
+        (
+            "delegated-access",
+            "read-only-and-acting-delegates-of-same-party",
+        ),
+        ("single-record-delegation", "delegate-one-case-instance"),
+    ] {
+        let dir = examples_root.join(example);
+        let yaml = std::fs::read(dir.join("registry.yaml")).expect("example registry.yaml");
+        let source = parse_project_yaml(&yaml).expect("example parses");
+        let registry = compile_project(&source, &[], CompileProfile::Production)
+            .unwrap_or_else(|failure| panic!("{example}: {:?}", failure.diagnostics()));
+        assert!(
+            registry
+                .ddl()
+                .statements
+                .iter()
+                .any(|statement| statement.sql.contains("USING gist")),
+            "{example} declares validity windows and emits a btree_gist exclusion constraint"
+        );
+        let journeys = std::fs::read(dir.join("tests/journeys.yaml")).expect("journeys.yaml");
+        let suite = registry_breg::fixtures::validate_fixture_journeys(&journeys, &registry)
+            .unwrap_or_else(|error| panic!("{example}: {error}"));
+        assert_eq!(suite.journey_ids(), [journey_id]);
+    }
+
+    let codes_of = |value: &Value| -> std::collections::BTreeSet<String> {
+        let bytes = serde_json::to_vec(value).unwrap();
+        let parsed = registry_breg::parse_project_json(&bytes).unwrap();
+        compile_project(&parsed, &[], CompileProfile::Authoring)
+            .expect_err("limit case must be refused")
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| diagnostic.code.clone())
+            .collect()
+    };
+
+    let load_json = |example: &str| -> Value {
+        let bytes = std::fs::read(examples_root.join(example).join("registry.yaml")).unwrap();
+        registry_platform_yaml::Reader::new("registry.yaml")
+            .scan(&bytes)
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    };
+
+    // Limit 1 (guardian-for-child): mutating the example to allow guardian to patch
+    // the child's own person record via an id boundary is refused by the compiler.
+    let mut guardian = load_json("guardian-for-child");
+    guardian["accessProfiles"]["guardian"]["permissions"]["records"][0]["operations"] =
+        json!(["get", "list", "patch"]);
+    guardian["accessProfiles"]["guardian"]["permissions"]["records"][0]["writableFields"] =
+        json!(["full-name"]);
+    let codes = codes_of(&guardian);
+    assert!(
+        codes.contains("breg.access.membership-key-type"),
+        "expected membership-key-type: {codes:?}"
+    );
+
+    // Limit 2 (household-head): mutating the example to let household-head directly
+    // patch household-headship under a claim boundary is refused by the compiler.
+    let mut household = load_json("household-head");
+    household["accessProfiles"]["household-head"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "recordType": "household-headship",
+            "rowBoundaries": [{"field": "principal", "claim": "sub", "operator": "equals"}],
+            "operations": ["get", "patch"],
+            "readableFields": ["valid-until"],
+            "writableFields": ["valid-until"]
+        }));
+    let codes = codes_of(&household);
+    assert!(
+        codes.contains("breg.access.membership-source-write"),
+        "expected breg.access.membership-source-write: {codes:?}"
+    );
+
+    // Limit 3 (service-agent): mutating the example so licensing-agent references
+    // tax-mandate (unlisted profile) is refused by the compiler.
+    let mut agent = load_json("service-agent");
+    agent["accessProfiles"]["licensing-agent"]["permissions"]["records"][1]["rowBoundaries"][0]
+        ["membership"] = json!("tax-mandate");
+    let codes = codes_of(&agent);
+    assert!(
+        codes.contains("breg.access.membership-profile-not-listed"),
+        "expected profile-not-listed: {codes:?}"
+    );
+
+    // Limit 4 (delegated-access): mutating the example so acting-delegate references
+    // read-only-mandate is refused by the compiler.
+    let mut delegated = load_json("delegated-access");
+    delegated["accessProfiles"]["acting-delegate"]["permissions"]["records"][1]["rowBoundaries"]
+        [0]["membership"] = json!("read-only-mandate");
+    let codes = codes_of(&delegated);
+    assert!(
+        codes.contains("breg.access.membership-profile-not-listed"),
+        "expected profile-not-listed: {codes:?}"
+    );
+
+    // Limit 5 (single-record-delegation): mutating the example to add an Action
+    // that writes the delegated case itself under an id boundary is refused.
+    let mut single = load_json("single-record-delegation");
+    single["actions"]["rename-case"] = json!({
+        "execution": {"mode": "immediate"},
+        "inputs": [
+            {"id": "case", "type": "reference", "target": "case", "required": true, "classification": "internal"},
+            {"id": "summary", "type": "string", "required": true, "minimumLength": 1, "maximumLength": 240, "classification": "internal"}
+        ],
+        "plan": {
+            "type": "fixed",
+            "effects": [{
+                "id": "updated",
+                "target": {"fromInput": "case"},
+                "operation": "patch",
+                "set": {"summary": {"fromInput": "summary"}}
+            }]
+        }
+    });
+    single["accessProfiles"]["case-delegate"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "action": "rename-case",
+            "operations": ["invoke"],
+            "targets": [{"recordType": "case", "rowBoundaries": [{"field": "id", "membership": "case-delegation"}]}],
+            "results": ["updated"]
+        }));
+    let codes = codes_of(&single);
+    assert!(
+        codes.contains("breg.access.membership-key-type"),
+        "expected membership-key-type on Action writing id-bounded case: {codes:?}"
+    );
 }
 
 // Chains through targets. Each removes one arm of the leaf check.
@@ -1051,7 +1194,8 @@ fn with_unit_lead() -> Value {
     lead["route"] = json!("unit-leads");
     lead["indexes"][0]["id"] = json!("unit-lead-principal-key");
     lead["indexes"][0]["fields"] = json!(["principal", "unit", "active"]);
-    lead["membership"] = json!({"key":"unit","principal":"principal","active":"active"});
+    lead["membership"] =
+        json!({"key":"unit","principal":"principal","active":"active","profiles":["member"]});
     lead["fields"]
         .as_array_mut()
         .unwrap()
@@ -1075,6 +1219,7 @@ fn a_membership_entry_off_the_key_does_not_check_the_key() {
         "writableFields":["organization","principal","active","unit"]});
     // A separate unit-lead clerk names any organisation it likes.
     let mut project = with_unit_lead();
+    project["recordTypes"]["unit-lead"]["membership"]["profiles"] = json!(["unit-lead-clerk"]);
     project["accessProfiles"]["unit-lead-clerk"] = json!({
         "principalClaim":"principal","requiredScopes":["records:manage","membership:use"],
         "permissions":{"records":[grant.clone()]}
@@ -1139,4 +1284,94 @@ fn a_function_create_ceiling_and_a_function_proposal_are_refused() {
         "{:?}",
         failure.diagnostics()
     );
+}
+
+#[test]
+fn validity_window_fields_are_protected_like_principal_on_bounded_grants() {
+    let with_validity = |mut project: Value| {
+        let fields = project["recordTypes"]["membership"]["fields"]
+            .as_array_mut()
+            .unwrap();
+        fields.push(json!({"id":"valid-from","type":"timestamp","classification":"internal"}));
+        fields.push(json!({"id":"valid-until","type":"timestamp","classification":"internal"}));
+        project["recordTypes"]["membership"]["membership"]["validity"] =
+            json!({"from":"valid-from","until":"valid-until"});
+        project
+    };
+
+    // Claim-bounded clerk cannot patch valid-from or valid-until.
+    for field in ["valid-from", "valid-until"] {
+        let mut project = with_validity(with_clerk(json!({
+            "operations": ["get", "patch"],
+            "writableFields": [field]
+        })));
+        project["accessProfiles"][CLERK]["permissions"]["records"][0]["readableFields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(field));
+        assert_refused_at(
+            &project,
+            KEY_WRITE,
+            &format!("recordTypes[id=membership].accessProfiles[id={CLERK}].writableFields"),
+        );
+    }
+
+    // Action create with key from bounded reference input CAN set valid-from and valid-until.
+    let mut create_project = with_validity(clerk_action(
+        json!({"id":"membership","target":{"recordType":"membership"},"operation":"create",
+               "set":{"organization":{"fromInput":"organization"},
+                      "principal":{"fromInput":"principal"},
+                      "valid-from":{"fromInput":"valid-from"},
+                      "valid-until":{"fromInput":"valid-until"},
+                      "active":{"value":true}}}),
+        "immediate",
+    ));
+    create_project["actions"]["change-membership"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"id":"valid-from","type":"timestamp","required":false,"classification":"internal"}),
+            json!({"id":"valid-until","type":"timestamp","required":false,"classification":"internal"}),
+        ]);
+    assert_compiles(&create_project);
+
+    // Action patch of valid-from or valid-until on an existing row is refused for bounded grants.
+    for field in ["valid-from", "valid-until"] {
+        let mut patch_project = with_validity(clerk_action(
+            json!({"id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+                   "set":{field:{"fromInput":field}}}),
+            "immediate",
+        ));
+        patch_project["actions"]["change-membership"]["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"id":field,"type":"timestamp","required":false,"classification":"internal"}),
+            );
+        assert_refused_at(
+            &patch_project,
+            KEY_WRITE,
+            "accessProfiles[id=membership-clerk].permissions.actions[action=change-membership].targets[recordType=membership]",
+        );
+    }
+
+    // A profile bounded by the source cannot patch valid-from or valid-until on that source.
+    for field in ["valid-from", "valid-until"] {
+        let mut member_project = with_validity(member_with_membership_action(
+            json!([{"id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+                   "set":{field:{"fromInput":field}}}]),
+            "immediate",
+        ));
+        member_project["actions"]["change-membership"]["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"id":field,"type":"timestamp","required":false,"classification":"internal"}),
+            );
+        assert_refused_at(
+            &member_project,
+            PROTECTED,
+            "accessProfiles[id=member].permissions.actions[action=change-membership].targets[recordType=membership]",
+        );
+    }
 }

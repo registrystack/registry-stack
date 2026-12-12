@@ -165,6 +165,7 @@ const bregRoutes = [
     '(?:/versions(?::dry-run|/\\{version\\}(?:/withdrawal)?)?)?)?)',
   'external-views/' + record + '/' + record + '/records(?:/\\{root\\}(?:/refresh)?)?',
   'external-refresh-plans/\\{plan\\}/source-changes',
+  'acting-for/parties',
   'review-completions',
 ]
 const bregRoute = new RegExp('^/v1/(?:' + bregRoutes.join('|') + ')$')

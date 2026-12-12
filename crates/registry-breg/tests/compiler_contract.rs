@@ -6703,6 +6703,55 @@ fn every_proposal_and_statistics_bearer_401_declares_www_authenticate() {
 }
 
 #[test]
+fn generated_openapi_pairs_acting_for_parameters_with_success_headers() {
+    const HEADER: &str = "Registry-Acting-For";
+    let expected = json!({
+        "description": "Present when the request carried Registry-Acting-For and BReg bound it. It equals the request value.",
+        "required": false,
+        "schema": {"type": "string", "format": "uuid"}
+    });
+    let mut covered = BTreeSet::new();
+    for example in ["guardian-for-child", "household-head"] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/breg/examples")
+            .join(example)
+            .join("registry.yaml");
+        let project = parse_project_yaml(&fs::read(path).unwrap()).unwrap();
+        let compiled = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+        let openapi = compiled.artifacts().get("generated/openapi.json").unwrap();
+        let document = parse_json_strict(&openapi.bytes).unwrap();
+        for (path, item) in document["paths"].as_object().unwrap() {
+            for (method, operation) in item.as_object().unwrap() {
+                let accepts = operation["parameters"]
+                    .as_array()
+                    .is_some_and(|parameters| {
+                        parameters
+                            .iter()
+                            .any(|p| p["in"] == "header" && p["name"] == HEADER)
+                    });
+                for (status, response) in operation["responses"].as_object().unwrap() {
+                    let header = response["headers"].get(HEADER);
+                    if accepts && status.starts_with('2') {
+                        assert_eq!(header, Some(&expected), "{method} {path} {status}");
+                        covered.insert(
+                            operation["x-registry-operation"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned(),
+                        );
+                    } else {
+                        assert!(header.is_none(), "{method} {path} {status}");
+                    }
+                }
+            }
+        }
+    }
+    for operation in ["get", "create", "invoke", "start"] {
+        assert!(covered.contains(operation), "missing {operation} coverage");
+    }
+}
+
+#[test]
 fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
     let compiled = compile_project(&asset_project(), &[], CompileProfile::Authoring)
         .expect("asset fixture compiles");
@@ -6810,6 +6859,9 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
         value["components"]["schemas"]["Problem"]["properties"]["code"]["enum"],
         json!([
             "access-profile.ambiguous",
+            "acting-for.not-held",
+            "acting-for.target-outside-party",
+            "acting-for.transfer-refused",
             "action.evidence-failed",
             "action.guard-failed",
             "action.handler-failed",
@@ -6831,6 +6883,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "ingestion.run-blocked",
             "ingestion.run-not-open",
             "lookup.unresolved",
+            "membership.validity-overlap",
             "mutation.conflict",
             "precondition.failed",
             "precondition.required",
@@ -6847,6 +6900,8 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "query.filter-required",
             "query.invalid",
             "request.access-reason-required",
+            "request.acting-for-invalid",
+            "request.acting-for-not-applicable",
             "request.invalid",
             "request.timeout",
             "resource.not-found",

@@ -31,7 +31,7 @@ PLACEHOLDER = re.compile(r"\b(?:TODO|TBD|FIXME|placeholder)\b", re.IGNORECASE)
 CONTRACT_STATES = {"enforced", "partial", "planned"}
 V1_REQUIREMENT_IDS = tuple(f"BREG-V1-{index:02d}" for index in range(1, 45))
 ACCEPTANCE_JOURNEY_IDS = tuple(f"BREG-J{index:02d}" for index in range(1, 25))
-SECURITY_INVARIANT_IDS = tuple(f"BREG-SEC-{index:02d}" for index in range(1, 297) if index not in {61, 62})
+SECURITY_INVARIANT_IDS = tuple(f"BREG-SEC-{index:02d}" for index in range(1, 307) if index not in {61, 62})
 ACCEPTANCE_FIXTURES = {
     "BREG-J01": ("asset-site-placement", "acceptance/asset-site-placement"),
     "BREG-J02": ("asset-site-placement", "acceptance/asset-site-placement"),
@@ -146,6 +146,7 @@ POSTGRES_TEST_COMMANDS = (
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_consent_access",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_consent_examples",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_membership_access",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_acting_for_examples",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_action_handlers",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_action_evidence",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_action_evidence_targets",

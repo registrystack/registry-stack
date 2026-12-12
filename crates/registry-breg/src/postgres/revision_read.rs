@@ -276,6 +276,19 @@ impl PostgresRevisionReadService {
             .set_statement_budget(HISTORY_STATEMENT_TIMEOUT)
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
+        if let Some(party) = claims.acting_for() {
+            let held = super::verify_record_acting_for_held(
+                transaction.transaction(),
+                &plan.entity,
+                claims.access_profile(),
+                party,
+            )
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
+            if !held {
+                return Err(ReadServiceError::ActingForNotHeld);
+            }
+        }
         #[cfg(feature = "postgres-test")]
         if matches!(
             self.fault,
@@ -451,6 +464,8 @@ impl PostgresRevisionReadService {
                     record_revision: None,
                     result_count: Some(result_count),
                     field_set_reference: Some(field_set_reference),
+                    acting_for: claims.acting_for(),
+                    memberships: Vec::new(),
                     correlation: request.correlation.clone(),
                 },
                 query_reference: None,
@@ -498,6 +513,7 @@ impl RevisionReadService for PostgresRevisionReadService {
                     caller_issuer: request.caller_issuer.as_deref(),
                     selected_access_profile: request.selected_access_profile.as_deref(),
                     purpose_present: request.purpose_present,
+                    acting_for: request.acting_for,
                     correlation: &request.correlation,
                 },
             )
@@ -1387,7 +1403,7 @@ fn project_change_context(
     if canonical != bytes {
         return Err(ReadServiceError::Unavailable);
     }
-    ChangeContext::parse_json(&value).map_err(|_| ReadServiceError::Unavailable)?;
+    ChangeContext::parse_stored_json(&value).map_err(|_| ReadServiceError::Unavailable)?;
     let source = value.as_object().ok_or(ReadServiceError::Unavailable)?;
     let mut projected = Map::new();
     for field in provenance_fields {
@@ -1396,6 +1412,7 @@ fn project_change_context(
             ProvenanceFieldSource::ReasonCode => "reasonCode",
             ProvenanceFieldSource::ReasonText => "reasonText",
             ProvenanceFieldSource::SourceReferences => "sourceReferences",
+            ProvenanceFieldSource::ActingFor => "actingFor",
         };
         let Some(value) = source.get(key) else {
             continue;
@@ -1404,7 +1421,8 @@ fn project_change_context(
             (
                 ProvenanceFieldSource::Kind
                 | ProvenanceFieldSource::ReasonCode
-                | ProvenanceFieldSource::ReasonText,
+                | ProvenanceFieldSource::ReasonText
+                | ProvenanceFieldSource::ActingFor,
                 Value::String(_),
             )
             | (ProvenanceFieldSource::SourceReferences, Value::Array(_)) => {

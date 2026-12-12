@@ -23,6 +23,9 @@ pub fn type_uri(code: &str) -> String {
 #[non_exhaustive]
 pub enum ProblemCode {
     AccessProfileAmbiguous,
+    ActingForNotHeld,
+    ActingForTargetOutsideParty,
+    ActingForTransferRefused,
     ActionEvidenceFailed,
     ActionGuardFailed,
     ActionHandlerFailed,
@@ -47,6 +50,7 @@ pub enum ProblemCode {
     IngestionRunBlocked,
     IngestionRunNotOpen,
     LookupUnresolved,
+    MembershipValidityOverlap,
     MutationConflict,
     DevelopmentTaskAssertion,
     PreconditionFailed,
@@ -62,6 +66,8 @@ pub enum ProblemCode {
     QueryFilterRequired,
     QueryInvalid,
     RequestAccessReasonRequired,
+    RequestActingForInvalid,
+    RequestActingForNotApplicable,
     RequestInvalid,
     RequestTimeout,
     ResourceNotFound,
@@ -81,6 +87,9 @@ impl ProblemCode {
     /// Every registered code, ordered by its code string.
     pub const ALL: &'static [Self] = &[
         Self::AccessProfileAmbiguous,
+        Self::ActingForNotHeld,
+        Self::ActingForTargetOutsideParty,
+        Self::ActingForTransferRefused,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -103,6 +112,7 @@ impl ProblemCode {
         Self::IngestionRunBlocked,
         Self::IngestionRunNotOpen,
         Self::LookupUnresolved,
+        Self::MembershipValidityOverlap,
         Self::MutationConflict,
         Self::DevelopmentTaskAssertion,
         Self::PreconditionFailed,
@@ -120,6 +130,8 @@ impl ProblemCode {
         Self::QueryFilterRequired,
         Self::QueryInvalid,
         Self::RequestAccessReasonRequired,
+        Self::RequestActingForInvalid,
+        Self::RequestActingForNotApplicable,
         Self::RequestInvalid,
         Self::RequestTimeout,
         Self::ResourceNotFound,
@@ -144,6 +156,9 @@ impl ProblemCode {
     /// generated package operation catalogue.
     pub const DOCUMENTED: &'static [Self] = &[
         Self::AccessProfileAmbiguous,
+        Self::ActingForNotHeld,
+        Self::ActingForTargetOutsideParty,
+        Self::ActingForTransferRefused,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -165,6 +180,7 @@ impl ProblemCode {
         Self::IngestionRunBlocked,
         Self::IngestionRunNotOpen,
         Self::LookupUnresolved,
+        Self::MembershipValidityOverlap,
         Self::MutationConflict,
         Self::PreconditionFailed,
         Self::PreconditionRequired,
@@ -181,6 +197,8 @@ impl ProblemCode {
         Self::QueryFilterRequired,
         Self::QueryInvalid,
         Self::RequestAccessReasonRequired,
+        Self::RequestActingForInvalid,
+        Self::RequestActingForNotApplicable,
         Self::RequestInvalid,
         Self::RequestTimeout,
         Self::ResourceNotFound,
@@ -199,6 +217,9 @@ impl ProblemCode {
     pub const fn code(self) -> &'static str {
         match self {
             Self::AccessProfileAmbiguous => "access-profile.ambiguous",
+            Self::ActingForNotHeld => "acting-for.not-held",
+            Self::ActingForTargetOutsideParty => "acting-for.target-outside-party",
+            Self::ActingForTransferRefused => "acting-for.transfer-refused",
             Self::ActionEvidenceFailed => "action.evidence-failed",
             Self::ActionGuardFailed => "action.guard-failed",
             Self::ActionHandlerFailed => "action.handler-failed",
@@ -223,6 +244,7 @@ impl ProblemCode {
             Self::IngestionRunBlocked => "ingestion.run-blocked",
             Self::IngestionRunNotOpen => "ingestion.run-not-open",
             Self::LookupUnresolved => "lookup.unresolved",
+            Self::MembershipValidityOverlap => "membership.validity-overlap",
             Self::MutationConflict => "mutation.conflict",
             Self::DevelopmentTaskAssertion => "platform.task-grant.development-assertion",
             Self::PreconditionFailed => "precondition.failed",
@@ -238,6 +260,8 @@ impl ProblemCode {
             Self::QueryFilterRequired => "query.filter-required",
             Self::QueryInvalid => "query.invalid",
             Self::RequestAccessReasonRequired => "request.access-reason-required",
+            Self::RequestActingForInvalid => "request.acting-for-invalid",
+            Self::RequestActingForNotApplicable => "request.acting-for-not-applicable",
             Self::RequestInvalid => "request.invalid",
             Self::RequestTimeout => "request.timeout",
             Self::ResourceNotFound => "resource.not-found",
@@ -263,9 +287,12 @@ impl ProblemCode {
             | Self::QueryFilterRequired
             | Self::QueryInvalid
             | Self::RequestAccessReasonRequired
+            | Self::RequestActingForInvalid
+            | Self::RequestActingForNotApplicable
             | Self::RequestInvalid => 400,
             Self::AuthenticationRefused | Self::DevelopmentTaskAssertion => 401,
-            Self::IngestionProfileMismatch
+            Self::ActingForNotHeld
+            | Self::IngestionProfileMismatch
             | Self::ProfileNotAuthorized
             | Self::ProposalSubjectNotCaller
             | Self::WriteOutsideBoundary => 403,
@@ -278,9 +305,12 @@ impl ProblemCode {
             | Self::IngestionChunkMismatch
             | Self::IngestionRunBlocked
             | Self::IngestionRunNotOpen
+            | Self::MembershipValidityOverlap
             | Self::MutationConflict
             | Self::ProposalMessageLimitReached
             | Self::ProposalRejected
+            | Self::ActingForTransferRefused
+            | Self::ActingForTargetOutsideParty
             | Self::ProposalSubjectChanged
             | Self::StatisticalDatasetVersionConflict => 409,
             Self::IdempotencyExpired
@@ -344,6 +374,9 @@ impl ProblemCode {
             Self::AccessProfileAmbiguous => {
                 "Multiple access profiles admit this request on this route; select one with accessProfile."
             }
+            Self::ActingForNotHeld => {
+                "The caller holds no active, in-window membership for the named party."
+            }
             Self::ActionEvidenceFailed => "The declared Evidence dependency could not be accepted.",
             Self::ActionGuardFailed => "The action guard was not satisfied.",
             Self::ActionHandlerFailed => "The action handler could not produce an accepted result.",
@@ -380,6 +413,7 @@ impl ProblemCode {
             Self::IngestionRunBlocked => "The ingestion run is blocked and refuses further chunks.",
             Self::IngestionRunNotOpen => "The ingestion run is not open for this transition.",
             Self::LookupUnresolved => "The lookup did not resolve exactly one record.",
+            Self::MembershipValidityOverlap => "Another active membership row for this key and principal overlaps this validity window. Give the new row a from timestamp after the earlier row ends, or end or deactivate the earlier row first.",
             Self::MutationConflict => "The mutation conflicts with current state.",
             Self::DevelopmentTaskAssertion => {
                 "A production registry refuses task assertions issued in development."
@@ -387,6 +421,8 @@ impl ProblemCode {
             Self::PreconditionFailed => "The mutation precondition failed.",
             Self::ProposalReviewResultMismatch => "The current review result does not match the retained approval.",
             Self::ProposalMessageLimitReached => "This Proposal's message thread is full.",
+            Self::ActingForTransferRefused => "A change acting for a party cannot move that party's records to another party. Make the move as its own change, acting for neither party.",
+            Self::ActingForTargetOutsideParty => "A change acting for a party cannot reach a record outside that party.",
             Self::ProposalSubjectChanged => "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal.",
             Self::ProposalSubjectNotCaller => "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself.",
             Self::PreconditionRequired => "The mutation precondition is required.",
@@ -404,6 +440,12 @@ impl ProblemCode {
             Self::QueryInvalid => "The query request is invalid.",
             Self::RequestAccessReasonRequired => {
                 "The access profile requires a valid Registry-Access-Reason header."
+            }
+            Self::RequestActingForInvalid => {
+                "The Registry-Acting-For header must appear once with a canonical lowercase UUID."
+            }
+            Self::RequestActingForNotApplicable => {
+                "Registry-Acting-For is accepted only on a token that is not delegated, under a grant whose every target is bounded by membership sources keying on one Record type."
             }
             Self::RequestInvalid => "The request is invalid.",
             Self::RequestTimeout => "The request timed out.",

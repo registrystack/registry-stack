@@ -139,6 +139,9 @@ impl std::fmt::Debug for BRegConstraintViolation {
 #[non_exhaustive]
 pub enum BRegProblemCode {
     AccessProfileAmbiguous,
+    ActingForNotHeld,
+    ActingForTargetOutsideParty,
+    ActingForTransferRefused,
     ActionEvidenceFailed,
     ActionGuardFailed,
     ActionHandlerFailed,
@@ -161,6 +164,7 @@ pub enum BRegProblemCode {
     IngestionRunBlocked,
     IngestionRunNotOpen,
     LookupUnresolved,
+    MembershipValidityOverlap,
     MutationConflict,
     DevelopmentTaskAssertion,
     PreconditionFailed,
@@ -178,6 +182,8 @@ pub enum BRegProblemCode {
     QueryFilterRequired,
     QueryInvalid,
     RequestAccessReasonRequired,
+    RequestActingForInvalid,
+    RequestActingForNotApplicable,
     RequestInvalid,
     RequestTimeout,
     ResourceNotFound,
@@ -194,8 +200,11 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 59] = [
         Self::AccessProfileAmbiguous,
+        Self::ActingForNotHeld,
+        Self::ActingForTargetOutsideParty,
+        Self::ActingForTransferRefused,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -218,6 +227,7 @@ impl BRegProblemCode {
         Self::IngestionRunBlocked,
         Self::IngestionRunNotOpen,
         Self::LookupUnresolved,
+        Self::MembershipValidityOverlap,
         Self::MutationConflict,
         Self::DevelopmentTaskAssertion,
         Self::PreconditionFailed,
@@ -235,6 +245,8 @@ impl BRegProblemCode {
         Self::QueryFilterRequired,
         Self::QueryInvalid,
         Self::RequestAccessReasonRequired,
+        Self::RequestActingForInvalid,
+        Self::RequestActingForNotApplicable,
         Self::RequestInvalid,
         Self::RequestTimeout,
         Self::ResourceNotFound,
@@ -254,6 +266,9 @@ impl BRegProblemCode {
     pub const fn code(self) -> &'static str {
         match self {
             Self::AccessProfileAmbiguous => "access-profile.ambiguous",
+            Self::ActingForNotHeld => "acting-for.not-held",
+            Self::ActingForTargetOutsideParty => "acting-for.target-outside-party",
+            Self::ActingForTransferRefused => "acting-for.transfer-refused",
             Self::ActionEvidenceFailed => "action.evidence-failed",
             Self::ActionGuardFailed => "action.guard-failed",
             Self::ActionHandlerFailed => "action.handler-failed",
@@ -276,6 +291,7 @@ impl BRegProblemCode {
             Self::IngestionRunBlocked => "ingestion.run-blocked",
             Self::IngestionRunNotOpen => "ingestion.run-not-open",
             Self::LookupUnresolved => "lookup.unresolved",
+            Self::MembershipValidityOverlap => "membership.validity-overlap",
             Self::MutationConflict => "mutation.conflict",
             Self::DevelopmentTaskAssertion => "platform.task-grant.development-assertion",
             Self::PreconditionFailed => "precondition.failed",
@@ -293,6 +309,8 @@ impl BRegProblemCode {
             Self::QueryFilterRequired => "query.filter-required",
             Self::QueryInvalid => "query.invalid",
             Self::RequestAccessReasonRequired => "request.access-reason-required",
+            Self::RequestActingForInvalid => "request.acting-for-invalid",
+            Self::RequestActingForNotApplicable => "request.acting-for-not-applicable",
             Self::RequestInvalid => "request.invalid",
             Self::RequestTimeout => "request.timeout",
             Self::ResourceNotFound => "resource.not-found",
@@ -317,12 +335,15 @@ impl BRegProblemCode {
             | Self::QueryFilterRequired
             | Self::QueryInvalid
             | Self::RequestAccessReasonRequired
+            | Self::RequestActingForInvalid
+            | Self::RequestActingForNotApplicable
             | Self::RequestInvalid => 400,
             Self::ActionEvidenceFailed => 503,
             Self::ActionHandlerFailed => 500,
             Self::AuthenticationRefused | Self::DevelopmentTaskAssertion => 401,
             Self::LookupUnresolved | Self::ResourceNotFound | Self::ProposalFormUndeclared => 404,
-            Self::IngestionProfileMismatch
+            Self::ActingForNotHeld
+            | Self::IngestionProfileMismatch
             | Self::ProfileNotAuthorized
             | Self::ProposalSubjectNotCaller
             | Self::WriteOutsideBoundary => 403,
@@ -333,11 +354,14 @@ impl BRegProblemCode {
             | Self::IngestionChunkMismatch
             | Self::IngestionRunBlocked
             | Self::IngestionRunNotOpen
+            | Self::MembershipValidityOverlap
             | Self::MutationConflict
             | Self::ProposalFormLimitReached
             | Self::ProposalMessageLimitReached
+            | Self::ActingForTransferRefused
             | Self::ProposalRejected
             | Self::ProposalSubjectChanged
+            | Self::ActingForTargetOutsideParty
             | Self::StatisticalDatasetVersionConflict => 409,
             Self::IdempotencyExpired
             | Self::IngestionReceiptErased
@@ -407,6 +431,9 @@ impl BRegProblemCode {
             Self::AccessProfileAmbiguous => {
                 "Multiple access profiles admit this request on this route; select one with accessProfile."
             }
+            Self::ActingForNotHeld => {
+                "The caller holds no active, in-window membership for the named party."
+            }
             Self::ActionEvidenceFailed => "The declared Evidence dependency could not be accepted.",
             Self::ActionGuardFailed => "The action guard was not satisfied.",
             Self::ActionHandlerFailed => "The action handler could not produce an accepted result.",
@@ -451,6 +478,7 @@ impl BRegProblemCode {
             Self::IngestionRunBlocked => "The ingestion run is blocked and refuses further chunks.",
             Self::IngestionRunNotOpen => "The ingestion run is not open for this transition.",
             Self::LookupUnresolved => "The lookup did not resolve exactly one record.",
+            Self::MembershipValidityOverlap => "Another active membership row for this key and principal overlaps this validity window. Give the new row a from timestamp after the earlier row ends, or end or deactivate the earlier row first.",
             Self::MutationConflict => "The mutation conflicts with current state.",
             Self::DevelopmentTaskAssertion => {
                 "A production registry refuses task assertions issued in development."
@@ -464,6 +492,9 @@ impl BRegProblemCode {
             }
             Self::ProposalFormUndeclared => "The Action does not declare this additional form.",
             Self::ProposalMessageLimitReached => "This Proposal's message thread is full.",
+            Self::ActingForTransferRefused => {
+                "A change acting for a party cannot move that party's records to another party. Make the move as its own change, acting for neither party."
+            }
             Self::ProposalSubjectChanged => {
                 "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal."
             }
@@ -478,6 +509,7 @@ impl BRegProblemCode {
             Self::ProposalSubmissionExpired => {
                 "The review result and application receipt of the submission are no longer retained."
             }
+            Self::ActingForTargetOutsideParty => "A change acting for a party cannot reach a record outside that party.",
             Self::QueryCursorInvalid => "The query cursor is invalid.",
             Self::QueryFilterRequired => {
                 "The list did not carry the search criteria its access profile requires."
@@ -485,6 +517,12 @@ impl BRegProblemCode {
             Self::QueryInvalid => "The query request is invalid.",
             Self::RequestAccessReasonRequired => {
                 "The access profile requires a valid Registry-Access-Reason header."
+            }
+            Self::RequestActingForInvalid => {
+                "The Registry-Acting-For header must appear once with a canonical lowercase UUID."
+            }
+            Self::RequestActingForNotApplicable => {
+                "Registry-Acting-For is accepted only on a token that is not delegated, under a grant whose every target is bounded by membership sources keying on one Record type."
             }
             Self::RequestInvalid => "The request is invalid.",
             Self::RequestTimeout => "The request timed out.",
@@ -955,6 +993,22 @@ mod tests {
         assert!(!bounded_refusal_label(""));
         assert!(!bounded_refusal_label(&"é".repeat(257)));
         assert!(!bounded_refusal_label("label\ncanary"));
+    }
+
+    #[test]
+    fn party_scope_problems_are_registered_conflicts() {
+        for wire_name in [
+            "acting-for.target-outside-party",
+            "acting-for.transfer-refused",
+        ] {
+            let code = BRegProblemCode::ALL
+                .into_iter()
+                .find(|code| code.code() == wire_name)
+                .unwrap_or_else(|| panic!("missing {wire_name}"));
+            assert_eq!(code.status(), 409);
+            assert_eq!(code.title(), "Conflict");
+            assert!(!problem(code).is_outcome_unknown());
+        }
     }
 
     #[test]

@@ -61,6 +61,7 @@ pub(crate) struct ActionClaimContext {
     audit_context: Option<crate::audit::RequestAuditContext>,
     task_grant: Option<crate::task_grant::TaskGrantBinding>,
     caller_issuer: Option<String>,
+    acting_for: Option<Uuid>,
 }
 
 impl ActionClaimContext {
@@ -81,9 +82,26 @@ impl ActionClaimContext {
             audit_context: None,
             task_grant: None,
             caller_issuer: None,
+            acting_for: None,
         };
         context.validate()?;
         Ok(context)
+    }
+
+    pub(crate) fn with_acting_for(mut self, acting_for: Option<Uuid>) -> Self {
+        self.acting_for = acting_for;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn acting_for(&self) -> Option<Uuid> {
+        self.acting_for
+    }
+
+    pub(crate) fn target_memberships(
+        &self,
+    ) -> &BTreeMap<String, Vec<crate::model::CompiledMembershipBoundary>> {
+        &self.target_memberships
     }
 
     pub(crate) fn with_target_memberships(
@@ -275,6 +293,10 @@ impl fmt::Debug for ActionClaimContext {
             .field("access_profile", &self.access_profile)
             .field("purpose", &self.purpose.as_ref().map(|_| "<redacted>"))
             .field("result_effects", &self.result_effects)
+            .field(
+                "acting_for",
+                &self.acting_for.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -353,6 +375,7 @@ pub struct ClaimContext {
     /// The caller's canonical row boundaries for each Record type a direct
     /// write may reference, resolved from the same verified claims.
     reference_row_boundaries: BTreeMap<String, String>,
+    acting_for: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -406,6 +429,16 @@ impl ClaimContext {
     /// Name the issuer that verified the caller. Its idempotency keys and
     /// ingestion runs are recorded under it. An issuer in the engine's
     /// reserved namespace is refused.
+    pub fn with_acting_for(mut self, acting_for: Option<Uuid>) -> Self {
+        self.acting_for = acting_for;
+        self
+    }
+
+    #[must_use]
+    pub fn acting_for(&self) -> Option<Uuid> {
+        self.acting_for
+    }
+
     pub fn with_caller_issuer(mut self, issuer: impl Into<String>) -> Result<Self> {
         self.caller_issuer = Some(validate_caller_issuer(issuer.into())?);
         Ok(self)
@@ -554,6 +587,7 @@ impl ClaimContext {
             write_attribution: None,
             caller_issuer: None,
             reference_row_boundaries: BTreeMap::new(),
+            acting_for: None,
         })
     }
 
@@ -591,6 +625,7 @@ impl ClaimContext {
             write_attribution: None,
             caller_issuer: None,
             reference_row_boundaries: BTreeMap::new(),
+            acting_for: None,
         })
     }
 
@@ -2356,6 +2391,10 @@ pub(crate) async fn install_record_claims(
     claims.validate()?;
     // A JSON array of strings; `[]` for a client no organization lists.
     let recipients = serde_json::to_string(&claims.recipients).map_err(|_| invalid_context())?;
+    let acting_for = claims
+        .acting_for
+        .map(|party| party.to_string())
+        .unwrap_or_default();
     transaction
         .execute_typed(
             "SELECT set_config('registry.principal', $1, true),
@@ -2363,7 +2402,8 @@ pub(crate) async fn install_record_claims(
                     set_config('registry.purpose', $3, true),
                     set_config('registry.row_boundaries', $4, true),
                     set_config('registry.active_package_revision', $5, true),
-                    set_config('registry.recipients', $6, true)",
+                    set_config('registry.recipients', $6, true),
+                    set_config('registry.acting_for', $7, true)",
             &[
                 (&claims.principal.as_deref().unwrap_or(""), Type::TEXT),
                 (&claims.access_profile, Type::TEXT),
@@ -2371,6 +2411,7 @@ pub(crate) async fn install_record_claims(
                 (&claims.canonical_row_boundaries, Type::TEXT),
                 (&expected.activation_id, Type::TEXT),
                 (&recipients, Type::TEXT),
+                (&acting_for, Type::TEXT),
             ],
         )
         .await?;
@@ -2410,6 +2451,10 @@ pub(crate) async fn begin_action_transaction_for_write<'a>(
     )
     .await?;
     let transaction = guarded.transaction();
+    let acting_for = claims
+        .acting_for()
+        .map(|party| party.to_string())
+        .unwrap_or_default();
     transaction
         .execute(
             "SELECT set_config('registry.principal', $1, true),
@@ -2417,7 +2462,8 @@ pub(crate) async fn begin_action_transaction_for_write<'a>(
                     set_config('registry.purpose', $3, true),
                     set_config('registry.row_boundaries', $4, true),
                     set_config('registry.active_package_revision', $5, true),
-                    set_config('registry.recipients', $6, true)",
+                    set_config('registry.recipients', $6, true),
+                    set_config('registry.acting_for', $7, true)",
             &[
                 &claims.principal(),
                 &claims.access_profile(),
@@ -2427,6 +2473,7 @@ pub(crate) async fn begin_action_transaction_for_write<'a>(
                 // Gated profiles cannot invoke actions, so no action path
                 // evaluates a consent probe.
                 &"[]",
+                &acting_for,
             ],
         )
         .await?;
@@ -2448,6 +2495,7 @@ pub(crate) async fn begin_timer_action_transaction<'a>(
         || claims.access_profile() != crate::mutation::TIMER_ACCESS_PROFILE
         || claims.purpose().is_some()
         || claims.task_grant().is_some()
+        || claims.acting_for().is_some()
     {
         return Err(invalid_context());
     }
@@ -2460,7 +2508,8 @@ pub(crate) async fn begin_timer_action_transaction<'a>(
                     set_config('registry.purpose', '', true),
                     set_config('registry.row_boundaries', '[]', true),
                     set_config('registry.active_package_revision', $3, true),
-                    set_config('registry.recipients', '[]', true)",
+                    set_config('registry.recipients', '[]', true),
+                    set_config('registry.acting_for', '', true)",
             &[
                 &crate::mutation::TIMER_PRINCIPAL,
                 &crate::mutation::TIMER_ACCESS_PROFILE,
@@ -2485,6 +2534,108 @@ pub(crate) async fn install_spatial_bbox_context(
         )
         .await?;
     Ok(())
+}
+
+/// Checks inside an active record transaction (with `registry.principal` and
+/// `registry.acting_for` already installed) that the caller currently holds an
+/// active, in-window membership for `party` in every membership boundary of
+/// `(entity, profile)`.
+pub(crate) async fn verify_record_acting_for_held(
+    transaction: &tokio_postgres::Transaction<'_>,
+    entity: &crate::model::CompiledEntity,
+    profile: &str,
+    party: Uuid,
+) -> std::result::Result<bool, tokio_postgres::Error> {
+    let boundaries = crate::membership::boundaries(entity, profile);
+    if boundaries.is_empty() {
+        return Ok(false);
+    }
+    for (index, _) in boundaries.iter().enumerate() {
+        let helper = crate::membership::function_name(&entity.id, profile, index);
+        let held: bool = transaction
+            .query_one(
+                &format!(
+                    "SELECT registry_context.{}($1)",
+                    crate::generated_ddl::quote_identifier(&helper)
+                ),
+                &[&party],
+            )
+            .await?
+            .try_get(0)?;
+        if !held {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Checks inside an active action or proposal transaction that the caller
+/// currently holds an active, in-window membership for `party` in every
+/// membership source named on `target_memberships`.
+pub(crate) async fn verify_boundaries_acting_for_held(
+    transaction: &tokio_postgres::Transaction<'_>,
+    profile: &str,
+    boundaries: &[crate::model::CompiledMembershipBoundary],
+    party: Uuid,
+) -> std::result::Result<bool, tokio_postgres::Error> {
+    let mut sources = BTreeSet::new();
+    for boundary in boundaries {
+        sources.insert(boundary.membership_entity.as_str());
+    }
+    if sources.is_empty() {
+        return Ok(false);
+    }
+    for source in sources {
+        let helper = crate::membership::target_function_name(profile, source);
+        let held: bool = transaction
+            .query_one(
+                &format!(
+                    "SELECT registry_context.{}($1)",
+                    crate::generated_ddl::quote_identifier(&helper)
+                ),
+                &[&party],
+            )
+            .await?
+            .try_get(0)?;
+        if !held {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) async fn verify_target_acting_for_held(
+    transaction: &tokio_postgres::Transaction<'_>,
+    profile: &str,
+    target_memberships: &BTreeMap<String, Vec<crate::model::CompiledMembershipBoundary>>,
+    party: Uuid,
+) -> std::result::Result<bool, tokio_postgres::Error> {
+    let mut sources = BTreeSet::new();
+    for boundaries in target_memberships.values() {
+        for boundary in boundaries {
+            sources.insert(boundary.membership_entity.as_str());
+        }
+    }
+    if sources.is_empty() {
+        return Ok(false);
+    }
+    for source in sources {
+        let helper = crate::membership::target_function_name(profile, source);
+        let held: bool = transaction
+            .query_one(
+                &format!(
+                    "SELECT registry_context.{}($1)",
+                    crate::generated_ddl::quote_identifier(&helper)
+                ),
+                &[&party],
+            )
+            .await?
+            .try_get(0)?;
+        if !held {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

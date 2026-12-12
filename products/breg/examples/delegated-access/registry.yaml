@@ -1,0 +1,206 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: delegated-access
+  canonicalBaseIri: https://delegates.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  label: Read-only delegate and acting delegate of the same party
+  description: Two membership sources separate read-only observers from delegates who may write for the same party.
+
+package:
+  sourceRevision: delegated-access-0.1.0
+
+datasets:
+  delegations:
+    label: Delegations
+    description: Organisations, separate read-only and acting mandates, and filings.
+
+recordTypes:
+  organization:
+    route: organizations
+    primaryDataset: delegations
+    mutationMode: mutable
+    label: Organisation
+    description: A registered organisation.
+    fields:
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+
+  read-only-mandate:
+    route: read-only-mandates
+    primaryDataset: delegations
+    mutationMode: mutable
+    classification: restricted
+    label: Read-only mandate
+    description: A dated mandate admitting a read-only delegate for one organisation.
+    membership:
+      key: organization
+      principal: delegate-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - observer-delegate
+    fields:
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: delegate-principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 120
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: valid-from
+        type: timestamp
+        classification: internal
+      - id: valid-until
+        type: timestamp
+        classification: internal
+
+  acting-mandate:
+    route: acting-mandates
+    primaryDataset: delegations
+    mutationMode: mutable
+    classification: restricted
+    label: Acting mandate
+    description: A dated mandate admitting a writing delegate for one organisation.
+    membership:
+      key: organization
+      principal: delegate-principal
+      active: active
+      validity:
+        from: valid-from
+        until: valid-until
+      profiles:
+        - acting-delegate
+    fields:
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: delegate-principal
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 120
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+      - id: valid-from
+        type: timestamp
+        classification: internal
+      - id: valid-until
+        type: timestamp
+        classification: internal
+
+  filing:
+    route: filings
+    primaryDataset: delegations
+    mutationMode: mutable
+    label: Filing
+    description: A filing belonging to one organisation.
+    fields:
+      - id: organization
+        type: reference
+        target: organization
+        required: true
+        classification: internal
+      - id: reference-code
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 60
+        classification: internal
+      - id: status
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+
+accessProfiles:
+  registrar:
+    label: Registrar
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:delegates:register
+    permissions:
+      records:
+        - recordType: organization
+          rowBoundaries: unrestricted
+          operations: [create, get, list]
+          readableFields: [name]
+          writableFields: [name]
+        - recordType: read-only-mandate
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [organization, delegate-principal, active, valid-from, valid-until]
+          writableFields: [organization, delegate-principal, active, valid-from, valid-until]
+        - recordType: acting-mandate
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [organization, delegate-principal, active, valid-from, valid-until]
+          writableFields: [organization, delegate-principal, active, valid-from, valid-until]
+
+  observer-delegate:
+    label: Read-only delegate
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:delegates:read
+    permissions:
+      records:
+        - recordType: organization
+          rowBoundaries:
+            - field: id
+              membership: read-only-mandate
+          operations: [get, list]
+          readableFields: [name]
+        - recordType: filing
+          rowBoundaries:
+            - field: organization
+              membership: read-only-mandate
+          operations: [get, list]
+          readableFields: [organization, reference-code, status]
+
+  acting-delegate:
+    label: Acting delegate
+    principalClaim: sub
+    actorKind: human
+    requiredScopes:
+      - registry:delegates:act
+    permissions:
+      records:
+        - recordType: organization
+          rowBoundaries:
+            - field: id
+              membership: acting-mandate
+          operations: [get, list]
+          readableFields: [name]
+        - recordType: filing
+          rowBoundaries:
+            - field: organization
+              membership: acting-mandate
+          operations: [get, list, create, patch, revisions]
+          readableFields: [organization, reference-code, status]
+          writableFields: [organization, reference-code, status]
+          revisionAccess: true
+          provenanceFields: [actingFor]

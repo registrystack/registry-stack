@@ -383,11 +383,13 @@ async fn refusal(
     .await
 }
 
-async fn refusal_with_reason(
+#[allow(clippy::too_many_arguments)]
+async fn refusal_with_acting_for(
     service: &HttpService,
     route: &Route,
     claims: &VerifiedRequestClaims,
     selected: Option<&str>,
+    acting_for: Option<Uuid>,
     correlation: &RequestCorrelation,
     response: Response,
     reason: Option<ReadRefusalReason>,
@@ -399,14 +401,71 @@ async fn refusal_with_reason(
             .get(&route.dataset)
             .is_some_and(|d| d.access_profiles.contains_key(*id))
     });
-    refusal_for_operation(
+    let Some(backend) = &service.statistics else {
+        return match service
+            .records
+            .refusal(RecordReadRefusal {
+                refusal_reason: reason,
+                method: route.kind.method(),
+                operation_id: route.id(),
+                target_record: None,
+                principal: claims.principal().map(str::to_owned),
+                caller_issuer: claims.caller_issuer().map(str::to_owned),
+                requester_client: claims.requester_client().map(str::to_owned),
+                selected_access_profile: selected.map(str::to_owned),
+                purpose_present: claims.purpose().is_some(),
+                acting_for,
+                correlation: correlation.clone(),
+            })
+            .await
+        {
+            Ok(()) => response,
+            Err(_) => unavailable(),
+        };
+    };
+    if record_http_refusal_audit(
+        backend.audit(),
+        backend.expected(),
+        HttpRefusalAudit {
+            refusal_reason: reason,
+            context: crate::audit::RequestAuditContext::from_claims(claims),
+            method: route.kind.method().into(),
+            operation_id: &route.id(),
+            target_record: None,
+            action_id: None,
+            principal: claims.principal(),
+            caller_issuer: claims.caller_issuer(),
+            selected_access_profile: selected,
+            purpose_present: claims.purpose().is_some(),
+            acting_for,
+            correlation,
+        },
+    )
+    .await
+    .is_err()
+    {
+        return unavailable();
+    }
+    response
+}
+
+async fn refusal_with_reason(
+    service: &HttpService,
+    route: &Route,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    correlation: &RequestCorrelation,
+    response: Response,
+    reason: Option<ReadRefusalReason>,
+) -> Response {
+    refusal_with_acting_for(
         service,
+        route,
         claims,
         selected,
+        None,
         correlation,
         response,
-        route.kind.method().into(),
-        &route.id(),
         reason,
     )
     .await
@@ -440,6 +499,7 @@ async fn refusal_for_operation(
             caller_issuer: claims.caller_issuer(),
             selected_access_profile: selected,
             purpose_present: claims.purpose().is_some(),
+            acting_for: None,
             correlation,
         },
     )
@@ -501,6 +561,36 @@ async fn dispatch(
                 .await;
             }
         };
+    super::acting_for::mark_acting_for_handled();
+    match crate::acting_for::parse_acting_for_header(&headers) {
+        Ok(None) => {}
+        Ok(Some(party)) => {
+            return refusal_with_acting_for(
+                &service,
+                &route,
+                &claims,
+                Some(context.selected_profile()),
+                Some(party),
+                &correlation,
+                super::acting_for::acting_for_not_applicable(),
+                None,
+            )
+            .await;
+        }
+        Err(crate::acting_for::ActingForHeaderError::Invalid) => {
+            return refusal_with_acting_for(
+                &service,
+                &route,
+                &claims,
+                Some(context.selected_profile()),
+                None,
+                &correlation,
+                super::acting_for::acting_for_invalid(),
+                None,
+            )
+            .await;
+        }
+    }
     let options = match Options::parse(raw.as_deref(), route.kind) {
         Ok(v) => v,
         Err(field) => {
@@ -640,6 +730,8 @@ async fn dispatch(
                     record_revision: None,
                     result_count: Some(count),
                     field_set_reference: None,
+                    acting_for: None,
+                    memberships: Vec::new(),
                     correlation: correlation.clone(),
                 },
                 query_reference,
@@ -1128,6 +1220,7 @@ fn listing_binding(
             b"breg-statistical-purpose-v1",
             &json!(context.purpose()),
         )?),
+        acting_for_reference: None,
         row_boundary_reference: digest(
             b"breg-statistical-boundaries-v1",
             &boundary_value(context),

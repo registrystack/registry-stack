@@ -19,6 +19,12 @@ mod membership_write_journeys;
 #[path = "support/membership_write_project.rs"]
 mod membership_write_project;
 #[cfg(feature = "tooling")]
+#[path = "support/postgres_acting_for.rs"]
+mod postgres_acting_for;
+#[cfg(feature = "tooling")]
+#[path = "support/postgres_membership_validity.rs"]
+mod postgres_membership_validity;
+#[cfg(feature = "tooling")]
 #[path = "support/postgres_membership_writes.rs"]
 mod postgres_membership_writes;
 #[cfg(feature = "tooling")]

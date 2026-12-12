@@ -7,6 +7,7 @@ use std::fmt;
 use registry_platform_canonical_json::canonicalize_json;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 const MAX_REASON_CODE_BYTES: usize = 64;
 const MAX_REASON_TEXT_BYTES: usize = 4 * 1024;
@@ -47,18 +48,34 @@ pub struct ChangeContext {
     reason_code: Option<String>,
     reason_text: Option<String>,
     source_references: Vec<String>,
+    acting_for: Option<Uuid>,
     canonical: Vec<u8>,
     digest: [u8; 32],
 }
 
 impl ChangeContext {
     pub fn parse_json(value: &Value) -> Result<Self, ChangeContextError> {
+        Self::parse_json_with_acting_for(value, false)
+    }
+
+    /// Parse canonical stored `change_context` JSON from `registry_revisions`,
+    /// which may also carry engine-attached `actingFor`. Caller request bodies
+    /// must always use [`Self::parse_json`] so a caller cannot forge `actingFor`.
+    pub(crate) fn parse_stored_json(value: &Value) -> Result<Self, ChangeContextError> {
+        Self::parse_json_with_acting_for(value, true)
+    }
+
+    fn parse_json_with_acting_for(
+        value: &Value,
+        allow_acting_for: bool,
+    ) -> Result<Self, ChangeContextError> {
         let object = value.as_object().ok_or(ChangeContextError::Invalid)?;
         for key in object.keys() {
-            if !matches!(
+            let allowed = matches!(
                 key.as_str(),
                 "kind" | "reasonCode" | "reasonText" | "sourceReferences"
-            ) {
+            ) || (allow_acting_for && key.as_str() == "actingFor");
+            if !allowed {
                 return Err(ChangeContextError::Invalid);
             }
         }
@@ -78,12 +95,30 @@ impl ChangeContext {
             FieldRequirement::NonEmptyWhenPresent,
         )?;
         let source_references = parse_source_references(object.get("sourceReferences"))?;
+        let acting_for = parse_acting_for_uuid(object.get("actingFor"))?;
 
+        Self::from_parts(
+            intent,
+            reason_code,
+            reason_text,
+            source_references,
+            acting_for,
+        )
+    }
+
+    fn from_parts(
+        intent: ChangeIntent,
+        reason_code: Option<String>,
+        reason_text: Option<String>,
+        source_references: Vec<String>,
+        acting_for: Option<Uuid>,
+    ) -> Result<Self, ChangeContextError> {
         let canonical_value = canonical_context_value(
             intent,
             reason_code.as_deref(),
             reason_text.as_deref(),
             &source_references,
+            acting_for,
         );
         let canonical =
             canonicalize_json(&canonical_value).map_err(|_| ChangeContextError::Invalid)?;
@@ -96,9 +131,38 @@ impl ChangeContext {
             reason_code,
             reason_text,
             source_references,
+            acting_for,
             canonical,
             digest,
         })
+    }
+
+    /// Attach a verified `Registry-Acting-For` party to an optional caller
+    /// change context. Returns `None` when both are absent.
+    pub(crate) fn attach_acting_for(
+        existing: Option<&Self>,
+        acting_for: Option<Uuid>,
+    ) -> Result<Option<Self>, ChangeContextError> {
+        match (existing, acting_for) {
+            (None, None) => Ok(None),
+            (Some(context), None) => Ok(Some(context.clone())),
+            (None, Some(party)) => Self::from_parts(
+                ChangeIntent::Unspecified,
+                None,
+                None,
+                Vec::new(),
+                Some(party),
+            )
+            .map(Some),
+            (Some(context), Some(party)) => Self::from_parts(
+                context.intent,
+                context.reason_code.clone(),
+                context.reason_text.clone(),
+                context.source_references.clone(),
+                Some(party),
+            )
+            .map(Some),
+        }
     }
 
     #[must_use]
@@ -312,13 +376,34 @@ fn parse_source_references(value: Option<&Value>) -> Result<Vec<String>, ChangeC
         .collect()
 }
 
+fn parse_acting_for_uuid(value: Option<&Value>) -> Result<Option<Uuid>, ChangeContextError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Value::String(raw) = value else {
+        return Err(ChangeContextError::Invalid);
+    };
+    let parsed = Uuid::parse_str(raw).map_err(|_| ChangeContextError::Invalid)?;
+    if parsed.to_string() != *raw {
+        return Err(ChangeContextError::Invalid);
+    }
+    Ok(Some(parsed))
+}
+
 fn canonical_context_value(
     intent: ChangeIntent,
     reason_code: Option<&str>,
     reason_text: Option<&str>,
     source_references: &[String],
+    acting_for: Option<Uuid>,
 ) -> Value {
     let mut object = Map::new();
+    if let Some(acting_for) = acting_for {
+        object.insert(
+            "actingFor".to_owned(),
+            Value::String(acting_for.to_string()),
+        );
+    }
     if let Some(kind) = intent.as_str() {
         object.insert("kind".to_owned(), Value::String(kind.to_owned()));
     }
@@ -466,5 +551,39 @@ mod tests {
         let rendered = format!("{validated:?}");
         assert!(!rendered.contains("actor-reference-canary"));
         assert!(!rendered.contains("request-reference-canary"));
+    }
+
+    #[test]
+    fn acting_for_is_rejected_on_caller_input_and_preserved_when_attached_and_stored() {
+        let party = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+        assert!(ChangeContext::parse_json(&json!({
+            "kind": "change",
+            "actingFor": party.to_string(),
+        }))
+        .is_err());
+
+        let base = ChangeContext::parse_json(&json!({
+            "kind": "correction",
+            "reasonCode": "address_update",
+        }))
+        .unwrap();
+        let attached = ChangeContext::attach_acting_for(Some(&base), Some(party))
+            .unwrap()
+            .unwrap();
+        assert_eq!(attached.acting_for, Some(party));
+        assert_eq!(attached.intent, ChangeIntent::Correction);
+        assert_eq!(attached.reason_code.as_deref(), Some("address_update"));
+
+        let stored_value: Value = serde_json::from_slice(attached.canonical_bytes()).unwrap();
+        assert_eq!(stored_value["actingFor"], party.to_string());
+        let round_tripped = ChangeContext::parse_stored_json(&stored_value).unwrap();
+        assert_eq!(round_tripped.acting_for, Some(party));
+        assert_eq!(round_tripped.digest(), attached.digest());
+
+        let only_acting_for = ChangeContext::attach_acting_for(None, Some(party))
+            .unwrap()
+            .unwrap();
+        assert_eq!(only_acting_for.acting_for, Some(party));
+        assert_eq!(only_acting_for.intent, ChangeIntent::Unspecified);
     }
 }

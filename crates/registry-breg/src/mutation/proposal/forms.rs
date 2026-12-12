@@ -214,7 +214,8 @@ impl MutationTransaction {
             ProposalAuthorityOperation::Lifecycle(ProposalOperation::Add),
             Some(document.proposal_id),
             self.party_selection(document, current),
-        );
+        )
+        .map(|authority| super::for_same_request(authority, current));
         let write = match write {
             Some(authority) if !permission.writable_forms.is_empty() => link_readable(
                 self.check_proposal_document(tx, registry, document, &authority, false)
@@ -231,13 +232,9 @@ impl MutationTransaction {
             Some(LinkRefusal::Rejected)
         } else if document.header.state != "submitted" || document.header.current_proposal_erased {
             Some(LinkRefusal::WrongState)
-        } else if document.blocked_reason.as_deref() == Some("application-refused") {
-            Some(LinkRefusal::ReviseInput)
-        } else if document.blocked_reason.as_deref() == Some("application-rebase") {
-            Some(LinkRefusal::TargetChanged)
-        } else if document.blocked_reason.is_some()
-            || document.action_revision != action.definition_revision
-        {
+        } else if let Some(reason) = document.blocked_reason.as_deref() {
+            Some(blocked_link_refusal(reason))
+        } else if document.action_revision != action.definition_revision {
             Some(LinkRefusal::PackageChanged)
         } else {
             let workflow =

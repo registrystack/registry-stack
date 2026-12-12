@@ -778,6 +778,9 @@ pub struct AccessExplanation {
     pub row_reach: Vec<RowReachExplanation>,
     pub claim_contract: Option<crate::authority::AuthorityInventory>,
     pub claim_contract_error: Option<crate::authority::AuthorityInventoryError>,
+    /// Membership sources, the access profiles each admits, and the Actions
+    /// that can appoint into it.
+    pub membership_sources: Vec<MembershipSourceExplanation>,
     /// Consent-gated permissions and the recipients they admit; null when the
     /// project declares neither.
     pub consent: Option<ConsentExplanation>,
@@ -788,6 +791,23 @@ pub struct AccessExplanation {
     pub external_views: Vec<ExternalAccessExplanation>,
     /// Indexed external projections each compiled profile may refresh.
     pub refresh_external_projections: Vec<ExternalAccessExplanation>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipSourceExplanation {
+    #[serde(rename = "recordType")]
+    pub entity: String,
+    pub key_field: String,
+    pub key_record_type: String,
+    pub principal_field: String,
+    pub active_field: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_from_field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_until_field: Option<String>,
+    pub profiles: Vec<String>,
+    pub appointing_actions: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -998,6 +1018,11 @@ pub struct RowReachExplanation {
     pub row_boundaries: Vec<RowBoundarySource>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub membership_boundaries: Vec<ExpandedMembershipBoundarySource>,
+    /// Whether `Registry-Acting-For` can be used on this grant and which party
+    /// Record types its membership entries key on. Present when the grant has
+    /// at least one membership boundary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acting_for: Option<ActingForExplanation>,
     pub owner_only: bool,
     /// The Proposal party the grant is bound to, for a Proposal target.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1006,6 +1031,15 @@ pub struct RowReachExplanation {
     /// It is an additional grant and never becomes ordinary Record CRUD.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_target_authority: Option<ActionTargetAuthorityExplanation>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActingForExplanation {
+    pub key_record_types: Vec<String>,
+    pub usable: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unbounded_targets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1055,6 +1089,14 @@ fn row_reach(
                     membership_key_field: declaration.key.clone(),
                     principal_field: declaration.principal.clone(),
                     active_field: declaration.active.clone(),
+                    valid_from_field: declaration
+                        .validity
+                        .as_ref()
+                        .and_then(|validity| validity.from.clone()),
+                    valid_until_field: declaration
+                        .validity
+                        .as_ref()
+                        .and_then(|validity| validity.until.clone()),
                 })
             })
             .collect()
@@ -1066,6 +1108,7 @@ fn row_reach(
                    surface,
                    boundaries: &[RowBoundarySource],
                    memberships: Vec<ExpandedMembershipBoundarySource>,
+                   acting_for: Option<ActingForExplanation>,
                    party: Option<crate::contract::ProposalParty>,
                    action_target_authority| {
         reach.push(RowReachExplanation {
@@ -1081,6 +1124,7 @@ fn row_reach(
             },
             row_boundaries: boundaries.to_vec(),
             membership_boundaries: memberships,
+            acting_for,
             owner_only: party == Some(crate::contract::ProposalParty::Owner),
             party,
             action_target_authority,
@@ -1089,6 +1133,10 @@ fn row_reach(
     for entity in entities.values() {
         for profile in entity.access_profiles.values() {
             let path = profile_path(&entity.id, &profile.id);
+            let acting_for = crate::acting_for::explain_grant(
+                entities,
+                crate::acting_for::record_target(entity, &profile.id),
+            );
             add(
                 &entity.id,
                 &profile.id,
@@ -1096,6 +1144,7 @@ fn row_reach(
                 "record",
                 &profile.row_boundaries,
                 record_memberships(&profile.membership_boundaries),
+                acting_for.clone(),
                 None,
                 None,
             );
@@ -1110,6 +1159,7 @@ fn row_reach(
                     "read_path",
                     &profile.row_boundaries,
                     record_memberships(&profile.membership_boundaries),
+                    acting_for.clone(),
                     None,
                     None,
                 );
@@ -1118,6 +1168,15 @@ fn row_reach(
     }
     for action in &actions.actions {
         for grant in &action.permissions {
+            let grant_acting_for = crate::acting_for::explain_grant(
+                entities,
+                grant.entity_target_locks().map(|target| {
+                    (
+                        target.entity_id.as_str(),
+                        target.membership_boundaries.as_slice(),
+                    )
+                }),
+            );
             for target in grant.entity_target_locks() {
                 add(
                     &target.entity_id,
@@ -1129,6 +1188,7 @@ fn row_reach(
                     "action_target",
                     &target.row_boundaries,
                     target_memberships(&target.membership_boundaries),
+                    grant_acting_for.clone(),
                     None,
                     Some(ActionTargetAuthorityExplanation {
                         enforcement: "runtime_enforced",
@@ -1168,6 +1228,15 @@ fn row_reach(
         }
         if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution {
             for grant in &proposal.permissions {
+                let grant_acting_for = crate::acting_for::explain_grant(
+                    entities,
+                    grant.targets.iter().map(|target| {
+                        (
+                            target.entity_id.as_str(),
+                            target.membership_boundaries.as_slice(),
+                        )
+                    }),
+                );
                 for target in &grant.targets {
                     add(
                         &target.entity_id,
@@ -1179,6 +1248,7 @@ fn row_reach(
                         "proposal_target",
                         &target.row_boundaries,
                         target_memberships(&target.membership_boundaries),
+                        grant_acting_for.clone(),
                         grant.party,
                         None,
                     );
@@ -1397,6 +1467,7 @@ pub fn explain_access(registry: &CompiledRegistry) -> AccessExplanation {
         row_reach: row_reach(registry.entities(), registry.actions()),
         claim_contract,
         claim_contract_error,
+        membership_sources: explain_membership_sources(registry),
         consent: explain_consent(registry),
         statistical_datasets: registry
             .statistical_datasets()
@@ -1454,6 +1525,96 @@ pub fn explain_access(registry: &CompiledRegistry) -> AccessExplanation {
             })
             .collect(),
     }
+}
+
+fn explain_membership_sources(registry: &CompiledRegistry) -> Vec<MembershipSourceExplanation> {
+    registry
+        .entities()
+        .values()
+        .filter_map(|entity| {
+            let declaration = entity.membership.as_ref()?;
+            let key_record_type = match entity
+                .fields
+                .get(&declaration.key)
+                .map(|field| &field.field_type)
+            {
+                Some(FieldTypeSource::Reference { target, .. }) => target.clone(),
+                _ => return None,
+            };
+            let mut probe_fields = BTreeSet::from([
+                declaration.key.as_str(),
+                declaration.principal.as_str(),
+                declaration.active.as_str(),
+            ]);
+            if let Some(validity) = &declaration.validity {
+                if let Some(from) = &validity.from {
+                    probe_fields.insert(from.as_str());
+                }
+                if let Some(until) = &validity.until {
+                    probe_fields.insert(until.as_str());
+                }
+            }
+            let mut appointing_actions = Vec::new();
+            for action in &registry.actions().actions {
+                let grants_via_effects = action
+                    .effects
+                    .iter()
+                    .filter(|effect| effect.target.entity_id == entity.id)
+                    .any(|effect| {
+                        effect.operation == Operation::Create
+                            || effect.mutations.iter().any(|mutation| {
+                                let crate::model::CompiledPlanMutation::Set { field, value } =
+                                    mutation
+                                else {
+                                    return false;
+                                };
+                                probe_fields.contains(field.as_str())
+                                    && !(field == &declaration.active
+                                        && matches!(
+                                            value,
+                                            crate::model::CompiledPlanValue::Literal {
+                                                value: serde_json::Value::Bool(false)
+                                            }
+                                        ))
+                            })
+                    });
+                let grants_via_handler = action.handler.as_ref().is_some_and(|handler| {
+                    handler
+                        .writes
+                        .iter()
+                        .filter(|slot| slot.ceiling.target_entity_id == entity.id)
+                        .any(|slot| {
+                            slot.ceiling.operation == Operation::Create
+                                || slot
+                                    .ceiling
+                                    .fields
+                                    .iter()
+                                    .any(|field| probe_fields.contains(field.as_str()))
+                        })
+                });
+                if grants_via_effects || grants_via_handler {
+                    appointing_actions.push(action.id.clone());
+                }
+            }
+            Some(MembershipSourceExplanation {
+                entity: entity.id.clone(),
+                key_field: declaration.key.clone(),
+                key_record_type,
+                principal_field: declaration.principal.clone(),
+                active_field: declaration.active.clone(),
+                valid_from_field: declaration
+                    .validity
+                    .as_ref()
+                    .and_then(|validity| validity.from.clone()),
+                valid_until_field: declaration
+                    .validity
+                    .as_ref()
+                    .and_then(|validity| validity.until.clone()),
+                profiles: declaration.profiles.iter().cloned().collect(),
+                appointing_actions,
+            })
+        })
+        .collect()
 }
 
 fn consent_client(

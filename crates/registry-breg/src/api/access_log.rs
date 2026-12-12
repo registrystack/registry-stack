@@ -67,6 +67,25 @@ async fn read(
         }
     };
     let record_id = path.get("record_id");
+    if let Err(error) = super::acting_for::bind_record_acting_for(
+        &service.registry,
+        &mut surface,
+        &claims,
+        &headers,
+    ) {
+        surface.context = surface
+            .context
+            .with_acting_for(super::acting_for::acting_for_binding_party(&error));
+        return audited_read_refusal(
+            &service,
+            &route,
+            &surface,
+            record_id,
+            super::acting_for::acting_for_binding_problem(&error),
+            &correlation,
+        )
+        .await;
+    }
     if let Err(binding) = surface
         .context
         .bind_access_attribution(surface.response_entity, &headers)
@@ -135,6 +154,7 @@ async fn read(
         }
         Ok(None) => concealed(FailedCheck::Visibility),
         Err(ReadServiceError::CursorInvalid) => cursor_invalid(),
+        Err(ReadServiceError::ActingForNotHeld) => super::acting_for::acting_for_not_held(),
         Err(_) => unavailable(),
     }
 }

@@ -22,6 +22,7 @@
     "rowReach",
     "claimContract",
     "claimContractError",
+    "membershipSources",
     "consent",
     "statisticalDatasets",
     "externalViews",
@@ -355,6 +356,35 @@
           "membershipBoundaries": {
             "$ref": "#/$defs/MembershipBoundaries"
           },
+          "actingFor": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "keyRecordTypes",
+              "usable"
+            ],
+            "properties": {
+              "keyRecordTypes": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/LocalId"
+                }
+              },
+              "usable": {
+                "type": "boolean"
+              },
+              "unboundedTargets": {
+                "description": "Target Record types without a membership boundary on a mixed grant.",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/LocalId"
+                }
+              }
+            }
+          },
           "rowBoundaries": {
             "type": "array",
             "x-registry-passthrough": "The inspector retains the direct boundary list. Membership restrictions appear in membershipBoundaries."
@@ -415,6 +445,60 @@
         "conflicting-claim-expectation",
         null
       ]
+    },
+    "membershipSources": {
+      "type": "array",
+      "description": "Membership sources, the access profiles each admits, and the Actions that can appoint into it.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "recordType",
+          "keyField",
+          "keyRecordType",
+          "principalField",
+          "activeField",
+          "profiles",
+          "appointingActions"
+        ],
+        "properties": {
+          "recordType": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "keyField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "keyRecordType": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "principalField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "activeField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "validFromField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "validUntilField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "profiles": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            }
+          },
+          "appointingActions": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            }
+          }
+        }
+      }
     },
     "consent": {
       "description": "Consent-gated permissions, the recipient set of every client, and the consent records they check; null when the project declares no recipients, consent record, or requireConsent permission. Built only for this payload and pinned in full.",
@@ -868,6 +952,12 @@
             "$ref": "#/$defs/LocalId"
           },
           "activeField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "validFromField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "validUntilField": {
             "$ref": "#/$defs/LocalId"
           }
         }

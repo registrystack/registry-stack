@@ -4,6 +4,7 @@
 use crate::audit::ReadRefusalReason;
 
 mod access_log;
+mod acting_for;
 mod actions;
 mod attachments;
 mod context;
@@ -41,14 +42,16 @@ pub(crate) use service::{
     cursor_query_reference_value, valid_text_search_term, CursorQueryReferenceInput,
 };
 pub use service::{
-    ActionRequestAttachment, ActionTargetConditionsInput, BatchMutationInput,
-    CompiledLookupSelector, CompiledReadQuery, ConditionalMutationInput, CreateMutationInput,
-    ExactReadSelection, HeldReadResponse, HeldRecordAttachment, HttpService, ImmediateActionInput,
-    LookupSelectorValue, ReadBboxQuery, ReadFilterExpr, ReadFilterOperator, ReadFilterPredicate,
-    ReadLogicalOp, ReadOrderClause, ReadProjectionField, ReadRuntimeIdentity, ReadServiceError,
-    ReadSpatialQuery, ReadinessProbe, RecordReadKind, RecordReadRefusal, RecordReadRequest,
-    RecordReadService, RevisionReadRefusal, RevisionReadRequest, RevisionReadService,
-    ServiceFuture, SnapshotReadRequest, SnapshotReadService,
+    ActingForPartiesPage, ActingForPartiesPageInfo, ActingForPartiesRequest, ActingForParty,
+    ActingForPartySource, ActingForSourceQuery, ActionRequestAttachment,
+    ActionTargetConditionsInput, BatchMutationInput, CompiledLookupSelector, CompiledReadQuery,
+    ConditionalMutationInput, CreateMutationInput, ExactReadSelection, HeldReadResponse,
+    HeldRecordAttachment, HttpService, ImmediateActionInput, LookupSelectorValue, ReadBboxQuery,
+    ReadFilterExpr, ReadFilterOperator, ReadFilterPredicate, ReadLogicalOp, ReadOrderClause,
+    ReadProjectionField, ReadRuntimeIdentity, ReadServiceError, ReadSpatialQuery, ReadinessProbe,
+    RecordReadKind, RecordReadRefusal, RecordReadRequest, RecordReadService, RevisionReadRefusal,
+    RevisionReadRequest, RevisionReadService, ServiceFuture, SnapshotReadRequest,
+    SnapshotReadService,
 };
 
 use crate::auth::{authenticate_request, RegistryAuthenticator};
@@ -125,7 +128,9 @@ fn route_set(service: Arc<HttpService>) -> Router {
     let mut app = Router::new()
         .route("/openapi.json", get(openapi))
         .route("/v1/registry", get(registry_metadata))
-        .route("/v1/schemas/{record_type_id}", get(record_schema));
+        .route("/v1/schemas/{record_type_id}", get(record_schema))
+        .route_layer(middleware::from_fn(acting_for::refuse_not_applicable_layer))
+        .route("/v1/acting-for/parties", get(acting_for::list_parties));
 
     for route in &service.registry.routes().routes {
         app = match route.operation {
@@ -267,6 +272,7 @@ fn route_set(service: Arc<HttpService>) -> Router {
         .merge(statistics::routes(&service))
         .merge(external_views::routes(&service.registry))
         .merge(ingestion::routes(&service))
+        .route_layer(middleware::from_fn(acting_for::enforce_acting_for_header))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&service),
             refuse_head,
@@ -335,6 +341,7 @@ pub(crate) fn authenticated_router_with_listener(
         authenticated.merge(
             Router::new()
                 .route("/v1/review-completions", post(review_completion))
+                .route_layer(middleware::from_fn(acting_for::refuse_not_applicable_layer))
                 .with_state(service),
         )
     } else {
@@ -515,8 +522,13 @@ async fn openapi(
         // The same check a revision read runs decides whether this caller's
         // document declares the Proposal link.
         let proposal_links = surface.route.revision_kind.is_some()
-            && proposal_link_access(&service, &claims, surface.context.selected_profile())
-                .is_some();
+            && proposal_link_access(
+                &service,
+                &claims,
+                surface.context.selected_profile(),
+                surface.context.acting_for(),
+            )
+            .is_some();
         let spec = OpenApiOperationSpec {
             registry_identifier: service.registry.registry_id(),
             route: surface.route,
@@ -656,6 +668,22 @@ async fn openapi(
     }
     if service.review_completions.is_some() {
         crate::artifacts::append_review_completion_openapi(&mut paths, &mut schemas);
+    }
+    if service
+        .registry
+        .entities()
+        .values()
+        .any(|entity| entity.membership.is_some())
+        && claims.actor_subject().is_none()
+        && !matches!(
+            claims.actor_kind(),
+            Some(
+                registry_platform_oidc::ActorKind::Agent
+                    | registry_platform_oidc::ActorKind::Service
+            )
+        )
+    {
+        crate::artifacts::append_acting_for_parties_openapi(&mut paths, &mut schemas);
     }
     if service.mutations.is_some() {
         ingestion::append_openapi(&visible, &mut paths, &mut schemas);
@@ -1074,6 +1102,22 @@ async fn read_dispatch(
             return response;
         }
     };
+    if let Err(error) =
+        acting_for::bind_record_acting_for(&service.registry, &mut surface, &claims, &headers)
+    {
+        surface.context = surface
+            .context
+            .with_acting_for(acting_for::acting_for_binding_party(&error));
+        return audited_read_refusal(
+            &service,
+            &route,
+            &surface,
+            path.get("record_id"),
+            acting_for::acting_for_binding_problem(&error),
+            &correlation,
+        )
+        .await;
+    }
     if let Err(binding) = surface
         .context
         .bind_access_attribution(surface.response_entity, &headers)
@@ -1200,6 +1244,7 @@ async fn read_dispatch(
                 }
                 Err(ReadServiceError::FieldEncryptionUnavailable) => field_encryption_unavailable(),
                 Err(ReadServiceError::CursorInvalid) => cursor_invalid(),
+                Err(ReadServiceError::ActingForNotHeld) => acting_for::acting_for_not_held(),
             }
         }
         Operation::List => {
@@ -1344,6 +1389,7 @@ async fn read_dispatch(
                 }
                 Err(ReadServiceError::FieldEncryptionUnavailable) => field_encryption_unavailable(),
                 Err(ReadServiceError::CursorInvalid) => cursor_invalid(),
+                Err(ReadServiceError::ActingForNotHeld) => acting_for::acting_for_not_held(),
             }
         }
         _ => concealed(FailedCheck::Operation),
@@ -1409,6 +1455,22 @@ async fn lookup_dispatch(
             .await;
         }
     };
+    if let Err(error) =
+        acting_for::bind_record_acting_for(&service.registry, &mut surface, &claims, &headers)
+    {
+        surface.context = surface
+            .context
+            .with_acting_for(acting_for::acting_for_binding_party(&error));
+        return audited_read_refusal(
+            &service,
+            &route,
+            &surface,
+            None,
+            acting_for::acting_for_binding_problem(&error),
+            &correlation,
+        )
+        .await;
+    }
     if let Err(binding) = surface
         .context
         .bind_access_attribution(surface.response_entity, &headers)
@@ -1604,6 +1666,7 @@ async fn lookup_dispatch(
         Err(ReadServiceError::Unavailable | ReadServiceError::SnapshotUnreadable) => unavailable(),
         Err(ReadServiceError::FieldEncryptionUnavailable) => field_encryption_unavailable(),
         Err(ReadServiceError::CursorInvalid) => cursor_invalid(),
+        Err(ReadServiceError::ActingForNotHeld) => acting_for::acting_for_not_held(),
     }
 }
 
@@ -1615,6 +1678,7 @@ fn proposal_link_access(
     service: &HttpService,
     claims: &VerifiedRequestClaims,
     selected: &str,
+    acting_for: Option<uuid::Uuid>,
 ) -> Option<service::ProposalLinkAccess> {
     let mutations = service.mutations.as_ref()?;
     let authorities = service
@@ -1634,6 +1698,9 @@ fn proposal_link_access(
                 None,
                 proposals::PartySelection::Any,
             )?;
+            // The link check names the party the Record read names.
+            let mut authority = authority;
+            authority.common = authority.common.with_acting_for(acting_for);
             authority
                 .task_grant
                 .is_none()
@@ -1690,6 +1757,22 @@ async fn revision_dispatch(
             .await;
         }
     };
+    if let Err(error) =
+        acting_for::bind_record_acting_for(&service.registry, &mut surface, &claims, &headers)
+    {
+        surface.context = surface
+            .context
+            .with_acting_for(acting_for::acting_for_binding_party(&error));
+        return audited_revision_refusal(
+            revisions.as_ref(),
+            &route,
+            &surface,
+            path.get("record_id"),
+            acting_for::acting_for_binding_problem(&error),
+            &correlation,
+        )
+        .await;
+    }
     if let Err(binding) = surface
         .context
         .bind_access_attribution(surface.response_entity, &headers)
@@ -1770,8 +1853,12 @@ async fn revision_dispatch(
     {
         return unavailable();
     }
-    let proposal_links =
-        proposal_link_access(&service, &claims, surface.context.selected_profile());
+    let proposal_links = proposal_link_access(
+        &service,
+        &claims,
+        surface.context.selected_profile(),
+        surface.context.acting_for(),
+    );
     let request = RevisionReadRequest {
         entity_id: route.entity_id.clone(),
         operation_id: route.id.clone(),
@@ -1794,6 +1881,7 @@ async fn revision_dispatch(
             ),
             Ok(None) => concealed(FailedCheck::Visibility),
             Err(ReadServiceError::FieldEncryptionUnavailable) => field_encryption_unavailable(),
+            Err(ReadServiceError::ActingForNotHeld) => acting_for::acting_for_not_held(),
             Err(_) => unavailable(),
         },
         Some(CompiledRevisionKind::Detail) => match revisions.detail(request).await {
@@ -1804,6 +1892,7 @@ async fn revision_dispatch(
             ),
             Ok(None) => concealed(FailedCheck::Visibility),
             Err(ReadServiceError::FieldEncryptionUnavailable) => field_encryption_unavailable(),
+            Err(ReadServiceError::ActingForNotHeld) => acting_for::acting_for_not_held(),
             Err(_) => unavailable(),
         },
         None => concealed(FailedCheck::Operation),
@@ -1859,6 +1948,22 @@ async fn snapshot_dispatch(
             .await;
         }
     };
+    if let Err(error) =
+        acting_for::bind_record_acting_for(&service.registry, &mut surface, &claims, &headers)
+    {
+        surface.context = surface
+            .context
+            .with_acting_for(acting_for::acting_for_binding_party(&error));
+        return audited_read_refusal(
+            &service,
+            &route,
+            &surface,
+            None,
+            acting_for::acting_for_binding_problem(&error),
+            &correlation,
+        )
+        .await;
+    }
     if let Err(binding) = surface
         .context
         .bind_access_attribution(surface.response_entity, &headers)
@@ -1939,6 +2044,7 @@ async fn snapshot_dispatch(
         Err(ReadServiceError::Unavailable | ReadServiceError::SnapshotUnreadable) => unavailable(),
         Err(ReadServiceError::FieldEncryptionUnavailable) => field_encryption_unavailable(),
         Err(ReadServiceError::CursorInvalid) => cursor_invalid(),
+        Err(ReadServiceError::ActingForNotHeld) => acting_for::acting_for_not_held(),
     }
 }
 
@@ -1961,6 +2067,7 @@ async fn audited_known_revision_refusal(
             requester_client: claims.requester_client().map(str::to_owned),
             selected_access_profile: None,
             purpose_present: claims.purpose().is_some(),
+            acting_for: None,
             correlation: correlation.clone(),
         })
         .await
@@ -1989,6 +2096,7 @@ async fn audited_revision_refusal(
             requester_client: surface.context.requester_client().map(str::to_owned),
             selected_access_profile: Some(surface.context.selected_profile().to_owned()),
             purpose_present: surface.context.purpose().is_some(),
+            acting_for: surface.context.acting_for(),
             correlation: correlation.clone(),
         })
         .await
@@ -2025,6 +2133,7 @@ async fn audited_revision_concealment(
             requester_client: claims.requester_client().map(str::to_owned),
             selected_access_profile,
             purpose_present: claims.purpose().is_some(),
+            acting_for: None,
             correlation: correlation.clone(),
         })
         .await
@@ -2055,6 +2164,7 @@ async fn audited_known_read_refusal(
                 requester_client: claims.requester_client().map(str::to_owned),
                 selected_access_profile: None,
                 purpose_present: claims.purpose().is_some(),
+                acting_for: None,
                 correlation: correlation.clone(),
             },
         )
@@ -2107,6 +2217,7 @@ async fn audited_read_refusal_with_reason(
                 requester_client: surface.context.requester_client().map(str::to_owned),
                 selected_access_profile: Some(surface.context.selected_profile().to_owned()),
                 purpose_present: surface.context.purpose().is_some(),
+                acting_for: surface.context.acting_for(),
                 correlation: correlation.clone(),
             },
         )
@@ -2146,6 +2257,7 @@ async fn audited_read_concealment(
                 requester_client: claims.requester_client().map(str::to_owned),
                 selected_access_profile,
                 purpose_present: claims.purpose().is_some(),
+                acting_for: None,
                 correlation: correlation.clone(),
             },
         )
@@ -2198,6 +2310,23 @@ async fn create_dispatch(
             .await;
         }
     };
+    if let Err(error) =
+        acting_for::bind_record_acting_for(&service.registry, &mut surface, &claims, &headers)
+    {
+        let refused_context = surface
+            .context
+            .clone()
+            .with_acting_for(acting_for::acting_for_binding_party(&error));
+        return audited_mutation_refusal(
+            mutations,
+            &route,
+            &refused_context,
+            None,
+            acting_for::acting_for_binding_problem(&error),
+            &correlation,
+        )
+        .await;
+    }
     if let Err(binding) = surface.context.bind_access_reason(&headers) {
         return audited_mutation_refusal(
             mutations,
@@ -2340,6 +2469,23 @@ async fn patch_dispatch(
             .await;
         }
     };
+    if let Err(error) =
+        acting_for::bind_record_acting_for(&service.registry, &mut surface, &claims, &headers)
+    {
+        let refused_context = surface
+            .context
+            .clone()
+            .with_acting_for(acting_for::acting_for_binding_party(&error));
+        return audited_mutation_refusal(
+            mutations,
+            &route,
+            &refused_context,
+            None,
+            acting_for::acting_for_binding_problem(&error),
+            &correlation,
+        )
+        .await;
+    }
     if let Err(binding) = surface.context.bind_access_reason(&headers) {
         return audited_mutation_refusal(
             mutations,
@@ -2514,6 +2660,23 @@ async fn batch_dispatch(
             .await;
         }
     };
+    if let Err(error) =
+        acting_for::bind_record_acting_for(&service.registry, &mut surface, &claims, &headers)
+    {
+        let refused_context = surface
+            .context
+            .clone()
+            .with_acting_for(acting_for::acting_for_binding_party(&error));
+        return audited_mutation_refusal(
+            mutations,
+            &route,
+            &refused_context,
+            None,
+            acting_for::acting_for_binding_problem(&error),
+            &correlation,
+        )
+        .await;
+    }
     if let Err(binding) = surface.context.bind_access_reason(&headers) {
         return audited_mutation_refusal(
             mutations,
@@ -2672,6 +2835,23 @@ async fn tombstone_dispatch(
             .await;
         }
     };
+    if let Err(error) =
+        acting_for::bind_record_acting_for(&service.registry, &mut surface, &claims, &headers)
+    {
+        let refused_context = surface
+            .context
+            .clone()
+            .with_acting_for(acting_for::acting_for_binding_party(&error));
+        return audited_mutation_refusal(
+            mutations,
+            &route,
+            &refused_context,
+            None,
+            acting_for::acting_for_binding_problem(&error),
+            &correlation,
+        )
+        .await;
+    }
     if let Err(binding) = surface.context.bind_access_reason(&headers) {
         return audited_mutation_refusal(
             mutations,
@@ -2796,6 +2976,7 @@ async fn audited_mutation_refusal(
             caller_issuer: context.caller_issuer(),
             selected_access_profile: Some(context.selected_profile()),
             purpose_present: context.purpose().is_some(),
+            acting_for: context.acting_for(),
             correlation,
         })
         .await
@@ -2878,6 +3059,7 @@ async fn audited_mutation_refusal_response(
             caller_issuer: claims.caller_issuer(),
             selected_access_profile: selected_profile,
             purpose_present: claims.purpose().is_some(),
+            acting_for: None,
             correlation,
         })
         .await
@@ -4914,6 +5096,7 @@ fn cursor_binding(
         selected_profile: surface.context.selected_profile().to_owned(),
         principal_reference: references.principal,
         purpose_reference: references.purpose,
+        acting_for_reference: references.acting_for,
         row_boundary_reference: references.row_boundary,
         projection_reference: references.projection,
         query_reference: references.query,
@@ -6425,17 +6608,28 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::MembershipWriteOutsideBoundary => {
             refusal_problem(ProblemCode::WriteOutsideBoundary, FailedCheck::Membership)
         }
+        MutationError::ActingForNotHeld => acting_for::acting_for_not_held(),
+        MutationError::ActingForNotApplicable => acting_for::acting_for_not_applicable(),
         MutationError::WriteOutsideBoundary => {
             refusal_problem(ProblemCode::WriteOutsideBoundary, FailedCheck::RowBoundary)
         }
         MutationError::Conflict | MutationError::ProposalUniqueConflict => {
             fixed_problem(ProblemCode::MutationConflict)
         }
+        MutationError::MembershipValidityOverlap => {
+            fixed_problem(ProblemCode::MembershipValidityOverlap)
+        }
         MutationError::ProposalRejected => fixed_problem(ProblemCode::ProposalRejected),
         MutationError::ProposalSubjectNotCaller => refusal_problem(
             ProblemCode::ProposalSubjectNotCaller,
             FailedCheck::Ownership,
         ),
+        MutationError::ActingForTargetOutsideParty => {
+            fixed_problem(ProblemCode::ActingForTargetOutsideParty)
+        }
+        MutationError::ActingForTransferRefused => {
+            fixed_problem(ProblemCode::ActingForTransferRefused)
+        }
         MutationError::ProposalSubjectChanged => fixed_problem(ProblemCode::ProposalSubjectChanged),
         MutationError::ProposalMessageLimitReached => {
             fixed_problem(ProblemCode::ProposalMessageLimitReached)

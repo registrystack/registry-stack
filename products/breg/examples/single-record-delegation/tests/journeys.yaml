@@ -1,0 +1,128 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: delegate-one-case-instance
+    steps:
+      - id: register-case-one
+        actor: registrar
+        recordType: case
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:cases:register]
+        request:
+          type: create
+          data:
+            caseNumber: CASE-001
+            summary: Initial review case
+        expect:
+          outcome: success
+          status: 201
+        capture: case-one
+      - id: register-case-two
+        actor: registrar
+        recordType: case
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:cases:register]
+        request:
+          type: create
+          data:
+            caseNumber: CASE-002
+            summary: Unassigned case
+        expect:
+          outcome: success
+          status: 201
+        capture: case-two
+      - id: grant-case-one-delegation
+        actor: registrar
+        recordType: case-delegation
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:cases:register]
+        request:
+          type: create
+          data:
+            case:
+              recordCapture: case-one
+            delegatePrincipal: synthetic-delegate
+            active: true
+            validFrom: "2020-01-01T00:00:00Z"
+            validUntil: "2099-01-01T00:00:00Z"
+        expect:
+          outcome: success
+          status: 201
+      - id: delegate-reads-delegated-case
+        actor: delegate
+        recordType: case
+        accessProfile: case-delegate
+        claims:
+          actorKind: human
+          principal: synthetic-delegate
+          scopes: [registry:cases:delegate]
+        request:
+          type: get
+          recordCapture: case-one
+        expect:
+          outcome: success
+          status: 200
+      - id: delegate-cannot-read-other-case
+        actor: delegate
+        recordType: case
+        accessProfile: case-delegate
+        claims:
+          actorKind: human
+          principal: synthetic-delegate
+          scopes: [registry:cases:delegate]
+        request:
+          type: get
+          recordCapture: case-two
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
+      - id: delegate-adds-note-to-delegated-case
+        actor: delegate
+        action: add-case-note
+        accessProfile: case-delegate
+        claims:
+          actorKind: human
+          principal: synthetic-delegate
+          scopes: [registry:cases:delegate]
+        request:
+          type: invoke
+          idempotencyKey: add-note-case-one
+          input:
+            caseId:
+              recordCapture: case-one
+            body: Checked supporting evidence
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          note: note
+      - id: delegate-cannot-add-note-to-other-case
+        actor: delegate
+        action: add-case-note
+        accessProfile: case-delegate
+        claims:
+          actorKind: human
+          principal: synthetic-delegate
+          scopes: [registry:cases:delegate]
+        request:
+          type: invoke
+          idempotencyKey: add-note-case-two
+          input:
+            caseId:
+              recordCapture: case-two
+            body: Outside delegation
+        expect:
+          outcome: refusal
+          status: 412
+          problemCode: precondition.failed

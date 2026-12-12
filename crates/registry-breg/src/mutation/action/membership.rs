@@ -14,6 +14,7 @@ pub(super) struct ActionMembership {
     keys: BTreeMap<(String, Uuid), Vec<Option<Uuid>>>,
     locks: MembershipLocks,
     used: BTreeSet<LockKey>,
+    audited: BTreeSet<crate::audit::AuditedMembershipRow>,
 }
 
 impl ActionMembership {
@@ -63,6 +64,7 @@ impl ActionMembership {
             keys,
             locks: MembershipLocks::acquire(transaction, needed).await?,
             used: BTreeSet::new(),
+            audited: BTreeSet::new(),
         };
         if observed.missing_target {
             return Err(MutationError::PreconditionFailed);
@@ -72,6 +74,7 @@ impl ActionMembership {
                 record_admission(
                     &membership.locks,
                     &mut membership.used,
+                    &mut membership.audited,
                     profile,
                     boundary,
                     *key,
@@ -108,9 +111,20 @@ impl ActionMembership {
             .iter()
             .zip(keys_for_row(boundaries, None, proposed))
         {
-            record_admission(&self.locks, &mut self.used, profile, boundary, key)?;
+            record_admission(
+                &self.locks,
+                &mut self.used,
+                &mut self.audited,
+                profile,
+                boundary,
+                key,
+            )?;
         }
         Ok(())
+    }
+
+    pub(super) fn audited_memberships(&self) -> Vec<crate::audit::AuditedMembershipRow> {
+        self.audited.iter().cloned().collect()
     }
 
     pub(super) async fn recheck_used_authority(
@@ -129,17 +143,20 @@ impl ActionMembership {
 fn record_admission(
     locks: &MembershipLocks,
     used: &mut BTreeSet<LockKey>,
+    audited: &mut BTreeSet<crate::audit::AuditedMembershipRow>,
     profile: &str,
     boundary: &CompiledMembershipBoundary,
     key: Option<Uuid>,
 ) -> Result<(), MutationError> {
-    let key = key
-        .filter(|key| locks.allows(profile, boundary, Some(*key)))
+    let key = key.ok_or(MutationError::MembershipPreconditionFailed)?;
+    let row = locks
+        .locked_row(profile, boundary, Some(key))
         .ok_or(MutationError::MembershipPreconditionFailed)?;
     used.insert((
         target_function_name(profile, &boundary.membership_entity),
         key,
     ));
+    audited.insert(row);
     Ok(())
 }
 
@@ -410,6 +427,8 @@ mod tests {
             membership_key_column: String::new(),
             principal_column: String::new(),
             active_column: String::new(),
+            valid_from_column: None,
+            valid_until_column: None,
         }
     }
 

@@ -47,7 +47,7 @@ manifestProjection:
 modules:
   "consent-person":
     version: "0.1.0"
-    digest: "sha256:dfeb0408b8a3a5c4959e63377787cd01c558bb33943b6c9d822522950cb8a879"
+    digest: "sha256:2a8770d3a5c544d03d624287858e811c6f3a1c570a20671ef63cfa58ba241567"
   "consent-person-registry-core":
     version: "0.1.0"
     digest: "sha256:853a419af5b6fdd4e336a5f334accc754dde3a47eb81fd67c89b7fdfcfc6c7fe"

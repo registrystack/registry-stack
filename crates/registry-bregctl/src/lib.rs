@@ -8198,7 +8198,21 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     diagnostic(
                         "breg.membership.duplicate-live-rows",
                         &format!("recordTypes[{entity_id}].membership"),
-                        "Existing active rows of this membership source repeat a key and principal, so its unique live-row index could not build. The exact target remains pinned in maintenance; deactivate or tombstone all but one active row for each key and principal through operator recovery and retry the exact pinned target.",
+                        "Existing active rows of this membership source repeat a key and principal or have overlapping validity windows, so its live-row uniqueness constraint could not build. The exact target remains pinned in maintenance; end, deactivate, or tombstone the conflicting active rows through operator recovery and retry the exact pinned target.",
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::ReconcileFailedMigration,
+                );
+            }
+            registry_breg::migration::MigrationError::MembershipInvalidValidityWindow {
+                entity_id,
+            } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "breg.membership.invalid-validity-window",
+                        &format!("recordTypes[{entity_id}].membership.validity"),
+                        "Existing active rows of this membership source have a validity start timestamp at or after its end timestamp, so the validity-order check constraint could not build. The exact target remains pinned in maintenance; repair or tombstone the invalid active rows through operator recovery and retry the exact pinned target.",
                     ),
                     DiagnosticArtifact::DatabaseMigration,
                     SuggestedAction::ReconcileFailedMigration,
@@ -13772,11 +13786,44 @@ fn push_access_explanation(explanation: &Value, lines: &mut report::Lines) {
     }
     explain_report::actions(&explanation["actions"]["actions"], lines);
     push_timer_access_explanation(&explanation["timers"], lines);
+    push_membership_sources(&explanation["membershipSources"], lines);
     push_row_reach(&explanation["rowReach"], lines);
     explain_report::datasets(&explanation["statisticalDatasets"], lines);
     if explanation["consent"].is_object() {
         lines.blank();
         push_consent_explanation(&explanation["consent"], lines);
+    }
+}
+
+fn push_membership_sources(sources: &Value, lines: &mut report::Lines) {
+    let Some(sources) = sources.as_array().filter(|sources| !sources.is_empty()) else {
+        return;
+    };
+    lines.heading("Membership sources:");
+    for source in sources {
+        lines.item_at(
+            1,
+            &format!(
+                "source {} (key {} -> {})",
+                source["recordType"].as_str().unwrap_or(""),
+                source["keyField"].as_str().unwrap_or(""),
+                source["keyRecordType"].as_str().unwrap_or(""),
+            ),
+        );
+        let mut pairs = vec![
+            ("admitted profiles", joined_or(&source["profiles"], "none")),
+            (
+                "appointing actions",
+                joined_or(&source["appointingActions"], "none"),
+            ),
+        ];
+        if let Some(from) = source["validFromField"].as_str() {
+            pairs.push(("valid from", from.to_owned()));
+        }
+        if let Some(until) = source["validUntilField"].as_str() {
+            pairs.push(("valid until", until.to_owned()));
+        }
+        lines.pairs_at(2, &pairs);
     }
 }
 
@@ -13905,10 +13952,29 @@ fn push_row_reach(row_reach: &Value, lines: &mut report::Lines) {
             ),
             ("rows", reach["rows"].as_str().unwrap_or("").to_owned()),
             (
+                "acting-for",
+                if let Some(af) = reach.get("actingFor").filter(|v| v.is_object()) {
+                    format!(
+                        "{} (key Record types: {})",
+                        if af["usable"].as_bool() == Some(true) {
+                            "usable"
+                        } else {
+                            "not usable"
+                        },
+                        joined_or(&af["keyRecordTypes"], "none")
+                    )
+                } else {
+                    "not applicable".to_owned()
+                },
+            ),
+            (
                 "configuration path",
                 reach["sourcePath"].as_str().unwrap_or("").to_owned(),
             ),
         ];
+        if let Some(targets) = reach["actingFor"]["unboundedTargets"].as_array() {
+            fields.push(("targets without membership", joined_strings(targets)));
+        }
         if reach["surface"] == "proposal_target" {
             fields.push((
                 "Proposal party",

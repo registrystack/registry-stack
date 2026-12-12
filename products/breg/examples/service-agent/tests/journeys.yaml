@@ -1,0 +1,115 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: tax-agent-limited-to-tax-service
+    steps:
+      - id: register-client-a
+        actor: registrar
+        recordType: organization
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:mandates:register]
+        request:
+          type: create
+          data:
+            name: Client Alpha Ltd
+        expect:
+          outcome: success
+          status: 201
+        capture: client-a
+      - id: register-client-b
+        actor: registrar
+        recordType: organization
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:mandates:register]
+        request:
+          type: create
+          data:
+            name: Client Beta Ltd
+        expect:
+          outcome: success
+          status: 201
+        capture: client-b
+      - id: grant-tax-mandate-a
+        actor: registrar
+        recordType: tax-mandate
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:mandates:register]
+        request:
+          type: create
+          data:
+            organization:
+              recordCapture: client-a
+            agentPrincipal: synthetic-accountant
+            active: true
+            validFrom: "2020-01-01T00:00:00Z"
+            validUntil: "2099-01-01T00:00:00Z"
+        expect:
+          outcome: success
+          status: 201
+      - id: grant-tax-mandate-b
+        actor: registrar
+        recordType: tax-mandate
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:mandates:register]
+        request:
+          type: create
+          data:
+            organization:
+              recordCapture: client-b
+            agentPrincipal: synthetic-accountant
+            active: true
+            validFrom: "2020-01-01T00:00:00Z"
+            validUntil: "2099-01-01T00:00:00Z"
+        expect:
+          outcome: success
+          status: 201
+      - id: accountant-files-tax-for-client-a
+        actor: accountant
+        recordType: tax-filing
+        accessProfile: tax-agent
+        claims:
+          actorKind: human
+          principal: synthetic-accountant
+          scopes: [registry:tax:act]
+        request:
+          type: create
+          data:
+            organization:
+              recordCapture: client-a
+            taxYear: "2026"
+            status: filed
+        expect:
+          outcome: success
+          status: 201
+      - id: accountant-cannot-apply-for-licence-without-licensing-mandate
+        actor: accountant
+        recordType: licence-application
+        accessProfile: licensing-agent
+        claims:
+          actorKind: human
+          principal: synthetic-accountant
+          scopes: [registry:licensing:act]
+        request:
+          type: create
+          data:
+            organization:
+              recordCapture: client-a
+            licenceKind: retail
+            status: draft
+        expect:
+          outcome: refusal
+          status: 403
+          problemCode: write.outside-boundary

@@ -107,11 +107,25 @@ pub(super) async fn observe(
         .iter()
         .map(|guard| guard.field.clone())
         .collect::<BTreeSet<_>>();
+    if action.context.acting_for().is_some() {
+        let mutations = service.mutations.as_ref().ok_or_else(unavailable)?;
+        match mutations
+            .verify_action_acting_for_held(&action.context)
+            .await
+        {
+            Ok(()) => {}
+            Err(crate::mutation::MutationError::ActingForNotHeld) => {
+                return Err(super::super::acting_for::acting_for_not_held());
+            }
+            Err(_) => return Err(unavailable()),
+        }
+    }
     let Some(observed) = observe_target(
         service,
         action.context.selected_profile(),
         claims,
         headers,
+        action.context.acting_for(),
         entity,
         record_id,
         &guard_fields,
@@ -187,6 +201,7 @@ pub(in crate::api) async fn observe_target(
     selected_profile: &str,
     claims: &VerifiedRequestClaims,
     headers: &HeaderMap,
+    acting_for: Option<Uuid>,
     entity: &crate::model::CompiledEntity,
     record_id: &str,
     guard_fields: &BTreeSet<String>,
@@ -237,7 +252,20 @@ pub(in crate::api) async fn observe_target(
     if let Some(refusal) = field_encryption_refusal(service, entity) {
         return Err(refusal);
     }
-    let membership_context = (!memberships.is_empty()).then(|| surface.context.clone());
+    // A named party binds this read too: a Get grant that cannot be narrowed
+    // to it refuses the request instead of observing the Record unnarrowed.
+    if let Some(party) = acting_for {
+        if !crate::acting_for::grant_supports_acting_for(
+            &service.registry,
+            crate::acting_for::record_target(surface.entity, surface.context.selected_profile()),
+        ) {
+            return Err(super::super::acting_for::acting_for_not_applicable());
+        }
+        surface.context = surface.context.with_acting_for(Some(party));
+        super::super::acting_for::mark_acting_for_bound(party);
+    }
+    let membership_context =
+        (!memberships.is_empty()).then(|| surface.context.clone().with_acting_for(acting_for));
     let read = service
         .records
         .get(RecordReadRequest {
@@ -259,6 +287,7 @@ pub(in crate::api) async fn observe_target(
         .await
         .map_err(|error| match error {
             ReadServiceError::FieldEncryptionUnavailable => field_encryption_unavailable(),
+            ReadServiceError::ActingForNotHeld => super::super::acting_for::acting_for_not_held(),
             _ => unavailable(),
         })?
         .ok_or_else(|| concealed(FailedCheck::Visibility))?;
@@ -319,6 +348,9 @@ pub(in crate::api) async fn observe_target(
             ActionTargetMembershipObservation::Authorized => {}
             ActionTargetMembershipObservation::OutsideBoundary => {
                 return Err(concealed(FailedCheck::Membership));
+            }
+            ActionTargetMembershipObservation::ActingForNotHeld => {
+                return Err(super::super::acting_for::acting_for_not_held());
             }
             ActionTargetMembershipObservation::Withheld => return Ok(None),
             ActionTargetMembershipObservation::Missing => {

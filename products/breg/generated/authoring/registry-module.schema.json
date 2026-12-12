@@ -3020,13 +3020,40 @@
         },
         "principal": {
           "$ref": "#/$defs/LocalId"
+        },
+        "profiles": {
+          "description": "Access profiles that rows of this membership source may admit. Required;\nomitting or leaving empty is refused during project check.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "validity": {
+          "$ref": "#/$defs/MembershipValiditySource"
         }
       },
       "required": [
         "key",
         "principal",
-        "active"
+        "active",
+        "profiles"
       ],
+      "type": "object"
+    },
+    "MembershipValiditySource": {
+      "additionalProperties": false,
+      "description": "Validity window fields on a membership source. At least one of `from` or\n`until` must be declared. Both name plaintext `timestamp` fields and may be\nnullable.",
+      "minProperties": 1,
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "until": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
       "type": "object"
     },
     "MutationMode": {
@@ -3555,7 +3582,8 @@
         "kind",
         "reasonCode",
         "reasonText",
-        "sourceReferences"
+        "sourceReferences",
+        "actingFor"
       ],
       "type": "string",
       "x-registry-member-names": true

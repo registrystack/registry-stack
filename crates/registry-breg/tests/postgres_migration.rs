@@ -6360,8 +6360,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
                 "principalClaim":"principal","operations":["get"],"readableFields":["asset"]}}
         });
         if matches!(variant, Variant::MembershipDeclared) {
-            link["membership"] =
-                serde_json::json!({"key":"asset","principal":"principal","active":"active"});
+            link["membership"] = serde_json::json!({"key":"asset","principal":"principal","active":"active","profiles":["reader"]});
             // The successor also installs a read policy on the retained table.
             link["accessProfiles"]["auditor"] = serde_json::json!({
                 "requiredScopes":["records:audit"],"rowBoundaries":"unrestricted",

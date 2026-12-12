@@ -262,6 +262,8 @@ pub struct CursorBinding {
     pub(crate) selected_profile: String,
     pub(crate) principal_reference: Option<String>,
     pub(crate) purpose_reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) acting_for_reference: Option<String>,
     pub(crate) row_boundary_reference: String,
     pub(crate) projection_reference: String,
     pub(crate) query_reference: String,
@@ -298,6 +300,10 @@ impl fmt::Debug for CursorBinding {
             .field(
                 "purpose_reference",
                 &self.purpose_reference.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "acting_for_reference",
+                &self.acting_for_reference.as_ref().map(|_| "<redacted>"),
             )
             .field("row_boundary_reference", &"<redacted>")
             .field("projection_reference", &"<redacted>")
@@ -607,6 +613,7 @@ mod tests {
             selected_profile: "operator".to_owned(),
             principal_reference: Some("hmac-sha256:principal".to_owned()),
             purpose_reference: Some("hmac-sha256:purpose".to_owned()),
+            acting_for_reference: None,
             row_boundary_reference: "hmac-sha256:row-boundary".to_owned(),
             projection_reference: "hmac-sha256:projection".to_owned(),
             query_reference: "hmac-sha256:query".to_owned(),

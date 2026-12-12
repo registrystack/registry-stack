@@ -1,0 +1,127 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: household-head-manages-applications
+    steps:
+      - id: register-household-one
+        actor: registrar
+        recordType: household
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:households:register]
+        request:
+          type: create
+          data:
+            householdCode: HH-001
+            address: 10 River Road
+        expect:
+          outcome: success
+          status: 201
+        capture: household-one
+      - id: register-household-two
+        actor: registrar
+        recordType: household
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:households:register]
+        request:
+          type: create
+          data:
+            householdCode: HH-002
+            address: 20 Hill Street
+        expect:
+          outcome: success
+          status: 201
+        capture: household-two
+      - id: grant-headship
+        actor: registrar
+        recordType: household-headship
+        accessProfile: registrar
+        claims:
+          actorKind: human
+          principal: synthetic-registrar
+          scopes: [registry:households:register]
+        request:
+          type: create
+          data:
+            household:
+              recordCapture: household-one
+            principal: synthetic-head
+            active: true
+            validFrom: "2020-01-01T00:00:00Z"
+            validUntil: "2099-01-01T00:00:00Z"
+        expect:
+          outcome: success
+          status: 201
+      - id: head-reads-own-household
+        actor: head
+        recordType: household
+        accessProfile: household-head
+        claims:
+          actorKind: human
+          principal: synthetic-head
+          scopes: [registry:households:act]
+        request:
+          type: get
+          recordCapture: household-one
+        expect:
+          outcome: success
+          status: 200
+      - id: head-cannot-read-other-household
+        actor: head
+        recordType: household
+        accessProfile: household-head
+        claims:
+          actorKind: human
+          principal: synthetic-head
+          scopes: [registry:households:act]
+        request:
+          type: get
+          recordCapture: household-two
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
+      - id: head-creates-application
+        actor: head
+        recordType: benefit-application
+        accessProfile: household-head
+        claims:
+          actorKind: human
+          principal: synthetic-head
+          scopes: [registry:households:act]
+        request:
+          type: create
+          data:
+            household:
+              recordCapture: household-one
+            programme: energy-grant
+            status: draft
+        expect:
+          outcome: success
+          status: 201
+        capture: application
+      - id: head-cannot-create-for-other-household
+        actor: head
+        recordType: benefit-application
+        accessProfile: household-head
+        claims:
+          actorKind: human
+          principal: synthetic-head
+          scopes: [registry:households:act]
+        request:
+          type: create
+          data:
+            household:
+              recordCapture: household-two
+            programme: energy-grant
+            status: draft
+        expect:
+          outcome: refusal
+          status: 403
+          problemCode: write.outside-boundary
