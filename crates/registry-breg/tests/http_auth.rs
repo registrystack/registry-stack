@@ -1179,6 +1179,83 @@ fn delegated_task_claims(now: u64) -> Value {
     })
 }
 
+#[tokio::test]
+async fn openapi_lists_parties_for_non_delegated_service_and_agent_principals() {
+    let mut source = CONTEXTUAL_PROJECT.replace(
+        "recordTypes:",
+        r#"recordTypes:
+  membership:
+    primaryDataset: test-dataset
+    route: memberships
+    mutationMode: mutable
+    membership:
+      key: party
+      principal: principal
+      active: active
+      profiles: [service, delegated-agent]
+    fields:
+      - {id: party, type: reference, target: case, required: true, classification: internal}
+      - {id: principal, type: string, maximumLength: 80, required: true, classification: restricted}
+      - {id: active, type: boolean, required: true, classification: internal}"#,
+    );
+    source.push_str(
+        r#"
+  service:
+    principalClaim: sub
+    actorKind: service
+    requiredScopes: [registry.read]
+    permissions:
+      records:
+        - {recordType: case, operations: [get], readableFields: [label], rowBoundaries: unrestricted}
+"#,
+    );
+    let harness = contextual_harness_with(
+        &source,
+        AuthorityClaimConfig::new("sub", Some("registry_purpose".to_owned())),
+        None,
+    )
+    .await;
+    let mut service = kindless_human_profile_claims();
+    service["registry_actor_kind"] = json!("service");
+    // Keep the same task grant and agent profile on both sides of delegation.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let agent = delegated_task_claims(now);
+    let mut delegated = agent.clone();
+    delegated["act"] = json!({"sub": ACTOR_ID});
+    let mut advertised_to = Vec::new();
+    for (caller, claims) in [
+        ("service", service),
+        ("agent", agent),
+        ("delegated agent", delegated),
+    ] {
+        let response = harness
+            .send(
+                "/openapi.json",
+                &[bearer(&harness.signed_token(claims, "JWT"))],
+                None,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{caller}");
+        let document = body_json(response).await;
+        let path = document["paths"].get("/v1/acting-for/parties");
+        if let Some(path) = path {
+            assert_eq!(path["get"]["operationId"], "acting-for.parties.list");
+            advertised_to.push(caller);
+        }
+        assert_eq!(
+            document["components"]["schemas"]
+                .get("BRegActingForPartiesPageV1")
+                .is_some(),
+            path.is_some(),
+            "{caller}"
+        );
+    }
+    assert_eq!(advertised_to, ["service", "agent"]);
+}
+
 async fn delegated_read_status(harness: &Harness, token: &str) -> StatusCode {
     harness
         .send(
