@@ -278,7 +278,9 @@ History then still records the party named when the Proposal was started, and th
 On a reviewer, steward, or system Apply, `changeContext.actingFor` is the party named when the Proposal was started: the applying actor's own grant admits the Apply, BReg does not recheck the submitter's membership at that point, and the Apply records no `memberships` rows.
 A Proposal started without the header records no party: later requests may carry the header and are narrowed by it, but when a reviewer, steward or the system applies in its own right, history carries no party.
 A grant that combines membership-bounded targets with targets bounded another way (`unrestricted`, or claim or fixed `value` row boundaries) accepts the header, but only its membership-bounded targets are narrowed.
-History and audit still record the named party on changes to the other targets.
+An immediate Action or a Proposal Apply that changes Records of more than one Record type writes one commit with one change context, so the stored `changeContext.actingFor` names the party on every Record it changed, the targets the header did not narrow included, and the audit entry of a membership-admitted request carries the party's `actingForReference`.
+The revisions route shows no change context on any Record of a commit that spans more than one Record type, the membership-bounded target included, so a history read shows no party for that change.
+The audit entry of a reviewer, steward or system Apply carries no `actingForReference`.
 A Proposal draft can hold a membership-bounded create keyed to another party than the one named, because Start, Edit and Rebase do not check the create key.
 A Submit through a membership-bounded grant refuses it with `412 precondition.failed`, as it does a draft without the header keyed outside the caller's memberships.
 Submit checks the key only against the submitting grant's own boundaries, so a grant that acts in its own right and holds `submit` can submit such a draft, and an Apply can then commit it.
