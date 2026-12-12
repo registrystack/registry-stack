@@ -1015,6 +1015,37 @@ async fn audited_list_concealment(
     }
 }
 
+/// The audited `400 request.acting-for-not-applicable` of a Proposal list
+/// whose admitted grants cannot be narrowed to the named party.
+async fn audited_list_acting_for_refusal(
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    party: Uuid,
+    correlation: &RequestCorrelation,
+) -> Response {
+    match mutations
+        .record_refusal(crate::audit::HttpRefusalAudit {
+            refusal_reason: None,
+            context: crate::audit::RequestAuditContext::from_claims(claims),
+            method: HttpMethod::Get.into(),
+            operation_id: "proposals.list",
+            target_record: None,
+            action_id: None,
+            principal: claims.principal(),
+            caller_issuer: claims.caller_issuer(),
+            selected_access_profile: selected,
+            purpose_present: claims.purpose().is_some(),
+            acting_for: Some(party),
+            correlation,
+        })
+        .await
+    {
+        Ok(()) => super::acting_for::acting_for_not_applicable(),
+        Err(_) => unavailable(),
+    }
+}
+
 /// Collect all route-wide Proposal authorities admitted for `operation` before
 /// looking up any Proposal ID. Route-wide refusal or ambiguity does not depend
 /// on any Proposal ID.
@@ -2647,26 +2678,14 @@ pub(super) async fn list(
             }
         }
         if applicable.is_empty() {
-            return match mutations
-                .record_refusal(crate::audit::HttpRefusalAudit {
-                    refusal_reason: None,
-                    context: crate::audit::RequestAuditContext::from_claims(&claims),
-                    method: HttpMethod::Get.into(),
-                    operation_id: "proposals.list",
-                    target_record: None,
-                    action_id: None,
-                    principal: claims.principal(),
-                    caller_issuer: claims.caller_issuer(),
-                    selected_access_profile: selected.as_deref(),
-                    purpose_present: claims.purpose().is_some(),
-                    acting_for: Some(party),
-                    correlation: &correlation,
-                })
-                .await
-            {
-                Ok(()) => super::acting_for::acting_for_not_applicable(),
-                Err(_) => unavailable(),
-            };
+            return audited_list_acting_for_refusal(
+                mutations,
+                &claims,
+                selected.as_deref(),
+                party,
+                &correlation,
+            )
+            .await;
         }
         authorities = applicable;
     }
@@ -2686,11 +2705,21 @@ pub(super) async fn list(
         headers: &headers,
         claims: &claims,
     });
-    if let Some(refusal) = titles
-        .as_ref()
-        .and_then(|titles| titles.acting_for_refusal(&authorities))
-    {
-        return refusal;
+    // Whether a title read can be narrowed depends on the caller's grants,
+    // so this refusal is audited like the one above.
+    if let Some(party) = acting_for.filter(|_| {
+        titles
+            .as_ref()
+            .is_some_and(|titles| titles.refuses_acting_for(&authorities))
+    }) {
+        return audited_list_acting_for_refusal(
+            mutations,
+            &claims,
+            selected.as_deref(),
+            party,
+            &correlation,
+        )
+        .await;
     }
     if let Some(party) = acting_for {
         super::acting_for::mark_acting_for_bound(party);
