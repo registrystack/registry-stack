@@ -27,6 +27,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Successful immediate-action application receipt.",
   "properties": {
+    "actingFor": {
+      "format": "uuid",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "action": {
       "type": "string"
     },

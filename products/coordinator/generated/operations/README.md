@@ -880,6 +880,7 @@ Output ([`breg.invoke-action.v1.output.schema.json`](breg.invoke-action.v1.outpu
 
 | Member | Type | Required |
 |---|---|---|
+| `actingFor` | string or null (uuid) | no |
 | `action` | string | yes |
 | `applicationId` | string (uuid) | yes |
 | `results` | object | yes |
