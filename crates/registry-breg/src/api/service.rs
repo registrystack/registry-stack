@@ -913,7 +913,7 @@ pub trait RecordReadService: Send + Sync {
         request: RecordReadRequest,
     ) -> ServiceFuture<'_, Result<HeldReadResponse, ReadServiceError>>;
 
-    /// List the parties the verified person may act for now, across eligible
+    /// List the parties the non-delegated caller may act for now, across eligible
     /// membership sources.
     fn list_acting_for_parties(
         &self,
