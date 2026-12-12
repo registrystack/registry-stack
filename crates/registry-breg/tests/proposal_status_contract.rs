@@ -29,6 +29,69 @@ fn shipped_required_attachment_example_reproduces_its_openapi() {
     );
 }
 
+/// The household-head example bounds its Proposal entry by a membership
+/// source, so its OpenAPI is the committed fixture for acting for a party on
+/// Proposal routes.
+#[test]
+fn shipped_household_head_example_reproduces_its_openapi() {
+    let source = include_bytes!("../../../products/breg/examples/household-head/registry.yaml");
+    let registry = registry_breg::compiler::compile_project(
+        &registry_breg::contract::parse_project_yaml(source).unwrap(),
+        &[],
+        registry_breg::compiler::CompileProfile::Authoring,
+    )
+    .unwrap();
+    let generated = &registry.artifacts().entries()["generated/openapi.json"].bytes;
+    let committed = include_bytes!("../../../products/breg/examples/household-head/openapi.json");
+    assert!(
+        generated.as_slice() == committed,
+        "regenerate the household-head example's OpenAPI with example-artifacts"
+    );
+    let api: serde_json::Value = serde_json::from_slice(generated).unwrap();
+    let paths = &api["paths"];
+    for (path, method, status) in [
+        ("/v1/actions/propose-application/proposals", "post", "201"),
+        ("/v1/proposals", "get", "200"),
+        ("/v1/proposals/{proposal_id}", "get", "200"),
+        ("/v1/proposals/{proposal_id}/edit", "post", "200"),
+        ("/v1/proposals/{proposal_id}/submit", "post", "200"),
+        ("/v1/proposals/{proposal_id}/apply", "post", "200"),
+        ("/v1/proposals/{proposal_id}/cancel", "post", "200"),
+        (
+            "/v1/proposals/{proposal_id}/submissions/{submission_version}",
+            "get",
+            "200",
+        ),
+    ] {
+        let operation = &paths[path][method];
+        let headers = operation["parameters"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{method} {path} has parameters"))
+            .iter()
+            .filter(|parameter| parameter["name"] == "Registry-Acting-For")
+            .collect::<Vec<_>>();
+        assert_eq!(headers.len(), 1, "{method} {path}");
+        assert_eq!(headers[0]["in"], "header", "{method} {path}");
+        assert_eq!(headers[0]["required"], false, "{method} {path}");
+        assert_eq!(
+            operation["responses"][status]["headers"]["Registry-Acting-For"]["schema"]["format"],
+            "uuid",
+            "{method} {path}"
+        );
+    }
+    let uuid = serde_json::json!({"type":"string","format":"uuid"});
+    let get = &paths["/v1/proposals/{proposal_id}"]["get"]["responses"]["200"]["content"]
+        ["application/json"]["schema"];
+    assert_eq!(get["additionalProperties"], false);
+    assert_eq!(get["properties"]["actingFor"], uuid);
+    let item = &paths["/v1/proposals"]["get"]["responses"]["200"]["content"]["application/json"]
+        ["schema"]["properties"]["items"]["items"];
+    assert_eq!(item["properties"]["actingFor"], uuid);
+    let submitted = &paths["/v1/proposals/{proposal_id}/submit"]["post"]["responses"]["200"]
+        ["content"]["application/json"]["schema"];
+    assert_eq!(submitted["properties"]["actingFor"], uuid);
+}
+
 #[test]
 fn shipped_submit_examples_use_problem_code_keys() {
     let api: serde_json::Value = serde_json::from_slice(include_bytes!(

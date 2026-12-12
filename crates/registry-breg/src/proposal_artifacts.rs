@@ -34,6 +34,9 @@ pub(crate) fn append_proposal_openapi(
     let mut submit_refusals = BTreeMap::new();
     let mut submit_attachment_examples = BTreeMap::new();
     let mut apply_problems = BTreeSet::new();
+    // Profiles with a membership-bounded Proposal entry may name a party with
+    // `Registry-Acting-For` on every Proposal route they reach.
+    let mut membership_profiles = BTreeSet::new();
     for action in &actions.actions {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             continue;
@@ -45,6 +48,17 @@ pub(crate) fn append_proposal_openapi(
                         keys.contains(&(action.id.clone(), grant.profile_id.clone(), operation))
                     })
             };
+            if grant
+                .operations
+                .iter()
+                .any(|operation| permitted(*operation))
+                && grant
+                    .targets
+                    .iter()
+                    .any(|target| !target.membership_boundaries.is_empty())
+            {
+                membership_profiles.insert(grant.profile_id.clone());
+            }
             for operation in &grant.operations {
                 if matches!(
                     operation,
@@ -579,6 +593,37 @@ pub(crate) fn append_proposal_openapi(
                     }
                 }
             }
+        }
+    }
+    if !membership_profiles.is_empty() {
+        for operation in paths
+            .iter_mut()
+            .filter(|(path, _)| path.starts_with("/v1/proposals"))
+            .flat_map(|(_, operations)| {
+                operations
+                    .as_object_mut()
+                    .expect("path operations")
+                    .values_mut()
+            })
+        {
+            let reached = operation["x-registry-accessProfiles"]
+                .as_array()
+                .is_some_and(|profiles| {
+                    profiles.iter().any(|profile| {
+                        profile
+                            .as_str()
+                            .is_some_and(|profile| membership_profiles.contains(profile))
+                    })
+                });
+            if !reached {
+                continue;
+            }
+            let mut parameters = operation["parameters"]
+                .as_array_mut()
+                .map(std::mem::take)
+                .unwrap_or_default();
+            super::append_acting_for_headers(&mut parameters, &mut operation["responses"]);
+            operation["parameters"] = Value::Array(parameters);
         }
     }
     Ok(())

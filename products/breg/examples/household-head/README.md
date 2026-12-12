@@ -25,3 +25,9 @@ cargo run --locked -p registry-bregctl -- check products/breg/examples/household
 ```
 
 The real-PostgreSQL end-to-end test lives in `crates/registry-breg/tests/postgres_acting_for_examples.rs`.
+
+The committed `openapi.json` is generated from `registry.yaml` with
+`cargo run --locked -p registry-breg --example example-artifacts -- --output <directory> --project household-head`
+(copy `generated/openapi.json`). It documents `Registry-Acting-For` and its
+response echo on the Start and Proposal routes, and `actingFor` on Proposal
+documents.

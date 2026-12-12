@@ -1259,18 +1259,6 @@ pub(crate) fn openapi_action_response_schema(
         if proposal.messages.is_some() {
             schema["properties"]["messages"] = proposal_artifacts::proposal_messages_schema(false);
         }
-        if action.permissions.iter().any(|permission| {
-            permission
-                .entity_target_locks()
-                .any(|target| !target.membership_boundaries.is_empty())
-        }) || proposal.permissions.iter().any(|permission| {
-            permission
-                .targets
-                .iter()
-                .any(|target| !target.membership_boundaries.is_empty())
-        }) {
-            schema["properties"]["actingFor"] = json!({"type": "string", "format": "uuid"});
-        }
         return schema;
     }
     let result_shapes = action_response_result_shapes(action, selected_result_effects);
@@ -1830,6 +1818,7 @@ pub fn proposal_schema() -> Value {
     "properties": {
         "id":{"type":"string","format":"uuid"},
         "actionId":{"type":"string"},"actionRevision":{"type":"string"},
+        "actingFor":{"type":"string","format":"uuid"},
         "createdAt":{"type":"string","format":"date-time"},
         "submissionVersion":{"type":"integer","minimum":0},"revision":{"type":"integer","minimum":1},
         "state":{"enum":["draft","submitted","applied","cancelled","rejected"]},
