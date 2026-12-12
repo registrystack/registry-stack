@@ -198,7 +198,8 @@ Use the alias for preview UI choices only. BReg checks ownership using the
 verified product token and its access profile.
 
 With an authored Session file, `me.claims` still selects which verified claims the
-page receives. Add `email` to that list when the page or a service function needs it.
+page receives. Session's default list already includes `email`. If your file sets `me.claims`
+explicitly, add `email` to it when the page or a service function needs the address.
 Use `claims.name` for display when the verified identity supplies it and the allowlist
 includes it.
 An eSignet stand-in can identify the person by `claims.sub` when the file
@@ -412,7 +413,7 @@ Inspect the intended recipient and content in that sink.
     clients/typescript/functions/index.ts GenericFunctionContext;
     deploy/examples/business-registration/reviewed-notice/intake.mjs noticeAllowed;
     products/coordinator/examples/reviewed-notice/functions.rhai noticeAllowed;
-    products/coordinator/examples/reviewed-notice/workflow.yaml submit-notice;
+    products/coordinator/examples/reviewed-notice/workflow.yaml notify, notices-submit-message;
     crates/registry-rstack-dev/src/messaging.rs mailpit;
     crates/registry-rstack-dev/src/sinks.rs GatewayServer. */}
 
