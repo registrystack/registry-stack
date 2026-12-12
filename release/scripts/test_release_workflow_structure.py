@@ -588,9 +588,10 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         for name, job in protected_workflow["jobs"].items():
             timeout = job.get("timeout-minutes", 0)
             if name == "breg-contracts" and isinstance(timeout, str):
-                # The provisioning journey has a separate budget inside this matrix.
+                # Provisioning and the shard with both native journeys share a longer timeout.
                 lane_timeouts = re.fullmatch(
-                    r"\$\{\{ matrix\.lane == 'contracts-journeys' && ([1-9][0-9]*) \|\| ([1-9][0-9]*) \}\}",
+                    r"\$\{\{ \(matrix\.lane == 'contracts-journeys' \|\| matrix\.lane == 'postgres:2/4'\)"
+                    r" && ([1-9][0-9]*) \|\| ([1-9][0-9]*) \}\}",
                     timeout,
                 )
                 if lane_timeouts is None:
