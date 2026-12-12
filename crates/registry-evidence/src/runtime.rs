@@ -494,7 +494,7 @@ impl std::fmt::Debug for ReleasedEvidence {
 }
 
 /// A value-free operator diagnosis over a captured extract's publication metadata.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SourceFreshnessIssue {
     Stale,
     Future,
@@ -1047,6 +1047,8 @@ impl EvidenceRuntime {
                         (artifact.to_owned(), issue)
                     })
             })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect()
     }
 

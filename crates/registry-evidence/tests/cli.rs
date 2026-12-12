@@ -22,6 +22,9 @@ use std::{
 
 use serde_json::{json, Value};
 
+#[path = "support/shared_extract.rs"]
+mod shared_extract;
+
 /// A value planted in every mutated artifact so a diagnostic that leaks a
 /// document value fails loudly instead of quietly.
 const CANARY: &str = "s3cr3t-canary-value";
@@ -1333,16 +1336,22 @@ fn preflight_reports_stale_and_future_extracts_together() {
     let output = check_extract_publication("2000-01-01T00:00:00Z", Some("2999-01-01T00:00:00Z"));
     let diagnostic = legacy_diagnostics(&output.stderr);
     assert_eq!(output.status.code(), Some(3), "{diagnostic}");
-    assert!(
-        diagnostic.contains("evidence.deployment.stale-extract"),
+    assert_eq!(
+        diagnostic
+            .matches("evidence.deployment.stale-extract")
+            .count(),
+        1,
         "{diagnostic}"
     );
     assert!(
         diagnostic.contains("extract licence-register-extract is stale"),
         "{diagnostic}"
     );
-    assert!(
-        diagnostic.contains("evidence.deployment.future-extract"),
+    assert_eq!(
+        diagnostic
+            .matches("evidence.deployment.future-extract")
+            .count(),
+        1,
         "{diagnostic}"
     );
     assert!(
@@ -1440,6 +1449,15 @@ fn check_extract_publication(published_at: &str, second: Option<&str>) -> Output
         lookup["to"]["uri"] = json!("sqlite-extract:second");
         steps.insert(2, lookup);
         repin_source_pack(&bundle, source, &pack);
+        // Both sources read the same stale and future extract profiles.
+        let mut document: Value =
+            serde_norway::from_slice(&fs::read(&bundle_configuration).unwrap()).unwrap();
+        shared_extract::add_shared_source(&mut document, "licence-verifier-v1");
+        fs::write(
+            &bundle_configuration,
+            serde_norway::to_string(&document).unwrap(),
+        )
+        .unwrap();
         let path = root.path().join("second.sqlite");
         write_extract(&path, publication);
         runtime.replace(
