@@ -282,6 +282,10 @@ The same response covers a different recorded party and any Proposal or target h
 If Start recorded no party, omit the header on later requests.
 With the header, BReg returns `400 request.acting-for-not-applicable` only after you pass all visibility checks for the named party.
 Lists with the header include only Proposals that recorded the named party.
+A Proposal started for a party keeps that party's scope through Apply, whoever acts on it.
+A change that would reach a Record outside the party answers `409 acting-for.target-outside-party`, and one that would move a Record of the party to another party, or clear its party, answers `409 acting-for.transfer-refused`.
+The same checks apply to an immediate Action sent with the header.
+Make a move between parties as its own Proposal or Action, acting for neither party.
 
 Call `GET /v1/acting-for/parties` with a non-delegated token to list the parties the caller may act for now.
 Each entry returns the party UUID, its Record type, and the matching membership sources with the caller's reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
@@ -289,6 +293,9 @@ The route returns no display label.
 To display a party's name, read that party Record through the normal read route under the caller's own grants, so field disclosure stays in one place.
 
 Immediate Action receipts and Proposal documents carry `actingFor` when created under `Registry-Acting-For`.
+Every `2xx` response to a request that carried a valid header also carries the response header `Registry-Acting-For`, equal to the value you sent, as confirmation that BReg bound that party.
+A route that would succeed without binding it answers `400 request.acting-for-not-applicable` instead.
+The Registry Stack clients do not send the header yet.
 Audit records carry a keyed `actingForReference` pseudonym on attempts, refusals, and terminals, and committed membership writes record `memberships` (`recordType`, keyed `recordReference`, and `recordRevision`).
 Refusals never record `memberships`.
 

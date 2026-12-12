@@ -369,3 +369,5 @@ traceability:
   - {id: BREG-SEC-302, state: enforced, negativeId: BREG-NEG-302, negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_parties_refusals_cursor_without_limit_and_task_grant}}
   - {id: BREG-SEC-303, state: enforced, negativeId: BREG-NEG-303, negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_mixed_target_grant_refuses_action_and_proposal_start_only_with_header}}
   - {id: BREG-SEC-304, state: enforced, negativeId: BREG-NEG-304, negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_proposal_without_a_party_requires_headerless_requests}}
+  - {id: BREG-SEC-305, state: enforced, negativeId: BREG-NEG-305, negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: party_scope_steward_edit_rebase_and_submit_refuse_moved_input}}
+  - {id: BREG-SEC-306, state: enforced, negativeId: BREG-NEG-306, negativeTest: {path: crates/registry-breg/src/api/acting_for.rs, name: handled_without_binding_is_not_applicable}}
