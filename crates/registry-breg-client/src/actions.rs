@@ -2156,6 +2156,20 @@ mod tests {
     }
 
     #[test]
+    fn a_future_server_field_on_a_receipt_is_dropped_while_the_party_is_kept() {
+        let action = action_binding(false);
+        let party = "00000000-0000-4000-8000-0000000000a1";
+        let body = format!(
+            r#"{{"action":"update-item","applicationId":"00000000-0000-4000-8000-000000000010","results":{{"item":{{"recordType":"item","recordId":"00000000-0000-4000-8000-000000000001","revision":2}}}},"actingFor":"{party}","futureField":{{"nested":true}}}}"#
+        );
+        let receipt = decode_receipt(body.as_bytes(), &action).unwrap();
+        assert_eq!(receipt.acting_for().unwrap().to_string(), party);
+        let projected = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(projected["actingFor"], party);
+        assert!(projected.get("futureField").is_none(), "{projected}");
+    }
+
+    #[test]
     fn receipts_release_only_selected_effect_references() {
         let action = action_binding(false);
         let receipt = decode_receipt(
