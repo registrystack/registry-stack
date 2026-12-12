@@ -4801,6 +4801,7 @@ on:
             ".github/scripts/prepare-preview-sandbox.sh",
             "products/platform/examples/service-previews/medical-renewal/dev.yaml",
             "products/platform/scripts/test-service-previews.mjs",
+            "products/platform/scripts/service-previews.test.mjs",
             "products/platform/scripts/service-preview-public-functions.mjs",
             "products/platform/scripts/service-preview-session-probes.mjs",
             # The end-to-end export check serves the bundle with the reference host.
@@ -4828,7 +4829,10 @@ on:
         self.assertIn('RSTACK_TEST_MULTI_PROJECT_BIN="${GITHUB_WORKSPACE}/target/debug/rstack"', browser["run"])
         self.assertIn('RSTACK_TEST_MULTI_PROJECT_CLIENT="${RUNNER_TEMP}/${name}"', browser["run"])
         self.assertIn('node --test "${client_dir}/preview/tests/multi-project.test.mjs"', browser["run"])
+        unit_tests = 'node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs"'
+        self.assertIn(unit_tests, browser["run"])
         self.assertIn("test-service-previews.mjs", browser["run"])
+        self.assertLess(browser["run"].index(unit_tests), browser["run"].index("test-service-previews.mjs"))
         self.assertIn("--public-functions", browser["run"])
         self.assertIn("service-preview-session-probes.mjs", browser["run"])
         build = next(step for step in steps if step.get("name") == "Build the preview launcher and product tools")
