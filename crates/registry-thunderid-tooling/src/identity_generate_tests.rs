@@ -144,7 +144,22 @@ fn run_session_projection_with(
     extra_service_roles: &Value,
     enforces_exchange_grants: bool,
 ) -> Result<Generated, ToolingError> {
-    let case = session_exchange_case();
+    project_session_case(
+        &session_exchange_case(),
+        runtime,
+        exchange_section,
+        extra_service_roles,
+        enforces_exchange_grants,
+    )
+}
+
+fn project_session_case(
+    case: &Case,
+    runtime: &str,
+    exchange_section: &str,
+    extra_service_roles: &Value,
+    enforces_exchange_grants: bool,
+) -> Result<Generated, ToolingError> {
     let facts: Vec<_> = case
         .facts
         .iter()
@@ -3491,7 +3506,7 @@ fn a_deployment_may_state_more_users_and_applications_than_a_development_session
     let mut case = case();
     case.facts[0].1 = case.facts[0].1.replace(
         "allowedClients:\n  - case-portal\n  - staff-portal\n",
-        "declaresDelegation: true\nallowedClients: unrestricted\n",
+        "delegatingClients: [task-agent]\nallowedClients: unrestricted\n",
     );
     let mut apps = String::new();
     for n in 1..256 {
@@ -4540,7 +4555,7 @@ accessProfiles:
         diagnostic.suggested_action
     );
 
-    // BReg without declaresDelegation: true also refuses a delegating client
+    // BReg without delegating clients also refuses a delegating client
     // listed in allowedClients.
     let mut breg_plain = case();
     breg_plain.facts[0].1 = breg_plain.facts[0]
@@ -4550,10 +4565,10 @@ accessProfiles:
         breg_plain
             .refusal()
             .contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
-        "BReg without declaresDelegation: true must refuse an exchange client in allowedClients"
+        "BReg without delegating clients must refuse an exchange client in allowedClients"
     );
 
-    // Casework without declaresDelegation: true refuses the delegating client
+    // Casework without delegating clients refuses the delegating client
     // when it is not holding an institutional-grant exchange profile there and
     // Casework is not the exchange's bootstrap audience.
     let mut cw = case();
@@ -4577,8 +4592,35 @@ accessProfiles:
     assert!(
         cw.refusal()
             .contains(&"identity.deployment.delegating-client-not-allowed".to_owned()),
-        "casework without declaresDelegation must refuse an exchange client in allowedClients"
+        "casework without delegating clients must refuse an exchange client in allowedClients"
     );
+}
+
+#[test]
+fn breg_checks_each_exchange_client_even_when_it_accepts_delegation() {
+    let mut c = case();
+    c.facts[0].1 = c.facts[0].1.replace(
+        "allowedClients:\n  - case-portal\n  - staff-portal\n",
+        "delegatingClients: [task-agent]\nallowedClients: unrestricted\n",
+    );
+    c.run().expect("BReg accepts delegation from task-agent");
+
+    let (clients, apps) = c.deployment.split_once("browserApps:").unwrap();
+    let (_, agent) = clients.split_once("  - id: task-agent\n").unwrap();
+    let second = agent.replace("task-agent", "other-agent");
+    c.deployment = format!("{clients}  - id: other-agent\n{second}browserApps:{apps}");
+    c.jwks.insert(
+        "keys/other-agent.jwks.json".into(),
+        fixture("keys/field-agent.jwks.json").into_bytes(),
+    );
+    let Err(error) = c.run() else {
+        panic!("BReg accepted other-agent alongside its trusted task-agent")
+    };
+    let diagnostics = error.report().unwrap().diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, "identity.deployment.delegating-client-not-allowed");
+    assert!(diagnostics[0].message.contains("other-agent"));
+    assert!(diagnostics[0].message.contains("breg"));
 }
 
 #[test]
@@ -4590,7 +4632,7 @@ fn a_delegating_client_is_admitted_in_allowed_clients_of_delegating_products() {
         .1
         .replace(
             "allowedClients:\n",
-            "declaresDelegation: true\nallowedClients:\n",
+            "delegatingClients: [task-agent]\nallowedClients:\n",
         )
         .replace("  - staff-portal\n", "  - staff-portal\n  - task-agent\n");
     c.facts.push((
@@ -4600,7 +4642,7 @@ kind: PlatformIdentityFacts
 product: casework
 issuer: https://id.registry.example
 audience: urn:casework:review
-declaresDelegation: true
+delegatingClients: [task-agent]
 allowedClients:
   - task-agent
 claims:
@@ -4703,7 +4745,7 @@ accessProfiles:
 fn casework_task_authority_bootstrap_audience_admits_task_agent() {
     // Mirrors runtime-task-authority.yaml + legacy-test-template.txt:
     // Casework is the task authority (audience urn:casework:example) with
-    // task-agent in allowedClients and no declaresDelegation, while task-agent
+    // task-agent in allowedClients and no delegating clients, while task-agent
     // holds only Evidence's institutional-grant exchange whose bootstrapAudience
     // is urn:casework:example.
     let mut c = case();
@@ -4783,38 +4825,39 @@ accessProfiles:
 }
 
 #[test]
+fn breg_checks_each_exchange_client_outside_the_session_grant() {
+    let mut c = session_exchange_case();
+    c.facts[0].1 = c.facts[0].1.replace(
+        "allowedClients:\n",
+        "delegatingClients: [task-agent]\nallowedClients:\n  - task-agent\n",
+    );
+    let runtime = SESSION_EXCHANGE_RUNTIME.replace("  - audience: person\n", "");
+    let entry = DEFAULT_EXCHANGE_CLIENT_ENTRY.replace("[breg, casework, documents]", "[casework, documents]");
+    let run = |case: &Case| project_session_case(case, &runtime, &entry, &json!({}), false);
+    let Err(error) = run(&c) else {
+        panic!("BReg accepted citizen-product-exchange outside its session grant")
+    };
+    let diagnostics = error.report().unwrap().diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, "identity.deployment.delegating-client-not-allowed");
+    assert!(diagnostics[0].message.contains("citizen-product-exchange"));
+    c.facts[0].1 = c.facts[0].1.replace(
+        "delegatingClients: [task-agent]",
+        "delegatingClients: [task-agent, citizen-product-exchange]",
+    );
+    run(&c).expect("BReg accepts both delegating clients");
+}
+
+#[test]
 fn a_session_exchange_client_admitted_by_an_unlisted_non_delegating_product_is_refused() {
     let run_with_extra_fact = |extra_product: &str, extra_fact: &str| {
         let mut c = session_exchange_case();
         c.facts.push((extra_product.into(), extra_fact.to_owned()));
-        let exchange_entry = "\nsessionExchangeClients:\n  - id: citizen-product-exchange\n    identityProvider: https://upstream.example/issuer\n    products: [breg, casework, documents]\n    roles: []\n";
-        let facts_sources: Vec<_> = c
-            .facts
-            .iter()
-            .map(|(label, value)| Source {
-                label,
-                bytes: value.as_bytes(),
-            })
-            .collect();
-        let deployment_template = format!("{}{exchange_entry}", c.deployment);
-        let (deployment, service) = role_documents(&deployment_template, &facts_sources);
-        generate_with_session_runtime_enforcement(
-            &Inputs {
-                deployment: Source {
-                    label: "deployment.yaml",
-                    bytes: &deployment,
-                },
-                service: Source {
-                    label: "service.yaml",
-                    bytes: &service,
-                },
-                facts: &facts_sources,
-                public_jwks: &c.jwks,
-            },
-            Some(Source {
-                label: "session.yaml",
-                bytes: SESSION_EXCHANGE_RUNTIME.as_bytes(),
-            }),
+        project_session_case(
+            &c,
+            SESSION_EXCHANGE_RUNTIME,
+            DEFAULT_EXCHANGE_CLIENT_ENTRY,
+            &json!({}),
             session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
         )
     };

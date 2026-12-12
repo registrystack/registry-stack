@@ -1688,7 +1688,7 @@ fn generate_with_function_keys(
         if token_exchange.is_some() {
             for (product_name, product_facts) in &facts.products {
                 if !product_facts.allowed_clients.admits(&client.id)
-                    || product_facts.declares_delegation
+                    || product_facts.delegating_clients.contains(&client.id)
                 {
                     continue;
                 }
@@ -1712,7 +1712,7 @@ fn generate_with_function_keys(
                         &pointer,
                         "identity.deployment.delegating-client-not-allowed",
                         &format!(
-                            "exchange-capable client {} is admitted by allowedClients of {}, which does not declare delegation",
+                            "exchange-capable client {} is admitted by allowedClients of {}, which does not declare delegation for this client",
                             client.id, product_name
                         ),
                         "Remove the client from that product's allowedClients (or list explicit allowedClients instead of unrestricted), or use a client without a token-exchange grant.",

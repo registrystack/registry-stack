@@ -345,6 +345,16 @@ fn install_facts_constraints(schema: &mut Value) {
     );
     install_bounds(
         schema,
+        "/properties/delegatingClients",
+        json!({"default": [], "maxItems": facts::MAXIMUM_CLIENTS, "uniqueItems": true}),
+    );
+    install_bounds(
+        schema,
+        "/properties/delegatingClients/items",
+        json!({"maxLength": facts::MAXIMUM_NAME_BYTES, "not": {"enum": ["*", facts::UNRESTRICTED]}}),
+    );
+    install_bounds(
+        schema,
         "/$defs/Admission/anyOf/1",
         json!({"minItems": 1, "maxItems": facts::MAXIMUM_CLIENTS}),
     );
@@ -911,6 +921,30 @@ mod tests {
             facts_judged(pointer, value, accepted);
         }
         deployment_judged("/kind", json!("PlatformIdentityFacts"), false);
+    }
+
+    #[test]
+    fn delegating_clients_are_judged_alike_by_schema_and_reader() {
+        for (clients, accepted) in [
+            (json!([]), true),
+            (json!(["case-portal"]), true),
+            (json!(["case-portal", "case-portal"]), false),
+            (json!("unrestricted"), false),
+            (json!(["unrestricted"]), false),
+            (json!([""]), false),
+            (json!([1]), false),
+        ] {
+            let mut document = identity_example("identity-facts.yaml");
+            document["allowedClients"] = json!("unrestricted");
+            document["delegatingClients"] = clients.clone();
+            identity_judged_alike(
+                IDENTITY_FACTS_SCHEMA_FILE,
+                reads_facts,
+                &document,
+                accepted,
+                &clients.to_string(),
+            );
+        }
     }
 
     #[test]

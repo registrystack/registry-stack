@@ -289,9 +289,22 @@
       },
       "type": "object"
     },
-    "declaresDelegation": {
-      "description": "True when the product declares that it accepts delegated tokens\ncarrying an `act` claim. Derived by `bregctl` (when `trustedActors` is\nconfigured) and `caseworkctl` (when `delegatedStaffReaders` is\nconfigured); refused for every other product.",
-      "type": "boolean"
+    "delegatingClients": {
+      "default": [],
+      "description": "Admitted client IDs for which the product accepts delegated tokens.\nDerived from BReg's `trustedActors` or Casework's `delegatedStaffReaders`.\nOmitted or empty means no delegating clients.",
+      "items": {
+        "$ref": "#/$defs/ExternalId",
+        "maxLength": 128,
+        "not": {
+          "enum": [
+            "*",
+            "unrestricted"
+          ]
+        }
+      },
+      "maxItems": 256,
+      "type": "array",
+      "uniqueItems": true
     },
     "issuer": {
       "$ref": "#/$defs/Url"

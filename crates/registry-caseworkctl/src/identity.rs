@@ -99,7 +99,7 @@ pub(crate) struct Inputs<'a> {
     /// when `allowed_clients` is `Admission::Unrestricted`.
     pub human_clients: Option<Vec<String>>,
     pub authority: Option<Authority>,
-    pub declares_delegation: bool,
+    pub delegating_clients: BTreeSet<String>,
 }
 
 /// The profiles trusted producers name as their initiator. The runtime admits
@@ -120,7 +120,7 @@ pub(crate) fn facts(inputs: &Inputs<'_>) -> IdentityFacts {
         inputs.audience,
         unique(inputs.allowed_clients.clone()),
     );
-    facts.declares_delegation = inputs.declares_delegation;
+    facts.delegating_clients = inputs.delegating_clients.iter().cloned().collect();
     facts
         .claims
         .insert(inputs.human_claim.to_owned(), ClaimType::String);
@@ -359,16 +359,15 @@ fn deployed(
             exchange_clients,
         })
     });
-    let declares_delegation = runtime
+    let delegating_clients = runtime
         .authentication
         .oidc
         .delegated_staff_readers
-        .as_ref()
-        .is_some_and(|readers| {
-            readers
-                .values()
-                .any(|reader| allowed_clients.admits(&reader.client))
-        });
+        .iter()
+        .flat_map(|readers| readers.values())
+        .filter(|reader| allowed_clients.admits(&reader.client))
+        .map(|reader| reader.client.clone())
+        .collect();
     let inputs = Inputs {
         issuer: selected_issuer,
         audience: &entry.core.provider.audience,
@@ -378,7 +377,7 @@ fn deployed(
         initiator_profiles: initiators,
         human_clients,
         authority,
-        declares_delegation,
+        delegating_clients,
     };
     facts(&inputs)
 }
@@ -605,7 +604,7 @@ mod tests {
             initiator_profiles: initiator_profiles(&project),
             human_clients: None,
             authority: None,
-            declares_delegation: false,
+            delegating_clients: BTreeSet::new(),
         });
         let requester = facts
             .access_profiles
@@ -632,7 +631,7 @@ mod tests {
             initiator_profiles: initiator_profiles(&project),
             human_clients: None,
             authority: None,
-            declares_delegation: false,
+            delegating_clients: BTreeSet::new(),
         });
         let required: BTreeMap<_, _> = facts
             .access_profiles
@@ -844,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn declares_delegation_reflects_delegated_staff_readers() {
+    fn delegating_clients_reflect_admitted_delegated_staff_readers() {
         let project = crate::project::load_and_check_policy(&manifest(EXAMPLE)).unwrap();
         let base = fs::read_to_string(manifest(
             "tests/fixtures/identity/runtime-task-authority.yaml",
@@ -863,7 +862,9 @@ mod tests {
         let plain_runtime = load(&base);
         let plain_entry = selected(&plain_runtime, None).expect("single issuer");
         assert!(
-            !deployed(&plain_runtime, plain_entry, &project).declares_delegation,
+            deployed(&plain_runtime, plain_entry, &project)
+                .delegating_clients
+                .is_empty(),
             "casework without delegatedStaffReaders must not declare delegation"
         );
 
@@ -873,9 +874,9 @@ mod tests {
         );
         let with_reader_runtime = load(&with_reader_yaml);
         let with_reader_entry = selected(&with_reader_runtime, None).expect("single issuer");
-        assert!(
-            deployed(&with_reader_runtime, with_reader_entry, &project).declares_delegation,
-            "casework with an admitted delegatedStaffReaders client must declare delegation"
+        assert_eq!(
+            deployed(&with_reader_runtime, with_reader_entry, &project).delegating_clients,
+            ["registry-mcp"]
         );
     }
 }
