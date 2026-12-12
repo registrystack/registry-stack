@@ -786,7 +786,17 @@ fn no_product_scope_takes_a_standard_scope_name() {
 }
 
 #[test]
-fn declares_delegation_is_refused_outside_breg_and_casework() {
+fn delegating_clients_must_be_admitted() {
+    let yaml = format!("{BREG}delegatingClients: [case-portal, other-client]\n");
+    let error = read("facts.yaml", yaml.as_bytes()).unwrap_err();
+    let diagnostics = error.report().unwrap().diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, "identity.facts.client-not-admitted");
+    assert_eq!(diagnostics[0].path, "/delegatingClients/1");
+}
+
+#[test]
+fn a_nonempty_delegating_clients_list_is_refused_outside_breg_and_casework() {
     let make = |product: &str, delegation_line: &str| {
         format!(
             "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1\nkind: PlatformIdentityFacts\nproduct: {product}\nissuer: https://id.registry.example\naudience: urn:{product}:example\n{delegation_line}allowedClients:\n  - app\naccessProfiles:\n  - id: read\n    scopes: [{product}:read]\n"
@@ -801,7 +811,7 @@ fn declares_delegation_is_refused_outside_breg_and_casework() {
         "adapter",
         "render",
     ] {
-        let yaml = make(product, "declaresDelegation: true\n");
+        let yaml = make(product, "delegatingClients: [app]\n");
         let error = read("facts.yaml", yaml.as_bytes()).expect_err(product);
         let codes: Vec<_> = error
             .report()
@@ -814,17 +824,17 @@ fn declares_delegation_is_refused_outside_breg_and_casework() {
             codes.contains(&"identity.facts.delegation-unsupported".to_owned()),
             "{product}: {codes:?}"
         );
-        let explicit_false = make(product, "declaresDelegation: false\n");
-        let parsed = read("facts.yaml", explicit_false.as_bytes()).expect(product);
-        assert!(!parsed.declares_delegation, "{product}");
+        let empty = make(product, "delegatingClients: []\n");
+        let parsed = read("facts.yaml", empty.as_bytes()).expect(product);
+        assert!(parsed.delegating_clients.is_empty(), "{product}");
     }
     for product in ["breg", "casework"] {
-        let yaml = make(product, "declaresDelegation: true\n");
+        let yaml = make(product, "delegatingClients: [app]\n");
         let parsed = read("facts.yaml", yaml.as_bytes()).expect(product);
-        assert!(parsed.declares_delegation, "{product}");
+        assert_eq!(parsed.delegating_clients, ["app"], "{product}");
     }
-    // BReg without declaresDelegation: true does not force delegation when merged.
+    // An omitted list exempts no client after merging.
     let breg_plain = read("breg.yaml", make("breg", "").as_bytes()).expect("plain breg");
     let merged = merge(vec![breg_plain]).expect("merge plain breg");
-    assert!(!merged.products["breg"].declares_delegation);
+    assert!(merged.products["breg"].delegating_clients.is_empty());
 }

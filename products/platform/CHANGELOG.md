@@ -21,23 +21,25 @@
   when `delegatedStaffReaders` is configured. Non-object `act`, empty `{}`
   `act`, nested `act`, and `may_act` claims are always refused before any
   product predicate runs, and the decision keys on `act`/`may_act` rather than
-  `registry_actor_kind`. `IdentityFacts` adds `declaresDelegation` (boolean,
-  omitted when `false`, derived by `bregctl` when `trustedActors` admits a
-  client and by `caseworkctl` when `delegatedStaffReaders` admits a client, and
-  refused at read time for every other product with
-  `identity.facts.delegation-unsupported`). `rstack identity generate` refuses
+  `registry_actor_kind`. `IdentityFacts` adds `delegatingClients`, the client IDs
+  that `bregctl` derives from admitted `trustedActors` clients and `caseworkctl`
+  from admitted `delegatedStaffReaders` clients. An empty or absent list
+  exempts no client. A non-empty list on any other product fails with
+  `identity.facts.delegation-unsupported`. A client outside `allowedClients`
+  fails with `identity.facts.client-not-admitted`.
+  `rstack identity generate` refuses
   any machine client holding a token-exchange grant (including
   `sessionExchangeClients` for products outside their `products` list) admitted
   by `allowedClients` (including `allowedClients: unrestricted`) of any product
-  that does not declare delegation (`identity.deployment.delegating-client-not-allowed`),
+  that omits that client from `delegatingClients`
+  (`identity.deployment.delegating-client-not-allowed`),
   except where the product itself declares that it accepts exchanged
   assertions from that client (its listed `sessionExchangeClients`, an
   `institutional-grant` or `first-party` exchange profile declared on that
   product, or the product being that exchange's bootstrap audience). The
-  generated mapping for such an exchange adds no delegation claim, and a token
-  that still arrives with `act`, `may_act` or `cnf`, for example because the
-  exchange request carried an actor token, is refused by the product at
-  runtime.
+  generated mapping for such an exchange adds no delegation claim. At runtime
+  the product refuses any token carrying `may_act` or `cnf`. It refuses `act`
+  unless its own delegation policy admits the actor for that client.
   Upgrade note: Document Store, Messaging, Scheduling, Render, Adapter,
   Evidence, `evidence-oid4vci` and `evidence-oid4vp` newly refuse a token
   carrying `act` or `may_act`. Casework newly refuses `act` on requester
@@ -50,7 +52,7 @@
   token without `cnf`, and use a direct token where the product declares no
   delegation. Remove exchange-capable clients from
   `allowedClients` (or list explicit clients instead of `unrestricted`) on
-  products that do not declare delegation, or move those callers to a client
+  products that refuse those clients, or move those callers to a client
   without a token-exchange grant, and re-run `rstack identity generate` to
   confirm no client fails `identity.deployment.delegating-client-not-allowed`.
 

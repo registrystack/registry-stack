@@ -316,12 +316,16 @@ pub struct IdentityFacts {
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
     pub issuer: String,
     pub audience: String,
-    /// True when the product declares that it accepts delegated tokens
-    /// carrying an `act` claim. Derived by `bregctl` (when `trustedActors` is
-    /// configured) and `caseworkctl` (when `delegatedStaffReaders` is
-    /// configured); refused for every other product.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub declares_delegation: bool,
+    /// Admitted client IDs for which the product accepts delegated tokens.
+    /// Derived from BReg's `trustedActors` or Casework's `delegatedStaffReaders`.
+    /// Omitted or empty means no delegating clients.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "set"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<ExternalId>"))]
+    pub delegating_clients: Vec<String>,
     pub allowed_clients: Admission,
     /// The claims the product reads from a token, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -341,7 +345,7 @@ impl IdentityFacts {
             product: product.to_owned(),
             issuer: issuer.to_owned(),
             audience: audience.to_owned(),
-            declares_delegation: false,
+            delegating_clients: Vec::new(),
             allowed_clients,
             claims: BTreeMap::new(),
             access_profiles: Vec::new(),
@@ -353,10 +357,6 @@ impl IdentityFacts {
     pub fn to_yaml(&self) -> Result<String, EncodeError> {
         serde_norway::to_string(self).map_err(|_| EncodeError)
     }
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 /// Whether `text` could open or close a template expression. Deployment
@@ -575,13 +575,40 @@ fn check(document: &Document, facts: &IdentityFacts) -> Vec<Diagnostic> {
             "Write the product as 1 to 64 lowercase letters, digits, `-` or `_`.",
         );
     }
-    if facts.declares_delegation && !matches!(facts.product.as_str(), "breg" | "casework") {
+    if !facts.delegating_clients.is_empty()
+        && !matches!(facts.product.as_str(), "breg" | "casework")
+    {
         error(
-            "/declaresDelegation",
+            "/delegatingClients",
             "identity.facts.delegation-unsupported",
             "only breg and casework may declare delegation",
-            "Remove declaresDelegation from this product's identity facts.",
+            "Regenerate this product's identity facts without delegating clients.",
         );
+    }
+    if facts.delegating_clients.len() > MAXIMUM_CLIENTS {
+        error(
+            "/delegatingClients",
+            "identity.facts.invalid-clients",
+            "more than 256 delegating clients are declared",
+            "Limit the product to 256 delegating clients and regenerate its identity facts.",
+        );
+    }
+    for (index, client) in facts.delegating_clients.iter().enumerate() {
+        if !valid_client_id(client) {
+            error(
+                &format!("/delegatingClients/{index}"),
+                "identity.facts.invalid-clients",
+                "the delegating client id is invalid",
+                "Use a client id of 1 to 128 bytes other than `*` or `unrestricted` and regenerate the facts.",
+            );
+        } else if !facts.allowed_clients.admits(client) {
+            error(
+                &format!("/delegatingClients/{index}"),
+                "identity.facts.client-not-admitted",
+                "allowedClients does not admit this delegating client",
+                "Check the selected issuer's delegation settings and regenerate the product's identity facts.",
+            );
+        }
     }
     if !issuer_url(&facts.issuer) {
         error(

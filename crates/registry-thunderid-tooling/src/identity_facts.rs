@@ -19,7 +19,7 @@ pub fn read(file: &str, bytes: &[u8]) -> Result<IdentityFacts, ToolingError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductFacts {
     pub audience: String,
-    pub declares_delegation: bool,
+    pub delegating_clients: Vec<String>,
     pub allowed_clients: Admission,
     pub access_profiles: BTreeMap<String, AccessProfile>,
     /// The claims this product reads, with their types.
@@ -197,7 +197,7 @@ pub fn merge_with_person_audience(
             facts.product,
             ProductFacts {
                 audience: facts.audience,
-                declares_delegation: facts.declares_delegation,
+                delegating_clients: facts.delegating_clients,
                 allowed_clients: facts.allowed_clients,
                 access_profiles: facts
                     .access_profiles

@@ -631,7 +631,7 @@ fn an_agent_profile_is_left_out_and_named() {
         GOLDEN
             .replace(
                 "audience: urn:example:generic-registry\n",
-                "audience: urn:example:generic-registry\ndeclaresDelegation: true\n",
+                "audience: urn:example:generic-registry\ndelegatingClients:\n- generic-registry-client\n",
             )
             .replace(&format!("{EVIDENCE_SOURCE}{EVIDENCE_SOURCE_REQUIRED}"), "")
     );
@@ -1440,28 +1440,28 @@ fn two_issuer_entries_reaching_different_profiles_state_different_facts() {
 }
 
 #[test]
-fn declares_delegation_reflects_trusted_actors() {
+fn delegating_clients_reflect_admitted_trusted_actors() {
     let scratch = tempfile::tempdir().unwrap();
     let runtime = runtime(scratch.path());
     let plain_out = scratch.path().join("plain-facts.yaml");
     let (ok, stdout, stderr) = generate(&runtime, &plain_out);
     assert!(ok, "{stdout}\n{stderr}");
     assert!(
-        !read_facts(&plain_out).declares_delegation,
+        read_facts(&plain_out).delegating_clients.is_empty(),
         "BReg without trustedActors must not declare delegation"
     );
 
     let with_trusted_actors = std::fs::read_to_string(&runtime).unwrap().replace(
         "    purpose: registry_purpose\n",
-        "    purpose: registry_purpose\n    trustedActors:\n      generic-registry-client: assistant-actor\n",
+        "    purpose: registry_purpose\n    trustedActors:\n      generic-registry-client: assistant-actor\n      excluded-client: other-actor\n",
     );
     let delegated_runtime = scratch.path().join("delegated-runtime.yaml");
     std::fs::write(&delegated_runtime, with_trusted_actors).unwrap();
     let delegated_out = scratch.path().join("delegated-facts.yaml");
     let (ok, stdout, stderr) = generate(&delegated_runtime, &delegated_out);
     assert!(ok, "{stdout}\n{stderr}");
-    assert!(
-        read_facts(&delegated_out).declares_delegation,
-        "BReg with an admitted trustedActors client must declare delegation"
+    assert_eq!(
+        read_facts(&delegated_out).delegating_clients,
+        ["generic-registry-client"]
     );
 }
