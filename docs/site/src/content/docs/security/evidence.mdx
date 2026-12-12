@@ -498,6 +498,15 @@ signatures, the expected audience and nonce, and independently pinned expectatio
   protected-resource metadata are unauthenticated. So is the
   [public certificate check](#the-public-certificate-check) when the operator activates it. Every
   route that returns an assertion or a protected definition requires a verified access token.
+- A SQLite extract's freshness rests on the publication time its publisher writes into the
+  extract. Evidence refuses an extract published more than `maximumExtractAgeSeconds` before the
+  evaluation instant, and an extract published more than 10 minutes after it. Within those bounds
+  the publication time is trusted as written: a publisher that back-dates or forward-dates an
+  extract by less than the allowance is not detected. A refusal names only the extract profile,
+  never the publication time or other publisher metadata.
+  {/* Evidence: products/evidence/contracts/sqlite-extract-source-contract.yaml, maximum_extract_age_seconds, future_dated;
+       crates/registry-adapter-engine/src/component/sqlite_extract.rs, MAXIMUM_PUBLICATION_SKEW;
+       crates/registry-evidence/src/runtime_tests.rs, future_sqlite_extract_has_a_value_free_startup_warning. */}
 
 {/* Evidence: products/evidence/contracts/bundle.schema.yaml;
     products/evidence/contracts/security-invariant-matrix.yaml, V1-I09 and V1-I10;
@@ -562,8 +571,15 @@ holds the duties no service-side control can hold for you:
 - Ship the audit log to append-only storage and rotate its master as
   [Operate the Registry Evidence audit log](../../operate/evidence-audit/)
   shows.
+- Keep the Evidence host's clock synchronized, and make sure each SQLite
+  extract publisher writes an accurate publication time. Extract age and the
+  10-minute future-date allowance are measured against the Evidence clock, so
+  a drifting clock on either side can refuse a current extract or keep an old
+  one in service. When preflight reports a future-dated extract, check the
+  publisher's clock or the extract's publication time, then republish the
+  extract and restart Evidence.
 
-{/* Evidence: products/evidence/OPERATOR-CONTRACT.md, "Audit and operational data";
+{/* Evidence: products/evidence/OPERATOR-CONTRACT.md, "Audit and operational data", evidence.deployment.future-extract;
     products/evidence/contracts/bundle.schema.yaml, hashKeyRef;
     products/evidence/contracts/runtime.schema.yaml, secretProviders;
     crates/registry-evidence/src/bundle.rs, validate_read_only. */}
