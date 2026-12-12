@@ -1442,26 +1442,38 @@ fn two_issuer_entries_reaching_different_profiles_state_different_facts() {
 #[test]
 fn delegating_clients_reflect_admitted_trusted_actors() {
     let scratch = tempfile::tempdir().unwrap();
-    let runtime = runtime(scratch.path());
+    let runtime = two_issuer_runtime(scratch.path());
     let plain_out = scratch.path().join("plain-facts.yaml");
-    let (ok, stdout, stderr) = generate(&runtime, &plain_out);
+    let (ok, stdout, stderr) =
+        generate_with(&fixture(), &runtime, &plain_out, &["--issuer", "primary"]);
     assert!(ok, "{stdout}\n{stderr}");
     assert!(
         read_facts(&plain_out).delegating_clients.is_empty(),
         "BReg without trustedActors must not declare delegation"
     );
 
-    let with_trusted_actors = std::fs::read_to_string(&runtime).unwrap().replace(
+    edit_runtime(
+        &runtime,
         "    purpose: registry_purpose\n",
-        "    purpose: registry_purpose\n    trustedActors:\n      generic-registry-client: assistant-actor\n      excluded-client: other-actor\n",
+        "    purpose: registry_purpose\n    trustedActors:\n      generic-registry-client: 00000000-0000-4000-8000-000000000001\n      partner-client: 00000000-0000-4000-8000-000000000002\n",
     );
-    let delegated_runtime = scratch.path().join("delegated-runtime.yaml");
-    std::fs::write(&delegated_runtime, with_trusted_actors).unwrap();
-    let delegated_out = scratch.path().join("delegated-facts.yaml");
-    let (ok, stdout, stderr) = generate(&delegated_runtime, &delegated_out);
-    assert!(ok, "{stdout}\n{stderr}");
-    assert_eq!(
-        read_facts(&delegated_out).delegating_clients,
-        ["generic-registry-client"]
-    );
+    let check = std::process::Command::new(env!("CARGO_BIN_EXE_bregctl"))
+        .arg("check")
+        .arg(fixture())
+        .arg("--runtime-config")
+        .arg(&runtime)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+
+    for (issuer, client) in [
+        ("primary", "generic-registry-client"),
+        ("partners", "partner-client"),
+    ] {
+        let output = scratch.path().join(format!("{issuer}-facts.yaml"));
+        let (ok, stdout, stderr) =
+            generate_with(&fixture(), &runtime, &output, &["--issuer", issuer]);
+        assert!(ok, "{stdout}\n{stderr}");
+        assert_eq!(read_facts(&output).delegating_clients, [client]);
+    }
 }

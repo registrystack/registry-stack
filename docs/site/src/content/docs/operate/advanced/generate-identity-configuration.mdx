@@ -99,11 +99,23 @@ file, and renders the result.
 - **The generator checks each exchange-capable client separately.**
   It checks every product whose `allowedClients` admits the client, including `unrestricted`.
   The product's identity facts list the client IDs it accepts delegation from in `delegatingClients`.
-  You do not write this list by hand.
+  Never write or edit this list by hand.
   `bregctl` derives it from `trustedActors` and `caseworkctl` from `delegatedStaffReaders`.
   Both tools include only clients the selected issuer entry admits.
   An empty or omitted list exempts no client.
   The generator refuses a non-empty list for any other product with `identity.facts.delegation-unsupported`.
+
+  For either error below, fix the issuer entry and delegation settings in the product's runtime configuration.
+  Then regenerate the facts with `bregctl generate identity-facts` or `caseworkctl generate identity-facts`.
+
+  - `identity.facts.client-not-admitted` means the selected issuer entry's `allowedClients` list
+    excludes a delegating client.
+    Check that you selected the right issuer and that the client belongs to that issuer.
+    With `allowedClients: unrestricted`, the entry admits every valid client ID so this error cannot occur.
+  - `identity.facts.invalid-clients` means a client ID is invalid or the list exceeds 256 clients.
+    Correct the ID or limit delegation to 256 clients.
+    Use 1 to 128 bytes per ID and avoid control characters.
+    Neither `*` nor `unrestricted` is a valid client ID.
 
   For a client outside the list, generation fails with `identity.deployment.delegating-client-not-allowed` unless one of these applies.
 

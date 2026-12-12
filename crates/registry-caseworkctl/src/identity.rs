@@ -868,9 +868,12 @@ mod tests {
             "casework without delegatedStaffReaders must not declare delegation"
         );
 
+        let reader = "        profile: staff\n        client: registry-mcp\n        actorSubject: registry-mcp\n        representedHuman:\n          claim: registry_subject_actor_kind\n          value: human\n        assertionIssuer: https://people.example.test\n        requiredScope: casework:staff:delegated-read\n        maximumTokenLifetimeSeconds: 300\n";
         let with_reader_yaml = base.replace(
-            "        allowedClients:\n          - casework-staff\n          - task-agent\n          - task-status\n        assertionIssuers:\n          task-agent:\n            - https://casework.example.test\n",
-            "        allowedClients:\n          - casework-staff\n          - task-agent\n          - task-status\n          - registry-mcp\n        assertionIssuers:\n          task-agent:\n            - https://casework.example.test\n    delegatedStaffReaders:\n      assistant-reader:\n        profile: staff\n        client: registry-mcp\n        actorSubject: registry-mcp\n        representedHuman:\n          claim: registry_subject_actor_kind\n          value: human\n        assertionIssuer: https://people.example.test\n        requiredScope: casework:staff:delegated-read\n        maximumTokenLifetimeSeconds: 300\n",
+            "        assertionIssuers:\n          task-agent:\n            - https://casework.example.test\n",
+            &format!(
+                "          - registry-mcp\n        assertionIssuers:\n          task-agent:\n            - https://casework.example.test\n          registry-mcp:\n            - https://people.example.test\n    delegatedStaffReaders:\n      assistant-reader:\n{reader}      second-reader:\n{reader}"
+            ),
         );
         let with_reader_runtime = load(&with_reader_yaml);
         let with_reader_entry = selected(&with_reader_runtime, None).expect("single issuer");
