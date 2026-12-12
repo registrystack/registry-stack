@@ -786,6 +786,16 @@ fn no_product_scope_takes_a_standard_scope_name() {
 }
 
 #[test]
+fn product_wide_delegation_is_an_unknown_key() {
+    let yaml = format!("{BREG}declaresDelegation: true\n");
+    let error = read("facts.yaml", yaml.as_bytes()).unwrap_err();
+    let diagnostics = error.report().unwrap().diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, "config.unknown-key");
+    assert_eq!(diagnostics[0].path, "/declaresDelegation");
+}
+
+#[test]
 fn delegating_clients_must_be_admitted() {
     let yaml = format!("{BREG}delegatingClients: [case-portal, other-client]\n");
     let error = read("facts.yaml", yaml.as_bytes()).unwrap_err();
