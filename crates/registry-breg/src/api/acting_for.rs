@@ -94,6 +94,12 @@ pub(super) async fn enforce_acting_for_header(request: Request, next: Next) -> R
                     response
                 }
                 ActingForState::Unhandled | ActingForState::Handled => acting_for_not_applicable(),
+                // An internal fault that recurs for the same request. It
+                // answers like BReg's other unattributable faults, 503
+                // `source.unavailable` with no `Retry-After`. The route has
+                // already answered, so a write may have committed; like any
+                // 5xx it is an unknown outcome, settled by reading the Record
+                // or resending a keyed write under the same key.
                 ActingForState::Bound(_) | ActingForState::Conflict => {
                     tracing::error!("Registry-Acting-For binding mismatch");
                     unavailable()
@@ -588,6 +594,10 @@ mod tests {
     async fn assert_problem(response: Response, status: StatusCode, code: &str) {
         assert_eq!(response.status(), status);
         assert!(!response.headers().contains_key(ACTING_FOR_HEADER));
+        // No refusal or fault here names a time after which it would succeed.
+        assert!(!response
+            .headers()
+            .contains_key(axum::http::header::RETRY_AFTER));
         let body = to_bytes(response.into_body(), 4096).await.unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap()["code"],

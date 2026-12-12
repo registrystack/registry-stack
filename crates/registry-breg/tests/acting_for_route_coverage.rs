@@ -15,6 +15,7 @@ mod acting_for_echo;
 use acting_for_echo::send_and_check_echo;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::{to_bytes, Body};
@@ -47,6 +48,7 @@ impl ReadinessProbe for AlwaysReady {
 #[derive(Default)]
 struct RecordingReadService {
     seen_acting_for: Mutex<Vec<Option<Uuid>>>,
+    refusals: AtomicUsize,
 }
 
 impl RecordingReadService {
@@ -117,6 +119,7 @@ impl RecordReadService for RecordingReadService {
         &self,
         _refusal: registry_breg::api::RecordReadRefusal,
     ) -> ServiceFuture<'_, Result<(), ReadServiceError>> {
+        self.refusals.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
 }
@@ -124,6 +127,7 @@ impl RecordReadService for RecordingReadService {
 #[derive(Default)]
 struct RecordingRevisionService {
     seen_acting_for: Mutex<Vec<Option<Uuid>>>,
+    refusals: AtomicUsize,
 }
 
 impl RecordingRevisionService {
@@ -176,6 +180,7 @@ impl RevisionReadService for RecordingRevisionService {
         &self,
         _refusal: RevisionReadRefusal,
     ) -> ServiceFuture<'_, Result<(), ReadServiceError>> {
+        self.refusals.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
 }
@@ -183,6 +188,7 @@ impl RevisionReadService for RecordingRevisionService {
 #[derive(Default)]
 struct RecordingSnapshotService {
     seen_acting_for: Mutex<Vec<Option<Uuid>>>,
+    refusals: AtomicUsize,
 }
 
 impl RecordingSnapshotService {
@@ -213,6 +219,7 @@ impl SnapshotReadService for RecordingSnapshotService {
         &self,
         _refusal: registry_breg::api::RecordReadRefusal,
     ) -> ServiceFuture<'_, Result<(), ReadServiceError>> {
+        self.refusals.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
 }
@@ -397,8 +404,22 @@ async fn send(
     (status, parsed)
 }
 
-#[tokio::test]
-async fn every_mounted_route_enforces_or_refuses_acting_for_header() {
+struct Coverage {
+    app: axum::Router,
+    records: Arc<RecordingReadService>,
+    revisions: Arc<RecordingRevisionService>,
+    snapshots: Arc<RecordingSnapshotService>,
+}
+
+impl Coverage {
+    fn refusals(&self) -> usize {
+        self.records.refusals.load(Ordering::SeqCst)
+            + self.revisions.refusals.load(Ordering::SeqCst)
+            + self.snapshots.refusals.load(Ordering::SeqCst)
+    }
+}
+
+fn coverage_app() -> Coverage {
     let parsed = parse_project_yaml(&serde_json::to_vec(&route_coverage_project()).unwrap())
         .expect("project parses");
     let compiled = compile_project(&parsed, &[], CompileProfile::Authoring).expect("compiles");
@@ -425,7 +446,22 @@ async fn every_mounted_route_enforces_or_refuses_acting_for_header() {
     .with_revisions(revisions.clone())
     .with_snapshots(snapshots.clone())
     .with_public_origin(PublicOrigin::parse("https://api.example.test").unwrap());
-    let mut app = router(Arc::new(service));
+    Coverage {
+        app: router(Arc::new(service)),
+        records,
+        revisions,
+        snapshots,
+    }
+}
+
+#[tokio::test]
+async fn every_mounted_route_enforces_or_refuses_acting_for_header() {
+    let Coverage {
+        mut app,
+        records,
+        revisions,
+        snapshots,
+    } = coverage_app();
 
     let steward = person_claims("steward:all");
     let member = person_claims("member:read");
@@ -628,6 +664,109 @@ async fn every_mounted_route_enforces_or_refuses_acting_for_header() {
     .await;
     assert_eq!(st, StatusCode::OK, "member snapshot failed: {body}");
     assert_eq!(snapshots.take_acting_for(), vec![Some(expected_party)]);
+}
+
+/// A malformed `Registry-Acting-For` is refused at the shared gate before any
+/// route runs, as a malformed bearer is: every caller, every party named in
+/// the value and every route receives the same status and the same body
+/// apart from its per-request trace identifier, and no audit record is
+/// written.
+#[tokio::test]
+async fn a_malformed_header_gets_one_fixed_answer_and_no_audit_record() {
+    let coverage = coverage_app();
+    const OTHER_PARTY: &str = "00000000-0000-4000-8000-0000000000bb";
+    let callers = [
+        person_claims("steward:all"),
+        person_claims("member:read"),
+        person_claims("unrelated:scope"),
+    ];
+    let malformed: Vec<Vec<String>> = vec![
+        vec!["not-a-uuid".to_owned()],
+        vec![String::new()],
+        vec![PARTY_UUID.to_uppercase()],
+        vec![OTHER_PARTY.to_uppercase()],
+        vec![format!("{{{PARTY_UUID}}}")],
+        vec![PARTY_UUID.to_owned(), PARTY_UUID.to_owned()],
+        vec![PARTY_UUID.to_owned(), OTHER_PARTY.to_owned()],
+    ];
+    let routes: Vec<(Method, String, Option<Value>)> = vec![
+        (
+            Method::GET,
+            "/v1/records/facilities?accessProfile=member".to_owned(),
+            None,
+        ),
+        (
+            Method::GET,
+            format!("/v1/records/facilities/{RECORD_UUID}?accessProfile=steward"),
+            None,
+        ),
+        (
+            Method::POST,
+            "/v1/records/facilities:get?accessProfile=member".to_owned(),
+            Some(json!({"ids": [RECORD_UUID]})),
+        ),
+        (
+            Method::GET,
+            format!("/v1/records/facilities/{RECORD_UUID}/revisions?accessProfile=member"),
+            None,
+        ),
+        (
+            Method::GET,
+            "/v1/records/facilities:snapshot?accessProfile=member".to_owned(),
+            None,
+        ),
+        (Method::GET, "/v1/acting-for/parties".to_owned(), None),
+        (Method::GET, "/openapi.json".to_owned(), None),
+        (Method::GET, "/v1/gis/collections".to_owned(), None),
+        (
+            Method::GET,
+            "/v1/statistics/facility-counts:live".to_owned(),
+            None,
+        ),
+    ];
+    let mut first: Option<Value> = None;
+    let mut trace_ids = BTreeSet::new();
+    for claims in &callers {
+        for values in &malformed {
+            for (method, path, body) in &routes {
+                let mut builder = Request::builder().method(method.clone()).uri(path);
+                for value in values {
+                    builder = builder.header("Registry-Acting-For", value);
+                }
+                let body_bytes = match body {
+                    Some(value) => {
+                        builder = builder.header(CONTENT_TYPE, "application/json");
+                        serde_json::to_vec(value).unwrap()
+                    }
+                    None => Vec::new(),
+                };
+                let mut request = builder.body(Body::from(body_bytes)).unwrap();
+                request.extensions_mut().insert(claims.clone());
+                let response = send_and_check_echo(&coverage.app, request).await;
+                assert_eq!(
+                    response.status(),
+                    StatusCode::BAD_REQUEST,
+                    "{method} {path} {values:?}"
+                );
+                let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+                let mut answer = parse_json_strict(&bytes).unwrap();
+                let trace_id = answer
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("traceId")
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| panic!("{method} {path} {values:?}: no traceId"));
+                assert!(trace_ids.insert(trace_id), "{method} {path} {values:?}");
+                match &first {
+                    None => first = Some(answer),
+                    Some(first) => assert_eq!(&answer, first, "{method} {path} {values:?}"),
+                }
+            }
+        }
+    }
+    let answer = first.unwrap();
+    assert_eq!(answer["code"], "request.acting-for-invalid", "{answer}");
+    assert_eq!(coverage.refusals(), 0);
 }
 
 /// Walks every `.route(` registration in `crates/registry-breg/src/api/` so any

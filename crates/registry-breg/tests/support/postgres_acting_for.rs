@@ -1655,6 +1655,21 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
     assert!(empty["pageInfo"]["nextCursor"].is_null());
 
     // 4. Sending Registry-Acting-For on /v1/acting-for/parties is refused.
+    // The shared gate refuses a malformed header before the route runs and
+    // writes no audit record; a well-formed header reaches the route, which
+    // audits its refusal.
+    let parties_refusals = || {
+        fixture
+            .audit_capture
+            .entries()
+            .iter()
+            .filter(|e| {
+                e["record"]["operationId"] == "acting-for.parties.list"
+                    && (e["record"]["phase"] == "refusal" || e["record"]["outcome"] == "refused")
+            })
+            .count()
+    };
+    let refusals_before = parties_refusals();
     let (s, _, bad_hdr) = fixture
         .send(
             Method::GET,
@@ -1666,6 +1681,7 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{bad_hdr}");
     assert_eq!(bad_hdr["code"], "request.acting-for-invalid");
+    assert_eq!(parties_refusals(), refusals_before);
 
     let (s, _, not_app) = fixture
         .send(
@@ -1678,6 +1694,7 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{not_app}");
     assert_eq!(not_app["code"], "request.acting-for-not-applicable");
+    assert_eq!(parties_refusals(), refusals_before + 1);
 
     // 5. Delegated token -> 403 profile.not-authorized.
     let (s, _, del_refused) = fixture
@@ -3194,6 +3211,21 @@ async fn real_postgres_acting_for_refuses_auxiliary_reads_it_cannot_narrow() {
         )
         .await;
     assert_eq!(s, StatusCode::CREATED, "{started}");
+    // Whether the title read narrows depends on the caller's grants, so the
+    // refusal is audited.
+    let list_refusals = || {
+        fixture
+            .audit_capture
+            .entries()
+            .iter()
+            .filter(|e| {
+                e["record"]["operationId"] == "proposals.list"
+                    && e["record"]["phase"] == "refusal"
+                    && e["record"]["actingForReference"].is_string()
+            })
+            .count()
+    };
+    let refusals_before = list_refusals();
     let (s, _, titled) = fixture
         .send(
             Method::GET,
@@ -3205,6 +3237,21 @@ async fn real_postgres_acting_for_refuses_auxiliary_reads_it_cannot_narrow() {
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{titled}");
     assert_eq!(titled["code"], "request.acting-for-not-applicable");
+    assert_eq!(list_refusals(), refusals_before + 1);
+    // A malformed header is refused at the shared gate, before the list runs,
+    // without an audit record.
+    let (s, _, malformed) = fixture
+        .send(
+            Method::GET,
+            "/v1/proposals?accessProfile=split-reader&include=targets",
+            &reader,
+            &[("registry-acting-for", "not-a-uuid")],
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{malformed}");
+    assert_eq!(malformed["code"], "request.acting-for-invalid");
+    assert_eq!(list_refusals(), refusals_before + 1);
     let (s, _, untitled) = fixture
         .send(
             Method::GET,
@@ -5217,7 +5264,11 @@ struct ScopedLink {
 
 impl ScopedLink {
     async fn create() -> Self {
-        let fixture = ActingForFixture::create_with(scoped_link_project()).await;
+        Self::create_with(scoped_link_project()).await
+    }
+
+    async fn create_with(project: Value) -> Self {
+        let fixture = ActingForFixture::create_with(project).await;
         let member = fixture.token("linker", "membership:use");
         let steward = fixture.token("steward", "records:manage membership:use");
         let party = fixture.create_org(&steward, "Party", "party").await;
@@ -5359,6 +5410,46 @@ impl ScopedLink {
             )
             .await;
         (status, response)
+    }
+
+    /// Activate `project` over the same database, marking Proposals frozen
+    /// under a changed Action revision as an activation does, and serve it.
+    async fn activate(self, project: &Value, name: &str) -> Self {
+        let compiled = ActingForFixture::compile(project);
+        let ActingForFixture {
+            database,
+            mut expected,
+            idp,
+            ..
+        } = self.fixture;
+        expected.activation_id = registry_breg::postgres::test_activation_id(name);
+        expected.package_digest = format!("sha256:{}", "a".repeat(64));
+        let (mut client, task) = database.connect_migration().await;
+        let tx = client.transaction().await.unwrap();
+        registry_breg::proposal_retention::mark_incompatible_proposals_for_test(
+            &tx,
+            &compiled,
+            &expected.package_digest,
+            &expected.activation_id,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tx.execute(
+                "UPDATE registry_internal.registry_state
+            SET active_package_digest=$1, active_activation_id=$2::text::uuid WHERE singleton",
+                &[&expected.package_digest, &expected.activation_id]
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        tx.commit().await.unwrap();
+        task.abort();
+        Self {
+            fixture: ActingForFixture::serve(database, expected, compiled, idp),
+            ..self
+        }
     }
 
     fn assert_outside(&self, (status, body): (StatusCode, Value)) {
@@ -5586,7 +5677,7 @@ async fn party_scope_storage_requires_scope_with_party() {
 
 #[tokio::test]
 async fn party_scope_survives_activation_removing_start_boundary() {
-    let mut link = ScopedLink::create().await;
+    let link = ScopedLink::create().await;
     let (id, _, apply) = link.submit("link-manual", true).await;
     link.move_to_other(&link.related).await;
 
@@ -5598,52 +5689,132 @@ async fn party_scope_survives_activation_removing_start_boundary() {
         .find(|grant| grant["action"] == "link-manual")
         .unwrap();
     grant["targets"][0]["rowBoundaries"] = json!("unrestricted");
-    let compiled = ActingForFixture::compile(&project);
-    let ActingForFixture {
-        database,
-        mut expected,
-        idp,
-        ..
-    } = link.fixture;
-    expected.activation_id = registry_breg::postgres::test_activation_id("link-successor");
-    expected.package_digest = format!("sha256:{}", "a".repeat(64));
-    let (mut client, task) = database.connect_migration().await;
-    let tx = client.transaction().await.unwrap();
-    registry_breg::proposal_retention::mark_incompatible_proposals_for_test(
-        &tx,
-        &compiled,
-        &expected.package_digest,
-        &expected.activation_id,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        tx.execute(
-            "UPDATE registry_internal.registry_state
-        SET active_package_digest=$1, active_activation_id=$2::text::uuid WHERE singleton",
-            &[&expected.package_digest, &expected.activation_id]
-        )
-        .await
-        .unwrap(),
-        1
-    );
-    tx.commit().await.unwrap();
-    task.abort();
-    link.fixture = ActingForFixture::serve(database, expected, compiled, idp);
+    let link = link.activate(&project, "link-successor").await;
+    // Only an access profile changed, so the Action revision the Proposal is
+    // frozen under is still current and Apply reaches the party scope check.
     let (etag, view) = link.get(&id).await;
-    let response = link.post(&id, "apply", &etag, apply).await;
-    if view["applicationStatus"]["reason"] == "package-changed" {
-        assert_eq!(
-            response.0,
-            StatusCode::PRECONDITION_FAILED,
-            "{}",
-            response.1
-        );
-        assert_eq!(response.1["code"], "precondition.failed");
-    } else {
-        link.assert_outside(response);
-    }
+    assert_ne!(
+        view["applicationStatus"]["reason"], "package-changed",
+        "{view}"
+    );
+    link.assert_outside(link.post(&id, "apply", &etag, apply).await);
     link.assert_no_link().await;
+    link.fixture.database.cleanup().await;
+}
+
+/// The scoped link project with a site Record type that no Action uses yet.
+/// The steward may patch sites, so the runtime role may already lock their
+/// rows, as it may after a real activation that adds them to an Action.
+fn scoped_link_project_with_sites() -> Value {
+    let mut project = scoped_link_project();
+    project["recordTypes"]["site"] = json!({
+        "primaryDataset":project["recordTypes"]["facility"]["primaryDataset"].clone(),
+        "route":"sites","mutationMode":"mutable","classification":"internal",
+        "fields":[
+            {"id":"organization","type":"reference","target":"organization","required":true,"classification":"internal"},
+            {"id":"label","type":"string","maximumLength":80,"required":true,"classification":"internal"}
+        ]
+    });
+    project["accessProfiles"]["steward"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "recordType":"site","rowBoundaries":"unrestricted","operations":["create","get","patch"],
+            "readableFields":["organization","label"],"writableFields":["organization","label"]
+        }));
+    project
+}
+
+/// A package activated after Start adds a site input to the Action. The
+/// scope frozen at Start does not name the site Record type, so the steward
+/// cannot rebase the Proposal onto any site, the party's own included; the
+/// Proposal still rebases without one.
+#[tokio::test]
+async fn party_scope_refuses_a_record_type_added_after_start() {
+    let link = ScopedLink::create_with(scoped_link_project_with_sites()).await;
+    let create_site = async |organization: &str, label: &str| {
+        let (status, _, body) = link
+            .fixture
+            .send(
+                Method::POST,
+                "/v1/records/sites?accessProfile=steward",
+                &link.steward,
+                &[("idempotency-key", label)],
+                Some(json!({"data":{"organization":organization,"label":label}})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["data"]["recordId"].as_str().unwrap().to_owned()
+    };
+    let own_site = create_site(&link.party, "site-party").await;
+    let other_site = create_site(&link.other, "site-other").await;
+    let (id, _) = link.start("link-manual", true).await;
+
+    let mut project = scoped_link_project_with_sites();
+    project["actions"]["link-manual"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"site","type":"reference","target":"site","required":false,"classification":"internal"}));
+    for profile in ["member", "observer", "steward"] {
+        let boundary = if profile == "steward" {
+            json!("unrestricted")
+        } else {
+            json!([{"field":"organization","membership":"membership"}])
+        };
+        for kind in ["actions", "proposals"] {
+            let Some(grants) = project["accessProfiles"][profile]["permissions"]
+                .get_mut(kind)
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            for grant in grants
+                .iter_mut()
+                .filter(|grant| grant["action"] == "link-manual")
+            {
+                grant["targets"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"recordType":"site","rowBoundaries":boundary}));
+                if let Some(inputs) = grant
+                    .get_mut("readableInputs")
+                    .and_then(Value::as_array_mut)
+                {
+                    inputs.push(json!("site"));
+                }
+            }
+        }
+    }
+    let link = link.activate(&project, "site-successor").await;
+    let (etag, view) = link.get(&id).await;
+    assert_eq!(view["blockedReason"], "package-changed", "{view}");
+    let rebase = async |key: &str, input: Value| {
+        let (status, _, body) = link
+            .fixture
+            .send(
+                Method::POST,
+                &format!("/v1/proposals/{id}/rebase?accessProfile=steward"),
+                &link.steward,
+                &[("idempotency-key", key), ("if-match", &etag)],
+                Some(input),
+            )
+            .await;
+        (status, body)
+    };
+    for (key, site) in [("rebase-other", &other_site), ("rebase-own", &own_site)] {
+        let mut input = link.input();
+        input["input"]["site"] = json!(site);
+        let refused = rebase(key, input).await;
+        assert!(
+            !refused.1.to_string().contains(site.as_str()),
+            "{}",
+            refused.1
+        );
+        link.assert_outside(refused);
+        assert_eq!(link.get(&id).await.0, etag);
+    }
+    let (status, body) = rebase("rebase-without-site", link.input()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     link.fixture.database.cleanup().await;
 }
 
@@ -5856,6 +6027,75 @@ async fn party_scope_key_record_patch_requires_its_own_id() {
         .newest_revision(&steward, "organizations", &q, 2)
         .await;
     fixture.database.cleanup().await;
+}
+
+/// A move from the party to another party names the other party's Record as
+/// an input, and that Record is outside the frozen scope. The steward's
+/// change is refused at the first save, before any value is proposed, so
+/// the facility keeps its party.
+#[tokio::test]
+async fn party_scope_steward_cannot_move_a_record_to_another_party() {
+    let mut project = scoped_link_project();
+    project["actions"]["move-party"] = json!({
+        "execution":{"mode":"proposal","proposal":{"review":{"type":"none"},
+            "application":{"mode":"manual"},"retention":{"mode":"operator-erase"}}},
+        "inputs":[
+            {"id":"facility","type":"reference","target":"facility","required":true,"classification":"internal"},
+            {"id":"party","type":"reference","target":"organization","required":true,"classification":"internal"}
+        ],
+        "plan":{"type":"fixed","effects":[{"id":"move","operation":"patch",
+            "target":{"fromInput":"facility"},"set":{"organization":{"fromInput":"party"}}}]}
+    });
+    let member_targets = json!([
+        {"recordType":"facility","rowBoundaries":[{"field":"organization","membership":"membership"}]},
+        {"recordType":"organization","rowBoundaries":[{"field":"id","membership":"membership"}]}
+    ]);
+    let member = &mut project["accessProfiles"]["member"]["permissions"];
+    member["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"action":"move-party","operations":["start"],"targets":member_targets}));
+    member["proposals"].as_array_mut().unwrap().push(json!({
+        "action":"move-party","party":"owner","operations":["get","submit","cancel"],
+        "readableInputs":["facility","party"],"targets":member_targets
+    }));
+    project["accessProfiles"]["steward"]["permissions"]["proposals"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "action":"move-party","operations":["get","edit","submit","apply","cancel"],
+            "readableInputs":["facility","party"],
+            "targets":[
+                {"recordType":"facility","rowBoundaries":"unrestricted"},
+                {"recordType":"organization","rowBoundaries":"unrestricted"}
+            ]
+        }));
+    let link = ScopedLink::create_with(project).await;
+    let (status, _, body) = link
+        .fixture
+        .send(
+            Method::POST,
+            "/v1/actions/move-party/proposals?accessProfile=member",
+            &link.member,
+            &[
+                ("idempotency-key", "move-start"),
+                ("registry-acting-for", &link.party),
+            ],
+            Some(json!({"input":{"facility":link.facility,"party":link.party}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_str().unwrap().to_owned();
+    let (etag, _) = link.get(&id).await;
+    let moved = json!({"input":{"facility":link.facility,"party":link.other}});
+    link.assert_outside(link.post(&id, "edit", &etag, moved).await);
+    assert_eq!(link.get(&id).await.0, etag);
+    let revision = link
+        .fixture
+        .newest_revision(&link.steward, "facilities", &link.facility, 1)
+        .await;
+    assert_eq!(revision["domainData"]["organization"], link.party);
+    link.fixture.database.cleanup().await;
 }
 
 #[tokio::test]
