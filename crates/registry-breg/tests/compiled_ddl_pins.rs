@@ -132,6 +132,9 @@
 //! DDL digest and pre-index baseline digest as well. That route refuses only
 //! delegated tokens, and its OpenAPI 403 description says so, which moves only
 //! that fixture's artifact revision.
+//! The party-scope refusal codes in the shared OpenAPI Problem schema affect
+//! all four artifact revisions. The Registry-Acting-For response header also
+//! affects the membership fixture. DDL and Action fingerprints stay fixed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -165,7 +168,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:56cb2f2c099df699655a88a63458f30373072a335fd63f24878392ca548de2e6",
+        revision: "sha256:f76076f28ca52e65761ff6813f41de628ccc06a484e88e6e692dbeb936083d9f",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -176,7 +179,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:62b181852e2d6686eab1b58dac38f09277d43b3ba578b4fb8f41f9b66285e2cc",
+        revision: "sha256:dcb673436d985461fa970ba59b4a367272e3df7f74333c99a885729f1d3534bc",
     },
     Fixture {
         name: "household-contact-actions",
@@ -187,7 +190,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:72372d9a632c13b5439a89f640071a8db97a6900ac59f50c22d764d77d7c10cc",
+        revision: "sha256:204917e177a60d6e9c0b7f15ffa14e6e49b03de438bf5b4c7d94b01faea870c3",
     },
 ];
 

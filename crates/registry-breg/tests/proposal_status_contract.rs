@@ -252,6 +252,21 @@ fn every_proposal_error_response_declares_its_problem_body() {
             if id == "proposals.submit" {
                 expected.extend([Code::ProposalSubjectNotCaller, Code::ProposalSubjectChanged]);
             }
+            if id.ends_with(".start")
+                || matches!(
+                    id,
+                    "proposals.edit"
+                        | "proposals.revise"
+                        | "proposals.rebase"
+                        | "proposals.submit"
+                        | "proposals.apply"
+                )
+            {
+                expected.insert(Code::ActingForTargetOutsideParty);
+            }
+            if matches!(id, "proposals.submit" | "proposals.apply") {
+                expected.insert(Code::ActingForTransferRefused);
+            }
             let actual = operation["responses"]
                 .as_object()
                 .unwrap()

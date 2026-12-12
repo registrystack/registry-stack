@@ -3,7 +3,7 @@
 //! HTTP admission helpers for `Registry-Acting-For` and the
 //! `GET /v1/acting-for/parties` handler.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
 use std::sync::Arc;
 
 use axum::extract::{Extension, RawQuery, Request, State};
@@ -15,11 +15,12 @@ use registry_platform_oidc::ActorKind;
 use uuid::Uuid;
 
 use crate::acting_for::{
-    check_acting_for_applicable, parse_acting_for_header, ActingForHeaderError,
+    check_acting_for_applicable, parse_acting_for_header, ActingForApplicabilityError,
+    ActingForHeaderError, ACTING_FOR_HEADER,
 };
 use crate::contract::{ActorKindSource, FieldTypeSource};
 use crate::correlation::RequestCorrelation;
-use crate::model::{CompiledActionExecution, CompiledMembershipBoundary, CompiledRegistry};
+use crate::model::{CompiledActionExecution, CompiledRegistry};
 use crate::problem::ProblemCode;
 
 use super::{
@@ -30,44 +31,74 @@ use super::{
 
 const MAX_PARTIES_LIMIT: u16 = 200;
 
+#[derive(Clone, Copy)]
+enum ActingForState {
+    Unhandled,
+    Handled,
+    Bound(Uuid),
+    Conflict,
+}
+
 tokio::task_local! {
-    static ACTING_FOR_HANDLED: AtomicBool;
+    static ACTING_FOR: Cell<ActingForState>;
 }
 
-/// Record that the current route handler explicitly bound or refused the
-/// request's `Registry-Acting-For` header.
+/// A refusal or a later batch item must not erase a previous binding.
+/// Only requests carrying a valid header have a task-local scope.
 pub(super) fn mark_acting_for_handled() {
-    let _ = ACTING_FOR_HANDLED.try_with(|handled| handled.store(true, Ordering::Relaxed));
+    let _ = ACTING_FOR.try_with(|state| {
+        if matches!(state.get(), ActingForState::Unhandled) {
+            state.set(ActingForState::Handled);
+        }
+    });
 }
 
-/// Shared route-layer gate for every governed BReg route.
-///
-/// 1. Malformed or repeated `Registry-Acting-For` headers are refused with
-///    `400 request.acting-for-invalid` before any handler or lookup runs.
-/// 2. Valid `Registry-Acting-For` headers must be explicitly bound or refused
-///    by the matched route. If a route ever succeeds without marking the
-///    header handled, this layer fails closed with
-///    `400 request.acting-for-not-applicable`.
+/// All reads and writes in a request must agree on one party.
+pub(super) fn mark_acting_for_bound(party: Uuid) {
+    let _ = ACTING_FOR.try_with(|state| {
+        state.set(match state.get() {
+            ActingForState::Unhandled | ActingForState::Handled => ActingForState::Bound(party),
+            ActingForState::Bound(bound) if bound == party => ActingForState::Bound(bound),
+            _ => ActingForState::Conflict,
+        });
+    });
+}
+
+async fn run_without_echo(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    if response.headers().contains_key(ACTING_FOR_HEADER) {
+        tracing::error!("handler supplied a reserved Registry-Acting-For response header");
+        return unavailable();
+    }
+    response
+}
+
+/// Refuse malformed or repeated headers before any handler or lookup runs.
+/// Only a successful route that bound the requested party may echo it.
 pub(super) async fn enforce_acting_for_header(request: Request, next: Next) -> Response {
-    if !request
-        .headers()
-        .contains_key(crate::acting_for::ACTING_FOR_HEADER)
-    {
-        return next.run(request).await;
-    }
-    match parse_acting_for_header(request.headers()) {
-        Ok(Some(_)) => {}
-        Ok(None) => return next.run(request).await,
+    let requested = match parse_acting_for_header(request.headers()) {
+        Ok(Some(party)) => party,
+        Ok(None) => return run_without_echo(request, next).await,
         Err(ActingForHeaderError::Invalid) => return acting_for_invalid(),
-    }
-    ACTING_FOR_HANDLED
-        .scope(AtomicBool::new(false), async move {
-            let response = next.run(request).await;
-            let handled = ACTING_FOR_HANDLED.with(|flag| flag.load(Ordering::Relaxed));
-            if !handled && response.status().is_success() {
-                return acting_for_not_applicable();
+    };
+    ACTING_FOR
+        .scope(Cell::new(ActingForState::Unhandled), async move {
+            let mut response = run_without_echo(request, next).await;
+            if !response.status().is_success() {
+                return response;
             }
-            response
+            match ACTING_FOR.with(Cell::get) {
+                ActingForState::Bound(party) if party == requested => {
+                    let value = HeaderValue::from_str(&party.to_string()).expect("canonical UUID");
+                    response.headers_mut().insert(ACTING_FOR_HEADER, value);
+                    response
+                }
+                ActingForState::Unhandled | ActingForState::Handled => acting_for_not_applicable(),
+                ActingForState::Bound(_) | ActingForState::Conflict => {
+                    tracing::error!("Registry-Acting-For binding mismatch");
+                    unavailable()
+                }
+            }
         })
         .await
 }
@@ -75,18 +106,14 @@ pub(super) async fn enforce_acting_for_header(request: Request, next: Next) -> R
 /// Route layer for endpoints that never accept `Registry-Acting-For` (discovery
 /// metadata, GIS metadata, service-only notifier hooks).
 pub(super) async fn refuse_not_applicable_layer(request: Request, next: Next) -> Response {
-    if request
-        .headers()
-        .contains_key(crate::acting_for::ACTING_FOR_HEADER)
-    {
-        mark_acting_for_handled();
-        return match parse_acting_for_header(request.headers()) {
-            Ok(Some(_)) => acting_for_not_applicable(),
-            Ok(None) => next.run(request).await,
-            Err(ActingForHeaderError::Invalid) => acting_for_invalid(),
-        };
+    match parse_acting_for_header(request.headers()) {
+        Ok(None) => run_without_echo(request, next).await,
+        Ok(Some(_)) => {
+            mark_acting_for_handled();
+            acting_for_not_applicable()
+        }
+        Err(ActingForHeaderError::Invalid) => acting_for_invalid(),
     }
-    next.run(request).await
 }
 
 pub(super) enum ActingForBindingError {
@@ -126,26 +153,19 @@ pub(super) fn bind_record_acting_for(
     claims: &VerifiedRequestClaims,
     headers: &HeaderMap,
 ) -> Result<(), ActingForBindingError> {
-    mark_acting_for_handled();
-    let party = match parse_acting_for_header(headers) {
-        Ok(Some(party)) => party,
-        Ok(None) => return Ok(()),
-        Err(ActingForHeaderError::Invalid) => return Err(ActingForBindingError::Invalid),
-    };
-    let targets =
-        crate::acting_for::record_target(surface.entity, surface.context.selected_profile());
-    if check_acting_for_applicable(registry, targets, claims.actor_subject().is_some()).is_err() {
-        return Err(ActingForBindingError::NotApplicable(party));
-    }
-    surface.context = surface.context.clone().with_acting_for(Some(party));
+    bind_target_acting_for(headers, |party| {
+        let targets =
+            crate::acting_for::record_target(surface.entity, surface.context.selected_profile());
+        check_acting_for_applicable(registry, targets, claims.actor_subject().is_some())?;
+        surface.context = surface.context.clone().with_acting_for(Some(party));
+        Ok(())
+    })?;
     Ok(())
 }
 
-pub(super) fn parse_and_check_target_acting_for<'a>(
-    registry: &CompiledRegistry,
-    targets: impl IntoIterator<Item = (&'a str, &'a [CompiledMembershipBoundary])>,
-    claims: &VerifiedRequestClaims,
+pub(super) fn bind_target_acting_for(
     headers: &HeaderMap,
+    bind: impl FnOnce(Uuid) -> Result<(), ActingForApplicabilityError>,
 ) -> Result<Option<Uuid>, ActingForBindingError> {
     mark_acting_for_handled();
     let party = match parse_acting_for_header(headers) {
@@ -153,9 +173,8 @@ pub(super) fn parse_and_check_target_acting_for<'a>(
         Ok(None) => return Ok(None),
         Err(ActingForHeaderError::Invalid) => return Err(ActingForBindingError::Invalid),
     };
-    if check_acting_for_applicable(registry, targets, claims.actor_subject().is_some()).is_err() {
-        return Err(ActingForBindingError::NotApplicable(party));
-    }
+    bind(party).map_err(|_| ActingForBindingError::NotApplicable(party))?;
+    mark_acting_for_bound(party);
     Ok(Some(party))
 }
 
@@ -542,4 +561,151 @@ fn matches_profile_requirements(
         (None, None) => {}
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::{middleware, routing::get, Router};
+    use tower::ServiceExt as _;
+
+    const PARTY: Uuid = Uuid::from_u128(0x0123_4567_89ab_4cde_8fab_0123_4567_89ab);
+
+    async fn through_gate(header: Option<Uuid>, handler: fn() -> Response) -> Response {
+        let app = Router::new()
+            .route("/", get(move || std::future::ready(handler())))
+            .route_layer(middleware::from_fn(enforce_acting_for_header));
+        let mut request = Request::builder();
+        if let Some(party) = header {
+            request = request.header(ACTING_FOR_HEADER, party.to_string());
+        }
+        app.oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn assert_problem(response: Response, status: StatusCode, code: &str) {
+        assert_eq!(response.status(), status);
+        assert!(!response.headers().contains_key(ACTING_FOR_HEADER));
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["code"],
+            code
+        );
+    }
+
+    #[tokio::test]
+    async fn echoes_the_bound_party_once_across_multiple_reads() {
+        let response = through_gate(Some(PARTY), || {
+            mark_acting_for_bound(PARTY);
+            mark_acting_for_bound(PARTY);
+            mark_acting_for_handled();
+            StatusCode::OK.into_response()
+        })
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut values = response.headers().get_all(ACTING_FOR_HEADER).iter();
+        assert_eq!(
+            values.next(),
+            Some(&HeaderValue::from_str(&PARTY.to_string()).unwrap())
+        );
+        assert_eq!(values.next(), None);
+    }
+
+    #[tokio::test]
+    async fn handled_without_binding_is_not_applicable() {
+        let response = through_gate(Some(PARTY), || {
+            mark_acting_for_handled();
+            StatusCode::OK.into_response()
+        })
+        .await;
+        assert_problem(
+            response,
+            StatusCode::BAD_REQUEST,
+            "request.acting-for-not-applicable",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn ignored_header_is_not_applicable() {
+        let response = through_gate(Some(PARTY), || StatusCode::OK.into_response()).await;
+        assert_problem(
+            response,
+            StatusCode::BAD_REQUEST,
+            "request.acting-for-not-applicable",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn wrong_party_fails_closed_even_if_another_read_matches() {
+        let response = through_gate(Some(PARTY), || {
+            mark_acting_for_bound(Uuid::nil());
+            mark_acting_for_bound(PARTY);
+            StatusCode::OK.into_response()
+        })
+        .await;
+        assert_problem(
+            response,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "source.unavailable",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn mismatched_party_fails_closed() {
+        let response = through_gate(Some(PARTY), || {
+            mark_acting_for_bound(Uuid::nil());
+            StatusCode::OK.into_response()
+        })
+        .await;
+        assert_problem(
+            response,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "source.unavailable",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn handler_cannot_supply_its_own_echo() {
+        for header in [Some(PARTY), None] {
+            let response = through_gate(header, || {
+                mark_acting_for_bound(PARTY);
+                [(ACTING_FOR_HEADER, PARTY.to_string())].into_response()
+            })
+            .await;
+            assert_problem(
+                response,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "source.unavailable",
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn refusal_after_binding_passes_through_without_echo() {
+        let response = through_gate(Some(PARTY), || {
+            mark_acting_for_bound(PARTY);
+            (StatusCode::NOT_FOUND, "concealed").into_response()
+        })
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(!response.headers().contains_key(ACTING_FOR_HEADER));
+        assert_eq!(
+            to_bytes(response.into_body(), 4096).await.unwrap(),
+            "concealed"
+        );
+    }
+
+    #[tokio::test]
+    async fn absent_header_has_no_echo() {
+        let response = through_gate(None, || StatusCode::OK.into_response()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(ACTING_FOR_HEADER));
+    }
 }

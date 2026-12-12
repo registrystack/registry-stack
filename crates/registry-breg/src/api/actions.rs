@@ -459,15 +459,19 @@ pub(super) async fn dispatch(
             return refusal(None, profile_not_authorized(check)).await;
         }
     };
-    let acting_for = match super::acting_for::parse_and_check_target_acting_for(
-        &service.registry,
-        surface.context.target_authority().keys().map(|id| {
+    let acting_for = match super::acting_for::bind_target_acting_for(&headers, |party| {
+        let targets = surface.context.target_authority().keys().map(|id| {
             let memberships = surface.context.target_memberships().get(id);
             (id.as_str(), memberships.map_or(&[][..], Vec::as_slice))
-        }),
-        &claims,
-        &headers,
-    ) {
+        });
+        crate::acting_for::check_acting_for_applicable(
+            &service.registry,
+            targets,
+            claims.actor_subject().is_some(),
+        )?;
+        surface.context = surface.context.clone().with_acting_for(Some(party));
+        Ok(())
+    }) {
         Ok(party) => party,
         Err(error) => {
             return refusal(
@@ -477,9 +481,6 @@ pub(super) async fn dispatch(
             .await;
         }
     };
-    if let Some(party) = acting_for {
-        surface.context = surface.context.with_acting_for(Some(party));
-    }
     if !single_content_type(&headers, "application/json") {
         return refusal(acting_for, unsupported_media_type()).await;
     }

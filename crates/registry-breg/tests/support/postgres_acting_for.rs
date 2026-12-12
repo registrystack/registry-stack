@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "acting_for_echo.rs"]
+mod acting_for_echo;
+
 use super::{membership_write_project, postgres_harness::TestDatabase, AlwaysReady};
+use acting_for_echo::send_and_check_echo;
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use registry_breg::api::{authenticated_router, HttpService, ReadRuntimeIdentity};
@@ -23,7 +27,6 @@ use registry_platform_testing::{oidc_verifier_config, MockIdp};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
-use tower::ServiceExt as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -570,12 +573,8 @@ impl ActingForFixture {
             }
             None => Vec::new(),
         };
-        let response = self
-            .app
-            .clone()
-            .oneshot(builder.body(Body::from(body_bytes)).unwrap())
-            .await
-            .unwrap();
+        let response =
+            send_and_check_echo(&self.app, builder.body(Body::from(body_bytes)).unwrap()).await;
         let status = response.status();
         let resp_headers = response.headers().clone();
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
@@ -2087,7 +2086,7 @@ async fn real_postgres_acting_for_proposal_oracle_messages_attachments_submissio
             .header("content-type", "text/plain")
             .body(Body::from("supporting note"))
             .unwrap();
-        let resp = fixture.app.clone().oneshot(req).await.unwrap();
+        let resp = send_and_check_echo(&fixture.app, req).await;
         assert_eq!(
             resp.status(),
             StatusCode::OK,
@@ -2123,22 +2122,16 @@ async fn real_postgres_acting_for_proposal_oracle_messages_attachments_submissio
         .to_owned();
 
     // Download under org1 succeeds; under org2 is 404; under org3 is 403 acting-for.not-held.
-    let dl_ok = fixture
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri(format!(
-                    "/v1/proposals/{prop1_id}/attachments/support?submissionVersion=1&accessProfile=member"
-                ))
-                .header("authorization", format!("Bearer {member}"))
-                .header("registry-acting-for", &org1)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/v1/proposals/{prop1_id}/attachments/support?submissionVersion=1&accessProfile=member"
+        ))
+        .header("authorization", format!("Bearer {member}"))
+        .header("registry-acting-for", &org1)
+        .body(Body::empty())
         .unwrap();
+    let dl_ok = send_and_check_echo(&fixture.app, request).await;
     assert_eq!(dl_ok.status(), StatusCode::OK);
     let (s, _, dl_other) = fixture
         .send(
@@ -2270,6 +2263,10 @@ async fn real_postgres_acting_for_proposal_oracle_messages_attachments_submissio
     assert_eq!(s, StatusCode::OK, "{list_targets}");
     assert_eq!(list_targets["items"].as_array().unwrap().len(), 1);
     assert_eq!(list_targets["items"][0]["id"], prop1_id);
+    assert_eq!(
+        list_targets["items"][0]["targets"][0]["title"],
+        "Prop Org 1"
+    );
 
     // F12: Non-Apply Proposal writes (start, submit, message) all recorded `memberships` in terminal audit.
     let entries = fixture.audit_capture.entries();
