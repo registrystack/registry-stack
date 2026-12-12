@@ -1281,7 +1281,7 @@ mod tests {
         Router,
     };
     use proptest::prelude::*;
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpSocket};
 
     async fn serve(router: Router) -> String {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -1592,10 +1592,24 @@ mod tests {
     /// Serve one route on `address` and return its URL with the host name
     /// `localhost` and the bound port.
     async fn serve_on(address: &str) -> String {
-        let listener = TcpListener::bind(address).await.expect("bind test server");
-        let port = listener.local_addr().expect("read listener addr").port();
+        let (listener, port, reservation) = loop {
+            let listener = TcpListener::bind(address).await.expect("bind test server");
+            let addr = listener.local_addr().expect("read listener addr");
+            if addr.is_ipv4() {
+                break (listener, addr.port(), None);
+            }
+            // The localhost pin tries IPv4 first. Reserve that port without
+            // listening so another test server cannot accept the connection.
+            let socket = TcpSocket::new_v4().expect("create IPv4 socket");
+            match socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, addr.port()))) {
+                Ok(()) => break (listener, addr.port(), Some(socket)),
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(err) => panic!("reserve IPv4 port: {err}"),
+            }
+        };
         let router = Router::new().route("/", get(|| async { "ok" }));
         tokio::spawn(async move {
+            let _reservation = reservation;
             axum::serve(listener, router).await.expect("serve");
         });
         format!("http://localhost:{port}/")
@@ -1606,6 +1620,26 @@ mod tests {
             Ok(response) => response.status() == StatusCode::OK,
             Err(_) => false,
         }
+    }
+
+    #[tokio::test]
+    async fn the_ipv6_test_server_reserves_its_port_on_ipv4() {
+        let url = serve_on("[::1]:0").await;
+        let port = reqwest::Url::parse(&url).unwrap().port().unwrap();
+        let address = (Ipv4Addr::LOCALHOST, port);
+        assert_eq!(
+            TcpListener::bind(address).await.unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        // A bound, non-listening socket can time out on macOS. Linux refuses immediately.
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            tokio::net::TcpStream::connect(address)
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::ConnectionRefused
+        );
     }
 
     #[tokio::test]
