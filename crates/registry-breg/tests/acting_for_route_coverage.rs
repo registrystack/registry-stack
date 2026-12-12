@@ -667,10 +667,14 @@ async fn every_mounted_route_enforces_or_refuses_acting_for_header() {
 }
 
 /// A malformed `Registry-Acting-For` is refused at the shared gate before any
-/// route runs, as a malformed bearer is: every caller, every party named in
-/// the value and every route receives the same status and the same body
-/// apart from its per-request trace identifier, and no audit record is
-/// written.
+/// route runs, as a malformed bearer is. Three callers send seven malformed
+/// values, naming two parties, to nine routes. Every answer has the same
+/// status, the same header names, the same `Content-Type` and the same body
+/// apart from its per-request trace identifier, carries no echo and no
+/// `Retry-After`, and no audit record is written. Proposal routes are not
+/// mounted without a mutation service, so the PostgreSQL test
+/// `real_postgres_acting_for_refuses_auxiliary_reads_it_cannot_narrow` pins
+/// the Proposal list case.
 #[tokio::test]
 async fn a_malformed_header_gets_one_fixed_answer_and_no_audit_record() {
     let coverage = coverage_app();
@@ -724,7 +728,7 @@ async fn a_malformed_header_gets_one_fixed_answer_and_no_audit_record() {
             None,
         ),
     ];
-    let mut first: Option<Value> = None;
+    let mut first: Option<(BTreeSet<String>, Option<String>, Value)> = None;
     let mut trace_ids = BTreeSet::new();
     for claims in &callers {
         for values in &malformed {
@@ -748,6 +752,22 @@ async fn a_malformed_header_gets_one_fixed_answer_and_no_audit_record() {
                     StatusCode::BAD_REQUEST,
                     "{method} {path} {values:?}"
                 );
+                let headers = response.headers();
+                assert!(
+                    !headers.contains_key("registry-acting-for"),
+                    "{method} {path} {values:?}"
+                );
+                assert!(
+                    !headers.contains_key(axum::http::header::RETRY_AFTER),
+                    "{method} {path} {values:?}"
+                );
+                let names = headers
+                    .keys()
+                    .map(|name| name.as_str().to_owned())
+                    .collect::<BTreeSet<_>>();
+                let content_type = headers
+                    .get(CONTENT_TYPE)
+                    .map(|value| value.to_str().unwrap().to_owned());
                 let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
                 let mut answer = parse_json_strict(&bytes).unwrap();
                 let trace_id = answer
@@ -757,14 +777,16 @@ async fn a_malformed_header_gets_one_fixed_answer_and_no_audit_record() {
                     .and_then(|value| value.as_str().map(str::to_owned))
                     .unwrap_or_else(|| panic!("{method} {path} {values:?}: no traceId"));
                 assert!(trace_ids.insert(trace_id), "{method} {path} {values:?}");
+                let observed = (names, content_type, answer);
                 match &first {
-                    None => first = Some(answer),
-                    Some(first) => assert_eq!(&answer, first, "{method} {path} {values:?}"),
+                    None => first = Some(observed),
+                    Some(first) => assert_eq!(&observed, first, "{method} {path} {values:?}"),
                 }
             }
         }
     }
-    let answer = first.unwrap();
+    let (_, content_type, answer) = first.unwrap();
+    assert_eq!(content_type.as_deref(), Some("application/problem+json"));
     assert_eq!(answer["code"], "request.acting-for-invalid", "{answer}");
     assert_eq!(coverage.refusals(), 0);
 }
