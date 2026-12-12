@@ -391,6 +391,16 @@ pub(crate) fn compiled_profile_facts(
             visit_profile(profile);
         }
     }
+    // `GET /v1/acting-for/parties` finds the caller's membership rows by the
+    // principal for every profile a membership source lists, whether or not
+    // that profile also carries a membership boundary.
+    for entity in registry.entities().values() {
+        if let Some(membership) = entity.membership.as_ref() {
+            for profile_id in &membership.profiles {
+                facts.entry(profile_id.clone()).or_default().reads_principal = true;
+            }
+        }
+    }
     for action in &registry.actions().actions {
         for grant in &action.permissions {
             let entry = facts.entry(grant.profile_id.clone()).or_default();

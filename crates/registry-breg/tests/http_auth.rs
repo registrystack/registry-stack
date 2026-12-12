@@ -4581,6 +4581,110 @@ accessProfiles:
 }
 
 #[test]
+fn a_membership_profile_reachable_from_two_issuers_refuses_at_startup() {
+    // `lister` carries no membership or principal row boundary of its own.
+    // A profile listed in `membership.profiles` still reads the principal:
+    // the party list finds the caller's membership rows by it.
+    let source = r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: membership-two-issuers
+  version: "1"
+  defaultLanguage: en
+  canonicalBaseIri: https://registry.example.test
+  timezone: UTC
+datasets:
+  cases: {}
+recordTypes:
+  organization:
+    primaryDataset: cases
+    route: organizations
+    mutationMode: mutable
+    fields:
+      - {id: name, type: string, required: true, maximumLength: 80, classification: internal}
+  membership:
+    membership:
+      key: organization
+      principal: principal
+      active: active
+      profiles: [member, lister]
+    primaryDataset: cases
+    route: memberships
+    mutationMode: mutable
+    classification: restricted
+    fields:
+      - {id: organization, type: reference, target: organization, required: true, classification: internal}
+      - {id: principal, type: string, required: true, maximumLength: 80, classification: restricted}
+      - {id: active, type: boolean, required: true, classification: internal}
+    indexes:
+      - id: membership-principal-key
+        fields: [principal, organization, active]
+  facility:
+    primaryDataset: cases
+    route: facilities
+    mutationMode: mutable
+    fields:
+      - {id: organization, type: reference, target: organization, required: true, classification: internal}
+      - {id: label, type: string, required: true, maximumLength: 80, classification: internal}
+accessProfiles:
+  member:
+    principalClaim: registry_principal
+    requiredScopes: [registry.read]
+    permissions:
+      records:
+        - recordType: facility
+          operations: [get]
+          rowBoundaries:
+            - {field: organization, membership: membership}
+          readableFields: [label]
+  lister:
+    principalClaim: registry_principal
+    requiredScopes: [registry.read]
+    permissions:
+      records:
+        - recordType: organization
+          operations: [get]
+          rowBoundaries: unrestricted
+          readableFields: [name]
+"#;
+    let project = parse_project_yaml(source.as_bytes()).expect("project parses");
+    let registry =
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles");
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let path = scratch.path().join("runtime.yaml");
+    // The second issuer entry reaches only `lister`; `member` reads the
+    // principal through its membership boundary and stays with one issuer.
+    std::fs::write(
+        &path,
+        two_issuer_runtime_yaml("", "        accessProfiles: [lister]"),
+    )
+    .expect("write runtime");
+
+    let check = registry_breg::runtime_config::check_runtime_config(
+        &path,
+        false,
+        Some(&registry),
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    );
+    let refusals = check
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "breg.runtime.principal-across-issuers")
+        .collect::<Vec<_>>();
+    assert_eq!(refusals.len(), 1, "{:?}", check.diagnostics);
+    assert_eq!(refusals[0].path, "/authentication/oidc/issuers/second");
+    assert_eq!(refusals[0].related.len(), 1, "{:?}", refusals[0]);
+    assert_eq!(
+        refusals[0].related[0].path,
+        "/authentication/oidc/issuers/first"
+    );
+}
+
+#[test]
 fn a_profile_without_principal_or_client_rules_may_be_reached_from_two_issuers() {
     let project = parse_project_yaml(PROJECT.as_bytes()).expect("project parses");
     let registry =
