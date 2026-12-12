@@ -135,6 +135,8 @@
 //! The party-scope refusal codes in the shared OpenAPI Problem schema affect
 //! all four artifact revisions. The Registry-Acting-For response header also
 //! affects the membership fixture. DDL and Action fingerprints stay fixed.
+//! The party discovery description covers all non-delegated callers. Its
+//! OpenAPI bytes change only the membership fixture's artifact revision.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
