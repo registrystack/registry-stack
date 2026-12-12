@@ -655,6 +655,68 @@ fn operator_token(issuer: &TestAuthorizationServer) -> String {
     )
 }
 
+#[derive(Default)]
+struct RunStateTrace {
+    transitions: Vec<(&'static str, Duration)>,
+}
+
+impl RunStateTrace {
+    fn observe(&mut self, state: &str, elapsed: Duration) {
+        let state = run_state_label(state);
+        if self
+            .transitions
+            .last()
+            .is_none_or(|(previous, _)| *previous != state)
+        {
+            self.transitions.push((state, elapsed));
+        }
+    }
+
+    fn diagnostic(&self) -> String {
+        let last = self
+            .transitions
+            .last()
+            .map_or("unobserved", |(state, _)| *state);
+        let transitions = self
+            .transitions
+            .iter()
+            .map(|(state, elapsed)| format!("{state} at {elapsed:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("last observed state {last}; observed transitions [{transitions}]")
+    }
+}
+
+fn run_state_label(state: &str) -> &'static str {
+    match state {
+        "running" => "running",
+        "finished" => "finished",
+        "failed" => "failed",
+        "cancelled" => "cancelled",
+        "cancelled-after-effect" => "cancelled-after-effect",
+        "expired" => "expired",
+        "attention" => "attention",
+        "cancel-requested" => "cancel-requested",
+        _ => "unknown",
+    }
+}
+
+#[test]
+fn outcome_wait_diagnostic_records_state_transitions_once() {
+    let mut trace = RunStateTrace::default();
+    trace.observe("running", Duration::ZERO);
+    trace.observe("running", Duration::from_millis(50));
+    trace.observe("attention", Duration::from_millis(125));
+    trace.observe("private-record-value", Duration::from_millis(200));
+
+    let diagnostic = trace.diagnostic();
+    assert_eq!(
+        diagnostic,
+        "last observed state unknown; observed transitions [running at 0ns, attention at 125ms, unknown at 200ms]"
+    );
+    assert!(!diagnostic.contains("private-record-value"));
+}
+
 async fn wait_for_outcome(
     issuer: &TestAuthorizationServer,
     coordinator_origin: &str,
@@ -662,7 +724,9 @@ async fn wait_for_outcome(
     outcome: &str,
 ) {
     let token = operator_token(issuer);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(30);
+    let mut trace = RunStateTrace::default();
     loop {
         let status: Value = reqwest::Client::new()
             .get(format!("{coordinator_origin}/v1/runs/{run}"))
@@ -675,17 +739,21 @@ async fn wait_for_outcome(
             .json()
             .await
             .expect("the native Coordinator status is JSON");
-        if status["state"] == "finished" {
+        let state = status["state"].as_str().unwrap_or_default();
+        trace.observe(state, started.elapsed());
+        if state == "finished" {
             assert_eq!(status["outcome"], outcome);
             return;
         }
         assert!(
-            !matches!(status["state"].as_str(), Some("failed" | "attention")),
-            "the native Run stopped before {outcome}: {status}"
+            !matches!(state, "failed" | "attention"),
+            "the native Run stopped before {outcome}; {}",
+            trace.diagnostic()
         );
         assert!(
             Instant::now() < deadline,
-            "the native Run did not finish as {outcome}"
+            "the native Run did not finish as {outcome}; {}",
+            trace.diagnostic()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

@@ -446,6 +446,7 @@ async fn status_refusal_timeout_redirect_and_response_bounds_never_trigger_hidde
     ));
     server.verify().await;
     server.reset().await;
+    let mut cfg = config(&server.uri(), "system-one");
     cfg.maximum_response_bytes = registry_platform_yaml::BoundedU64::new(40).unwrap();
     let client = connection(&cfg);
     for body in [

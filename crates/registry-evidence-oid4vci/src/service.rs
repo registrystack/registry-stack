@@ -4447,6 +4447,33 @@ mod tests {
         assert_proof_refused_before_any_evidence_call("an unsigned proof", refusal);
     }
 
+    #[test]
+    fn proof_future_skew_includes_the_last_allowed_second() {
+        use registry_platform_sdjwt::{Oid4vciProofCheck, Oid4vciProofClaim};
+
+        let now = 1_700_000_000;
+        let policy = Oid4vciProofPolicy {
+            audience: "https://wallet.example.org".to_owned(),
+            nonce: "test-nonce".to_owned(),
+            max_age: PROOF_MAX_AGE,
+            max_future_skew: PROOF_MAX_FUTURE_SKEW,
+        };
+        let key = private_jwk("holder");
+        let validate = |iat: i64| {
+            let payload = json!({"aud": policy.audience, "iat": iat, "nonce": policy.nonce});
+            let proof = proof_jwt_with_header(&key, proof_header(&key), payload);
+            validate_oid4vci_proof_jwt(&proof, &policy, now)
+        };
+        let last = now + i64::try_from(PROOF_MAX_FUTURE_SKEW.as_secs()).unwrap();
+        validate(last).expect("the skew boundary is inclusive");
+        assert!(matches!(
+            validate(last + 1),
+            Err(SdJwtError::Oid4vciProofInvalid(
+                Oid4vciProofCheck::ClaimRefused(Oid4vciProofClaim::Iat)
+            ))
+        ));
+    }
+
     /// The nonce bounds the exchange and `iat` bounds the proof itself, on both
     /// sides: a proof older than the accepted window is refused, and so is one
     /// dated further ahead of this clock than the window allows.
@@ -4454,9 +4481,10 @@ mod tests {
     async fn a_proof_issued_outside_the_accepted_window_is_refused() {
         let stale =
             i64::try_from(PROOF_MAX_AGE.as_secs()).expect("the window is representable") + 1;
+        // Leave room for the wall clock to advance before the endpoint validates the proof.
         let ahead = i64::try_from(PROOF_MAX_FUTURE_SKEW.as_secs())
             .expect("the window is representable")
-            + 1;
+            + 60;
 
         for (case, offset) in [("a stale iat", -stale), ("a future iat", ahead)] {
             let refusal = credential_request_with_proof(|key, nonce| {
