@@ -96,6 +96,7 @@ citizen's own linked record, and any other reference input would be a record the
 When the Action declares one, the gateway refuses the contract: it logs `registry contract refused`
 with the Action and the input, fails the tool list, and answers each tool that reads the registry with
 `service-unavailable` until the Action is changed.
+
 The gateway also refuses the contract if Proposal Get hides the target input.
 Include its identifier in `readableInputs` for the Action under the agent profile's
 `permissions.proposals` so the gateway can check ownership.
@@ -440,12 +441,12 @@ Rules that span keys or services:
 - The page fetches the issuer's discovery document over HTTPS at any address except a
   cloud-metadata address, or over plain HTTP on loopback. An endpoint that discovery names on
   another origin must use HTTPS at a public address.
-- Set `rateLimits.globalSignIn.burst` to at least 2 because the page counts both `/signin` and
-  `/signin/callback`.
+- Set `rateLimits.globalSignIn.burst` to at least 2. The page counts `/signin` and
+  `/signin/callback` separately.
 - `session.maximumPendingSignIns` must hold every sign-in that `rateLimits.globalSignIn` admits
   within `session.signInLifetimeSeconds`.
-- Set `session.maximumSessions` to at least 3 to fit one citizen's full share.
-- One citizen holds at most three sessions, and a fourth sign-in ends the oldest.
+- Set `session.maximumSessions` to at least 3. Each citizen can hold up to three sessions.
+  A fourth sign-in ends their oldest session.
 - An HTTP `publicOrigin`, which only development accepts, drops the `Secure` attribute and the
   `__Host-` prefix from the session cookie.
 

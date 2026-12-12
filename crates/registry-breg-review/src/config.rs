@@ -80,6 +80,8 @@ const MAXIMUM_TOKEN_BYTES: usize = 512;
 const MAXIMUM_RATE: u32 = 1_000_000;
 /// A sign-in spends one request on the start and one on the callback.
 const MINIMUM_SIGN_IN_BURST: u32 = 2;
+/// The session store must hold one citizen's full share.
+const MINIMUM_SESSIONS: u32 = MAXIMUM_SESSIONS_PER_CITIZEN as u32;
 /// The most sessions, or sign-ins in progress, the page may hold.
 const MAXIMUM_STORE_ENTRIES: u32 = 1_000_000;
 /// The shortest and longest session: one minute to one day.
@@ -311,13 +313,12 @@ fn default_global_sign_in() -> RateLimitConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionConfig {
     /// The most signed-in sessions the page holds at once. Default: 10000.
-    #[serde(default = "default_store_entries")]
-    #[cfg_attr(feature = "schema", schemars(range(min = MAXIMUM_SESSIONS_PER_CITIZEN)))]
-    pub maximum_sessions: BoundedU32<1, MAXIMUM_STORE_ENTRIES>,
+    #[serde(default = "default_store_entries::<MINIMUM_SESSIONS>")]
+    pub maximum_sessions: BoundedU32<MINIMUM_SESSIONS, MAXIMUM_STORE_ENTRIES>,
     /// The most sign-ins in progress the page holds at once. It must hold
     /// every sign-in `rateLimits.globalSignIn` admits within
     /// `signInLifetimeSeconds`. Default: 10000.
-    #[serde(default = "default_store_entries")]
+    #[serde(default = "default_store_entries::<1>")]
     pub maximum_pending_sign_ins: BoundedU32<1, MAXIMUM_STORE_ENTRIES>,
     /// The longest a session lasts. A session also ends when the access
     /// token it holds expires, whichever comes first. Default: 3600.
@@ -356,7 +357,7 @@ impl Default for SessionConfig {
     }
 }
 
-fn default_store_entries() -> BoundedU32<1, MAXIMUM_STORE_ENTRIES> {
+fn default_store_entries<const MIN: u32>() -> BoundedU32<MIN, MAXIMUM_STORE_ENTRIES> {
     BoundedU32::new(10_000).expect("the default store size is within its bounds")
 }
 
@@ -783,22 +784,15 @@ fn findings(
             ));
         }
     }
-    if config.session.sessions() < MAXIMUM_SESSIONS_PER_CITIZEN {
-        findings.push(Finding::new(
-            "config.out-of-range",
-            "/session/maximumSessions",
-            "With session.maximumSessions set to 1 or 2, one citizen can fill the store before \
-             their next sign-in replaces their oldest session",
-            &format!("Set session.maximumSessions to at least {MAXIMUM_SESSIONS_PER_CITIZEN}."),
-        ));
-    }
     let global = config.rate_limits.global_sign_in;
     if global.burst.get() < MINIMUM_SIGN_IN_BURST {
         findings.push(Finding::new(
             "config.out-of-range",
             "/rateLimits/globalSignIn/burst",
-            "A rateLimits.globalSignIn.burst of 1 cannot admit both /signin and /signin/callback \
-             without waiting for a refill",
+            &format!(
+                "A rateLimits.globalSignIn.burst below {MINIMUM_SIGN_IN_BURST} cannot admit both \
+                 /signin and /signin/callback without waiting for a refill"
+            ),
             &format!("Set rateLimits.globalSignIn.burst to at least {MINIMUM_SIGN_IN_BURST}."),
         ));
     }
@@ -1306,6 +1300,8 @@ audit:
     fn the_session_store_must_hold_one_citizens_full_share() {
         let with = |maximum| format!("{}session:\n  maximumSessions: {maximum}\n", document());
         for maximum in [1, 2] {
+            let session = serde_json::json!({ "maximumSessions": maximum });
+            assert!(serde_json::from_value::<SessionConfig>(session).is_err());
             refused(
                 &with(maximum),
                 "config.out-of-range",

@@ -1553,11 +1553,9 @@ async fn an_audit_failure_during_sign_in_leaves_no_session_behind() {
     assert_eq!(first.error_code(), Some("audit-unavailable"));
     assert!(first.set_cookie("breg-review-session").is_none());
 
-    // The audit sink refuses every write for the rest of this process once
-    // one durable write has failed, so this second sign-in fails on the
-    // audit too, never on session capacity. If the first attempt's session
-    // had leaked, the last slot would already be spent and this would report
-    // sessions-exhausted instead.
+    // After a durable write fails, the audit sink keeps refusing writes.
+    // The second sign-in fails at Journal::begin before it checks session
+    // capacity, so this response tells us nothing about the remaining slots.
     let second = harness.sign_in_page(CITIZEN_B).await;
     assert_eq!(
         second.status,
