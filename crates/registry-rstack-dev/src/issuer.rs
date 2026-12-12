@@ -1087,6 +1087,7 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let issuer = Issuer::create(scratch.path()).unwrap();
         let mut input = browser_input();
+        input.plan.people.get_mut("person").unwrap().email_verified = Some(true);
         let businesses = registry_platform_yaml::LocalId::new("businesses").unwrap();
         input.plan.products[0].id = Some(businesses.clone());
         let grant = input
@@ -1153,6 +1154,8 @@ mod tests {
         assert!(claims.get("registry_actor_kind").is_none());
         assert!(claims.get("role").is_none());
 
+        // With the key omitted, the preview ID token leaves the claim out.
+        input.plan.people.get_mut("person").unwrap().email_verified = None;
         let identity = issuer
             .preview_id_token(
                 &input.plan.issuer,

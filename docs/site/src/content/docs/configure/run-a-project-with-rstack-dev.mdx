@@ -189,12 +189,13 @@ If you configure a real provider, it can still receive the request. Use only syn
 If a page or function requires a verified email, set `emailVerified: true` on that preview person in `dev.yaml`.
 Your project makes this assertion for its own synthetic person.
 `rstack dev` never marks an address verified by itself.
-Your identity provider issues deployed tokens.
+In a deployment, `email_verified` comes only from your identity provider.
+The `rstack dev` value is synthetic, and a deployed service trusts its own identity provider, not the development issuer.
 
 The native preview ID token carries `email_verified: true` or `email_verified: false` to match the boolean you set.
 If you omit `emailVerified`, the issuer leaves the claim out.
 Use this key only on a person with `roles` selected by `preview.actor` or `preview.actors`.
-`rstack dev` refuses the key for an eSignet sign-in kind because the provider supplies the person's claims.
+`rstack dev` refuses the key on every person when the Session file declares an eSignet sign-in kind, because the provider supplies the claims for that sign-in.
 
 {/* Evidence: crates/registry-rstack-dev/src/roles.rs AuthoredPerson;
     crates/registry-rstack-dev/src/plan.rs email_verified_requires_a_selected_preview_actor, check_preview_session;
