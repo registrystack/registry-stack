@@ -10348,25 +10348,30 @@ async fn request_batch_sequential_fallback_executes_sqlite_items_in_request_orde
 }
 
 #[tokio::test]
+async fn future_sqlite_extract_has_a_value_free_startup_warning() {
+    let server = MockServer::start().await;
+    let prepared =
+        prepare_sqlite_publication(&server.uri(), "2999-01-01T00:00:00Z".parse().unwrap());
+    let runtime =
+        EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
+            .await
+            .unwrap();
+    assert!(runtime.ready().await);
+    let issues = runtime.source_freshness_issues();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].0, "adult-register-extract");
+    assert_eq!(issues[0].1, crate::runtime::SourceFreshnessIssue::Future);
+    assert_eq!(
+        issues[0].1.message(),
+        "the mounted extract is dated after the evaluation time beyond the allowed clock skew"
+    );
+}
+
+#[tokio::test]
 async fn stale_sqlite_extract_stays_ready_but_is_reported_and_refused_on_acquisition() {
     let server = MockServer::start().await;
-    let mut extract_path = None;
-    let prepared = prepare_fixture_with_pack_variant(
-        "subject-binding-secret-canary-32-bytes-minimum",
-        &server.uri(),
-        &FixtureCeilings::deployment_defaults(),
-        AcceptancePackVariant::Sqlite,
-        |bundle_root| {
-            extract_path = Some(create_sqlite_adult_extract(
-                bundle_root,
-                Utc::now() - chrono::Duration::days(2),
-            ));
-        },
-    );
-    bind_sqlite_extract(
-        &prepared.runtime_path,
-        &extract_path.expect("SQLite extract path is captured"),
-    );
+    let prepared =
+        prepare_sqlite_publication(&server.uri(), Utc::now() - chrono::Duration::days(2));
     let runtime =
         EvidenceRuntime::initialize_with_authenticator(&prepared.runtime_path, authenticator())
             .await
@@ -10375,7 +10380,7 @@ async fn stale_sqlite_extract_stays_ready_but_is_reported_and_refused_on_acquisi
     assert!(runtime.ready().await, "staleness does not remove readiness");
     assert!(matches!(
         runtime.source_freshness_issues().as_slice(),
-        [("source-a", crate::runtime::SourceFreshnessIssue::Stale)]
+        [(profile, crate::runtime::SourceFreshnessIssue::Stale)] if profile == "adult-register-extract"
     ));
 
     let error = runtime
@@ -13599,6 +13604,28 @@ fn rewrite_deployment_values(bundle_root: &Path, source_origin: &str) {
         1,
     );
     fs::write(path, text).expect("deployment-only fixture rewrite succeeds");
+}
+
+fn prepare_sqlite_publication(
+    origin: &str,
+    published_at: chrono::DateTime<Utc>,
+) -> PreparedFixture {
+    let mut extract_path = None;
+    let prepared = prepare_fixture_with_pack_variant(
+        "subject-binding-secret-canary-32-bytes-minimum",
+        origin,
+        &FixtureCeilings::deployment_defaults(),
+        AcceptancePackVariant::Sqlite,
+        |bundle_root| {
+            extract_path = Some(create_sqlite_adult_extract(bundle_root, published_at));
+        },
+    );
+    bind_sqlite_extract(
+        &prepared.runtime_path,
+        &extract_path.expect("SQLite extract path is captured"),
+    );
+
+    prepared
 }
 
 fn create_sqlite_adult_extract(bundle_root: &Path, published_at: chrono::DateTime<Utc>) -> PathBuf {

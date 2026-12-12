@@ -1416,8 +1416,22 @@ fn package_action(error: &PackageError) -> String {
         }
         PackageError::PredecessorUnreadable => registry_breg::package::PREDECESSOR_UPGRADE_PATH,
         PackageError::PredecessorAlphaFormat => registry_breg::package::PREDECESSOR_ALPHA_PATH,
-        // The reader distinguishes a newer seal from a skipped upgrade.
-        PackageError::PredecessorReleaseUnsupported { .. } => return error.to_string(),
+        PackageError::PredecessorReleaseUnsupported {
+            major,
+            minor,
+            patch,
+        } => {
+            if registry_breg::package::predecessor_release_is_later_than_reader(
+                *major, *minor, *patch,
+            ) {
+                return format!(
+                    "Use BReg v{major}.{minor}.{patch} or a later release with this database. BReg never downgrades."
+                );
+            }
+            return format!(
+                "Start with the next patch or next minor release after v{major}.{minor}.{patch} to build and activate its successor. Then repeat one release at a time."
+            );
+        }
         _ => REBUILD_PACKAGE,
     }.to_owned()
 }
@@ -2038,42 +2052,81 @@ mod tests {
 
     #[test]
     fn predecessor_check_names_the_next_step_for_each_format() {
-        for (error, section) in [
+        for (error, section, required_step) in [
             (
                 PackageError::PredecessorUnreadable,
                 "#upgrade-a-retained-breg-database",
+                Some("start with the release that follows the one that sealed the package"),
             ),
             (
                 PackageError::PredecessorAlphaFormat,
                 "#move-to-stable-format-identifiers",
-            ),
-            (
-                PackageError::PredecessorReleaseUnsupported {
-                    major: 0,
-                    minor: 53,
-                    patch: 0,
-                },
-                "#upgrade-a-retained-breg-database",
+                None,
             ),
         ] {
             assert_eq!(package_code(&error), "breg.package.predecessor-unreadable");
             for text in [package_action(&error), error.to_string()] {
                 assert!(text.contains("one release at a time"), "{text}");
                 assert!(text.contains(section), "{text}");
-                if matches!(error, PackageError::PredecessorReleaseUnsupported { .. }) {
-                    assert!(
-                        text.contains("the release that follows v0.53.0, its next patch or the next minor release"),
-                        "{text}"
-                    );
-                    assert!(
-                        text.contains(
-                            "bregctl package --baseline-package <this package directory>"
-                        ),
-                        "{text}"
-                    );
+                if let Some(required_step) = required_step {
+                    assert!(text.contains(required_step), "{text}");
                 }
             }
         }
+
+        let error = PackageError::PredecessorReleaseUnsupported {
+            major: 0,
+            minor: 53,
+            patch: 0,
+        };
+        assert_eq!(package_code(&error), "breg.package.predecessor-unreadable");
+        let message = error.to_string();
+        assert!(message.contains("one release at a time"), "{message}");
+        assert!(
+            message.contains("#upgrade-a-retained-breg-database"),
+            "{message}"
+        );
+        assert!(
+            message.contains(
+                "the release that follows v0.53.0, its next patch or the next minor release"
+            ),
+            "{message}"
+        );
+        assert!(
+            message.contains("bregctl package --baseline-package <this package directory>"),
+            "{message}"
+        );
+        let action = package_action(&error);
+        assert_ne!(action, message);
+        assert!(
+            action.contains("Start with the next patch or next minor release after v0.53.0"),
+            "{action}"
+        );
+        assert!(
+            action.contains("build and activate its successor"),
+            "{action}"
+        );
+
+        let current_major: u64 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
+        let current_minor: u64 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap();
+        let later_minor = current_minor.checked_add(1).unwrap();
+        let later = PackageError::PredecessorReleaseUnsupported {
+            major: current_major,
+            minor: later_minor,
+            patch: 0,
+        };
+        let later_message = later.to_string();
+        let later_action = package_action(&later);
+        assert_ne!(later_action, later_message);
+        assert!(
+            later_action.contains(&format!("Use BReg v{current_major}.{later_minor}.0")),
+            "{later_action}"
+        );
+        assert!(later_action.contains("never downgrades"), "{later_action}");
+        assert!(
+            !later_action.contains("build and activate"),
+            "{later_action}"
+        );
     }
 
     #[test]

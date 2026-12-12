@@ -672,6 +672,16 @@ async fn an_extract_older_than_the_source_allows_fails_before_a_row_is_read() {
     );
 }
 
+#[test]
+fn extract_publication_skew_matches_the_evidence_source_clock_allowance() {
+    assert_eq!(
+        registry_adapter_engine::component::sqlite_extract::MAXIMUM_PUBLICATION_SKEW
+            .to_std()
+            .unwrap(),
+        registry_evidence::status::DEFAULT_CLOCK_SKEW
+    );
+}
+
 #[tokio::test]
 async fn future_extract_skew_is_inclusive_and_checked_before_reading_rows() {
     let plan = Plan::default().rows(1).extract_age(3_600);

@@ -908,7 +908,7 @@ pub const FRESH_DATABASE_PATH: &str = "create a fresh database, rebuild the pack
 pub const PREDECESSOR_SUCCESSOR_PATH: &str = "the package was sealed by a supported predecessor release in the authored `display` format, which this release reads only as the baseline for a successor. Keep the database. Convert the authored project with this release's `convert-display.py`, build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the original package, run `bregctl verify` on the successor, then `bregctl plan` and `bregctl apply` it";
 
 /// Recovery for a retained database when the reader cannot identify the cause.
-pub const PREDECESSOR_UPGRADE_PATH: &str = "Keep the original seal and inspect it with the release line that sealed it. For a supported upgrade, move one release at a time. Use each intervening release's tools in turn to build and activate a successor. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database";
+pub const PREDECESSOR_UPGRADE_PATH: &str = "Keep the original seal and inspect it with the release line that sealed it. For a supported upgrade, start with the release that follows the one that sealed the package, either its next patch or the next minor release. Use each intervening release's tools in turn to build and activate a successor, one release at a time. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database";
 
 /// Alpha packages need the stable format conversion before later upgrades.
 pub const PREDECESSOR_ALPHA_PATH: &str = "Inspect the original package with the release line that sealed it (v0.52.x for packages sealed on that line). Follow the stable format conversion, then upgrade one release at a time. Use each intervening release's tools to build and activate a successor. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#move-to-stable-format-identifiers";
@@ -1010,9 +1010,7 @@ pub enum PackageError {
 /// The refusal for a package sealed by another release that this release
 /// does not read. It names the step an adopter runs next.
 fn predecessor_release_unsupported(major: u64, minor: u64, patch: u64) -> String {
-    let later = parse_compiler_release(env!("CARGO_PKG_VERSION"))
-        .is_some_and(|reader| [major, minor, patch] > reader);
-    if later {
+    if predecessor_release_is_later_than_reader(major, minor, patch) {
         format!(
             "the package was sealed by BReg v{major}.{minor}.{patch}, a later release than this one, and packages apply forward only. Use BReg v{major}.{minor}.{patch} or a later release with this database"
         )
@@ -1021,6 +1019,14 @@ fn predecessor_release_unsupported(major: u64, minor: u64, patch: u64) -> String
             "the package was sealed by BReg v{major}.{minor}.{patch}, outside this release's supported upgrade path. Only the immediate predecessor is supported. With the release that follows v{major}.{minor}.{patch}, its next patch or the next minor release, rebuild the project using `bregctl package --baseline-package <this package directory>` and activate the successor with `bregctl apply`. Repeat with each release's tools, one release at a time, up to this one. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database"
         )
     }
+}
+
+/// Whether a predecessor package was sealed by a later BReg release than this
+/// reader.
+#[must_use]
+pub fn predecessor_release_is_later_than_reader(major: u64, minor: u64, patch: u64) -> bool {
+    parse_compiler_release(env!("CARGO_PKG_VERSION"))
+        .is_some_and(|reader| [major, minor, patch] > reader)
 }
 
 pub type Result<T> = std::result::Result<T, PackageError>;

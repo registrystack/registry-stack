@@ -220,6 +220,9 @@ binding is `evidence.runtime.source-extract-unbound`, and a binding no Source na
 
 Your export tooling writes the file with one `evidence_extract` row holding `published_at`,
 `publisher`, and `extract_id`. Evidence refuses an extract older than `maximumExtractAgeSeconds`.
+Evidence allows `published_at` to be up to and including 10 minutes after the evaluation instant.
+Evidence refuses a later extract as unavailable. Check the publisher's clock or the extract's
+publication time, then republish to a new path and restart Evidence.
 
 :::caution
 Evidence opens the extract in SQLite's immutable mode, so never change a file a running service
@@ -235,7 +238,10 @@ proves the file reachable on the target host with `rstack evidence doctor`.
     crates/registry-evidencectl/src/check.rs, check (compiles the target, runs bundle-check only);
     crates/registry-evidence/src/bundle.rs, runtime_binding_findings, source-extract-unbound and -unused;
     crates/registry-evidence/src/check.rs, runtime_binding_findings; crates/registry-evidencectl/src/runtime.rs, invoke_check;
-    crates/registry-adapter-engine/src/component/sqlite_extract.rs, SqliteExtractSource, open, validate_age. */}
+    crates/registry-adapter-engine/src/component/sqlite_extract.rs, SqliteExtractSource, open,
+    validate_age, and MAXIMUM_PUBLICATION_SKEW;
+    products/evidence/contracts/sqlite-extract-source-contract.yaml,
+    maximum_extract_age_seconds.future_dated. */}
 
 ## Next
 

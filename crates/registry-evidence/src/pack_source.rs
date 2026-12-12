@@ -235,7 +235,7 @@ pub struct PackSourceFailure {
 #[derive(Clone, Eq, PartialEq)]
 struct SqliteDiagnostic {
     fault: ArtifactFault,
-    future_publication: Option<DateTime<Utc>>,
+    future: bool,
 }
 
 impl PackSourceFailure {
@@ -253,7 +253,7 @@ impl PackSourceFailure {
             category,
             sqlite_diagnostic: Some(Box::new(SqliteDiagnostic {
                 fault: ArtifactFault::new(fault.artifact(), SchemaFault::because(fault.code())),
-                future_publication: fault.future_publication(),
+                future: fault.cause() == crate::source_sqlite::SqliteExtractError::Future,
             })),
             http_diagnostic: None,
         }
@@ -284,11 +284,11 @@ impl PackSourceFailure {
             .map(|diagnostic| &diagnostic.fault)
     }
 
-    /// The governed profile and parsed timestamp for operator preflight only.
+    /// The governed profile of a future extract, without publication metadata.
     #[must_use]
-    pub fn future_publication(&self) -> Option<(&str, DateTime<Utc>)> {
+    pub fn future_extract_profile(&self) -> Option<&str> {
         let diagnostic = self.sqlite_diagnostic.as_ref()?;
-        Some((diagnostic.fault.artifact(), diagnostic.future_publication?))
+        diagnostic.future.then(|| diagnostic.fault.artifact())
     }
 
     pub(crate) fn http_diagnostic(&self) -> Option<EvidenceHttpDiagnostic> {
@@ -361,6 +361,17 @@ impl PackSourceExecutor {
         self.program
             .probe_extract_freshness(instant)
             .map_err(|_| PackSourceError::Dependency)
+    }
+
+    /// Operator diagnostics for every extract that fails the age check.
+    pub fn extract_freshness_failures(
+        &self,
+        instant: DateTime<Utc>,
+    ) -> impl Iterator<Item = PackSourceFailure> {
+        self.program
+            .extract_freshness_failures(instant)
+            .into_iter()
+            .map(readiness_failure)
     }
 
     /// Operator-only freshness proof retaining a governed artifact diagnosis.
