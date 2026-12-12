@@ -4302,7 +4302,7 @@ mod tests {
                 ],
                 "people": {
                     "resident": {"subject": "resident-subject", "client": "resident-cli",
-                        "displayName": "Resident",
+                        "displayName": "Resident", "email_verified": true,
                         "grants": {
                             "breg": {"profile": "viewer", "scopes": ["registry.read", "casework:work"],
                                 "claims": {"registry_actor_kind": "human"}},
@@ -4310,7 +4310,7 @@ mod tests {
                                 "claims": {"registry_actor_kind": "human"}}
                         }},
                     "registrar": {"subject": "registrar-subject", "client": "registrar-cli",
-                        "displayName": "Registrar",
+                        "displayName": "Registrar", "email_verified": true,
                         "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
                             "claims": {"registry_actor_kind": "human"}}}}
                 }, "journeyFile": "dev-journeys.yaml"},
