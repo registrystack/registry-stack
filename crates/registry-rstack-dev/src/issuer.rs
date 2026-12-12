@@ -1161,12 +1161,15 @@ mod tests {
             assert!(plan::identifier(alias));
             let scratch = tempfile::tempdir().unwrap();
             let issuer = Issuer::create(scratch.path()).unwrap();
+            let mut nonce_bytes = [0_u8; 32];
+            getrandom::fill(&mut nonce_bytes).unwrap();
+            let nonce = URL_SAFE_NO_PAD.encode(nonce_bytes);
             let token = issuer
                 .preview_id_token(
                     &browser_input().plan.issuer,
                     "browser-client",
                     subject,
-                    "nonce",
+                    &nonce,
                     alias,
                     clock().unwrap() + 1800,
                 )
