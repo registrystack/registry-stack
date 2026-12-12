@@ -779,7 +779,9 @@ async function permitSession(browser, url, report, scopeFree, run) {
     await signInPreview(officer, report, 'officer')
     const read = (page, path) => actorCall(url, path, {}, browserFetch(page))
     assert.equal((await read(applicant, '/session/me')).body?.claims?.sub, 'applicant')
-    assert.equal((await read(officer, '/session/me')).body?.claims?.sub, 'officer')
+    const officerIdentity = await read(officer, '/session/me')
+    assert.equal(officerIdentity.body?.claims?.sub, 'officer')
+    assert.equal(officerIdentity.body?.claims?.email, 'officer@example.invalid')
     const registry = await read(officer, '/registry/permits/v1/records/permit-applications')
     assert.equal(registry.status, 200, 'The officer could not read BReg after signing in.')
     assert.ok(registry.body?.items.length > 0, 'The officer did not see the seeded BReg record.')
@@ -849,6 +851,7 @@ async function permitReview(browser, url, report, coordinatorOnly, peers) {
     const { kind, via, person } = officerCall.body.caller
     assert.deepEqual([kind, via, person.subject, person.issuer], ['person', 'page', 'officer', report.issuer])
     assert.equal(person.claims.rstack_dev_actor, 'officer')
+    assert.equal(person.claims.email, 'officer@example.invalid')
     for (const actor of ['applicant', 'neighbour']) {
       const other = await call(actor, '/api/functions/whoami', { method: 'POST' })
       assert.equal(other.status, 403, 'Only an officer may call the officer page function.')

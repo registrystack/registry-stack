@@ -8,6 +8,11 @@
   the BReg review context. Then rebuild the BReg package and pair again.
   Changing only the Casework schema still fails its pinned digest.
 
+- Native `rstack dev` previews give each signed-in test person a synthetic email address
+  derived from their local person ID, such as `applicant@example.invalid`. Pages and service
+  functions can read it through Session. The shipped local SMTP and HTTP provider bindings
+  keep preview messages on the machine in Mailpit or the loopback mock.
+
 - BREAKING: Resource servers now refuse sender-constrained access tokens
   (tokens carrying a `cnf` claim) with `OidcError::SenderConstrained`
   (`failedCheck: sender-constraint`) and delegated access tokens (tokens

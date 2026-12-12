@@ -644,14 +644,17 @@ def verify_messaging_alone(root, bin_dir):
         assert [entry["provider"] for entry in sent] == ["sms-gateway"], sent
         assert sent[0]["body"]["to"] == "+15555550100", sent
 
-        # An email reaches Mailpit.
+        # Use the native preview's local person id, independent of its subject.
+        preview = STACK / "products/platform/examples/service-previews/medical-renewal/dev.yaml"
+        actor = yaml.safe_load(preview.read_text())["preview"]["actor"]
+        recipient = f"{actor}@example.invalid"
         headers = credential(bin_dir, env, checkout, run, "case-system")
         status, answer = post_json(
             report["products"]["messaging"] + "/v1/messages",
             {**headers, "Idempotency-Key": "harness-email"},
             {
                 "senderProfile": "transactional",
-                "to": {"email": "ada@example.org"},
+                "to": {"email": recipient},
                 "template": {"id": "appointment-reminder", "version": "1"},
                 "locale": "en",
                 "data": {
@@ -667,7 +670,7 @@ def verify_messaging_alone(root, bin_dir):
             "Mailpit did not receive the email",
         )
         [message] = get_json(mailpit_url + "/api/v1/messages")["messages"]
-        assert message["To"][0]["Address"] == "ada@example.org", message
+        assert [entry["Address"] for entry in message["To"]] == [recipient], message
 
         stopped = dev(bin_dir, env, checkout, "stop", run, "--clean")
         assert stopped["status"] == "stopped" and stopped["cleaned"], stopped

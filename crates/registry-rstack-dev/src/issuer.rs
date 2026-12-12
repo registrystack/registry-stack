@@ -935,6 +935,7 @@ impl Issuer {
         });
         if let Some(alias) = preview_alias {
             claims["rstack_dev_actor"] = json!(alias);
+            claims["email"] = json!(format!("{alias}@example.invalid"));
         }
         let header = json!({"typ": "JWT"});
         let token = sign_compact_jws(
@@ -1050,6 +1051,7 @@ mod tests {
         assert_eq!(claims["client_id"], "browser-client");
         assert_eq!(claims["registry_principal"], "subject-1");
         assert_eq!(claims["name"], "person");
+        assert!(claims.get("email").is_none());
         assert_eq!(claims["scope"], "registry.read");
         assert_eq!(claims["registry_scopes"], "registry.read");
         assert_eq!(claims["registry_posture"], "development");
@@ -1062,6 +1064,7 @@ mod tests {
             )
             .unwrap();
         let cli_claims = payload(&cli);
+        assert!(cli_claims.get("email").is_none());
         assert!(cli_claims.get("registry_scopes").is_none());
         assert_eq!(cli_claims["registry_posture"], "development");
     }
@@ -1112,6 +1115,7 @@ mod tests {
         assert_eq!(claims["aud"], "registry-service");
         assert_eq!(claims["client_id"], "cli-client");
         assert_eq!(claims["rstack_dev_actor"], "person");
+        assert!(claims.get("email").is_none());
         assert_eq!(claims["registry_actor_kind"], "human");
         assert_eq!(claims["role"], "viewer");
 
@@ -1127,6 +1131,7 @@ mod tests {
         assert_eq!(claims["sub"], "subject-1");
         assert_eq!(claims["registry_principal"], "subject-1");
         assert_eq!(claims["rstack_dev_actor"], "person");
+        assert!(claims.get("email").is_none());
         assert_eq!(claims["scope"], "");
         assert_eq!(claims["registry_scopes"], "");
         assert_eq!(claims["registry_posture"], "development");
@@ -1146,6 +1151,37 @@ mod tests {
         let claims = payload(&identity);
         assert_eq!(claims["aud"], "browser-client");
         assert_eq!(claims["rstack_dev_actor"], "person");
+        assert_eq!(claims["email"], "person@example.invalid");
+        assert!(claims.get("email_verified").is_none());
+    }
+
+    #[test]
+    fn preview_email_follows_the_local_id_across_runs_and_subjects() {
+        let email = |alias: &str, subject: &str| {
+            assert!(plan::identifier(alias));
+            let scratch = tempfile::tempdir().unwrap();
+            let issuer = Issuer::create(scratch.path()).unwrap();
+            let token = issuer
+                .preview_id_token(
+                    &browser_input().plan.issuer,
+                    "browser-client",
+                    subject,
+                    "nonce",
+                    alias,
+                    clock().unwrap() + 1800,
+                )
+                .unwrap();
+            payload(&token)["email"].as_str().unwrap().to_owned()
+        };
+        let applicant = email("applicant", "subject-1");
+        assert_eq!(applicant, "applicant@example.invalid");
+        assert_eq!(applicant, email("applicant", "subject-2"));
+        assert_ne!(applicant, email("officer", "subject-1"));
+        let longest = format!("a{}", "0_-".repeat(21));
+        assert_eq!(
+            email(&longest, "subject-3"),
+            format!("{longest}@example.invalid")
+        );
     }
 
     #[test]
@@ -1290,6 +1326,7 @@ mod tests {
         assert_eq!(claims["aud"], "browser-client");
         assert_eq!(claims["sub"], "subject-1");
         assert_eq!(claims["nonce"], nonce);
+        assert!(claims.get("email").is_none());
         assert_eq!(claims["registry_posture"], "development");
     }
 
@@ -1352,10 +1389,22 @@ mod tests {
             .iter()
             .map(|claim| claim.as_str().unwrap())
             .collect::<Vec<_>>();
-        omitted.extend(["name", "rstack_dev_actor"]);
+        omitted.extend(["name", "rstack_dev_actor", "email", "email_verified"]);
         for omitted in omitted {
             assert!(claims.get(omitted).is_none(), "unexpected {omitted} claim");
         }
+
+        let access = issuer
+            .runtime
+            .block_on(issuer.sign_access_token(
+                "http://127.0.0.1:45679",
+                "journey-app",
+                &first_subject,
+                &[],
+                now + 1800,
+            ))
+            .unwrap();
+        assert!(payload(&access).get("email").is_none());
 
         let loaded = EsignetIssuer::create(&subject_key).unwrap();
         assert_ne!(issuer.public_key(), loaded.public_key());
