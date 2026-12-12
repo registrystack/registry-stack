@@ -15,7 +15,7 @@ impl ProposalTargetRead<'_> {
     /// caller's own Get grant on the target Record type; when that grant
     /// cannot be narrowed to the party, the titled list is refused with
     /// `400 request.acting-for-not-applicable` rather than read unnarrowed.
-    pub(crate) fn acting_for_refusal(&self, authorities: &[ProposalAuthority]) -> Option<Response> {
+    pub(crate) fn refuses_acting_for(&self, authorities: &[ProposalAuthority]) -> bool {
         for authority in authorities {
             if authority.common.acting_for().is_none() {
                 continue;
@@ -37,11 +37,11 @@ impl ProposalTargetRead<'_> {
                 if self.title_read_narrowable(target, authority.common.access_profile())
                     == Some(false)
                 {
-                    return Some(super::super::acting_for::acting_for_not_applicable());
+                    return true;
                 }
             }
         }
-        None
+        false
     }
 
     /// `None` when no title read of `entity` runs under `profile`; otherwise
@@ -215,7 +215,7 @@ impl ProposalTargetRead<'_> {
         let mut surface =
             authorize_route_with_reason(self.service, route, self.claims, &options).ok()?;
         if let Some(party) = acting_for {
-            // `acting_for_refusal` refuses the list before any title is read
+            // `refuses_acting_for` refuses the list before any title is read
             // through a grant that cannot be narrowed; never read one unnarrowed.
             if !crate::acting_for::grant_supports_acting_for(
                 &self.service.registry,
