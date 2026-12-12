@@ -675,13 +675,6 @@ async fn openapi(
         .values()
         .any(|entity| entity.membership.is_some())
         && claims.actor_subject().is_none()
-        && !matches!(
-            claims.actor_kind(),
-            Some(
-                registry_platform_oidc::ActorKind::Agent
-                    | registry_platform_oidc::ActorKind::Service
-            )
-        )
     {
         crate::artifacts::append_acting_for_parties_openapi(&mut paths, &mut schemas);
     }
