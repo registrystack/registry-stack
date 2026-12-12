@@ -129,7 +129,8 @@ impl Harness {
             }
         }))
         .unwrap();
-        config.attempt_timeout_milliseconds = 1_500.try_into().unwrap();
+        // Use the full crate-private operations::HTTP_REQUEST_TIMEOUT_MILLISECONDS budget.
+        config.attempt_timeout_milliseconds = 2_000.try_into().unwrap();
         let tokens = Arc::new(StaticToken::new(TOKEN).unwrap());
         Arc::new(CommandAdapter {
             connection: ExternalHttpConnection::new(&config, Some(tokens)).unwrap(),
