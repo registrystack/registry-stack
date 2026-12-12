@@ -5896,7 +5896,7 @@ fn project_rehearsal_baseline(
         .map_err(|_| PackageError::Derivation);
     }
 
-    validate_predecessor_module_locks(&sources, &assets)?;
+    validate_predecessor_module_locks(&sources, &assets, release)?;
     let mut model = packaged_manifest_value(manifest, loaded, PackageFileRole::GovernedModel)?;
     for collection in ["datasets", "reviewAuthorities"] {
         if let Some(items) = model.get_mut(collection).and_then(Value::as_array_mut) {
@@ -6232,8 +6232,22 @@ fn predecessor_module_digest(
     module: &RegistryModule,
     memberships: &PredecessorMemberships,
     assets: &[ModuleAssetSource],
+    release: Option<&str>,
 ) -> Result<String> {
     let mut value = serde_json::to_value(module).map_err(|_| PackageError::Derivation)?;
+    // v0.58 hashed the three-field declaration. Undo only the deserializer's
+    // default in the digest projection, leaving the sealed source and model intact.
+    if matches!(release.and_then(parse_compiler_release), Some([0, 58, _])) {
+        for site in &memberships.unprofiled_declarations {
+            let profiles = value
+                .pointer_mut(site)
+                .and_then(Value::as_object_mut)
+                .and_then(|declaration| declaration.remove("profiles"));
+            if !matches!(profiles, Some(Value::Array(items)) if items.is_empty()) {
+                return Err(PackageError::Derivation);
+            }
+        }
+    }
     for (site, boundaries) in &memberships.historical {
         if boundaries.is_empty() {
             continue;
@@ -6267,6 +6281,7 @@ fn predecessor_module_digest(
 fn validate_predecessor_module_locks(
     sources: &ParsedPackageSources,
     assets: &[ModuleAssetSource],
+    release: Option<&str>,
 ) -> Result<()> {
     for (module, memberships) in sources.modules.iter().zip(&sources.module_memberships) {
         let lock = sources
@@ -6275,7 +6290,7 @@ fn validate_predecessor_module_locks(
             .iter()
             .find(|lock| lock.id == module.id)
             .ok_or(PackageError::Derivation)?;
-        let original_digest = predecessor_module_digest(module, memberships, assets)?;
+        let original_digest = predecessor_module_digest(module, memberships, assets, release)?;
         if lock.version != module.version || lock.digest.as_ref() != Some(&original_digest) {
             return Err(PackageError::Derivation);
         }

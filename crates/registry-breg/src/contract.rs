@@ -7790,6 +7790,10 @@ pub(crate) struct PredecessorMemberships {
     // Keep the full historical tuples for rehearsal and for reconstructing
     // module locks. Different grants could name different fields on one source.
     pub historical: BTreeMap<String, Vec<ExpandedMembershipBoundarySource>>,
+    // Only an omitted field can be removed when reconstructing a v0.58 lock.
+    // The typed declaration alone cannot distinguish omission from profiles: [].
+    #[cfg(feature = "tooling")]
+    pub unprofiled_declarations: Vec<String>,
     pub current_site: Option<String>,
     pub legacy_display: bool,
 }
@@ -7859,6 +7863,14 @@ fn normalize_predecessor_memberships(
     }
     for collection in ["recordTypes", "extendRecordTypes"] {
         for (path, record_type) in entries_mut(value, collection, "") {
+            #[cfg(feature = "tooling")]
+            if record_type.get("membership").is_some_and(|declaration| {
+                declaration.get("profiles").is_none() && declaration.get("validity").is_none()
+            }) {
+                memberships
+                    .unprofiled_declarations
+                    .push(format!("{path}/membership"));
+            }
             for (path, grant) in entries_mut(record_type, "accessProfiles", &path) {
                 normalize_predecessor_membership_grant(grant, &path, document, memberships)?;
             }
