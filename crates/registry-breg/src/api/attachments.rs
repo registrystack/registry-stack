@@ -247,13 +247,13 @@ async fn mutate(
     };
     if let Err(error) = mutations.proposal_visible(id, &authority).await {
         return match error {
-            MutationError::AuthorizationRefused(_) => {
+            MutationError::ActingForNotApplicable | MutationError::AuthorizationRefused(_) => {
                 super::proposals::admitted_http_refusal(
                     mutations,
                     &authority,
                     mutation_method(removal, addition),
                     &correlation,
-                    concealed(FailedCheck::Visibility),
+                    super::proposals::proposal_target_problem(error),
                 )
                 .await
             }

@@ -272,8 +272,16 @@ BReg checks the caller's active, in-window membership for that party in the same
 When the header is present, every read, write, snapshot, revision query, Action, Proposal, cursor, idempotency key, and Proposal ETag is bound to that one party.
 
 A malformed or repeated header returns `400 request.acting-for-invalid`.
-Sending the header on a grant with no membership boundary, on a grant whose membership sources key on more than one Record type, on a delegated token, or on `GET /v1/acting-for/parties` returns `400 request.acting-for-not-applicable`.
+The header requires a membership boundary on every target of the grant and a single Record type for all membership keys.
+If none of your grants for the route meet both conditions, BReg returns `400 request.acting-for-not-applicable` before lookup.
+The same code applies to delegated tokens and `GET /v1/acting-for/parties`.
 A party for which the caller holds no active, in-window membership under the selected profile returns `403 acting-for.not-held`.
+
+On a Proposal Get, BReg returns `404 resource.not-found` if the grant selected after lookup cannot accept the header.
+The same response covers a different recorded party and any Proposal or target hidden from you under the named party.
+If Start recorded no party, omit the header on later requests.
+With the header, BReg returns `400 request.acting-for-not-applicable` only after you pass all visibility checks for the named party.
+Lists with the header include only Proposals that recorded the named party.
 
 Call `GET /v1/acting-for/parties` with a non-delegated token to list the parties the caller may act for now.
 Each entry returns the party UUID, its Record type, and the matching membership sources with the caller's reachable `profiles` and any set `validFrom` and `validUntil` timestamps.
@@ -286,6 +294,8 @@ Refusals never record `memberships`.
 
 {/* Evidence: crates/registry-breg/src/acting_for.rs;
     crates/registry-breg/src/api/acting_for.rs;
+    crates/registry-breg/src/api/proposals.rs, authorize_target;
+    crates/registry-breg/src/mutation/proposal.rs, proposal_party_mismatch;
     crates/registry-breg/src/audit.rs, acting_for_reference and terminal_record;
     crates/registry-breg/tests/support/postgres_acting_for.rs. */}
 

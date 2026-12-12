@@ -63,7 +63,7 @@ impl ProposalTargetRead<'_> {
             .next()?;
         Some(crate::acting_for::grant_supports_acting_for(
             &self.service.registry,
-            crate::membership::boundaries(surface.entity, surface.context.selected_profile()),
+            crate::acting_for::record_target(surface.entity, surface.context.selected_profile()),
         ))
     }
 
@@ -219,7 +219,10 @@ impl ProposalTargetRead<'_> {
             // through a grant that cannot be narrowed; never read one unnarrowed.
             if !crate::acting_for::grant_supports_acting_for(
                 &self.service.registry,
-                crate::membership::boundaries(surface.entity, surface.context.selected_profile()),
+                crate::acting_for::record_target(
+                    surface.entity,
+                    surface.context.selected_profile(),
+                ),
             ) {
                 return None;
             }

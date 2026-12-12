@@ -1152,7 +1152,7 @@ pub(super) async fn bind_proposal_acting_for(
 ) -> Result<(), Response> {
     let party = match super::acting_for::parse_and_check_target_acting_for(
         &service.registry,
-        authority.target_memberships().values().flatten(),
+        authority.acting_for_targets(),
         claims,
         headers,
     ) {
@@ -1230,14 +1230,14 @@ pub(super) async fn authorize_target<'a>(
             .filter(|(authority, start)| {
                 crate::acting_for::check_acting_for_applicable(
                     &service.registry,
-                    authority.target_memberships().values().flatten(),
+                    authority.acting_for_targets(),
                     delegated,
                 )
                 .is_ok()
                     && start.as_ref().is_none_or(|start| {
                         crate::acting_for::check_acting_for_applicable(
                             &service.registry,
-                            start.target_memberships().values().flatten(),
+                            start.acting_for_targets(),
                             delegated,
                         )
                         .is_ok()
@@ -1344,7 +1344,7 @@ pub(super) async fn authorize_target<'a>(
     if let Some(party) = acting_for {
         if crate::acting_for::check_acting_for_applicable(
             &service.registry,
-            authority.target_memberships().values().flatten(),
+            authority.acting_for_targets(),
             claims.actor_subject().is_some(),
         )
         .is_err()
@@ -1728,7 +1728,7 @@ pub(super) async fn transition(
                 if let Some(party) = authority.common.acting_for() {
                     if crate::acting_for::check_acting_for_applicable(
                         &service.registry,
-                        start_authority.target_memberships().values().flatten(),
+                        start_authority.acting_for_targets(),
                         claims.actor_subject().is_some(),
                     )
                     .is_err()
@@ -2635,7 +2635,7 @@ pub(super) async fn list(
         for mut authority in authorities {
             if crate::acting_for::check_acting_for_applicable(
                 &service.registry,
-                authority.target_memberships().values().flatten(),
+                authority.acting_for_targets(),
                 claims.actor_subject().is_some(),
             )
             .is_ok()

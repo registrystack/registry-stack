@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Request-scoped acting-for party header parsing and applicability checks.
 
-#[cfg(any(feature = "runtime", feature = "tooling"))]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(feature = "runtime")]
 use uuid::Uuid;
 
-#[cfg(any(feature = "runtime", feature = "tooling"))]
+use crate::access::ActingForExplanation;
 use crate::contract::FieldTypeSource;
-#[cfg(any(feature = "runtime", feature = "tooling"))]
-use crate::model::{CompiledMembershipBoundary, CompiledRegistry};
+#[cfg(feature = "runtime")]
+use crate::model::CompiledRegistry;
+use crate::model::{CompiledEntity, CompiledMembershipBoundary};
 
 /// Request header naming the party (`recordId` UUID) the caller acts for.
 #[cfg(feature = "runtime")]
@@ -51,61 +51,66 @@ pub(crate) fn parse_acting_for_header(
     Ok(Some(parsed))
 }
 
-/// The distinct target Record types referenced by `membership.key` across a
-/// grant's membership boundaries.
-#[cfg(any(feature = "runtime", feature = "tooling"))]
-pub(crate) fn key_record_types<'a>(
-    registry: &CompiledRegistry,
-    boundaries: impl IntoIterator<Item = &'a CompiledMembershipBoundary>,
-) -> BTreeSet<String> {
-    let mut targets = BTreeSet::new();
-    for boundary in boundaries {
-        let Some(source) = registry.entities().get(&boundary.membership_entity) else {
-            continue;
-        };
-        let Some(declaration) = &source.membership else {
-            continue;
-        };
-        if let Some(FieldTypeSource::Reference { target, .. }) = source
-            .fields
-            .get(&declaration.key)
-            .map(|field| &field.field_type)
-        {
-            targets.insert(target.clone());
-        }
-    }
-    targets
+fn target_admits_acting_for(boundaries: &[CompiledMembershipBoundary]) -> bool {
+    !boundaries.is_empty()
 }
 
-/// Whether a grant with `boundaries` can accept `Registry-Acting-For`: it must
-/// declare at least one membership boundary and every boundary's membership key
-/// must point at the same Record type.
+pub(crate) fn record_target<'a>(
+    entity: &'a CompiledEntity,
+    profile: &str,
+) -> [(&'a str, &'a [CompiledMembershipBoundary]); 1] {
+    [(&entity.id, crate::membership::boundaries(entity, profile))]
+}
+
+/// A named party must narrow every target, through keys of one Record type.
+/// Grants without any membership boundary have no acting-for explanation.
+pub(crate) fn explain_grant<'a>(
+    entities: &BTreeMap<String, CompiledEntity>,
+    targets: impl IntoIterator<Item = (&'a str, &'a [CompiledMembershipBoundary])>,
+) -> Option<ActingForExplanation> {
+    let mut keys = BTreeSet::new();
+    let mut unbounded = BTreeSet::new();
+    for (id, boundaries) in targets {
+        if !target_admits_acting_for(boundaries) {
+            unbounded.insert(id);
+        }
+        for boundary in boundaries {
+            let source = entities.get(&boundary.membership_entity)?;
+            let declaration = source.membership.as_ref()?;
+            let FieldTypeSource::Reference { target, .. } =
+                &source.fields.get(&declaration.key)?.field_type
+            else {
+                return None;
+            };
+            keys.insert(target.clone());
+        }
+    }
+    (!keys.is_empty()).then(|| ActingForExplanation {
+        usable: unbounded.is_empty() && keys.len() == 1,
+        key_record_types: keys.into_iter().collect(),
+        unbounded_targets: unbounded.into_iter().map(str::to_owned).collect(),
+    })
+}
+
 #[cfg(feature = "runtime")]
 pub(crate) fn grant_supports_acting_for<'a>(
     registry: &CompiledRegistry,
-    boundaries: impl IntoIterator<Item = &'a CompiledMembershipBoundary>,
+    targets: impl IntoIterator<Item = (&'a str, &'a [CompiledMembershipBoundary])>,
 ) -> bool {
-    let mut saw_any = false;
-    let targets = key_record_types(
-        registry,
-        boundaries.into_iter().inspect(|_| {
-            saw_any = true;
-        }),
-    );
-    saw_any && targets.len() == 1
+    explain_grant(registry.entities(), targets).is_some_and(|grant| grant.usable)
 }
 
-/// Check whether `acting_for` may be used with `claims` and `boundaries`.
+/// Check whether the caller may name a party for the grant's targets.
 ///
 /// Refuses when a party is named on a delegated token (`act` claim) or on a
 /// grant that has no usable membership boundary.
 #[cfg(feature = "runtime")]
 pub(crate) fn check_acting_for_applicable<'a>(
     registry: &CompiledRegistry,
-    boundaries: impl IntoIterator<Item = &'a CompiledMembershipBoundary>,
+    targets: impl IntoIterator<Item = (&'a str, &'a [CompiledMembershipBoundary])>,
     delegated: bool,
 ) -> Result<(), ActingForApplicabilityError> {
-    if delegated || !grant_supports_acting_for(registry, boundaries) {
+    if delegated || !grant_supports_acting_for(registry, targets) {
         return Err(ActingForApplicabilityError::NotApplicable);
     }
     Ok(())

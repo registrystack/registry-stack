@@ -365,15 +365,15 @@ invariants:
     state: enforced
     targetWave: W5
     threat: A governed BReg route silently ignores Registry-Acting-For instead of narrowing to the named party or refusing the header.
-    enforcementPoint: Shared route-layer gate enforce_acting_for_header on route_set plus refuse_not_applicable_layer on non-applicable routes and route-table coverage testing.
-    refusal: Refuse malformed headers with 400 request.acting-for-invalid before any handler runs, and refuse non-applicable routes or grants with 400 request.acting-for-not-applicable.
+    enforcementPoint: Shared route-layer gate enforce_acting_for_header on route_set plus refuse_not_applicable_layer on non-applicable routes and route-table coverage testing. grant_supports_acting_for requires membership on every target with one shared key Record type.
+    refusal: Refuse malformed headers with 400 request.acting-for-invalid before any handler runs, and refuse non-applicable routes, and a request none of whose admitted grants can accept the header, with 400 request.acting-for-not-applicable before lookup.
     negativeId: BREG-NEG-297
     negativeTest: {path: crates/registry-breg/tests/acting_for_route_coverage.rs, name: every_mounted_route_enforces_or_refuses_acting_for_header}
   - id: BREG-SEC-298
     state: enforced
     targetWave: W5
     threat: A caller uses Registry-Acting-For error differences on single-Proposal routes to tell whether an inaccessible Proposal UUID exists.
-    enforcementPoint: Proposal target authorization validates header syntax, route-wide applicability, and route-wide party holding before looking up the Proposal row, and conceals post-lookup mismatches, including a membership-bounded request that omits the party the Proposal records.
+    enforcementPoint: Proposal target authorization validates header syntax, route-wide applicability, and route-wide party holding before looking up the Proposal row. It conceals an inapplicable selected Proposal grant or a mismatch with the recorded party, including a membership-bounded request that omits that party.
     refusal: Answer 400 request.acting-for-invalid, 400 request.acting-for-not-applicable, or 403 acting-for.not-held before lookup, and 404 resource.not-found identically for inaccessible and missing Proposal IDs.
     negativeId: BREG-NEG-298
     negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_proposal_oracle_messages_attachments_submission_and_apply_expiry}
@@ -409,3 +409,19 @@ invariants:
     refusal: Answer 403 profile.not-authorized for delegated tokens, 400 request.acting-for-not-applicable when the header is sent, and 400 query.cursor-invalid with refusal audit on invalid cursors.
     negativeId: BREG-NEG-302
     negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_parties_refusals_cursor_without_limit_and_task_grant}
+  - id: BREG-SEC-303
+    state: enforced
+    targetWave: W5
+    threat: A caller names a party on an Action or Proposal grant whose targets are only partly membership-bounded, so the party is recorded on changes to Records the header never narrowed.
+    enforcementPoint: grant_supports_acting_for admits Registry-Acting-For on an Action or Proposal grant only when every target, including every reference input, carries a membership boundary and all membership keys point to one Record type; bregctl explain access names the targets without one.
+    refusal: Answer 400 request.acting-for-not-applicable and write nothing; the same request without the header is checked against each target's own boundaries.
+    negativeId: BREG-NEG-303
+    negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_mixed_target_grant_refuses_action_and_proposal_start_only_with_header}
+  - id: BREG-SEC-304
+    state: enforced
+    targetWave: W5
+    threat: A request names a party on a Proposal started without one, so the party appears to govern a change it was never recorded for, or the answer reveals a Proposal the caller cannot see.
+    enforcementPoint: Only Start records a party. On a Proposal that recorded none, a named party is refused after the document and target visibility checks pass under the narrowed context; lists with the header omit the Proposal.
+    refusal: Answer 400 request.acting-for-not-applicable to a caller who can see the Proposal and its targets for the named party, and 404 resource.not-found otherwise.
+    negativeId: BREG-NEG-304
+    negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_proposal_without_a_party_requires_headerless_requests}

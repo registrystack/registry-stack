@@ -634,6 +634,46 @@ fn explain_access_matches_contract() {
 }
 
 #[test]
+fn explain_access_names_targets_without_membership_in_json_and_text() {
+    let project = tempfile::tempdir().unwrap();
+    let example = fixture_path("products/breg/examples/household-head").join("registry.yaml");
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(&std::fs::read(example).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let permissions = &mut source["accessProfiles"]["household-head"]["permissions"];
+    for kind in ["actions", "proposals"] {
+        let target = &mut permissions[kind][0]["targets"][0];
+        assert_eq!(target["recordType"], "household");
+        target["rowBoundaries"] = json!("unrestricted");
+    }
+    std::fs::write(
+        project.path().join("registry.yaml"),
+        serde_norway::to_string(&source).unwrap(),
+    )
+    .unwrap();
+    let explanation = explain("access", project.path());
+    assert_matches_contract("mixed grant", "AccessExplanation", &explanation);
+    for surface in ["action_target", "proposal_target"] {
+        let row = explanation["rowReach"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["surface"] == surface && row["recordType"] == "household")
+            .unwrap();
+        assert_eq!(row["actingFor"]["usable"], false);
+        assert_eq!(row["actingFor"]["unboundedTargets"], json!(["household"]));
+    }
+    let output = bregctl(&["explain", "access", project.path().to_str().unwrap()]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout
+        .lines()
+        .any(|line| line.contains("targets without membership") && line.ends_with("household")));
+}
+
+#[test]
 fn access_contract_refuses_the_previous_version_and_a_missing_timer_inventory() {
     let fixture = fixture_path("products/breg/examples/minimal");
     let explanation = explain("access", &fixture);

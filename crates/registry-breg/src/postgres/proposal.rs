@@ -2207,6 +2207,7 @@ mod tests {
     fn a_link_check_omits_only_a_refusal_and_fails_on_anything_else() {
         assert_eq!(link_readable(Ok(())), Ok(true));
         for refusal in [
+            MutationError::ActingForNotApplicable,
             MutationError::AuthorizationRefused(
                 registry_platform_authcommon::FailedCheck::Ownership,
             ),

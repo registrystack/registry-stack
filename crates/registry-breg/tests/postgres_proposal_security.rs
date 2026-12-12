@@ -4827,7 +4827,7 @@ async fn party_recorded_proposal_serves_asks_forms_and_additions_to_the_named_pa
         "inputs":[{"id":"household-size","type":"int64","required":true,"classification":"restricted"}]}});
     let targets = json!([
         {"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]},
-        {"recordType":"organization","rowBoundaries":"unrestricted"}
+        {"recordType":"organization","rowBoundaries":[{"field":"id","membership":"membership"}]}
     ]);
     let permissions = &mut project["accessProfiles"]["clerk"]["permissions"];
     permissions["actions"][0]["targets"] = targets.clone();

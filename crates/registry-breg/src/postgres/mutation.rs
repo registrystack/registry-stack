@@ -2277,6 +2277,7 @@ impl PostgresRecordMutationService {
                     | MutationError::ActionEvidenceFailure { .. }
                     | MutationError::ActionRefusal(_)
                     | MutationError::TimerGenerationUnsupported
+                    | MutationError::ActingForNotApplicable
                     // An ingestion batch never writes a file, so these
                     // refusals cannot reach a run.
                     | MutationError::AttachmentSlotWriteOnce
