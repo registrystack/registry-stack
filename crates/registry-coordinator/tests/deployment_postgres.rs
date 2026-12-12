@@ -379,6 +379,24 @@ impl Drop for ServiceProcess {
         let _ = self.0.wait();
     }
 }
+
+// Coordinator logs its configured port even when the kernel assigns one.
+// Give each child a distinct port below the usual ephemeral range without
+// briefly binding it here. Only the child's startup event confirms ownership.
+fn next_service_port() -> u16 {
+    static NEXT: std::sync::OnceLock<std::sync::atomic::AtomicU16> = std::sync::OnceLock::new();
+    let next = NEXT.get_or_init(|| {
+        let bytes = Uuid::new_v4().into_bytes();
+        let offset = u16::from_le_bytes([bytes[0], bytes[1]]) % 9_000;
+        std::sync::atomic::AtomicU16::new(20_000 + offset)
+    });
+    let port = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        port < 30_000,
+        "the service fixture exhausted its port range"
+    );
+    port
+}
 fn spawn_service(path: &std::path::Path, recovery_only: bool) -> ServiceProcess {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_coordinator"));
     command.arg("--runtime-config").arg(path);
@@ -2200,11 +2218,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     // Real service processes refuse each supported binding drift before opening
     // their listener. None acquires product authority or dispatches a job.
     let service_path = root_path.join("service-runtime.yaml");
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = next_service_port();
     let service_origin = format!("http://127.0.0.1:{port}");
     let mut service_doc = doc.clone();
     service_doc["deployment"]["auditFile"] = json!(root_path.join("service-audit.jsonl"));
@@ -2252,11 +2266,14 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     )
     .unwrap();
     let mut recovery_child = spawn_service(&service_path, true);
+    let mut recovery_lines = stderr_lines(&mut recovery_child);
+    let mut recovery_seen = Vec::new();
+    await_service_start(&mut recovery_lines, &mut recovery_seen).await;
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             assert!(
                 recovery_child.try_wait().unwrap().is_none(),
-                "recovery-only should remain available"
+                "recovery-only should remain available: {recovery_seen:#?}"
             );
             if http
                 .get(format!("{service_origin}/health"))
@@ -2280,6 +2297,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             .status(),
         503
     );
+    assert_service_running(&mut recovery_child, &mut recovery_lines, &mut recovery_seen).await;
     let recovery_start = http
         .post(format!("{service_origin}/v1/runs"))
         .bearer_auth(&a)
@@ -2726,15 +2744,18 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     )
     .unwrap();
     let mut normal_child = spawn_service(&service_path, false);
+    let mut normal_lines = stderr_lines(&mut normal_child);
+    let mut normal_seen = Vec::new();
+    await_service_start(&mut normal_lines, &mut normal_seen).await;
     probe_service_readiness(&http, &service_origin, std::time::Duration::from_secs(10))
         .await
         .unwrap_or_else(|diagnostic| {
             panic!(
-                "normal service was not ready: {diagnostic}; child_exit={:?}",
-                normal_child.try_wait().unwrap()
+                "normal service was not ready: {diagnostic}; child_exit={:?}; {normal_seen:#?}",
+                normal_child.try_wait().unwrap(),
             );
         });
-    assert!(normal_child.try_wait().unwrap().is_none());
+    assert_service_running(&mut normal_child, &mut normal_lines, &mut normal_seen).await;
     let inspection = http
         .get(format!("{service_origin}/v1/runs/{retired_run}/inspect"))
         .bearer_auth(&op)
@@ -4987,6 +5008,39 @@ fn stderr_lines(child: &mut ServiceProcess) -> tokio::sync::mpsc::UnboundedRecei
     receiver
 }
 
+#[tokio::test]
+#[should_panic(expected = "cannot bind the configured private listener")]
+async fn readiness_probe_reports_a_bind_failure_before_polling_http() {
+    let (sender, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    sender
+        .send("listener-unavailable: cannot bind the configured private listener".to_owned())
+        .unwrap();
+    drop(sender);
+    await_service_start(&mut lines, &mut Vec::new()).await;
+}
+
+/// Wait for this child process's post-bind startup event before probing its
+/// configured port. EOF preserves every stderr line for the failure report.
+async fn await_service_start(
+    lines: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    seen: &mut Vec<String>,
+) {
+    await_line(lines, seen, "serving Registry Coordinator").await;
+}
+
+async fn assert_service_running(
+    child: &mut ServiceProcess,
+    lines: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    seen: &mut Vec<String>,
+) {
+    if let Some(status) = child.try_wait().unwrap() {
+        while let Some(line) = lines.recv().await {
+            seen.push(line);
+        }
+        panic!("service exited after readiness ({status}): {seen:#?}");
+    }
+}
+
 /// Wait up to 20 seconds for a line containing `needle`, keeping every line read.
 async fn await_line(
     lines: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
@@ -5013,11 +5067,7 @@ async fn await_line(
 #[tokio::test]
 async fn the_service_waits_out_an_unreachable_database_and_stops_on_a_moved_activation() {
     let mut f = TwoFlowFixture::start().await;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = next_service_port();
     let origin = format!("http://127.0.0.1:{port}");
     f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
     let delayed = f.pin(&f.delayed_project, "delayed");
@@ -5037,6 +5087,7 @@ async fn the_service_waits_out_an_unreachable_database_and_stops_on_a_moved_acti
     let mut child = spawn_service(&service_path, false);
     let mut lines = stderr_lines(&mut child);
     let mut seen = Vec::new();
+    await_service_start(&mut lines, &mut seen).await;
     probe_service_readiness(&http, &origin, std::time::Duration::from_secs(10))
         .await
         .unwrap_or_else(|diagnostic| {
@@ -5048,6 +5099,7 @@ async fn the_service_waits_out_an_unreachable_database_and_stops_on_a_moved_acti
                 child.try_wait().unwrap()
             )
         });
+    assert_service_running(&mut child, &mut lines, &mut seen).await;
 
     // Refuse the runtime role new sessions and end the ones it holds.
     f.disconnect_runtime_role().await;
@@ -5246,11 +5298,7 @@ async fn a_rotated_key_set_stops_a_service_on_the_old_runtime_file_before_it_dis
         .await;
     f.doc["connections"]["applications"]["authorization"]["tokenEndpoint"] =
         json!(format!("{}/token", token.uri()));
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = next_service_port();
     let origin = format!("http://127.0.0.1:{port}");
     f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
     let delayed = f.pin(&f.delayed_project, "delayed");
@@ -5279,9 +5327,11 @@ async fn a_rotated_key_set_stops_a_service_on_the_old_runtime_file_before_it_dis
     let mut lines = stderr_lines(&mut child);
     let mut seen = Vec::new();
     let http = reqwest::Client::new();
+    await_service_start(&mut lines, &mut seen).await;
     probe_service_readiness(&http, &origin, std::time::Duration::from_secs(10))
         .await
         .unwrap_or_else(|diagnostic| panic!("service was not ready: {diagnostic}"));
+    assert_service_running(&mut child, &mut lines, &mut seen).await;
     let (status, body) = start_run(
         &http,
         &origin,
@@ -5381,11 +5431,7 @@ async fn a_terminated_service_finishes_the_attempt_in_flight_and_leases_nothing_
         .await;
     f.doc["connections"]["applications"]["authorization"]["tokenEndpoint"] =
         json!(format!("{}/token", token.uri()));
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = next_service_port();
     let origin = format!("http://127.0.0.1:{port}");
     f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
     let delayed = f.pin(&f.delayed_project, "delayed");
@@ -5402,9 +5448,11 @@ async fn a_terminated_service_finishes_the_attempt_in_flight_and_leases_nothing_
     let mut child = spawn_service(&service_path, false);
     let mut lines = stderr_lines(&mut child);
     let mut seen = Vec::new();
+    await_service_start(&mut lines, &mut seen).await;
     probe_service_readiness(&http, &origin, std::time::Duration::from_secs(10))
         .await
         .unwrap_or_else(|diagnostic| panic!("service was not ready: {diagnostic}"));
+    assert_service_running(&mut child, &mut lines, &mut seen).await;
     let producer = f.token("producer-a", "owner-a", "coordinator:start");
     for (key, application) in [
         ("terminate-1", "00000000-0000-4000-8000-000000000001"),
@@ -5514,11 +5562,7 @@ fn sample(body: &str, series: &str) -> Option<u64> {
 #[tokio::test]
 async fn the_metrics_listener_counts_closed_series_and_leaves_the_gauge_stale_in_an_outage() {
     let mut f = TwoFlowFixture::start().await;
-    let sockets: Vec<std::net::TcpListener> = (0..2)
-        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
-        .collect();
-    let [port, metrics_port] = [0, 1].map(|i| sockets[i].local_addr().unwrap().port());
-    drop(sockets);
+    let [port, metrics_port] = [next_service_port(), next_service_port()];
     let origin = format!("http://127.0.0.1:{port}");
     let metrics_origin = format!("http://127.0.0.1:{metrics_port}");
     f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
@@ -5537,7 +5581,7 @@ async fn the_metrics_listener_counts_closed_series_and_leaves_the_gauge_stale_in
     let mut child = spawn_service(&service_path, false);
     let mut lines = stderr_lines(&mut child);
     let mut seen = Vec::new();
-    await_line(&mut lines, &mut seen, "serving Registry Coordinator").await;
+    await_service_start(&mut lines, &mut seen).await;
     assert!(
         seen.last().unwrap().contains("\"metrics_listener\":true"),
         "{seen:#?}"
@@ -5545,6 +5589,7 @@ async fn the_metrics_listener_counts_closed_series_and_leaves_the_gauge_stale_in
     probe_service_readiness(&http, &origin, std::time::Duration::from_secs(10))
         .await
         .unwrap_or_else(|diagnostic| panic!("service was not ready: {diagnostic}"));
+    assert_service_running(&mut child, &mut lines, &mut seen).await;
 
     let body = scrape_metrics(&http, &metrics_origin).await;
     assert_eq!(sample(&body, "coordinator_runs_admitted_total"), Some(0));

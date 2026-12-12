@@ -1424,7 +1424,11 @@ mod tests {
             .execute_before(&BTreeMap::new(), Instant::now() + Duration::from_millis(1))
             .await
             .expect_err("caller deadline interrupts async statement work");
-        assert_eq!(asynchronous.kind(), ErrorKind::TimeBudgetExceeded);
+        // The async timer or the SQLite worker can report the caller deadline first.
+        assert!(matches!(
+            asynchronous.kind(),
+            ErrorKind::Timeout | ErrorKind::TimeBudgetExceeded
+        ));
     }
 
     fn assert_failure_leaves_connection_reusable(
