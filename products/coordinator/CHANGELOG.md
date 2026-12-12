@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The generated `breg.invoke-action.v1` output schema gains an optional
+  `actingFor` party UUID, the party a BReg Action receipt carries when the
+  call named one with `Registry-Acting-For`. Coordinator does not send that
+  header, so its receipts carry none.
+
 - Coordinator also refuses an access token that carries `may_act` or `cnf`
   with HTTP 401 `authentication.refused`.
 
