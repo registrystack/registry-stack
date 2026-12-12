@@ -18,6 +18,8 @@ mod kobo_native_source;
 #[cfg(feature = "job-postgres")]
 #[path = "support/postgres_native_source.rs"]
 mod postgres_native_source;
+#[path = "support/run_state_trace.rs"]
+mod run_state_trace;
 
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -50,6 +52,7 @@ use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeys};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_httputil::destination::{DestinationProfile, EventDestinationPolicy};
 use registry_platform_testing::{fixtures, TestActorKind, TestAuthorizationServer, TestClient};
+use run_state_trace::RunStateTrace;
 use serde_json::{json, Value};
 use tokio_postgres::{Config as PgConfig, NoTls};
 
@@ -655,68 +658,6 @@ fn operator_token(issuer: &TestAuthorizationServer) -> String {
     )
 }
 
-#[derive(Default)]
-struct RunStateTrace {
-    transitions: Vec<(&'static str, Duration)>,
-}
-
-impl RunStateTrace {
-    fn observe(&mut self, state: &str, elapsed: Duration) {
-        let state = run_state_label(state);
-        if self
-            .transitions
-            .last()
-            .is_none_or(|(previous, _)| *previous != state)
-        {
-            self.transitions.push((state, elapsed));
-        }
-    }
-
-    fn diagnostic(&self) -> String {
-        let last = self
-            .transitions
-            .last()
-            .map_or("unobserved", |(state, _)| *state);
-        let transitions = self
-            .transitions
-            .iter()
-            .map(|(state, elapsed)| format!("{state} at {elapsed:?}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("last observed state {last}; observed transitions [{transitions}]")
-    }
-}
-
-fn run_state_label(state: &str) -> &'static str {
-    match state {
-        "running" => "running",
-        "finished" => "finished",
-        "failed" => "failed",
-        "cancelled" => "cancelled",
-        "cancelled-after-effect" => "cancelled-after-effect",
-        "expired" => "expired",
-        "attention" => "attention",
-        "cancel-requested" => "cancel-requested",
-        _ => "unknown",
-    }
-}
-
-#[test]
-fn outcome_wait_diagnostic_records_state_transitions_once() {
-    let mut trace = RunStateTrace::default();
-    trace.observe("running", Duration::ZERO);
-    trace.observe("running", Duration::from_millis(50));
-    trace.observe("attention", Duration::from_millis(125));
-    trace.observe("private-record-value", Duration::from_millis(200));
-
-    let diagnostic = trace.diagnostic();
-    assert_eq!(
-        diagnostic,
-        "last observed state unknown; observed transitions [running at 0ns, attention at 125ms, unknown at 200ms]"
-    );
-    assert!(!diagnostic.contains("private-record-value"));
-}
-
 async fn wait_for_outcome(
     issuer: &TestAuthorizationServer,
     coordinator_origin: &str,
@@ -748,12 +689,12 @@ async fn wait_for_outcome(
         assert!(
             !matches!(state, "failed" | "attention"),
             "the native Run stopped before {outcome}; {}",
-            trace.diagnostic()
+            trace.diagnostic(&status)
         );
         assert!(
             Instant::now() < deadline,
             "the native Run did not finish as {outcome}; {}",
-            trace.diagnostic()
+            trace.diagnostic(&status)
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
