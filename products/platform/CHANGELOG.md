@@ -11,8 +11,10 @@
 - BREAKING: `rstack dev check` now refuses a Casework review binding when BReg
   metadata identifies a reviewer profile that cannot read every required
   review-context field. Grant the approved fields to that profile, or change
-  the BReg review context. Then rebuild the BReg package and pair again.
-  Changing only the Casework schema still fails its pinned digest.
+  the BReg review context. Rebuild the BReg package. If the contract changed,
+  copy the exported schema into Casework and update the contract ID, revision
+  and exact file digest in each affected policy. Then pair again with
+  `--apply` and recompile the review policy.
 
 - Native `rstack dev` previews give each signed-in test person a synthetic email address
   derived from their local person ID, such as `applicant@example.invalid`. Pages and service

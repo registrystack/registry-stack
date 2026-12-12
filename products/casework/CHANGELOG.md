@@ -9,8 +9,10 @@
   inputs identify one reviewer profile and BReg metadata shows it cannot read
   every required review-context field. An upgrade can newly fail this check.
   Grant the approved fields to the reviewer profile, or change the BReg review
-  context. Then rebuild the BReg package and pair again. Changing
-  only the Casework schema still fails its pinned digest. At runtime, Casework
+  context. Rebuild the BReg package in either case. If the contract changed,
+  copy the exported schema into Casework and update its ID, revision and exact
+  file digest in each affected policy. Then pair again with `--apply` and
+  recompile the review policy. At runtime, Casework
   logs a warning only when it has a candidate task to read and observes this
   metadata mismatch. The warning names the review policy, BReg access profile,
   Action and missing required fields. It includes no field values, task IDs
