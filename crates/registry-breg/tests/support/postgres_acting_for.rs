@@ -308,6 +308,7 @@ struct ActingForFixture {
     app: axum::Router,
     idp: MockIdp,
     audit_capture: AuditCapture,
+    mutations: Arc<PostgresRecordMutationService>,
 }
 
 impl ActingForFixture {
@@ -447,7 +448,7 @@ impl ActingForFixture {
             )
             .with_revisions(revisions)
             .with_snapshots(snapshots)
-            .with_postgres_mutations(mutations),
+            .with_postgres_mutations(Arc::clone(&mutations)),
         );
         let app = authenticated_router(service, authenticator);
         Self {
@@ -456,6 +457,7 @@ impl ActingForFixture {
             app,
             idp,
             audit_capture,
+            mutations,
         }
     }
 
@@ -4224,9 +4226,9 @@ async fn real_postgres_acting_for_create_keyed_to_another_party_is_refused_befor
     assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
     assert_eq!(refused["code"], "precondition.failed");
 
-    // A submitted Proposal keyed to A is not rebased onto B. Revise and
-    // Rebase return a Proposal to draft, so any changed key meets the
-    // Submit check again before an Apply.
+    // Without review, a submitted Proposal is not in a status that allows
+    // changing a submission, so a Rebase is refused with 412 before any key
+    // is read: its key cannot change after Submit in this fixture.
     let (id, etag) = start("ck-start-a", org_a.clone(), Some(org_a.clone())).await;
     let (s, _, submitted) = member_send(
         Method::POST,
@@ -4250,6 +4252,485 @@ async fn real_postgres_acting_for_create_keyed_to_another_party_is_refused_befor
     .await;
     assert_eq!(s, StatusCode::PRECONDITION_FAILED, "{refused}");
     assert_eq!(refused["code"], "precondition.failed");
+
+    fixture.database.cleanup().await;
+}
+
+/// An Action whose grant mixes a membership-bounded target (facility) and a
+/// claim-bounded target (organization, `owner == sub`) and writes both, as an
+/// immediate Action, a manually applied Proposal and an automatically
+/// applied one. The steward reads both histories and may apply in its own
+/// right.
+fn mixed_target_project() -> Value {
+    let mut project = acting_for_project();
+    let touch = json!({
+        "execution": {"mode": "immediate"},
+        "inputs": [
+            {"id": "facility", "type": "reference", "target": "facility", "required": true,
+             "classification": "internal"},
+            {"id": "organization", "type": "reference", "target": "organization",
+             "required": true, "classification": "internal"},
+            {"id": "label", "type": "string", "maximumLength": 80, "required": true,
+             "classification": "internal"}
+        ],
+        "plan": {"type": "fixed", "effects": [
+            {"id": "touch-facility", "target": {"fromInput": "facility"}, "operation": "patch",
+             "set": {"label": {"fromInput": "label"}}},
+            {"id": "touch-organization", "target": {"fromInput": "organization"},
+             "operation": "patch", "set": {"name": {"fromInput": "label"}}}
+        ]}
+    });
+    let mut proposal = touch.clone();
+    proposal["execution"] = json!({"mode": "proposal", "proposal": {
+        "review": {"type": "none"}, "application": {"mode": "manual"},
+        "retention": {"mode": "operator-erase"}
+    }});
+    let mut automatic = project["actions"]["propose-facility"].clone();
+    automatic["execution"]["proposal"]["application"] =
+        json!({"mode": "automatic", "maximumAttempts": 3});
+    automatic["execution"]["proposal"]
+        .as_object_mut()
+        .unwrap()
+        .remove("messages");
+    automatic["execution"]["proposal"]
+        .as_object_mut()
+        .unwrap()
+        .remove("attachments");
+    project["actions"]["touch-pair"] = touch;
+    project["actions"]["propose-touch"] = proposal;
+    project["actions"]["propose-facility-auto"] = automatic;
+    let targets = json!([
+        {"recordType": "facility",
+         "rowBoundaries": [{"field": "organization", "membership": "membership"}]},
+        {"recordType": "organization",
+         "rowBoundaries": [{"field": "owner", "claim": "sub", "operator": "equals"}]}
+    ]);
+    let facility_targets = project["accessProfiles"]["member"]["permissions"]["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|grant| grant["action"] == "propose-facility")
+        .unwrap()["targets"]
+        .clone();
+    let member = &mut project["accessProfiles"]["member"]["permissions"];
+    let actions = member["actions"].as_array_mut().unwrap();
+    actions.push(
+        json!({"action": "touch-pair", "operations": ["invoke"], "targets": targets,
+        "results": ["touch-facility", "touch-organization"]}),
+    );
+    actions.push(json!({"action": "propose-touch", "operations": ["start"], "targets": targets}));
+    actions.push(
+        json!({"action": "propose-facility-auto", "operations": ["start"],
+        "targets": facility_targets}),
+    );
+    let proposals = member["proposals"].as_array_mut().unwrap();
+    proposals.push(json!({"action": "propose-touch", "party": "owner",
+        "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
+        "readableInputs": ["facility", "organization", "label"], "targets": targets}));
+    proposals.push(json!({"action": "propose-facility-auto", "party": "owner",
+        "operations": ["get", "list", "edit", "submit", "cancel"],
+        "readableInputs": ["organization", "label"], "targets": facility_targets}));
+    let steward = &mut project["accessProfiles"]["steward"]["permissions"];
+    steward["proposals"].as_array_mut().unwrap().push(json!({
+        "action": "propose-touch", "operations": ["get", "apply"],
+        "targets": [
+            {"recordType": "facility", "rowBoundaries": "unrestricted"},
+            {"recordType": "organization", "rowBoundaries": "unrestricted"}
+        ]
+    }));
+    for record_type in ["organization", "facility"] {
+        let grant = steward["records"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["recordType"] == record_type)
+            .unwrap();
+        grant["operations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("revisions"));
+        grant["revisionAccess"] = json!(true);
+        grant["provenanceFields"] = json!(["actingFor"]);
+    }
+    project
+}
+
+impl ActingForFixture {
+    /// The newest revision of a record as the steward reads it, after
+    /// checking how many revisions the record has. Revisions are listed
+    /// newest first.
+    async fn newest_revision(
+        &self,
+        steward: &str,
+        collection: &str,
+        id: &str,
+        count: usize,
+    ) -> Value {
+        let (s, _, revisions) = self
+            .send(
+                Method::GET,
+                &format!("/v1/records/{collection}/{id}/revisions?accessProfile=steward"),
+                steward,
+                &[],
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{revisions}");
+        let items = revisions["items"].as_array().unwrap();
+        assert_eq!(items.len(), count, "{revisions}");
+        assert_eq!(items[0]["revisionId"], count.to_string(), "{revisions}");
+        items[0].clone()
+    }
+
+    /// The change context stored on the commit that wrote a record's newest
+    /// revision, read from the database rather than through an access
+    /// profile.
+    async fn stored_change_context(&self, record_id: &str) -> Value {
+        let record_id = Uuid::parse_str(record_id).unwrap();
+        let (client, task) = self.database.connect_migration().await;
+        let row = client
+            .query_one(
+                "SELECT c.change_context
+                   FROM registry_internal.registry_revision_commit_members AS m
+                   JOIN registry_internal.registry_revision_commits AS c
+                     USING (commit_position)
+                  WHERE m.record_id = $1
+                  ORDER BY m.record_revision DESC
+                  LIMIT 1",
+                &[&record_id],
+            )
+            .await
+            .unwrap();
+        task.abort();
+        row.get::<_, Option<Vec<u8>>>(0)
+            .map_or(Value::Null, |bytes| serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// The committed terminal audit records for one operation.
+    fn committed(&self, operation: &str) -> Vec<Value> {
+        self.audit_capture
+            .entries()
+            .into_iter()
+            .filter(|entry| {
+                entry["record"]["phase"] == "terminal"
+                    && entry["record"]["outcome"] == "committed"
+                    && entry["record"]["operationId"] == operation
+            })
+            .map(|entry| entry["record"].clone())
+            .collect()
+    }
+}
+
+/// One grant bounds the facility target by membership and the organization
+/// target by the caller's subject claim. With the header naming A, only the
+/// facility is narrowed to A. The organization written is the caller's own
+/// and not A's, and the write still succeeds. Every write here lands in one
+/// commit spanning both record types, so the one stored change context names
+/// A for both records, and the revisions route withholds that context from
+/// both because the commit is not wholly of the record type being read.
+#[tokio::test]
+async fn real_postgres_acting_for_mixed_target_grant_records_the_party_on_the_unnarrowed_target() {
+    let fixture = ActingForFixture::create_with(mixed_target_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-mx", "membership:use");
+    let org_a = fixture
+        .create_org_with_owner(&steward, "MX Org A", Some("member-mx"), "mx-org-a")
+        .await;
+    // Owned by the caller, so the claim admits it, but the caller holds no
+    // membership for it: it is not party A.
+    let org_z = fixture
+        .create_org_with_owner(&steward, "MX Org Z", Some("member-mx"), "mx-org-z")
+        .await;
+    fixture
+        .create_membership(&steward, &org_a, "member-mx", true, None, None, "mx-mem-a")
+        .await;
+    let (s, _, facility) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/facilities?accessProfile=member",
+            &member,
+            &[
+                ("idempotency-key", "mx-fac"),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({"data": {"organization": org_a, "label": "MX Clinic"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{facility}");
+    let facility = facility["data"]["recordId"].as_str().unwrap().to_owned();
+    let expected = json!({"actingFor": org_a});
+
+    // Immediate Action naming A.
+    let input = json!({"facility": facility, "organization": org_z, "label": "MX Act"});
+    let (s, _, conditions) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/touch-pair/target-conditions?accessProfile=member",
+            &member,
+            &[("registry-acting-for", &org_a)],
+            Some(json!({"input": {"facility": facility, "organization": org_z}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{conditions}");
+    let (s, _, receipt) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/touch-pair?accessProfile=member",
+            &member,
+            &[
+                ("idempotency-key", "mx-act"),
+                ("registry-acting-for", &org_a),
+            ],
+            Some(json!({"input": input, "preconditions": conditions["preconditions"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["actingFor"], org_a, "{receipt}");
+    for (collection, id, field) in [
+        ("facilities", &facility, "label"),
+        ("organizations", &org_z, "name"),
+    ] {
+        assert_eq!(fixture.stored_change_context(id).await, expected, "{id}");
+        let newest = fixture.newest_revision(&steward, collection, id, 2).await;
+        assert_eq!(newest["domainData"][field], "MX Act", "{newest}");
+        assert!(newest.get("changeContext").is_none(), "{newest}");
+    }
+    let [invoked] = fixture
+        .committed("actions.touch-pair.invoke")
+        .try_into()
+        .unwrap();
+    assert!(invoked["actingForReference"].is_string(), "{invoked}");
+    let memberships = invoked["memberships"].as_array().unwrap();
+    assert_eq!(memberships.len(), 1, "{invoked}");
+    assert_eq!(memberships[0]["recordType"], "membership", "{invoked}");
+
+    // A Proposal started and submitted naming A, applied once by the member
+    // naming A and once by the steward in its own right.
+    for (round, applier, revisions) in [("m", "member", 3), ("s", "steward", 4)] {
+        let label = format!("MX Proposal {round}");
+        let start_key = format!("mx-start-{round}");
+        let (s, h, started) = fixture
+            .send(
+                Method::POST,
+                "/v1/actions/propose-touch/proposals?accessProfile=member",
+                &member,
+                &[
+                    ("idempotency-key", &start_key),
+                    ("registry-acting-for", &org_a),
+                ],
+                Some(
+                    json!({"input": {"facility": facility, "organization": org_z, "label": label}}),
+                ),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{started}");
+        let id = started["id"].as_str().unwrap().to_owned();
+        let submit_key = format!("mx-submit-{round}");
+        let (s, _, submitted) = fixture
+            .send(
+                Method::POST,
+                &format!("/v1/proposals/{id}/submit?accessProfile=member"),
+                &member,
+                &[
+                    ("idempotency-key", &submit_key),
+                    ("if-match", &etag_of(&h)),
+                    ("registry-acting-for", &org_a),
+                ],
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{submitted}");
+        let token = if applier == "member" {
+            &member
+        } else {
+            &steward
+        };
+        let party: Vec<(&str, &str)> = if applier == "member" {
+            vec![("registry-acting-for", org_a.as_str())]
+        } else {
+            Vec::new()
+        };
+        let (s, h, got) = fixture
+            .send(
+                Method::GET,
+                &format!("/v1/proposals/{id}?accessProfile={applier}"),
+                token,
+                &party,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{got}");
+        let etag = etag_of(&h);
+        let apply_key = format!("mx-apply-{round}");
+        let mut headers = vec![
+            ("idempotency-key", apply_key.as_str()),
+            ("if-match", etag.as_str()),
+        ];
+        headers.extend(party.iter().copied());
+        let (s, _, applied) = fixture
+            .send(
+                Method::POST,
+                &format!("/v1/proposals/{id}/apply?accessProfile={applier}"),
+                token,
+                &headers,
+                Some(json!({
+                    "submissionVersion": submitted["submissionVersion"],
+                    "effectDigest": submitted["effectDigest"]
+                })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{applied}");
+        for (collection, id, field) in [
+            ("facilities", &facility, "label"),
+            ("organizations", &org_z, "name"),
+        ] {
+            assert_eq!(fixture.stored_change_context(id).await, expected, "{id}");
+            let newest = fixture
+                .newest_revision(&steward, collection, id, revisions)
+                .await;
+            assert_eq!(newest["domainData"][field], label, "{newest}");
+            assert!(newest.get("changeContext").is_none(), "{newest}");
+        }
+    }
+    // Audit names the party on the member's Apply and not on the steward's.
+    let [by_member, by_steward] = fixture
+        .committed("proposals.propose-touch.apply")
+        .try_into()
+        .unwrap();
+    assert!(by_member["actingForReference"].is_string(), "{by_member}");
+    assert_eq!(by_member["memberships"].as_array().unwrap().len(), 1);
+    assert!(
+        by_steward.get("actingForReference").is_none(),
+        "{by_steward}"
+    );
+    assert!(by_steward["memberships"].is_null(), "{by_steward}");
+
+    fixture.database.cleanup().await;
+}
+
+/// The automatic applier is the system. It commits only what Submit froze,
+/// and Submit probed the create's key under the submitter's memberships
+/// narrowed to the header's party, so a draft keyed to another party the
+/// submitter also belongs to never reaches the system. History of what the
+/// system applied names the recorded party. Audit of the system Apply
+/// carries no party reference and no memberships.
+#[tokio::test]
+async fn real_postgres_acting_for_system_apply_commits_only_a_submission_that_passed_submit() {
+    let fixture = ActingForFixture::create_with(mixed_target_project()).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let member = fixture.token("member-sys", "membership:use");
+    let org_a = fixture
+        .create_org_with_owner(&steward, "Sys Org A", Some("member-sys"), "sys-org-a")
+        .await;
+    let org_b = fixture
+        .create_org_with_owner(&steward, "Sys Org B", Some("member-sys"), "sys-org-b")
+        .await;
+    for (org, key) in [(&org_a, "sys-mem-a"), (&org_b, "sys-mem-b")] {
+        fixture
+            .create_membership(&steward, org, "member-sys", true, None, None, key)
+            .await;
+    }
+    // Both drafts are started and submitted naming A; one creates a facility
+    // keyed to A, the other one keyed to B.
+    let mut drafts = Vec::new();
+    for (key, organization, submit_key) in [
+        ("sys-a", &org_a, "sys-submit-a"),
+        ("sys-b", &org_b, "sys-submit-b"),
+    ] {
+        let (s, h, started) = fixture
+            .send(
+                Method::POST,
+                "/v1/actions/propose-facility-auto/proposals?accessProfile=member",
+                &member,
+                &[("idempotency-key", key), ("registry-acting-for", &org_a)],
+                Some(json!({"input": {"organization": organization, "label": key}})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{started}");
+        let id = started["id"].as_str().unwrap().to_owned();
+        let (s, _, submitted) = fixture
+            .send(
+                Method::POST,
+                &format!("/v1/proposals/{id}/submit?accessProfile=member"),
+                &member,
+                &[
+                    ("idempotency-key", submit_key),
+                    ("if-match", &etag_of(&h)),
+                    ("registry-acting-for", &org_a),
+                ],
+                Some(json!({})),
+            )
+            .await;
+        drafts.push((id, s, submitted));
+    }
+    assert_eq!(drafts[0].1, StatusCode::OK, "{}", drafts[0].2);
+    assert_eq!(
+        drafts[1].1,
+        StatusCode::PRECONDITION_FAILED,
+        "{}",
+        drafts[1].2
+    );
+    assert_eq!(drafts[1].2["code"], "precondition.failed");
+
+    // The worker finds exactly one submission to apply.
+    assert!(fixture
+        .mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .unwrap());
+    assert!(!fixture
+        .mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .unwrap());
+
+    let state = |id: String| {
+        let member = member.clone();
+        let org_a = org_a.clone();
+        let fixture = &fixture;
+        async move {
+            let (s, _, got) = fixture
+                .send(
+                    Method::GET,
+                    &format!("/v1/proposals/{id}?accessProfile=member"),
+                    &member,
+                    &[("registry-acting-for", &org_a)],
+                    None,
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{got}");
+            got
+        }
+    };
+    let applied = state(drafts[0].0.clone()).await;
+    assert_eq!(applied["state"], "applied", "{applied}");
+    let refused = state(drafts[1].0.clone()).await;
+    assert_eq!(refused["state"], "draft", "{refused}");
+    assert!(refused["application"].is_null(), "{refused}");
+
+    let created = applied["application"]["resultLinks"][0]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let newest = fixture
+        .newest_revision(&steward, "facilities", &created, 1)
+        .await;
+    assert_eq!(newest["domainData"]["organization"], org_a, "{newest}");
+    assert_eq!(newest["changeContext"]["actingFor"], org_a, "{newest}");
+    assert_eq!(
+        fixture.stored_change_context(&created).await,
+        json!({"actingFor": org_a})
+    );
+
+    let [system_apply] = fixture
+        .committed("proposals.propose-facility-auto.apply")
+        .try_into()
+        .unwrap();
+    assert!(
+        system_apply.get("actingForReference").is_none(),
+        "{system_apply}"
+    );
+    assert!(system_apply["memberships"].is_null(), "{system_apply}");
 
     fixture.database.cleanup().await;
 }
