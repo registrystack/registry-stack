@@ -227,6 +227,7 @@ impl ProposalTargetRead<'_> {
                 return None;
             }
             surface.context = surface.context.with_acting_for(Some(party));
+            super::super::acting_for::mark_acting_for_bound(party);
         }
         surface
             .context

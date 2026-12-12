@@ -1455,8 +1455,13 @@ pub(crate) fn openapi_action_operation(
                     .any(|target| !target.membership_boundaries.is_empty())
             }),
     };
+    let mut responses = action_operation_responses(
+        route,
+        action,
+        invoke_may_refuse_write(route, action, entities, access_profiles),
+    );
     if action_uses_membership {
-        parameters.push(acting_for_header_parameter());
+        append_acting_for_headers(&mut parameters, &mut responses);
     }
     operation.insert("parameters".to_owned(), Value::Array(parameters));
     operation.insert(
@@ -1474,14 +1479,7 @@ pub(crate) fn openapi_action_operation(
             }
         )})),
     );
-    operation.insert(
-        "responses".to_owned(),
-        action_operation_responses(
-            route,
-            action,
-            invoke_may_refuse_write(route, action, entities, access_profiles),
-        ),
-    );
+    operation.insert("responses".to_owned(), responses);
     Value::Object(operation)
 }
 
@@ -3551,8 +3549,9 @@ pub(crate) fn openapi_operation(spec: OpenApiOperationSpec<'_>) -> Value {
             !crate::membership::boundaries(spec.entity, profile).is_empty()
         }
     };
+    let mut responses = operation_responses(spec);
     if record_uses_membership {
-        parameters.push(acting_for_header_parameter());
+        append_acting_for_headers(&mut parameters, &mut responses);
     }
     if !geojson_profiles.is_empty() {
         if let Some(select) = parameters
@@ -3588,7 +3587,7 @@ pub(crate) fn openapi_operation(spec: OpenApiOperationSpec<'_>) -> Value {
     if let Some(request_body) = operation_request_body(spec) {
         operation.insert("requestBody".to_owned(), request_body);
     }
-    operation.insert("responses".to_owned(), operation_responses(spec));
+    operation.insert("responses".to_owned(), responses);
     Value::Object(operation)
 }
 
@@ -3637,13 +3636,23 @@ fn geojson_operation_response_shape(spec: OpenApiOperationSpec<'_>) -> &'static 
     }
 }
 
-fn acting_for_header_parameter() -> Value {
-    header_parameter(
-        "Registry-Acting-For",
+fn append_acting_for_headers(parameters: &mut Vec<Value>, responses: &mut Value) {
+    const HEADER: &str = "Registry-Acting-For";
+    parameters.push(header_parameter(
+        HEADER,
         false,
         json!({"type": "string", "format": "uuid"}),
         "Optional recordId UUID of the party the caller acts for on this request. Valid only on grants narrowed by a single party Record type through membership sources.",
-    )
+    ));
+    for (status, response) in responses.as_object_mut().expect("operation responses") {
+        if status.starts_with('2') {
+            response["headers"][HEADER] = json!({
+                "description": "Present when the request carried Registry-Acting-For and BReg bound it. It equals the request value.",
+                "required": false,
+                "schema": {"type": "string", "format": "uuid"}
+            });
+        }
+    }
 }
 
 pub(crate) fn append_acting_for_parties_openapi(

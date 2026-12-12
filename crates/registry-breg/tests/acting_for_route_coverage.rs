@@ -9,6 +9,10 @@
 //! `400 request.acting-for-not-applicable` when not applicable). No route may
 //! silently ignore the header.
 
+#[path = "support/acting_for_echo.rs"]
+mod acting_for_echo;
+
+use acting_for_echo::send_and_check_echo;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -26,7 +30,6 @@ use registry_breg::runtime_config::PublicOrigin;
 use registry_breg::{compile_project, parse_project_yaml, CompileProfile};
 use registry_platform_canonical_json::parse_json_strict;
 use serde_json::{json, Value};
-use tower::Service as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -386,7 +389,7 @@ async fn send(
     };
     let mut request = builder.body(Body::from(body_bytes)).unwrap();
     request.extensions_mut().insert(claims);
-    let response = app.call(request).await.unwrap();
+    let response = send_and_check_echo(app, request).await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     let parsed = parse_json_strict(&bytes)

@@ -262,6 +262,7 @@ pub(in crate::api) async fn observe_target(
             return Err(super::super::acting_for::acting_for_not_applicable());
         }
         surface.context = surface.context.with_acting_for(Some(party));
+        super::super::acting_for::mark_acting_for_bound(party);
     }
     let membership_context =
         (!memberships.is_empty()).then(|| surface.context.clone().with_acting_for(acting_for));

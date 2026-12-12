@@ -5,6 +5,10 @@
 #[allow(dead_code)]
 mod postgres_harness;
 
+#[path = "support/acting_for_echo.rs"]
+mod acting_for_echo;
+
+use acting_for_echo::send_and_check_echo;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +32,6 @@ use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{ActorKind, DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{oidc_verifier_config, MockIdp};
 use serde_json::{json, Value};
-use tower::ServiceExt as _;
 use zeroize::Zeroizing;
 
 const AUDIENCE: &str = "urn:breg:acting-for-example-test";
@@ -222,12 +225,8 @@ impl ExampleHarness {
             }
             None => Vec::new(),
         };
-        let response = self
-            .app
-            .clone()
-            .oneshot(builder.body(Body::from(body_bytes)).unwrap())
-            .await
-            .unwrap();
+        let response =
+            send_and_check_echo(&self.app, builder.body(Body::from(body_bytes)).unwrap()).await;
         let status = response.status();
         let resp_headers = response.headers().clone();
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();

@@ -1150,30 +1150,27 @@ pub(super) async fn bind_proposal_acting_for(
     method: HttpMethod,
     correlation: &RequestCorrelation,
 ) -> Result<(), Response> {
-    let party = match super::acting_for::parse_and_check_target_acting_for(
-        &service.registry,
-        authority.acting_for_targets(),
-        claims,
-        headers,
-    ) {
-        Ok(party) => party,
-        Err(error) => {
-            let mut refused = authority.clone();
-            refused.common = refused
-                .common
-                .with_acting_for(super::acting_for::acting_for_binding_party(&error));
-            return Err(admitted_http_refusal(
-                mutations,
-                &refused,
-                method,
-                correlation,
-                super::acting_for::acting_for_binding_problem(&error),
-            )
-            .await);
-        }
-    };
-    if let Some(party) = party {
+    if let Err(error) = super::acting_for::bind_target_acting_for(headers, |party| {
+        crate::acting_for::check_acting_for_applicable(
+            &service.registry,
+            authority.acting_for_targets(),
+            claims.actor_subject().is_some(),
+        )?;
         authority.common = authority.common.clone().with_acting_for(Some(party));
+        Ok(())
+    }) {
+        let mut refused = authority.clone();
+        refused.common = refused
+            .common
+            .with_acting_for(super::acting_for::acting_for_binding_party(&error));
+        return Err(admitted_http_refusal(
+            mutations,
+            &refused,
+            method,
+            correlation,
+            super::acting_for::acting_for_binding_problem(&error),
+        )
+        .await);
     }
     Ok(())
 }
@@ -1388,6 +1385,9 @@ pub(super) async fn authorize_target<'a>(
             concealed(FailedCheck::Visibility),
         )
         .await);
+    }
+    if let Some(party) = authority.common.acting_for() {
+        super::acting_for::mark_acting_for_bound(party);
     }
     Ok((action, authority))
 }
@@ -1743,6 +1743,7 @@ pub(super) async fn transition(
                         .await;
                     }
                     start_authority.common = start_authority.common.with_acting_for(Some(party));
+                    super::acting_for::mark_acting_for_bound(party);
                 }
                 Some(start_authority)
             }
@@ -2509,6 +2510,7 @@ pub(crate) fn review_record_authorities(
             };
             if let Some(party) = authority.common.acting_for() {
                 context = context.with_acting_for(Some(party));
+                super::acting_for::mark_acting_for_bound(party);
             }
             if let Some(binding) = task_grant {
                 let Ok(bound) = context.with_task_grant(binding) else {
@@ -2689,6 +2691,9 @@ pub(super) async fn list(
         .and_then(|titles| titles.acting_for_refusal(&authorities))
     {
         return refusal;
+    }
+    if let Some(party) = acting_for {
+        super::acting_for::mark_acting_for_bound(party);
     }
     match mutations
         .list_proposals(&authorities, &query, &claims, &correlation, titles)
