@@ -11,9 +11,12 @@
 
 - Deployment preflight reports `evidence.deployment.stale-extract` once per
   stale extract profile, naming the governed `extractProfile` instead of the
-  source ID. Startup freshness warnings replace `source_id` with `artifact`
-  (the governed extract profile or statement artifact) and use a distinct
-  message for future-dated extracts.
+  source ID.
+
+- BREAKING: Startup freshness warning log fields replace `source_id` with
+  `artifact`. Log pipelines must read `artifact`, whose value now names the
+  governed extract profile (or reviewed statement artifact) instead of the
+  source ID. The warnings use a distinct message for future-dated extracts.
 
 - BREAKING: Evidence, `evidence-oid4vci`, and `evidence-oid4vp` refuse an
   access token that carries `act` or `may_act` with HTTP 401 under the

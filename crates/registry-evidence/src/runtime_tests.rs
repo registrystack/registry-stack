@@ -84,6 +84,8 @@ mod discovery_channel_tests;
 mod evidence_source_tests;
 #[path = "refusal_recording_tests.rs"]
 mod refusal_recording_tests;
+#[path = "../tests/support/shared_extract.rs"]
+mod shared_extract;
 #[path = "wallet_channel_tests.rs"]
 mod wallet_channel_tests;
 
@@ -13620,6 +13622,14 @@ fn prepare_sqlite_publication(
             extract_path = Some(create_sqlite_adult_extract(bundle_root, published_at));
         },
     );
+    // Startup must warn only once when two sources share the extract.
+    make_writable(&prepared.bundle_root);
+    mutate_acceptance_configuration(&prepared.bundle_root.join("evidence.yaml"), |bundle| {
+        shared_extract::add_shared_source(bundle, "statutory-caseworker-v1");
+    });
+    regenerate_discovery_description(&prepared.bundle_root);
+    refresh_package_envelope(&prepared.bundle_root);
+    make_read_only(&prepared.bundle_root);
     bind_sqlite_extract(
         &prepared.runtime_path,
         &extract_path.expect("SQLite extract path is captured"),

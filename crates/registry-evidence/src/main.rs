@@ -1231,6 +1231,7 @@ async fn prove_runtime_dependencies(
     let bundle = Arc::new(deployment.bundle().clone());
     let source_plans = compile_source_plans(&bundle, &runtime)?;
     let now = Utc::now();
+    let mut reported_profiles = BTreeSet::new();
     for failure in source_plans
         .values()
         .flat_map(|source| source.extract_freshness_failures(now))
@@ -1249,6 +1250,11 @@ async fn prove_runtime_dependencies(
         } else {
             CliError(DEPENDENCY_UNAVAILABLE).into()
         };
+        if let CommandError::StaleExtract(profile) | CommandError::FutureExtract(profile) = &error {
+            if !reported_profiles.insert(profile.clone()) {
+                continue;
+            }
+        }
         push_dependency_error(check, error);
     }
     // Every failed profile is already in the report. Stop before opening the audit writer.
