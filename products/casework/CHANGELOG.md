@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.59.0
+
 - BREAKING: `caseworkctl provider pair` and
   `caseworkctl check --against-breg-package` now refuse when their offline
   inputs identify one reviewer profile and BReg metadata shows it cannot read
@@ -36,6 +38,8 @@
   and original `If-Match`) returns the stored grant after a draft save
   advanced the task revision, instead of `412`. A different request under a
   used key answers `409`.
+
+## 0.50.0 to 0.58.0
 
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.

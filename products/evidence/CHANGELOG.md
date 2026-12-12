@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.59.0
+
 - BREAKING (approved Version 1 SQLite extract contract): Evidence now refuses
   an extract whose `publishedAt` is more than 10 minutes after the evaluation
   instant. The 10-minute clock-skew allowance is inclusive. Deployment
@@ -26,6 +28,8 @@
   because none checks a proof of possession. A standalone portal opens
   OpenID4VP sessions with a token whose `sub` is the resident and that carries
   no `act`.
+
+## 0.50.0 to 0.58.0
 
 - BREAKING: `evidence-oid4vp` refuses `POST /v1/sessions` when the verified
   applicant token has a missing or empty `sub` claim, answering HTTP 403

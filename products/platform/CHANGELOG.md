@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.59.0
+
 - Set `emailVerified` on a native `rstack dev` preview person in `dev.yaml` to
   give pages and service functions an explicit `email_verified` value of
   `true` or `false`. Omit the key to leave the claim out of the ID token.
