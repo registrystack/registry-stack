@@ -573,6 +573,9 @@ pub(super) struct TestPerson {
     )]
     #[cfg_attr(feature = "schema", schemars(schema_with = "display_name_schema"))]
     pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub email_verified: Option<bool>,
     /// Client identifier of this person's tokens: 1 to 256 characters without whitespace or control characters.
     #[cfg_attr(feature = "schema", schemars(with = "ExternalId"))]
     pub client: String,
@@ -1605,12 +1608,7 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
     let (decoded, authored_digests, review_access) = read_plan(root, true, terminate)?;
     validate_plan(root, &decoded)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
-    check_preview_session(&decoded, preview.as_ref(), true)?;
-    let external_sign_ins = preview
-        .as_ref()
-        .and_then(|preview| preview.authored_session.as_ref())
-        .map(super::esignet_run::external_sign_in_kinds)
-        .transpose()?;
+    let external_sign_ins = check_preview_session(&decoded, preview.as_ref(), Some(true))?;
     read_journeys(root, &decoded.value, external_sign_ins.as_ref())?;
     application_ui(root, &decoded.value, &authored_digests)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
@@ -1741,14 +1739,7 @@ fn load_with_mode(
     let (decoded, authored_digests, review_access) = read_plan(root, false, terminate)?;
     validate_plan(root, &decoded)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
-    if let Some(use_dev_ui) = use_dev_ui {
-        check_preview_session(&decoded, preview.as_ref(), use_dev_ui)?;
-    }
-    let external_sign_ins = preview
-        .as_ref()
-        .and_then(|preview| preview.authored_session.as_ref())
-        .map(super::esignet_run::external_sign_in_kinds)
-        .transpose()?;
+    let external_sign_ins = check_preview_session(&decoded, preview.as_ref(), use_dev_ui)?;
     let (scenarios, scenario_digest) =
         read_journeys(root, &decoded.value, external_sign_ins.as_ref())?;
     if let Some(preview) = &preview {
@@ -1786,14 +1777,34 @@ pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
 fn check_preview_session(
     decoded: &AuthoredPlan,
     preview: Option<&super::preview::BuildPlan>,
-    use_dev_ui: bool,
-) -> Result<()> {
+    use_dev_ui: Option<bool>,
+) -> Result<Option<BTreeSet<String>>> {
     let Some(preview) = preview else {
-        return Ok(());
+        return Ok(None);
     };
-    preview
-        .check_authored_session(&decoded.value, use_dev_ui)
-        .map_err(|error| authored_error(&decoded.document, decoded.sources.as_ref(), error))
+    if let Some(use_dev_ui) = use_dev_ui {
+        preview
+            .check_authored_session(&decoded.value, use_dev_ui)
+            .map_err(|error| authored_error(&decoded.document, decoded.sources.as_ref(), error))?;
+    }
+    let external = preview
+        .authored_session
+        .as_ref()
+        .map(super::esignet_run::external_sign_in_kinds)
+        .transpose()?;
+    if external.as_ref().is_some_and(|kinds| !kinds.is_empty()) {
+        // Each external sign-in kind offers every eligible preview actor.
+        for (name, person) in &decoded.value.people {
+            require(
+                person.email_verified.is_none(),
+                &format!("/people/{name}/emailVerified"),
+                "An eSignet sign-in gets person claims from the provider.",
+                "Remove emailVerified from this person.",
+            )
+            .map_err(|refusal| refusal_report(decoded, &refusal))?;
+        }
+    }
+    Ok(external)
 }
 
 /// The service roles each authored person holds.
@@ -2257,6 +2268,16 @@ impl Plan {
                 "Rename the test person with a lowercase local identifier of at most 64 characters.",
             )?;
             let field = format!("/people/{name}");
+            if person.email_verified.is_some() {
+                require(
+                    self.preview.as_ref().is_some_and(|preview| {
+                        preview.browser_actors(self).any(|actor| actor == name)
+                    }),
+                    &format!("{field}/emailVerified"),
+                    "Only a native preview actor can declare emailVerified.",
+                    "Select this person with preview.actor or preview.actors, or remove emailVerified.",
+                )?;
+            }
             require(
                 bounded_atom(&person.subject),
                 &format!("{field}/subject"),
@@ -5116,6 +5137,164 @@ journeys: []
                 "{error:#}"
             );
         }
+    }
+
+    #[test]
+    fn grants_snapshot_refuses_email_verified_as_an_unknown_key() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("dev.yaml"),
+            format!(
+                "apiVersion: {API_VERSION}
+kind: {KIND}
+issuer: run
+products: [{{product: breg, project: ., audience: registry}}]
+people:
+  operator:
+    subject: operator
+    client: console
+    emailVerified: true
+    grants:
+      breg: {{profile: operator, scopes: []}}
+journeyFile: dev-journeys.yaml
+"
+            ),
+        )
+        .unwrap();
+        let error = read_snapshot_fixture_plan(root.path())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("config.unknown-key"), "{error}");
+        assert!(error.contains("/people/operator/emailVerified"), "{error}");
+    }
+
+    fn read_preview_person(value: &str) -> Result<TestPerson> {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("registry.yaml"), "fixture").unwrap();
+        fs::write(
+            root.path().join("dev.yaml"),
+            format!(
+                "apiVersion: {API_VERSION}
+kind: {KIND}
+issuer: run
+products: {{breg: {{projects: {{breg: {{path: .}}}}}}}}
+audiences: {{breg: urn:test:breg}}
+people:
+  operator:
+    subject: operator
+    client: console
+    emailVerified: {value}
+    roles: [reader]
+    claims: {{breg: {{office: central}}}}
+journeyFile: dev-journeys.yaml
+preview: {{actor: operator, page: /, breg: {{get: [/v1/records]}}}}
+"
+            ),
+        )
+        .unwrap();
+        let (mut plan, _) = decode_authored_plan(root.path(), &AtomicBool::new(false))?;
+        Ok(crate::roles::preview_viewer(
+            plan.value.people.remove("operator").unwrap(),
+        ))
+    }
+
+    #[test]
+    fn authored_email_verification_reaches_the_resolved_person() {
+        for verified in [true, false] {
+            let person = read_preview_person(&verified.to_string()).unwrap();
+            assert_eq!(person.email_verified, Some(verified));
+        }
+    }
+
+    fn assert_email_verified_error(value: &str, code: &str) {
+        let error = read_preview_person(value).err().unwrap();
+        let report = error.downcast_ref::<Report>().unwrap();
+        let [diagnostic] = report.diagnostics() else {
+            panic!("expected one diagnostic: {report}");
+        };
+        assert_eq!(diagnostic.code, code);
+        assert_eq!(diagnostic.path, "/people/operator/emailVerified");
+    }
+
+    #[test]
+    fn email_verified_refuses_a_quoted_boolean() {
+        assert_email_verified_error(r#""true""#, "config.expected-boolean");
+    }
+
+    #[test]
+    fn email_verified_refuses_null() {
+        assert_email_verified_error("null", "config.null-value");
+    }
+
+    fn email_verified_preview(alias: &str) -> (tempfile::TempDir, Plan) {
+        let (root, mut plan) = subject_preview_fixture(json!({
+            "id": "read", "product": "breg", "as": "operator",
+            "method": "GET", "path": "/v1/records", "expect": {"status": 200}
+        }));
+        plan.people.get_mut(alias).unwrap().email_verified = Some(false);
+        (root, plan)
+    }
+
+    #[test]
+    fn email_verified_requires_a_selected_preview_actor() {
+        let (root, plan) = email_verified_preview("observer");
+        let refusal = plan.validate(root.path()).unwrap_err();
+        assert_eq!(refusal.field, "/people/observer/emailVerified");
+        assert!(refusal.reason.contains("preview actor"), "{refusal}");
+        assert!(
+            refusal.remedy.contains("preview.actors") && refusal.remedy.contains("emailVerified"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn email_verified_refuses_a_plan_without_preview() {
+        let (root, mut plan) = email_verified_preview("operator");
+        plan.preview = None;
+        plan.issuer = "https://issuer.example.invalid".to_owned();
+        let refusal = plan.validate(root.path()).unwrap_err();
+        assert_eq!(refusal.field, "/people/operator/emailVerified");
+        assert!(refusal.remedy.contains("preview.actor"), "{refusal}");
+    }
+
+    #[test]
+    fn email_verified_refuses_an_esignet_preview_actor() {
+        let (root, plan) = email_verified_preview("operator");
+        plan.validate(root.path()).unwrap();
+        let dev = format!("apiVersion: {API_VERSION}\nkind: {KIND}\npeople: {{operator: {{roles: [operator], emailVerified: false}}}}\n");
+        let decoded = AuthoredPlan {
+            document: Reader::new("dev.yaml")
+                .read(dev.as_bytes(), &Expect::one(&FORMAT))
+                .unwrap(),
+            value: plan,
+            sources: None,
+        };
+        let mut preview = crate::preview::BuildPlan::serving(&[], &[]);
+        assert!(check_preview_session(&decoded, Some(&preview), None)
+            .unwrap()
+            .is_none());
+        let file = root.path().join("session.yaml");
+        let session = "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+signIns:
+  citizen:
+    identityProvider: {id: 'https://identity.example.test'}
+";
+        fs::write(&file, session).unwrap();
+        preview.authored_session = Some(crate::preview::AuthoredSession {
+            file,
+            digest: registry_platform_config::sha256_uri(session.as_bytes()),
+        });
+        let error = check_preview_session(&decoded, Some(&preview), None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("/people/operator/emailVerified"), "{error}");
+        assert!(
+            error.contains("eSignet") && error.contains("provider"),
+            "{error}"
+        );
+        assert!(error.contains("Remove emailVerified"), "{error}");
     }
 
     #[test]

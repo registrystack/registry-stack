@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Set `emailVerified` on a native `rstack dev` preview person in `dev.yaml` to
+  give pages and service functions an explicit `email_verified` value of
+  `true` or `false`. Omit the key to leave the claim out of the ID token.
+
 - BREAKING: `rstack dev check` now refuses a Casework review binding when BReg
   metadata identifies a reviewer profile that cannot read every required
   review-context field. Grant the approved fields to that profile, or change

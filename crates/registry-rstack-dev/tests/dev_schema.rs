@@ -64,6 +64,16 @@ fn dev_schema_accepts_only_a_boolean_client_credentials_opt_in() {
 }
 
 #[test]
+fn dev_schema_accepts_only_boolean_preview_email_verification() {
+    let schema = compile(&documents().unwrap()["dev.v1alpha1.schema.json"]);
+    let mut plan = example("products/platform/conformance/projects/breg-project-dev/dev.yaml");
+    for value in [json!(true), json!(false), json!("true"), Value::Null] {
+        plan["people"]["operator"]["emailVerified"] = value.clone();
+        assert_eq!(schema.is_valid(&plan), value.is_boolean(), "{value}");
+    }
+}
+
+#[test]
 fn service_schema_accepts_only_an_argument_list_for_dev_ui() {
     let schema = compile(&documents().unwrap()["service.v1alpha1.schema.json"]);
     let mut service =

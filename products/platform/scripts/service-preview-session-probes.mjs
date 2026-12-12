@@ -140,6 +140,7 @@ people:
   registrar:
     subject: ${people.registrar}
     client: business-registrar
+    emailVerified: true
     roles: [registrar]
     claims:
       breg:
@@ -310,6 +311,8 @@ async function signIn(context, origin, alias) {
   assert.equal(me.body?.claims?.rstack_dev_actor, alias)
   assert.equal(me.body?.claims?.sub, people[alias])
   assert.equal(me.body?.claims?.email, `${alias}@example.invalid`)
+  if (alias === 'registrar') assert.equal(me.body?.claims?.email_verified, true)
+  else assert.equal(Object.hasOwn(me.body?.claims ?? {}, 'email_verified'), false)
   return page
 }
 
@@ -653,6 +656,8 @@ async function browserSessionProbe(browser, first, second, auditFile) {
         assert.equal(body.caller.person.subject, people[actor])
         assert.equal(body.caller.person.claims.rstack_dev_actor, actor)
         assert.equal(body.caller.person.claims.email, `${actor}@example.invalid`)
+        if (actor === 'registrar') assert.equal(body.caller.person.claims.email_verified, true)
+        else assert.equal(Object.hasOwn(body.caller.person.claims, 'email_verified'), false)
         assert.ok(body.records >= 1, 'The function did not complete its asCaller BReg read.')
         assert.equal(body.codeChanged, page === firstPage)
         assert.equal(body.secretChanged, page === firstPage)
@@ -700,7 +705,12 @@ async function browserSessionProbe(browser, first, second, auditFile) {
         view: 'register',
         body: {
           signIn: 'preview',
-          claims: { sub: people.registrar, email: 'registrar@example.invalid', rstack_dev_actor: 'registrar' },
+          claims: {
+            sub: people.registrar,
+            email: 'registrar@example.invalid',
+            email_verified: true,
+            rstack_dev_actor: 'registrar',
+          },
         },
       })
     })

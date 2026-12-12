@@ -165,6 +165,7 @@ preview returns these JSON fields on 200.
 - `signIn` names the configured sign-in kind. The generated native preview uses `preview`.
 - `claims.sub` is the signed-in person's subject.
 - `claims.email` is `<local-person-id>@example.invalid`.
+- `claims.email_verified` appears only if you set `emailVerified` for that person.
 - `claims.rstack_dev_actor` is the synthetic person alias in `dev.yaml`, from the run issuer's signed identity token.
 
 A native preview can return this response.
@@ -181,9 +182,23 @@ A native preview can return this response.
 ```
 
 The native preview derives the synthetic address from the local ID under `people` in `dev.yaml`.
-You cannot override it. The issuer omits `email_verified`.
+You cannot override it.
 The reserved `.invalid` domain makes the address undeliverable by design.
 If you configure a real provider, it can still receive the request. Use only synthetic notice content.
+
+If a page or function requires a verified email, set `emailVerified: true` on that preview person in `dev.yaml`.
+Your project makes this assertion for its own synthetic person.
+`rstack dev` never marks an address verified by itself.
+Your identity provider issues deployed tokens.
+
+The native preview ID token carries `email_verified: true` or `email_verified: false` to match the boolean you set.
+If you omit `emailVerified`, the issuer leaves the claim out.
+Use this key only on a person with `roles` selected by `preview.actor` or `preview.actors`.
+`rstack dev` refuses the key for an eSignet sign-in kind because the provider supplies the person's claims.
+
+{/* Evidence: crates/registry-rstack-dev/src/roles.rs AuthoredPerson;
+    crates/registry-rstack-dev/src/plan.rs email_verified_requires_a_selected_preview_actor, check_preview_session;
+    crates/registry-rstack-dev/src/issuer.rs sign_browser_id_token. */}
 
 After a successful `GET /session/me`, use the alias to pick a development view.
 
@@ -388,6 +403,7 @@ A preview with page functions names `preview.actor` or `preview.actors`. The han
 verified development person's subject, issuer and sign-in kind. For Session-backed previews,
 `ctx.caller.person.claims` contains the allowed identity claims.
 The generated native preview includes `email` and `rstack_dev_actor`.
+If you set `emailVerified` for that person, the function receives the same boolean in `ctx.caller.person.claims.email_verified`.
 In the actor-address compatibility path, the claims object is empty. The handler cannot read
 the page's session cookie or the person's product credentials.
 Its `ctx.asCaller` clients reach the products declared for that function using the
@@ -410,6 +426,7 @@ Inspect the intended recipient and content in that sink.
 
 {/* Evidence: crates/registry-rstack-dev/src/issuer.rs preview_id_token;
     crates/registry-rstack-dev/src/session_run.rs SessionRuntime;
+    products/platform/scripts/service-preview-session-probes.mjs browserSessionProbe;
     clients/typescript/functions/index.ts GenericFunctionContext;
     deploy/examples/business-registration/reviewed-notice/intake.mjs noticeAllowed;
     products/coordinator/examples/reviewed-notice/functions.rhai noticeAllowed;

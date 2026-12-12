@@ -2175,7 +2175,7 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
             .sign_preview_id_token(
                 &state.origin,
                 &client_id,
-                &person.subject,
+                person,
                 &issued.authorization.nonce,
                 &issued.person,
                 expires,
@@ -3193,10 +3193,11 @@ mod tests {
                         "audience": "coordinator-service"}
                 ],
                 "people": {
-                    "breg-only": {"subject": "subject-1", "client": "breg-authored-client",
-                        "displayName": "BReg Person",
-                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
-                            "claims": {"registry_actor_kind": "human", "office": "central"}}}},
+                    "breg-only": crate::roles::preview_viewer(serde_json::from_value(json!({
+                        "subject": "subject-1", "client": "breg-authored-client",
+                        "displayName": "BReg Person", "emailVerified": true,
+                        "roles": ["reader"], "claims": {"breg": {"office": "central"}}
+                    })).unwrap()),
                     "coordinator": {"subject": "subject-2", "client": "coordinator-authored-client",
                         "displayName": "Coordinator Person",
                         "grants": {"coordinator": {"profile": "producer", "scopes": ["coordinator.run"],
@@ -3365,7 +3366,10 @@ mod tests {
             assert_eq!(breg_access["client_id"], "breg-authored-client");
             assert_eq!(breg_access["office"], "central");
             assert_eq!(breg_access["rstack_dev_actor"], "breg-only");
-            assert_eq!(claims(breg["id_token"].as_str().unwrap())["email"], "breg-only@example.invalid");
+            assert!(breg_access.get("email_verified").is_none());
+            let breg_identity = claims(breg["id_token"].as_str().unwrap());
+            assert_eq!(breg_identity["email"], "breg-only@example.invalid");
+            assert_eq!(breg_identity["email_verified"], true);
 
             let sso = http
                 .get(authorize("coordinator", "coordinator-service", "coordinator.run", false))
@@ -3392,6 +3396,7 @@ mod tests {
                 "rstack-preview-identity:0123456789abcdef0123456789abcdef"
             );
             assert_eq!(empty_access["sub"], "subject-1");
+            assert!(empty_access.get("email_verified").is_none());
             assert_eq!(empty_access["rstack_dev_actor"], "breg-only");
             assert_eq!(empty_access["scope"], "");
             assert!(empty_access.get("office").is_none());
@@ -3415,6 +3420,7 @@ mod tests {
             assert_eq!(refreshed_access["client_id"], empty_access["client_id"]);
             assert_eq!(refreshed_access["scope"], "");
             assert_eq!(refreshed_access["rstack_dev_actor"], "breg-only");
+            assert!(refreshed_access.get("email_verified").is_none());
             let rotated = refreshed["refresh_token"].as_str().unwrap();
             let initial = empty["refresh_token"].as_str().unwrap();
             assert_ne!(rotated, initial);
@@ -3469,7 +3475,9 @@ mod tests {
             assert_eq!(coordinator_access["client_id"], "coordinator-authored-client");
             assert_eq!(coordinator_access["workflow_role"], "producer");
             assert_eq!(coordinator_access["rstack_dev_actor"], "coordinator");
-            assert_eq!(claims(coordinator["id_token"].as_str().unwrap())["email"], "coordinator@example.invalid");
+            let coordinator_identity = claims(coordinator["id_token"].as_str().unwrap());
+            assert_eq!(coordinator_identity["email"], "coordinator@example.invalid");
+            assert!(coordinator_identity.get("email_verified").is_none());
         });
     }
 
@@ -4739,6 +4747,7 @@ mod tests {
                 assert_eq!(claims["client_id"], client);
                 assert_eq!(claims["scope"], expected_scope);
                 assert_eq!(claims["rstack_dev_actor"], expected_actor);
+                assert!(claims.get("email_verified").is_none());
                 assert_eq!(claims["registry_actor_kind"], "human");
                 assert_eq!(claims["registry_posture"], "development");
             }

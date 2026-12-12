@@ -41,6 +41,8 @@ pub(super) struct AuthoredPerson {
         schemars(schema_with = "super::plan::display_name_schema")
     )]
     display_name: Option<String>,
+    /// Set the synthetic email_verified claim in this native preview actor's ID token. Omit to leave the claim out.
+    email_verified: Option<bool>,
     #[cfg_attr(
         feature = "schema",
         schemars(with = "registry_platform_yaml::ExternalId")
@@ -425,6 +427,7 @@ pub(super) fn resolve(
             let person = AuthoredPerson {
                 subject: client.clone(),
                 client,
+                email_verified: None,
                 client_credentials: false,
                 display_name: None,
                 roles: vec![id.clone()],
@@ -812,6 +815,7 @@ fn resolve_person(
     Ok(TestPerson {
         subject: person.subject,
         display_name: person.display_name,
+        email_verified: person.email_verified,
         client: person.client,
         client_credentials: person.client_credentials,
         grants,
@@ -920,6 +924,42 @@ fn apply_fixture(
 
 #[cfg(test)]
 mod token_shapes;
+
+#[cfg(test)]
+pub(super) fn preview_viewer(authored: AuthoredPerson) -> TestPerson {
+    use registry_platform_config::identity_facts::{Admission, ClaimType};
+
+    let mut facts = IdentityFacts::new(
+        "breg",
+        "https://issuer.example.test",
+        "registry-service",
+        Admission::Unrestricted,
+    );
+    facts.claims.insert("office".to_owned(), ClaimType::String);
+    facts.access_profiles = serde_json::from_value(json!([{
+        "id": "viewer", "scopes": ["registry.read"], "requiredClaims": ["office"]
+    }]))
+    .unwrap();
+    let facts = BTreeMap::from([(
+        "breg".to_owned(),
+        DevFacts {
+            facts,
+            breg_access: None,
+            principal_claims: BTreeMap::new(),
+        },
+    )]);
+    let roles = serde_json::from_value(json!({"reader": {
+        "actorKind": "human", "claims": ["office"], "accessProfiles": {"breg": ["viewer"]}
+    }}))
+    .unwrap();
+    let products = [ProductPlan {
+        id: None,
+        product: Product::Breg,
+        project: ".".into(),
+        audience: "registry-service".to_owned(),
+    }];
+    resolve_person(authored, &roles, &facts, &products, true).unwrap()
+}
 
 #[cfg(test)]
 mod tests {
@@ -1157,6 +1197,7 @@ functions:\n\
             let person = AuthoredPerson {
                 subject: client.clone(),
                 client,
+                email_verified: None,
                 client_credentials: false,
                 display_name: None,
                 roles: vec![role_id.to_owned()],
@@ -1224,6 +1265,7 @@ functions:\n\
         let search_person = AuthoredPerson {
             subject: search_client.clone(),
             client: search_client,
+            email_verified: None,
             client_credentials: false,
             display_name: None,
             roles: vec!["public-search".to_owned()],
