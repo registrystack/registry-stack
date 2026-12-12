@@ -47,6 +47,7 @@ pub enum BRegRecoveryHint {
     Revise,
     Retry,
     Rebase,
+    Cancel,
     CorrectInput,
     ReceiptOnly,
 }
@@ -60,6 +61,8 @@ pub enum BRegAvailabilityReason {
     ReviewEnded,
     StaleRevision,
     PackageChanged,
+    TargetOutsideParty,
+    TransferRefused,
     DependencyOutage,
     InvalidInput,
     AlreadyApplied,
@@ -211,6 +214,8 @@ pub enum BRegProposalApplicationReason {
     DependencyOutage,
     LeaseExpired,
     ApplicationRefused,
+    TargetOutsideParty,
+    TransferRefused,
     AttemptsExhausted,
 }
 /// What a caller does about application progress. Review outcomes are
@@ -222,6 +227,7 @@ pub enum BRegApplicationRecoveryHint {
     Revise,
     Retry,
     Rebase,
+    Cancel,
     CorrectInput,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2461,7 +2467,9 @@ fn valid_application_shape(
     recovery: Option<BRegApplicationRecoveryHint>,
     automatic_retry: Option<&BRegProposalAutomaticRetry>,
 ) -> bool {
-    use BRegProposalApplicationReason::{DependencyOutage, LeaseExpired, PackageChanged};
+    use BRegProposalApplicationReason::{
+        DependencyOutage, LeaseExpired, PackageChanged, TargetOutsideParty, TransferRefused,
+    };
     use BRegProposalApplicationState::{
         Applied, Applying, AwaitingReview, Blocked, Cancelled, Pending, Rejected,
     };
@@ -2475,10 +2483,12 @@ fn valid_application_shape(
             == reason.map(|reason| match reason {
                 DependencyOutage | LeaseExpired => BRegApplicationRecoveryHint::Retry,
                 PackageChanged => BRegApplicationRecoveryHint::Rebase,
+                TargetOutsideParty | TransferRefused => BRegApplicationRecoveryHint::Cancel,
                 _ => BRegApplicationRecoveryHint::CorrectInput,
             });
     let reason = reason.is_some();
     paired
+        && (recovery != Some(BRegApplicationRecoveryHint::Cancel) || state == Blocked)
         && (state != Blocked || reason)
         && !(state == AwaitingReview && reason)
         && !(matches!(state, Applied | Cancelled | Rejected)
@@ -2632,6 +2642,10 @@ fn valid_availability_pair(availability: &BRegAvailability, revision: u64) -> bo
                         | Reason::AskDuePassed,
                     Recovery::ReceiptOnly
                 ) | (Reason::PackageChanged, Recovery::Rebase)
+                    | (
+                        Reason::TargetOutsideParty | Reason::TransferRefused,
+                        Recovery::Cancel
+                    )
                     | (Reason::DependencyOutage, Recovery::Retry)
                     | (Reason::StaleRevision, Recovery::Rebase)
                     | (
@@ -2664,6 +2678,8 @@ fn valid_availability(
                 (
                     Some(
                         Reason::ApplicationPending
+                        | Reason::TargetOutsideParty
+                        | Reason::TransferRefused
                         | Reason::AskAnswered
                         | Reason::AskClosed
                         | Reason::AskDuePassed,
@@ -2870,6 +2886,12 @@ fn unavailable(availability: &BRegAvailability) -> BaseRegistryClientError {
         }
         (Some(Reason::PackageChanged), Some(Recovery::Rebase)) => {
             named!("package-changed", "rebase")
+        }
+        (Some(Reason::TargetOutsideParty), Some(Recovery::Cancel)) => {
+            named!("target-outside-party", "cancel")
+        }
+        (Some(Reason::TransferRefused), Some(Recovery::Cancel)) => {
+            named!("transfer-refused", "cancel")
         }
         (Some(Reason::DependencyOutage), Some(Recovery::Retry)) => {
             named!("dependency-outage", "retry")
@@ -4344,6 +4366,26 @@ mod tests {
             }
             let decoded = BRegProposal::from_slice(&serde_json::to_vec(&erased).unwrap()).unwrap();
             assert!(decoded.application_status().is_none(), "{state}");
+        }
+    }
+
+    #[test]
+    fn party_scope_refusals_are_blocked_with_cancel_recovery() {
+        for reason in ["target-outside-party", "transfer-refused"] {
+            let mut value = application_status_document("blocked", "manual");
+            value["applicationStatus"]["reason"] = json!(reason);
+            value["applicationStatus"]["recovery"] = json!("cancel");
+            value["links"]["apply"]["availability"] = json!({
+                "available": false, "observedRevision": 2, "reason": reason, "recovery": "cancel"
+            });
+            let decoded = BRegProposal::from_slice(&serde_json::to_vec(&value).unwrap()).unwrap();
+            let link = &decoded.links["apply"];
+            let error = unavailable(link.availability().unwrap());
+            assert!(error
+                .to_string()
+                .contains(&format!("reason {reason}, recovery cancel")));
+            value["applicationStatus"]["state"] = json!("pending");
+            assert!(BRegProposal::from_slice(&serde_json::to_vec(&value).unwrap()).is_err());
         }
     }
 

@@ -1062,6 +1062,21 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
     if id == "proposals.get-submission" {
         codes.push(ProblemCode::ProposalSubmissionExpired);
     }
+    if start
+        || matches!(
+            id.as_str(),
+            "proposals.edit"
+                | "proposals.revise"
+                | "proposals.rebase"
+                | "proposals.submit"
+                | "proposals.apply"
+        )
+    {
+        codes.push(ProblemCode::ActingForTargetOutsideParty);
+    }
+    if matches!(id.as_str(), "proposals.submit" | "proposals.apply") {
+        codes.push(ProblemCode::ActingForTransferRefused);
+    }
     // Submit binds the subject of an Action that declares one.
     if id == "proposals.submit" {
         codes.extend([

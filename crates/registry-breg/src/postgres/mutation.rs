@@ -2251,6 +2251,8 @@ impl PostgresRecordMutationService {
                     | MutationError::ProposalUniqueConflict
                     | MutationError::ProposalRejected
                     | MutationError::ProposalSubjectNotCaller
+                    | MutationError::ActingForTargetOutsideParty
+                    | MutationError::ActingForTransferRefused
                     | MutationError::ProposalSubjectChanged
                     | MutationError::ProposalMessageLimitReached
                     | MutationError::AuthorizationRefused(_)

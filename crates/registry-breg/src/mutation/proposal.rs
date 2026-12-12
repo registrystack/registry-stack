@@ -2,6 +2,7 @@
 
 //! Revision-fenced durable Proposal transitions over one frozen neutral plan.
 use super::*;
+use crate::acting_for::{check_party_scope, PartyScope};
 mod additions;
 mod asks;
 mod forms;
@@ -1534,6 +1535,9 @@ impl MutationTransaction {
         if document.header.state == "rejected" {
             return Err(MutationError::ProposalRejected);
         }
+        if document.header.state == "submitted" {
+            replay_party_refusal(&document, &binding)?;
+        }
         if document.blocked_reason.is_some() || document.header.state != "submitted" {
             return Err(MutationError::PreconditionFailed);
         }
@@ -1802,7 +1806,15 @@ impl MutationTransaction {
                     &action.id,
                     id,
                     &self.proposal_owner_of(&input.authority.common),
-                    input.authority.common.acting_for(),
+                    input
+                        .authority
+                        .common
+                        .acting_for()
+                        .map(|party| {
+                            PartyScope::from_grant(registry, input.authority.target_memberships())
+                                .map(|scope| (party, scope))
+                        })
+                        .transpose()?,
                 )
                 .await?;
                 proposal_store::save_draft_input(
@@ -1826,6 +1838,9 @@ impl MutationTransaction {
             ProposalAuthorityOperation::Lifecycle(operation) => {
                 let document = existing.as_ref().ok_or(MutationError::InvalidRequest)?;
                 let id = document.proposal_id;
+                if operation == ProposalOperation::Apply && document.header.state == "submitted" {
+                    replay_party_refusal(document, &binding)?;
+                }
                 // Only the automatic worker's Apply goes without an ETag: its
                 // claimed lease is verified under lock before any effect.
                 let leased_apply = input.expected_etag.is_none()
@@ -1887,7 +1902,8 @@ impl MutationTransaction {
                         document.action_revision == action.definition_revision
                     };
                     if (document.blocked_reason.is_some()
-                        && !(operation == ProposalOperation::Revise && application_block(document)))
+                        && !(operation == ProposalOperation::Revise
+                            && revisable_application_block(document)))
                         || !compatible
                     {
                         return Err(MutationError::PreconditionFailed);
@@ -2093,7 +2109,7 @@ impl MutationTransaction {
                         let resolved = proposal_prepare::resolve_targets(
                             registry, action, &values, effects, &creates,
                         )?;
-                        let (bases, guards, subject_field) = self
+                        let (mut bases, guards, subject_field) = self
                             .load_submission_bases(
                                 tx,
                                 registry,
@@ -2123,7 +2139,7 @@ impl MutationTransaction {
                         let mut create_fields = proposal_prepare::materialize_create_fields(
                             registry, &values, &resolved,
                         )?;
-                        proposal_prepare::authorize_candidates_before_allocation(
+                        let patches = proposal_prepare::authorize_candidates_before_allocation(
                             tx,
                             registry,
                             input.authority,
@@ -2133,6 +2149,19 @@ impl MutationTransaction {
                             &bases,
                         )
                         .await?;
+                        check_party_scope(
+                            registry,
+                            document.header.acting_for_party,
+                            document.header.party_scope.as_ref(),
+                            bases
+                                .iter()
+                                .map(|((kind, id), (_, data))| (kind.as_str(), *id, data)),
+                            create_fields
+                                .iter()
+                                .chain(&patches)
+                                .map(|((kind, id), data)| (kind.as_str(), *id, data)),
+                        )?;
+                        bases.retain(|key, _| resolved.records.get(key) == Some(&Operation::Patch));
                         for effect in resolved
                             .effects
                             .iter()
@@ -2326,7 +2355,9 @@ impl MutationTransaction {
                             crate::review_store::close_application_jobs(tx, &action.id, id).await?;
                         }
                         proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
-                        if operation == ProposalOperation::Revise && application_block(document) {
+                        if operation == ProposalOperation::Revise
+                            && revisable_application_block(document)
+                        {
                             proposal_store::clear_rebase_block(tx, &action.id, id).await?;
                         }
                         if operation == ProposalOperation::Rebase {
@@ -2346,15 +2377,6 @@ impl MutationTransaction {
                             check_current_proposal_grant(start)?;
                             proposal_store::clear_rebase_block(tx, &action.id, id).await?;
                         }
-                        proposal_store::save_draft_input(
-                            tx,
-                            &action.id,
-                            id,
-                            &action.definition_revision,
-                            action.display.label.as_deref(),
-                            &values,
-                        )
-                        .await?;
                         proposal_store::save_input_targets(
                             tx,
                             &action.id,
@@ -2374,6 +2396,15 @@ impl MutationTransaction {
                             action,
                             &replacement,
                             input.rebase_start_authority.unwrap_or(input.authority),
+                        )
+                        .await?;
+                        proposal_store::save_draft_input(
+                            tx,
+                            &action.id,
+                            id,
+                            &action.definition_revision,
+                            action.display.label.as_deref(),
+                            &values,
                         )
                         .await?;
                         if let Some(attachment) = &input.attachment {
@@ -2536,17 +2567,18 @@ impl MutationTransaction {
                             .await
                             .map_err(map_database_error)?;
                         let application = async {
-                            self.lock_frozen_scope(
-                                tx,
-                                registry,
-                                action,
-                                document,
-                                input.authority,
-                                frozen,
-                                membership.as_ref(),
-                                &targets,
-                            )
-                            .await?;
+                            let current = self
+                                .lock_frozen_scope(
+                                    tx,
+                                    registry,
+                                    action,
+                                    document,
+                                    input.authority,
+                                    frozen,
+                                    membership.as_ref(),
+                                    &targets,
+                                )
+                                .await?;
                             self.verify_frozen_guards(
                                 tx,
                                 registry,
@@ -2562,6 +2594,17 @@ impl MutationTransaction {
                             {
                                 return Err(error.clone());
                             }
+                            check_party_scope(
+                                registry,
+                                document.header.acting_for_party,
+                                document.header.party_scope.as_ref(),
+                                current
+                                    .iter()
+                                    .map(|((kind, id), (_, data))| (kind.as_str(), *id, data)),
+                                targets.iter().map(|target| {
+                                    (target.entity_id.as_str(), target.record_id, &target.after)
+                                }),
+                            )?;
                             self.apply_frozen_proposal(
                                 tx,
                                 registry,
@@ -2639,7 +2682,14 @@ impl MutationTransaction {
                                     .filter(|_| !input.authority.is_system())
                                 {
                                     proposal_store::block_manual_application_refusal(
-                                        tx, &action.id, id, previous, refusal,
+                                        tx,
+                                        &action.id,
+                                        id,
+                                        previous,
+                                        refusal,
+                                        refusal
+                                            .party_error()
+                                            .map(|_| party_refusal_binding(&binding)),
                                     )
                                     .await?;
                                     terminal_error = Some(error);
@@ -3009,6 +3059,7 @@ impl MutationTransaction {
         document: &ProposalDocument,
         authority: &ProposalAuthority,
     ) -> Result<(), MutationError> {
+        let mut current = Vec::new();
         for (entity_id, id) in &document.input_targets {
             let entity = registry
                 .entities()
@@ -3042,7 +3093,17 @@ impl MutationTransaction {
                 .map_err(|_| MutationError::PreconditionFailed)?;
             let row = load_proposal_row(tx, entity, *id, true).await?;
             require_proposal_target_snapshot(tx, authority, entity, *id, &row.data).await?;
+            if document.header.acting_for_party.is_some() {
+                current.push((entity_id.as_str(), *id, row.data));
+            }
         }
+        check_party_scope(
+            registry,
+            document.header.acting_for_party,
+            document.header.party_scope.as_ref(),
+            current.iter().map(|(kind, id, data)| (*kind, *id, data)),
+            [],
+        )?;
         Ok(())
     }
 
@@ -3066,7 +3127,6 @@ impl MutationTransaction {
         ),
         MutationError,
     > {
-        let mut bases = BTreeMap::new();
         let mut guards = BTreeMap::new();
         let mut needed = resolved
             .records
@@ -3109,11 +3169,6 @@ impl MutationTransaction {
             let row = load_proposal_row(tx, entity, id, true).await?;
             require_proposal_target_snapshot(tx, authority, entity, id, &row.data).await?;
             rows.insert((entity_id, id), (row.record_revision, row.data));
-        }
-        for ((entity, id), operation) in &resolved.records {
-            if *operation == Operation::Patch {
-                bases.insert((entity.clone(), *id), rows[&(entity.clone(), *id)].clone());
-            }
         }
         for guard in &action.requires {
             let id = input
@@ -3182,7 +3237,7 @@ impl MutationTransaction {
             },
             CompiledActionExecution::Immediate => None,
         };
-        Ok((bases, guards, subject_field))
+        Ok((rows, guards, subject_field))
     }
 
     /// Bind the Proposal's subject at Submit, or confirm the bound one. The
@@ -3530,7 +3585,8 @@ impl MutationTransaction {
         frozen: &crate::proposal_workflow::ProposalSnapshot,
         membership: Option<&ProposalMembershipLocks>,
         snapshots: &[ProposalTargetSnapshot],
-    ) -> Result<(), MutationError> {
+    ) -> Result<proposal_prepare::ProposalPatchBases, MutationError> {
+        let mut current = BTreeMap::new();
         let targets = frozen_scope(frozen)?;
         for ((entity_id, id), revision) in targets {
             let entity = registry
@@ -3572,9 +3628,10 @@ impl MutationTransaction {
             {
                 return Err(MutationError::PreconditionFailed);
             }
-            // A known candidate refusal prevents all writes. Check the frozen
-            // Patch bases here because the effect loop will never reach them.
-            if membership.is_some_and(|locks| locks.candidate_refusal.is_some())
+            // A stale Patch base takes precedence over a candidate or party
+            // refusal, either of which can prevent reaching the effect loop.
+            if (document.header.acting_for_party.is_some()
+                || membership.is_some_and(|locks| locks.candidate_refusal.is_some()))
                 && snapshots.iter().any(|snapshot| {
                     snapshot.entity_id == entity_id
                         && snapshot.record_id == id
@@ -3586,8 +3643,11 @@ impl MutationTransaction {
             {
                 return Err(MutationError::ProposalTargetChanged);
             }
+            if document.header.acting_for_party.is_some() {
+                current.insert((entity_id, id), (row.record_revision, row.data));
+            }
         }
-        Ok(())
+        Ok(current)
     }
 
     async fn verify_frozen_guards(
@@ -4014,14 +4074,7 @@ impl MutationTransaction {
                 record_revision: *revision,
             })
             .collect::<Vec<_>>();
-        let change_context = crate::history_context::ChangeContext::attach_acting_for(
-            None,
-            document
-                .header
-                .acting_for_party
-                .or_else(|| authority.common.acting_for()),
-        )
-        .map_err(|_| MutationError::InvalidRequest)?;
+        let change_context = proposal_change_context(document.header.acting_for_party)?;
         allocate_revision_commit(
             tx,
             CommitAllocation {
@@ -4894,7 +4947,8 @@ impl MutationTransaction {
                 ProposalOperation::Revise => {
                     document.header.state == "submitted"
                         && can_change_submission
-                        && (document.blocked_reason.is_none() || application_block(document))
+                        && (document.blocked_reason.is_none()
+                            || revisable_application_block(document))
                         && document.action_revision == action.definition_revision
                 }
                 ProposalOperation::Rebase => {
@@ -4993,14 +5047,7 @@ impl MutationTransaction {
                 {
                     Some(LinkRefusal::PackageChanged)
                 } else if let Some(blocked_reason) = document.blocked_reason.as_deref() {
-                    let refusal = if blocked_reason == "application-refused" {
-                        LinkRefusal::ReviseInput
-                    } else if blocked_reason == "application-rebase" {
-                        LinkRefusal::TargetChanged
-                    } else {
-                        LinkRefusal::PackageChanged
-                    };
-                    Some(refusal)
+                    Some(blocked_link_refusal(blocked_reason))
                 } else if operation == ProposalOperation::Retry && !retry_available {
                     // A review that has ended leaves nothing to retry: the
                     // same review outcome Apply reports names Revise.
@@ -5158,8 +5205,9 @@ async fn proposal_application_status(
     }
     if document.blocked_reason.is_some() && !automatic {
         value["state"] = json!("blocked");
-        value["reason"] = json!(blocked_application_reason(document));
-        value["recovery"] = json!(blocked_application_recovery(document));
+        let (reason, recovery) = blocked_application_status(document);
+        value["reason"] = json!(reason);
+        value["recovery"] = json!(recovery);
         return Ok(value);
     }
     if !automatic {
@@ -5242,16 +5290,9 @@ async fn proposal_application_status(
         value["automaticRetry"] = json!({"scheduled":false,"attempts":0,
             "maximumAttempts":frozen.application_policy().maximum_attempts()});
         if blocked {
-            value["reason"] = json!(if document.blocked_reason.is_some() {
-                blocked_application_reason(document)
-            } else {
-                "package-changed"
-            });
-            value["recovery"] = json!(if document.blocked_reason.is_some() {
-                blocked_application_recovery(document)
-            } else {
-                "rebase"
-            });
+            let (reason, recovery) = blocked_application_status(document);
+            value["reason"] = json!(reason);
+            value["recovery"] = json!(recovery);
         }
         return Ok(value);
     };
@@ -5282,20 +5323,14 @@ async fn proposal_application_status(
     // clears the package block. Its requester can still inspect, Rebase or Cancel.
     if document.blocked_reason.is_some() || state == "cancelled" {
         value["state"] = json!("blocked");
-        value["reason"] = json!(if document.blocked_reason.is_some() {
-            blocked_application_reason(document)
-        } else {
-            "package-changed"
-        });
-        value["recovery"] = json!(if document.blocked_reason.is_some() {
-            blocked_application_recovery(document)
-        } else {
-            "rebase"
-        });
+        let (reason, recovery) = blocked_application_status(document);
+        value["reason"] = json!(reason);
+        value["recovery"] = json!(recovery);
         value["automaticRetry"]["scheduled"] = json!(false);
         return Ok(value);
     }
-    if exhausted {
+    let refusal = error.as_deref().and_then(ApplicationRefusal::from_storage);
+    if exhausted && refusal.and_then(ApplicationRefusal::party_error).is_none() {
         value["reason"] = json!("attempts-exhausted");
         value["recovery"] = json!("correct-input");
     } else if value["state"] == "blocked" || error.is_some() {
@@ -5304,9 +5339,10 @@ async fn proposal_application_status(
                 ("dependency-outage", "retry")
             }
             Some("lease-expired") => ("lease-expired", "retry"),
-            Some("application-rebase") => ("application-refused", "rebase"),
-            Some("application-refused") => ("application-refused", "revise"),
-            _ => ("application-refused", "correct-input"),
+            _ => refusal.map_or(
+                ("application-refused", "correct-input"),
+                ApplicationRefusal::status,
+            ),
         };
         value["reason"] = json!(reason);
         value["recovery"] = json!(recovery);
@@ -5314,30 +5350,57 @@ async fn proposal_application_status(
     Ok(value)
 }
 
-/// The `applicationStatus` reason for a Proposal whose lifecycle row is
-/// blocked: a refused manual Apply is reported as such, any other block is a
-/// package change.
-fn application_block(document: &ProposalDocument) -> bool {
+// A refused Apply advances the workflow revision without a success receipt.
+// Only the exact original key, authority and request can replay its refusal.
+fn party_refusal_binding(binding: &crate::idempotency::ResolvedIdempotencyBinding) -> String {
+    crate::idempotency::sha256_reference(
+        "breg-party-refusal-v1",
+        &[&binding.key_reference, &binding.binding_reference],
+    )
+}
+
+fn replay_party_refusal(
+    document: &ProposalDocument,
+    binding: &crate::idempotency::ResolvedIdempotencyBinding,
+) -> Result<(), MutationError> {
+    if document
+        .party_refusal_binding
+        .as_ref()
+        .is_some_and(|digest| *digest == party_refusal_binding(binding))
+    {
+        return Err(document
+            .blocked_reason
+            .as_deref()
+            .and_then(ApplicationRefusal::from_storage)
+            .and_then(ApplicationRefusal::party_error)
+            .unwrap_or(MutationError::Unavailable));
+    }
+    Ok(())
+}
+
+fn blocked_link_refusal(reason: &str) -> LinkRefusal {
+    match ApplicationRefusal::from_storage(reason) {
+        Some(ApplicationRefusal::Rebase) => LinkRefusal::TargetChanged,
+        Some(ApplicationRefusal::Revise) => LinkRefusal::ReviseInput,
+        Some(ApplicationRefusal::Outside) => LinkRefusal::TargetOutsideParty,
+        Some(ApplicationRefusal::Transfer) => LinkRefusal::TransferRefused,
+        None => LinkRefusal::PackageChanged,
+    }
+}
+
+fn revisable_application_block(document: &ProposalDocument) -> bool {
     matches!(
         document.blocked_reason.as_deref(),
         Some("application-refused" | "application-rebase")
     )
 }
 
-fn blocked_application_reason(document: &ProposalDocument) -> &'static str {
-    if application_block(document) {
-        "application-refused"
-    } else {
-        "package-changed"
-    }
-}
-
-fn blocked_application_recovery(document: &ProposalDocument) -> &'static str {
-    if document.blocked_reason.as_deref() == Some("application-refused") {
-        "revise"
-    } else {
-        "rebase"
-    }
+fn blocked_application_status(document: &ProposalDocument) -> (&'static str, &'static str) {
+    document
+        .blocked_reason
+        .as_deref()
+        .and_then(ApplicationRefusal::from_storage)
+        .map_or(("package-changed", "rebase"), ApplicationRefusal::status)
 }
 
 fn application_actor_disclosed(
@@ -5391,6 +5454,13 @@ fn public_application(
         value["appliedAt"] = json!(application.applied_at().as_str());
     }
     value
+}
+
+fn proposal_change_context(
+    recorded: Option<Uuid>,
+) -> Result<Option<crate::history_context::ChangeContext>, MutationError> {
+    crate::history_context::ChangeContext::attach_acting_for(None, recorded)
+        .map_err(|_| MutationError::InvalidRequest)
 }
 
 fn frozen_scope(
@@ -5972,6 +6042,17 @@ mod disclosure_tests {
     use super::*;
 
     #[test]
+    fn acting_for_proposal_attribution_uses_only_the_recorded_party() {
+        assert!(proposal_change_context(None).unwrap().is_none());
+        let party = Uuid::new_v4();
+        let context = proposal_change_context(Some(party)).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(context.canonical_bytes()).unwrap(),
+            json!({"actingFor":party})
+        );
+    }
+
+    #[test]
     fn attachment_and_answer_target_concealment_keeps_the_observed_cause() {
         use registry_platform_authcommon::FailedCheck;
 
@@ -6203,6 +6284,7 @@ mod disclosure_tests {
             input: None,
             input_targets: Vec::new(),
             blocked_reason: None,
+            party_refusal_binding: None,
             ask_open: false,
             party_message_unread: false,
             created_at: "2026-10-14T00:00:00Z".to_owned(),
@@ -6216,6 +6298,7 @@ mod disclosure_tests {
                 application_reason_present: false,
                 subject_reference: None,
                 acting_for_party: None,
+                party_scope: None,
             },
         };
         let authority_for = |issuer: Option<&str>| {

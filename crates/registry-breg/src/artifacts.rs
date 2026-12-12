@@ -1998,8 +1998,8 @@ fn proposal_application_status_schema() -> Value {
     "properties":{
         "state":{"enum":["awaiting-review","pending","applying","blocked","applied","cancelled","rejected"]},
         "mode":{"enum":["automatic","manual"]},
-        "reason":{"enum":["package-changed","dependency-outage","lease-expired","application-refused","attempts-exhausted"]},
-        "recovery":{"enum":["retry","rebase","revise","correct-input"]},
+        "reason":{"enum":["package-changed","dependency-outage","lease-expired","application-refused","target-outside-party","transfer-refused","attempts-exhausted"]},
+        "recovery":{"enum":["retry","rebase","revise","correct-input","cancel"]},
         "automaticRetry":{"type":"object","additionalProperties":false,
             "required":["scheduled","attempts","maximumAttempts"],"properties":{
                 "scheduled":{"type":"boolean"},"attempts":{"type":"integer","minimum":0,"maximum":1000},
@@ -2522,6 +2522,17 @@ fn action_problem_responses(
                 },
             ],
         );
+        if !action.execution.is_proposal() {
+            for code in [
+                crate::problem::ProblemCode::ActingForTargetOutsideParty,
+                crate::problem::ProblemCode::ActingForTransferRefused,
+            ] {
+                responses.entry("409").or_default().push(ProblemExample {
+                    code: code.code(),
+                    detail: code.description(),
+                });
+            }
+        }
         responses.insert(
             "410",
             vec![ProblemExample {

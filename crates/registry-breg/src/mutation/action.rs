@@ -2166,6 +2166,24 @@ impl MutationTransaction {
                 }
             }
         }
+        if let Some(party) = claims.acting_for() {
+            // An immediate Action derives and checks its scope in this one
+            // transaction, so there is no package drift window.
+            let scope =
+                crate::acting_for::PartyScope::from_grant(registry, claims.target_memberships())?;
+            crate::acting_for::check_party_scope(
+                registry,
+                Some(party),
+                Some(&scope),
+                locked_targets
+                    .rows
+                    .iter()
+                    .map(|((kind, id), row)| (kind.as_str(), *id, &row.data)),
+                timer_rows
+                    .iter()
+                    .map(|((kind, id), row)| (kind.as_str(), *id, &row.data)),
+            )?;
+        }
         let mut timer_stages = Vec::with_capacity(timer_rows.len());
         for ((entity_id, _), current) in &timer_rows {
             let entity = registry

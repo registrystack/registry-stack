@@ -24,6 +24,8 @@ pub fn type_uri(code: &str) -> String {
 pub enum ProblemCode {
     AccessProfileAmbiguous,
     ActingForNotHeld,
+    ActingForTargetOutsideParty,
+    ActingForTransferRefused,
     ActionEvidenceFailed,
     ActionGuardFailed,
     ActionHandlerFailed,
@@ -86,6 +88,8 @@ impl ProblemCode {
     pub const ALL: &'static [Self] = &[
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
+        Self::ActingForTargetOutsideParty,
+        Self::ActingForTransferRefused,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -153,6 +157,8 @@ impl ProblemCode {
     pub const DOCUMENTED: &'static [Self] = &[
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
+        Self::ActingForTargetOutsideParty,
+        Self::ActingForTransferRefused,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
@@ -212,6 +218,8 @@ impl ProblemCode {
         match self {
             Self::AccessProfileAmbiguous => "access-profile.ambiguous",
             Self::ActingForNotHeld => "acting-for.not-held",
+            Self::ActingForTargetOutsideParty => "acting-for.target-outside-party",
+            Self::ActingForTransferRefused => "acting-for.transfer-refused",
             Self::ActionEvidenceFailed => "action.evidence-failed",
             Self::ActionGuardFailed => "action.guard-failed",
             Self::ActionHandlerFailed => "action.handler-failed",
@@ -301,6 +309,8 @@ impl ProblemCode {
             | Self::MutationConflict
             | Self::ProposalMessageLimitReached
             | Self::ProposalRejected
+            | Self::ActingForTransferRefused
+            | Self::ActingForTargetOutsideParty
             | Self::ProposalSubjectChanged
             | Self::StatisticalDatasetVersionConflict => 409,
             Self::IdempotencyExpired
@@ -411,6 +421,8 @@ impl ProblemCode {
             Self::PreconditionFailed => "The mutation precondition failed.",
             Self::ProposalReviewResultMismatch => "The current review result does not match the retained approval.",
             Self::ProposalMessageLimitReached => "This Proposal's message thread is full.",
+            Self::ActingForTransferRefused => "A change acting for a party cannot move that party's records to another party. Make the move as its own change, acting for neither party.",
+            Self::ActingForTargetOutsideParty => "A change acting for a party cannot reach a record outside that party.",
             Self::ProposalSubjectChanged => "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal.",
             Self::ProposalSubjectNotCaller => "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself.",
             Self::PreconditionRequired => "The mutation precondition is required.",
