@@ -76,6 +76,10 @@
   project compilation refuses unknown profile IDs with
   `breg.access-profile.unknown`, while standalone module checks allow forward
   references. Update every `membership:` block to list its admitted profiles.
+  A listed profile counts as reading the principal: with more than one issuer
+  entry, BReg refuses to start with `breg.runtime.principal-across-issuers`
+  when more than one entry reaches it, so set `accessProfiles` on the issuer
+  entries.
   `bregctl explain access` now includes `membershipSources` with each source's
   admitted profiles, appointing Actions, and optional validity fields.
 

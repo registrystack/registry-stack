@@ -534,6 +534,9 @@ The profile decides the rights, the membership decides the party, and the source
 Omitting `profiles` or leaving it empty fails `bregctl check` with `breg.access.membership-profiles-required`.
 Any Record, Action, or Proposal grant that references a membership source whose `profiles` list omits that grant's profile fails with `breg.access.membership-profile-not-listed`.
 Full project checks also refuse unknown profile IDs with `breg.access-profile.unknown`, while standalone module checks allow forward references.
+A listed profile reads the principal, so with more than one issuer entry BReg refuses to start with `breg.runtime.principal-across-issuers` when more than one entry reaches it.
+Set `accessProfiles` on the issuer entries so at most one entry reaches each listed profile.
+{/* Evidence: crates/registry-breg/tests/http_auth.rs, a_membership_profile_reachable_from_two_issuers_refuses_at_startup. */}
 
 Add an optional `validity` block when a mandate starts or ends on a date:
 
