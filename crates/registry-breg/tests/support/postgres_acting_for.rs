@@ -3239,7 +3239,18 @@ async fn real_postgres_acting_for_refuses_auxiliary_reads_it_cannot_narrow() {
     assert_eq!(titled["code"], "request.acting-for-not-applicable");
     assert_eq!(list_refusals(), refusals_before + 1);
     // A malformed header is refused at the shared gate, before the list runs,
-    // without an audit record.
+    // without an audit record of any kind for the list.
+    let all_list_refusals = || {
+        fixture
+            .audit_capture
+            .entries()
+            .iter()
+            .filter(|e| {
+                e["record"]["operationId"] == "proposals.list" && e["record"]["phase"] == "refusal"
+            })
+            .count()
+    };
+    let all_before = all_list_refusals();
     let (s, _, malformed) = fixture
         .send(
             Method::GET,
@@ -3251,7 +3262,7 @@ async fn real_postgres_acting_for_refuses_auxiliary_reads_it_cannot_narrow() {
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{malformed}");
     assert_eq!(malformed["code"], "request.acting-for-invalid");
-    assert_eq!(list_refusals(), refusals_before + 1);
+    assert_eq!(all_list_refusals(), all_before);
     let (s, _, untitled) = fixture
         .send(
             Method::GET,
