@@ -91,16 +91,31 @@
   <uuid>`, naming the party Record that a membership source keys on. BReg checks
   the active, in-window membership in PostgreSQL through `registry.acting_for`,
   narrows reads, writes, snapshots, revisions, Actions, and Proposals to that
-  party, and binds cursors, idempotency keys, and Proposal ETags to it. Refusals
-  return `400 request.acting-for-invalid`, `400 request.acting-for-not-applicable`,
-  or `403 acting-for.not-held`. Committed writes store the party UUID as
+  party, and binds cursors, idempotency keys, and Proposal ETags to it. The
+  header is accepted only on a token that is not delegated, under a grant whose
+  every target is bounded by membership sources keying on one Record type.
+  Refusals return `400 request.acting-for-invalid`, `400 request.acting-for-not-applicable`,
+  or `403 acting-for.not-held`. A Proposal started without a party answers
+  `400 request.acting-for-not-applicable` to a request carrying the header,
+  after its visibility check, and lists read with the header leave it out.
+  A Proposal started for a party fixes its party scope at Start. A change that
+  would reach a record outside that party answers
+  `409 acting-for.target-outside-party`. One that would move a record of that
+  party to another party, or clear its party, answers
+  `409 acting-for.transfer-refused`, and such a move is made as its own change,
+  acting for neither party. Both checks run at every Proposal step through
+  Apply and on immediate Actions, and a Proposal they block recovers only by
+  Cancel. Committed writes store the party UUID as
   `changeContext.actingFor` (disclosed under `provenanceFields: [actingFor]`),
-  Action receipts and Proposal documents carry `actingFor`, and audit records
-  carry `actingForReference` plus committed-write `memberships` rows.
+  taken for a Proposal from the party it recorded at Start, never from the
+  applier. Action receipts and Proposal documents carry `actingFor`, and audit
+  records carry `actingForReference` plus committed-write `memberships` rows.
   `GET /v1/acting-for/parties` lists the parties a verified non-delegated
   token may act for now, paginated and without display labels.
-  `bregctl explain access` adds `actingFor: {keyRecordTypes, usable}` to
-  membership-bounded `rowReach` entries.
+  `bregctl explain access` adds `actingFor: {keyRecordTypes, usable,
+  unboundedTargets}` to membership-bounded `rowReach` entries. The Rust client
+  and its bindings expose `actingFor` on Proposals, submissions and Action
+  receipts. An older client drops the field and shows no party.
 
 - Added five worked acting-for examples under `products/breg/examples/` with
   production checks, journeys, real-PostgreSQL end-to-end tests, and access

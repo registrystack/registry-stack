@@ -2962,6 +2962,27 @@ mod tests {
     }
 
     #[test]
+    fn a_future_server_field_is_dropped_while_the_party_is_kept() {
+        let party = "00000000-0000-4000-8000-0000000000a1";
+        let digest = format!("sha256:{}", "b".repeat(64));
+        let future = json!({"nested":["value"]});
+        let proposal = json!({"id":ID,"actionId":"apply-for-licence","actionRevision":REVISION,
+            "submissionVersion":1,"revision":2,"state":"submitted","turn":"official",
+            "effectDigest":digest,"links":{},"actingFor":party,"futureField":future});
+        let decoded = BRegProposal::from_response(&serde_json::to_vec(&proposal).unwrap()).unwrap();
+        assert_eq!(decoded.acting_for().unwrap().to_string(), party);
+        let submission = json!({"id":ID,"actionId":"apply-for-licence","actingFor":party,
+            "submissionVersion":1,"current":true,"effectDigest":digest,
+            "review":null,"application":null,"futureField":future});
+        let decoded: BRegProposalSubmission = response::decode(
+            &serde_json::to_vec(&submission).unwrap(),
+            response::retained_submission,
+        )
+        .unwrap();
+        assert_eq!(decoded.acting_for.as_deref(), Some(party));
+    }
+
+    #[test]
     fn task_context_request_is_closed_bounded_and_exact() {
         let request: BRegProposalTaskContextRequest = serde_json::from_value(json!({
             "expected":{"actionId":"book-visit","subject":{"source":"invitation-source","subjectType":"proposal","id":ID,"version":"1","digest":REVISION},"contract":{"id":"urn:registry:breg:review-context:invitation-source:book-visit:booking-context","revision":REVISION,"schemaDigest":REVISION}},
