@@ -2324,7 +2324,7 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
             "The Registry-Acting-For header must appear once with a canonical lowercase UUID."
         }
         Code::RequestActingForNotApplicable => {
-            "Registry-Acting-For is only accepted for a direct person token on a grant bounded by membership sources keying on one Record type."
+            "Registry-Acting-For is accepted only on a token that is not delegated, under a grant whose every target is bounded by membership sources keying on one Record type."
         }
         Code::RequestInvalid => "The request is invalid.",
         Code::RequestTimeout => "The request timed out.",

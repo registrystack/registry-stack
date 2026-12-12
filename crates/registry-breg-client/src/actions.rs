@@ -455,9 +455,20 @@ pub struct BRegActionReceipt {
     #[serde(serialize_with = "serialize_uuid")]
     application_id: Uuid,
     results: BTreeMap<String, BRegActionResultReference>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_optional_uuid"
+    )]
+    acting_for: Option<Uuid>,
 }
 
 impl BRegActionReceipt {
+    /// The party named with `Registry-Acting-For`, if the call named one.
+    #[must_use]
+    pub const fn acting_for(&self) -> Option<Uuid> {
+        self.acting_for
+    }
+
     #[must_use]
     pub fn action_identifier(&self) -> &str {
         &self.action
@@ -1026,10 +1037,21 @@ fn decode_receipt(
             ))
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let acting_for = match object.get("actingFor") {
+        None => None,
+        Some(party) => Some(
+            party
+                .as_str()
+                .and_then(canonical_uuid)
+                .filter(|party| !party.is_nil())
+                .ok_or(BRegActionError::InvalidResponse)?,
+        ),
+    };
     Ok(BRegActionReceipt {
         action: action.action_identifier().to_owned(),
         application_id,
         results,
+        acting_for,
     })
 }
 
@@ -1037,6 +1059,16 @@ fn canonical_uuid(value: &str) -> Option<Uuid> {
     Uuid::parse_str(value)
         .ok()
         .filter(|identifier| identifier.to_string() == value)
+}
+
+fn serialize_optional_uuid<S: Serializer>(
+    value: &Option<Uuid>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(value) => serialize_uuid(value, serializer),
+        None => serializer.serialize_none(),
+    }
 }
 
 fn serialize_uuid<S: Serializer>(value: &Uuid, serializer: S) -> Result<S::Ok, S::Error> {
@@ -2085,6 +2117,40 @@ mod tests {
             .unwrap();
         assert_eq!(requests.lock().unwrap().last().unwrap(), &sent);
         server.abort();
+    }
+
+    #[test]
+    fn receipts_expose_the_named_party_and_refuse_a_malformed_one() {
+        let action = action_binding(false);
+        let body = |party: &str| {
+            format!(
+                r#"{{"action":"update-item","applicationId":"00000000-0000-4000-8000-000000000010","results":{{"item":{{"recordType":"item","recordId":"00000000-0000-4000-8000-000000000001","revision":2}}}}{party}}}"#
+            )
+        };
+        let receipt = decode_receipt(body("").as_bytes(), &action).unwrap();
+        assert_eq!(receipt.acting_for(), None);
+        assert!(serde_json::to_value(&receipt)
+            .unwrap()
+            .get("actingFor")
+            .is_none());
+        let party = "00000000-0000-4000-8000-0000000000a1";
+        let receipt = decode_receipt(
+            body(&format!(r#","actingFor":"{party}""#)).as_bytes(),
+            &action,
+        )
+        .unwrap();
+        assert_eq!(receipt.acting_for().unwrap().to_string(), party);
+        assert_eq!(serde_json::to_value(&receipt).unwrap()["actingFor"], party);
+        for malformed in [
+            r#","actingFor":"not-a-uuid""#,
+            r#","actingFor":7"#,
+            r#","actingFor":"00000000-0000-0000-0000-000000000000""#,
+        ] {
+            assert!(
+                decode_receipt(body(malformed).as_bytes(), &action).is_err(),
+                "{malformed}"
+            );
+        }
     }
 
     #[test]
