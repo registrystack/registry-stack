@@ -34,6 +34,8 @@ use registry_platform_yaml::{
 };
 use serde::{de, Deserialize, Deserializer};
 
+use crate::session::MAXIMUM_SESSIONS_PER_CITIZEN;
+
 /// apiVersion of the review page runtime configuration document.
 pub const RUNTIME_API_VERSION: &str = "id.registrystack.org/formats/breg/review-runtime/v1alpha1";
 /// Kind of the review page runtime configuration document.
@@ -76,6 +78,8 @@ const MAXIMUM_SCOPES: usize = 16;
 const MAXIMUM_TOKEN_BYTES: usize = 512;
 /// The most requests a rate limit may admit per minute or in one burst.
 const MAXIMUM_RATE: u32 = 1_000_000;
+/// A sign-in spends one request on the start and one on the callback.
+const MINIMUM_SIGN_IN_BURST: u32 = 2;
 /// The most sessions, or sign-ins in progress, the page may hold.
 const MAXIMUM_STORE_ENTRIES: u32 = 1_000_000;
 /// The shortest and longest session: one minute to one day.
@@ -270,6 +274,10 @@ pub struct RateLimitsConfig {
     /// One limit shared by everyone on the unauthenticated sign-in routes,
     /// `/signin` and `/signin/callback`. Default: 600 a minute, burst 120.
     #[serde(default = "default_global_sign_in")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "schema_impls::global_sign_in")
+    )]
     pub global_sign_in: RateLimitConfig,
 }
 
@@ -304,6 +312,7 @@ fn default_global_sign_in() -> RateLimitConfig {
 pub struct SessionConfig {
     /// The most signed-in sessions the page holds at once. Default: 10000.
     #[serde(default = "default_store_entries")]
+    #[cfg_attr(feature = "schema", schemars(range(min = MAXIMUM_SESSIONS_PER_CITIZEN)))]
     pub maximum_sessions: BoundedU32<1, MAXIMUM_STORE_ENTRIES>,
     /// The most sign-ins in progress the page holds at once. It must hold
     /// every sign-in `rateLimits.globalSignIn` admits within
@@ -774,10 +783,28 @@ fn findings(
             ));
         }
     }
+    if config.session.sessions() < MAXIMUM_SESSIONS_PER_CITIZEN {
+        findings.push(Finding::new(
+            "config.out-of-range",
+            "/session/maximumSessions",
+            "With session.maximumSessions set to 1 or 2, one citizen can fill the store before \
+             their next sign-in replaces their oldest session",
+            &format!("Set session.maximumSessions to at least {MAXIMUM_SESSIONS_PER_CITIZEN}."),
+        ));
+    }
+    let global = config.rate_limits.global_sign_in;
+    if global.burst.get() < MINIMUM_SIGN_IN_BURST {
+        findings.push(Finding::new(
+            "config.out-of-range",
+            "/rateLimits/globalSignIn/burst",
+            "A rateLimits.globalSignIn.burst of 1 cannot admit both /signin and /signin/callback \
+             without waiting for a refill",
+            &format!("Set rateLimits.globalSignIn.burst to at least {MINIMUM_SIGN_IN_BURST}."),
+        ));
+    }
     // Every sign-in the global limit admits stays pending for up to its
     // lifetime, so the store must hold them all. A store the limit could
     // fill would keep refusing sign-ins long after the limit refilled.
-    let global = config.rate_limits.global_sign_in;
     let admitted = u64::from(global.burst.get())
         + (u64::from(global.requests_per_minute.get())
             * config.session.sign_in_lifetime_seconds.get())
@@ -986,7 +1013,14 @@ mod schema_impls {
 
     use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 
-    use super::{ResourceUri, ScopeToken};
+    use super::{RateLimitConfig, ResourceUri, ScopeToken, MINIMUM_SIGN_IN_BURST};
+
+    /// Only the global burst must cover both requests in a sign-in.
+    pub(super) fn global_sign_in(generator: &mut SchemaGenerator) -> Schema {
+        let mut schema = RateLimitConfig::json_schema(generator);
+        schema.ensure_object()["properties"]["burst"]["minimum"] = MINIMUM_SIGN_IN_BURST.into();
+        schema
+    }
 
     impl JsonSchema for ScopeToken {
         fn schema_name() -> Cow<'static, str> {
@@ -1266,6 +1300,36 @@ audit:
             document()
         );
         refused(&text, "config.unknown-key", "/rateLimits/perAddress");
+    }
+
+    #[test]
+    fn the_session_store_must_hold_one_citizens_full_share() {
+        let with = |maximum| format!("{}session:\n  maximumSessions: {maximum}\n", document());
+        for maximum in [1, 2] {
+            refused(
+                &with(maximum),
+                "config.out-of-range",
+                "/session/maximumSessions",
+            );
+        }
+        load(&with(3)).expect("room for one citizen's full share");
+    }
+
+    #[test]
+    fn the_global_sign_in_burst_must_admit_the_start_and_callback() {
+        let with = |burst| {
+            format!(
+                "{}rateLimits:\n  globalSignIn: {{ requestsPerMinute: 1, burst: {burst} }}\n  \
+                 perCitizen: {{ requestsPerMinute: 1, burst: 1 }}\n",
+                document()
+            )
+        };
+        refused(
+            &with(1),
+            "config.out-of-range",
+            "/rateLimits/globalSignIn/burst",
+        );
+        load(&with(2)).expect("one start and one callback");
     }
 
     #[test]

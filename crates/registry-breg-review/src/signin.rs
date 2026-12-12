@@ -308,6 +308,12 @@ async fn complete(
             return Err(finish_problem(app, operation, Outcome::Refused, Problem::Internal).await);
         }
     };
+    // Decide the cookie lifetime before insertion and the terminal audit.
+    // The store enforces the exact deadline even if the audit takes time.
+    let Some(max_age) = session_cookie_age(expires_at, Instant::now()) else {
+        tracing::warn!("the access token expired before the session could open");
+        return Err(finish_problem(app, operation, Outcome::Refused, Problem::SignInRefused).await);
+    };
     // The session is opened before the sign-in is audited: it is cheap,
     // in-memory, and reversible, so a browser that never receives it never
     // has an "ok" audit record made in its name. An audit failure
@@ -329,9 +335,6 @@ async fn complete(
     }
     rollback.disarm();
 
-    let max_age = expires_at
-        .saturating_duration_since(Instant::now())
-        .as_secs();
     let set_session = app
         .cookies
         .set(app.cookies.session, &session_cookie, max_age, "Strict");
@@ -346,6 +349,15 @@ async fn complete(
         .headers_mut()
         .append(header::SET_COOKIE, set_session);
     Ok(response)
+}
+
+fn session_cookie_age(expires_at: Instant, now: Instant) -> Option<u64> {
+    let remaining = expires_at.saturating_duration_since(now);
+    if remaining.is_zero() {
+        return None;
+    }
+    // Max-Age is in whole seconds and zero deletes the cookie.
+    Some(remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0))
 }
 
 /// Record a known sign-in outcome, with audit unavailability taking priority
@@ -374,6 +386,32 @@ mod tests {
     use crate::session::MAXIMUM_SESSIONS_PER_CITIZEN;
 
     const ID: &str = "3f6c8a3e-0b8e-4c52-9d0e-6a4f1c2b7d10";
+
+    #[test]
+    fn a_one_second_access_token_gets_a_live_session_cookie() {
+        let issued = Instant::now();
+        let deadline = issued + Duration::from_secs(1);
+        let max_age = session_cookie_age(deadline, issued + Duration::from_millis(1)).unwrap();
+        let cookies = crate::Cookies::for_mode(false);
+        let cookie = cookies.set(cookies.session, "session", max_age, "Strict");
+        assert!(cookie
+            .to_str()
+            .unwrap()
+            .split("; ")
+            .any(|part| part == "Max-Age=1"));
+    }
+
+    #[test]
+    fn session_cookie_age_refuses_elapsed_deadlines_and_rounds_live_seconds_up() {
+        let now = Instant::now();
+        let tick = Duration::from_nanos(1);
+        let second = Duration::from_secs(1);
+        assert_eq!(session_cookie_age(now, now + tick), None);
+        assert_eq!(session_cookie_age(now, now), None);
+        assert_eq!(session_cookie_age(now + tick, now), Some(1));
+        assert_eq!(session_cookie_age(now + second, now), Some(1));
+        assert_eq!(session_cookie_age(now + second + tick, now), Some(2));
+    }
 
     #[test]
     fn only_one_canonical_request_path_is_a_return_path() {

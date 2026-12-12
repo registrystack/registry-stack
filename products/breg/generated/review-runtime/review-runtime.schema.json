@@ -223,8 +223,29 @@
       "description": "The page's own request limits. It reads neither peer addresses nor\nforwarded headers, so it cannot tell one browser from another before\nsign-in: a per-client limit belongs at the edge proxy.",
       "properties": {
         "globalSignIn": {
-          "$ref": "#/$defs/RateLimitConfig",
-          "description": "One limit shared by everyone on the unauthenticated sign-in routes,\n`/signin` and `/signin/callback`. Default: 600 a minute, burst 120."
+          "additionalProperties": false,
+          "description": "One limit shared by everyone on the unauthenticated sign-in routes,\n`/signin` and `/signin/callback`. Default: 600 a minute, burst 120.",
+          "properties": {
+            "burst": {
+              "description": "Requests admitted at once before the average applies.",
+              "format": "uint32",
+              "maximum": 1000000,
+              "minimum": 2,
+              "type": "integer"
+            },
+            "requestsPerMinute": {
+              "description": "Requests admitted per minute, on average.",
+              "format": "uint32",
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "requestsPerMinute",
+            "burst"
+          ],
+          "type": "object"
         },
         "perCitizen": {
           "$ref": "#/$defs/RateLimitConfig",
@@ -353,7 +374,7 @@
           "description": "The most signed-in sessions the page holds at once. Default: 10000.",
           "format": "uint32",
           "maximum": 1000000,
-          "minimum": 1,
+          "minimum": 3,
           "type": "integer"
         },
         "signInLifetimeSeconds": {
