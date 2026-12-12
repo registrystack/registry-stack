@@ -121,6 +121,7 @@ enum CommandError {
     /// Source identifiers come from the reviewed bundle. Publisher metadata
     /// and filesystem paths stay out of the diagnostic.
     StaleExtracts(Vec<String>),
+    FutureExtract(String, DateTime<Utc>),
     /// The audit boundary refused, with the value-free cause it reported.
     ///
     /// It separates its causes because an out-of-range destination, a
@@ -154,6 +155,12 @@ impl fmt::Display for CommandError {
             Self::Cli(error) => fmt::Display::fmt(error, formatter),
             Self::Deployment(message, fault) => write!(formatter, "{message}: {fault}"),
             Self::Package(error) => fmt::Display::fmt(error, formatter),
+            Self::FutureExtract(profile, published_at) => write!(
+                formatter,
+                "extract {profile} has publishedAt {}, more than {} seconds ahead of the runtime clock",
+                published_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+                registry_adapter_engine::component::sqlite_extract::MAXIMUM_PUBLICATION_SKEW.num_seconds()
+            ),
             Self::StaleExtracts(sources) => write!(
                 formatter,
                 "bound extract is stale for source{} {}",
@@ -1226,6 +1233,12 @@ async fn prove_runtime_dependencies(
     let mut stale_sources = Vec::new();
     for (source_id, source) in &source_plans {
         if let Err(failure) = source.diagnose_extract_freshness(now) {
+            if let Some((profile, published_at)) = failure.future_publication() {
+                return Err(CommandError::FutureExtract(
+                    profile.to_owned(),
+                    published_at,
+                ));
+            }
             if failure.category() == PackSourceError::ExtractStale {
                 stale_sources.push(source_id.clone());
                 continue;
@@ -1332,6 +1345,12 @@ fn push_dependency_error(check: &mut OfflineCheck, error: CommandError) {
             "evidence.deployment.package-refused",
             error.naming_root_as("package.root").to_string(),
             "Deploy the whole package directory `evidencectl package` built, unchanged.",
+        ),
+        future @ CommandError::FutureExtract(..) => unavailable(
+            check,
+            "evidence.deployment.future-extract",
+            future.to_string(),
+            "Check the publisher and runtime clocks, republish the extract with the correct publishedAt and restart Evidence.",
         ),
         CommandError::StaleExtracts(sources) => unavailable(
             check,

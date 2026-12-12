@@ -1374,8 +1374,8 @@ fn valid_polygon_position(
     bounds: Option<[f64; 4]>,
 ) -> Option<(f64, f64)> {
     let values = value.as_array().filter(|values| values.len() == 2)?;
-    let longitude = polygon_coordinate(&values[0], precision, -180.0, 180.0)?;
-    let latitude = polygon_coordinate(&values[1], precision, -90.0, 90.0)?;
+    let longitude = coordinate(&values[0], precision, -180.0, 180.0)?;
+    let latitude = coordinate(&values[1], precision, -90.0, 90.0)?;
     if bounds.is_some_and(|[west, south, east, north]| {
         longitude < west || longitude > east || latitude < south || latitude > north
     }) {
@@ -1384,16 +1384,10 @@ fn valid_polygon_position(
     Some((longitude, latitude))
 }
 
-fn polygon_coordinate(value: &Value, precision: u64, minimum: f64, maximum: f64) -> Option<f64> {
+// Display on f64 keeps small JSON numbers in decimal notation for the precision check.
+fn coordinate(value: &Value, precision: u64, minimum: f64, maximum: f64) -> Option<f64> {
     let value = value.as_f64()?;
     coordinate_text(&value.to_string(), precision, minimum, maximum)
-}
-
-fn coordinate(value: &Value, precision: u64, minimum: f64, maximum: f64) -> Option<f64> {
-    value
-        .is_number()
-        .then(|| coordinate_text(&value.to_string(), precision, minimum, maximum))
-        .flatten()
 }
 
 fn coordinate_text(value: &str, precision: u64, minimum: f64, maximum: f64) -> Option<f64> {
@@ -1871,21 +1865,29 @@ mod tests {
     }
 
     #[test]
+    fn point_validates_near_zero_coordinates() {
+        let point = json!({"type":"Point","coordinates":[0.000000001,-0.000000001]});
+        let contract = |precision| json!({"type":"crs84-point","precision":precision});
+        assert!(!valid_action_input(&point, &contract(8), None));
+        let outside = json!({"type":"Point","coordinates":[0.000000001,91]});
+        assert!(!valid_action_input(&outside, &contract(9), None));
+        assert!(valid_action_input(&point, &contract(9), None));
+    }
+
+    #[test]
     fn polygon_precision_nine_accepts_near_zero_coordinates() {
-        let coordinate = json!(0.000000001);
-        assert!(coordinate.to_string().contains('e'));
-        assert!(valid_action_input(
-            &json!({"type":"Polygon","coordinates":[[
-                [0.000000001,0.000000001],
-                [0.000000002,0.000000001],
-                [0.000000002,0.000000002],
-                [0.000000001,0.000000001]
-            ]]}),
-            &json!({
-                "type":"crs84-polygon", "precision":9, "maximumPositions":4
-            }),
-            None,
-        ));
+        let mut polygon = json!({"type":"Polygon","coordinates":[[
+            [0.000000001,0.000000001],
+            [0.000000002,0.000000001],
+            [0.000000002,0.000000002],
+            [0.000000001,0.000000001]
+        ]]});
+        let contract =
+            |precision| json!({"type":"crs84-polygon","precision":precision,"maximumPositions":4});
+        assert!(valid_action_input(&polygon, &contract(9), None));
+        assert!(!valid_action_input(&polygon, &contract(8), None));
+        polygon["coordinates"][0][1][1] = json!(91);
+        assert!(!valid_action_input(&polygon, &contract(9), None));
     }
 
     #[test]

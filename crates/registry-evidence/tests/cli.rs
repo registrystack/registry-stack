@@ -1302,6 +1302,28 @@ fn check_accepts_the_lock_free_form_only_with_the_dependency_check() {
 
 #[test]
 fn check_refuses_an_already_stale_bound_extract_with_only_the_governed_source() {
+    let output = check_extract_publication("2000-01-01T00:00:00Z");
+    assert_one_check_error(
+        &output,
+        3,
+        "evidence.deployment.stale-extract",
+        "bound extract is stale for source licence-register",
+    );
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("2000-01-01"));
+}
+
+#[test]
+fn check_refuses_a_future_extract_with_its_profile_publication_time_and_skew() {
+    let output = check_extract_publication("2999-01-01T00:00:00Z");
+    assert_one_check_error(
+        &output,
+        3,
+        "evidence.deployment.future-extract",
+        "extract licence-register-extract has publishedAt 2999-01-01T00:00:00Z, more than 600 seconds ahead of the runtime clock",
+    );
+}
+
+fn check_extract_publication(published_at: &str) -> Output {
     let root = tempfile::tempdir().expect("temporary deployment");
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../products/evidence/reference/request-adapter/deployment-projects/sqlite-extract-evidence",
@@ -1335,7 +1357,7 @@ fn check_refuses_an_already_stale_bound_extract_with_only_the_governed_source() 
         .pointer("/common/extract")
         .and_then(serde_json::Value::as_str)
         .expect("fixture carries extract seed")
-        .replacen("2026-08-01T00:00:00Z", "2000-01-01T00:00:00Z", 1);
+        .replacen("2026-08-01T00:00:00Z", published_at, 1);
     let extract_path = root.path().join("licence-register.sqlite");
     rusqlite::Connection::open(&extract_path)
         .expect("create extract")
@@ -1384,16 +1406,10 @@ fn check_refuses_an_already_stale_bound_extract_with_only_the_governed_source() 
     set_tree_mode(&bundle, 0o755, 0o644);
     fs::set_permissions(&runtime_path, fs::Permissions::from_mode(0o644)).expect("unseal runtime");
     fs::set_permissions(&extract_path, fs::Permissions::from_mode(0o644)).expect("unseal extract");
-    assert_one_check_error(
-        &output,
-        3,
-        "evidence.deployment.stale-extract",
-        "bound extract is stale for source licence-register",
-    );
     let diagnostic = String::from_utf8_lossy(&output.stderr);
-    assert!(!diagnostic.contains("2000-01-01"));
     assert!(!diagnostic.contains("2026-08-01-licence-register"));
     assert!(!diagnostic.contains(extract_path.to_string_lossy().as_ref()));
+    output
 }
 
 #[test]

@@ -199,6 +199,9 @@ pub const EVALUATION_PARAMETER: &str = "evidence_now";
 const MAXIMUM_METADATA_FIELD_BYTES: usize = 1024;
 const MAXIMUM_METADATA_BYTES: usize = 20 * 1024;
 
+/// Maximum publisher clock lead allowed by the Evidence extract profile.
+pub const MAXIMUM_PUBLICATION_SKEW: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+
 /// Value-free failures at the extract boundary.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 pub enum SqliteExtractError {
@@ -208,6 +211,8 @@ pub enum SqliteExtractError {
     InvalidMetadata,
     #[error("the extract exceeds its permitted age")]
     Stale,
+    #[error("the extract publication time exceeds the allowed clock skew")]
+    Future,
     #[error("the extract statement parameters are invalid")]
     InvalidParameters,
     #[error("the extract statement was refused: {0:?}")]
@@ -220,7 +225,7 @@ impl SqliteExtractError {
     pub const fn code(self) -> &'static str {
         match self {
             Self::InvalidPlan => "adapter.sqlite.statement-refused",
-            Self::InvalidMetadata => "adapter.sqlite.extract-unavailable",
+            Self::InvalidMetadata | Self::Future => "adapter.sqlite.extract-unavailable",
             Self::Stale => "adapter.sqlite.extract-stale",
             Self::InvalidParameters => "adapter.sqlite.statement-parameter",
             Self::Statement(kind) => match kind {
@@ -384,14 +389,20 @@ impl SqliteExtractSource {
         })
     }
 
-    /// Apply the same inclusive, whole-second publication-age rule as the
-    /// extract publisher contract. Future publication dates are a publisher
-    /// policy question and are not silently reinterpreted as stale data.
+    pub(crate) fn published_at(&self) -> DateTime<Utc> {
+        self.published_at
+    }
+
+    /// Apply inclusive bounds on publisher clock lead and publication age.
     pub fn validate_age(
         &self,
         evaluation_instant: DateTime<Utc>,
     ) -> Result<(), SqliteExtractError> {
-        let age = (evaluation_instant - self.published_at).num_seconds();
+        let elapsed = evaluation_instant - self.published_at;
+        if elapsed < -MAXIMUM_PUBLICATION_SKEW {
+            return Err(SqliteExtractError::Future);
+        }
+        let age = elapsed.num_seconds();
         let maximum = i64::try_from(self.maximum_age.as_secs()).unwrap_or(i64::MAX);
         if age > maximum {
             return Err(SqliteExtractError::Stale);

@@ -654,6 +654,7 @@ pub enum EvidenceReadinessError {
 #[derive(Clone, Eq, PartialEq)]
 pub struct EvidenceSqliteFault {
     artifact: String,
+    future_publication: Option<chrono::DateTime<chrono::Utc>>,
     cause: crate::component::sqlite_extract::SqliteExtractError,
 }
 
@@ -665,6 +666,7 @@ impl EvidenceSqliteFault {
     ) -> Self {
         Self {
             artifact: artifact.to_owned(),
+            future_publication: None,
             cause,
         }
     }
@@ -679,6 +681,7 @@ impl EvidenceSqliteFault {
         let extract_artifact = matches!(
             cause,
             SqliteExtractError::InvalidMetadata
+                | SqliteExtractError::Future
                 | SqliteExtractError::Stale
                 | SqliteExtractError::Statement(
                     ErrorKind::DatabaseUnavailable
@@ -697,8 +700,15 @@ impl EvidenceSqliteFault {
                 plan.statement_artifact()
             }
             .to_owned(),
+            future_publication: None,
             cause,
         }
+    }
+
+    /// Only operator preflight retains the parsed future publication time.
+    #[must_use]
+    pub fn future_publication(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.future_publication
     }
 
     /// The reviewed statement artifact or governed extract-profile identifier.
@@ -1541,10 +1551,13 @@ impl EvidenceProgram {
         let sources = self.prepare_sqlite_sources_for_operator()?;
         for (endpoint, source) in sources.iter() {
             source.validate_age(evaluation_instant).map_err(|cause| {
-                self.sqlite_fault(endpoint, cause).map_or(
-                    EvidenceReadinessError::Endpoint,
-                    EvidenceReadinessError::Sqlite,
-                )
+                let Some(mut fault) = self.sqlite_fault(endpoint, cause) else {
+                    return EvidenceReadinessError::Endpoint;
+                };
+                if cause == crate::component::sqlite_extract::SqliteExtractError::Future {
+                    fault.future_publication = Some(source.published_at());
+                }
+                EvidenceReadinessError::Sqlite(fault)
             })?;
         }
         Ok(())

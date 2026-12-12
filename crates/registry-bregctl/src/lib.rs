@@ -20710,6 +20710,10 @@ fn an_unmarked_v1_seal_directs_apply_and_plan_to_the_v0551_bridge() {
             let report = lifecycle_failure(command, error);
             let diagnostic = &report.diagnostics[0];
             assert_eq!(diagnostic.code, "apply.package.predecessor-unreadable");
+            assert!(diagnostic.message.contains("one release at a time"));
+            assert!(diagnostic
+                .message
+                .contains("#recover-retained-breg-state-with-v0551"));
             assert_eq!(diagnostic.path, path);
             assert!(
                 diagnostic
@@ -20860,6 +20864,43 @@ fn package_derivation_refuses_with_build_guidance_and_preserves_integrity_refusa
             SuggestedAction::VerifyPackageIntegrity
         );
         assert!(diagnostic.message.contains("release line that sealed it"));
+        assert!(diagnostic.message.contains("one release at a time"));
+        assert!(diagnostic
+            .message
+            .contains("build and activate a successor"));
+        assert!(diagnostic
+            .message
+            .contains("#upgrade-a-retained-breg-database"));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn predecessor_refusals_preserve_recovery_across_baseline_and_verify_commands() {
+    for (prefix, report) in [
+        (
+            "package.baseline",
+            baseline_package_failure("package", PackageError::PredecessorUnreadable),
+        ),
+        (
+            "diff.baseline",
+            package_diff_failure(PackageError::PredecessorUnreadable),
+        ),
+        (
+            "verify.package",
+            inspection_failure(
+                "verify",
+                "verify",
+                RuntimePackageInspectionError::Package(PackageError::PredecessorUnreadable),
+            ),
+        ),
+    ] {
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(diagnostic.code, format!("{prefix}.predecessor-unreadable"));
+        assert!(diagnostic.message.contains("one release at a time"));
+        assert!(diagnostic
+            .message
+            .contains("build and activate a successor"));
     }
 }
 
