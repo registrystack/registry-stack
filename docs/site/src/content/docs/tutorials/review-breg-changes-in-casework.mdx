@@ -130,9 +130,12 @@ caseworkctl package "$casework_project" --output ./paired-casework-package
 
 The check compares the context contract and its exact schema bytes. It proves the projects agree,
 not that either service is reachable. Rebuild and recheck whenever the registry package changes.
+When BReg metadata identifies one reviewer profile, the check also refuses it unless it can read
+every required review-context field.
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_pair.rs, compare;
     crates/registry-caseworkctl/src/lib.rs, against_breg_package;
+    crates/registry-caseworkctl/tests/provider_projection.rs,
     crates/registry-caseworkctl/src/project.rs. */}
 
 ## Create a policy for another Action

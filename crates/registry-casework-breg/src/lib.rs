@@ -16,8 +16,18 @@ use registry_platform_httputil::{
     TokenProvider, UpstreamSubjectToken,
 };
 pub use served::{unserved_capabilities, SERVED_CAPABILITIES};
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
 use url::Url;
+
+// Keys enter only after an exact caller-filtered metadata match. The set is
+// therefore bounded by configured ReviewPolicy IDs crossed with BReg profiles
+// that expose this Action's get-review-context grant. It never evicts, so a
+// recreated provider cannot repeat an already emitted process-lifetime warning.
+static SOURCE_PROJECTION_WARNINGS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
 
 struct DelegatedDisplayExchange {
     token_endpoint: Url,
@@ -138,6 +148,7 @@ impl std::fmt::Debug for DelegatedDisplayExchange {
 
 pub struct BregContextProvider {
     id: String,
+    review_policy_ids: Vec<String>,
     export: BregContextExport,
     client: BaseRegistryClient,
     session_reads: Option<(BaseRegistryClient, String)>,
@@ -157,6 +168,7 @@ impl BregContextProvider {
             return Err(ReviewContextError::Invalid);
         }
         Ok(Self {
+            review_policy_ids: vec![id.clone()],
             id,
             export,
             client,
@@ -165,6 +177,12 @@ impl BregContextProvider {
             task_grant_profile: None,
             delegated_display_exchange: None,
         })
+    }
+    /// Attach the compiled review policies that select this context provider.
+    #[must_use]
+    pub fn with_review_policy_ids(mut self, review_policy_ids: Vec<String>) -> Self {
+        self.review_policy_ids = review_policy_ids;
+        self
     }
     fn with_delegated_display_exchange(mut self, exchange: DelegatedDisplayExchange) -> Self {
         self.delegated_display_exchange = Some(exchange);
@@ -246,11 +264,75 @@ impl BregContextProvider {
         // The reply binds the exported context contract, independently of unrelated
         // changes to the registry package.
         if display {
-            metadata.select_proposal_review_context(profile, &self.export.action_id)
+            let binding = metadata
+                .select_proposal_review_context(profile, &self.export.action_id)
+                .map_err(|_| ReviewContextError::Concealed)?;
+            if let Some(descriptor) = metadata.proposal_actions().iter().find(|descriptor| {
+                descriptor.access_profile() == profile
+                    && descriptor.action_identifier() == self.export.action_id
+                    && descriptor
+                        .operations()
+                        .iter()
+                        .any(|operation| operation == "get-review-context")
+            }) {
+                self.warn_on_source_projection_mismatch(
+                    descriptor.access_profile(),
+                    descriptor.readable_context_fields(),
+                );
+            }
+            Ok(binding)
         } else {
             metadata.select_proposal_review_status(profile, &self.export.action_id)
         }
         .map_err(|_| ReviewContextError::Concealed)
+    }
+
+    fn warn_on_source_projection_mismatch(
+        &self,
+        matched_profile: &str,
+        readable_context_fields: &[String],
+    ) {
+        let Some(required) = self
+            .export
+            .schema
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+        else {
+            return;
+        };
+        let missing = required
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|name| !readable_context_fields.iter().any(|field| field == name))
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            return;
+        }
+
+        let warned = SOURCE_PROJECTION_WARNINGS.get_or_init(|| Mutex::new(BTreeSet::new()));
+        let mut warned = warned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let newly_observed = self
+            .review_policy_ids
+            .iter()
+            .filter(|policy| warned.insert(((*policy).clone(), matched_profile.to_owned())))
+            .collect::<Vec<_>>();
+        drop(warned);
+        if newly_observed.is_empty() {
+            return;
+        }
+        let missing_fields = missing.join(",");
+        for policy in newly_observed {
+            tracing::warn!(
+                source_projection_mismatch = true,
+                review_policy = policy.as_str(),
+                access_profile = matched_profile,
+                action = self.export.action_id.as_str(),
+                missing_fields = missing_fields.as_str(),
+                "A source profile cannot supply all required display fields. Compare the paired display schema with the Action's readableContextFields."
+            );
+        }
     }
 
     async fn read_bound(
@@ -854,6 +936,7 @@ mod version_tests {
     fn projection_provider(schema: serde_json::Value) -> BregContextProvider {
         BregContextProvider {
             id: "provider".into(),
+            review_policy_ids: vec!["policy".into()],
             export: BregContextExport {
                 api_version: DESCRIPTION_API_VERSION.into(),
                 kind: DESCRIPTION_KIND.into(),

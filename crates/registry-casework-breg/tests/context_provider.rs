@@ -4,7 +4,11 @@ use registry_casework_breg::*;
 use registry_casework_core::*;
 use registry_platform_config::sha256_uri;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
+use tracing::instrument::WithSubscriber;
 use wiremock::{
     matchers::{body_json, header, method, path, query_param},
     Mock, MockServer, ResponseTemplate,
@@ -30,6 +34,41 @@ fn export() -> BregContextExport {
         },
         schema,
         schema_bytes,
+    }
+}
+
+#[derive(Clone, Default)]
+struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
+
+impl CapturedLogs {
+    fn lines(&self) -> Vec<Value> {
+        let text =
+            String::from_utf8(self.0.lock().expect("log buffer").clone()).expect("logs are UTF-8");
+        text.lines()
+            .map(|line| serde_json::from_str(line).expect("captured log line is JSON"))
+            .collect()
+    }
+}
+
+impl io::Write for CapturedLogs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::other("log buffer poisoned"))?
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for CapturedLogs {
+    type Writer = Self;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        self.clone()
     }
 }
 
@@ -760,6 +799,140 @@ async fn display_fields_must_match_the_exported_schema() {
 
 #[path = "support/peer_version.rs"]
 mod peer_version;
+
+async fn projection_warning_run(
+    readable_context_fields: &[&str],
+) -> (Vec<usize>, Vec<usize>, Vec<Value>) {
+    let server = MockServer::start().await;
+    let export = export();
+    let identity = identity(&export);
+    let profile = "profile-canary";
+    let token = "token-canary";
+    let client = BaseRegistryClient::new(
+        BaseRegistryClientConfig::new_without_peer_policy(server.uri().parse().unwrap())
+            .with_token_provider(Arc::new(StaticToken::new("status-bearer").unwrap())),
+    )
+    .unwrap();
+    let provider = BregContextProvider::new(
+        "provider-canary".into(),
+        export.clone(),
+        client,
+        "status".into(),
+    )
+    .unwrap()
+    .with_review_policy_ids(vec!["address-review".into(), "address-appeal".into()]);
+    Mock::given(method("GET"))
+        .and(path("/v1/registry"))
+        .and(query_param("accessProfile", profile))
+        .and(header("authorization", format!("Bearer {token}")))
+        .respond_with(response(json!({
+            "metadataVersion":"2","id":"registry","version":"1","revision":DIGEST,
+            "recordTypes":[],"operations":[],"proposals":{
+                "method":"GET","path":"/v1/proposals","accessProfiles":[],
+                "get":{"method":"GET","path":"/v1/proposals/{proposal_id}","accessProfiles":[]},
+                "actions":[{
+                    "actionId":"correct-address","accessProfile":profile,
+                    "operations":["get-review-context"],"readableInputs":[],
+                    "readableContextFields":readable_context_fields
+                }]
+            }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/proposals/review-context"))
+        .and(query_param("accessProfile", profile))
+        .and(header("authorization", format!("Bearer {token}")))
+        .respond_with(response(json!({"items":[{
+            "id":identity.subject.id,"status":"visible","context":{
+                "id":identity.subject.id,"actionId":"correct-address","actionRevision":DIGEST,
+                "submissionVersion":1,"revision":1,"effectDigest":DIGEST,
+                "subject":{"source":"source","subjectType":"proposal","id":identity.subject.id,
+                    "version":"1","digest":DIGEST},
+                "context":{"reference":"native-proposal","contract":identity.contract.clone(),
+                    "fields":{"reference":"applicant-canary"}},
+                "reviewable":true
+            }
+        }]})))
+        .mount(&server)
+        .await;
+
+    let writer = CapturedLogs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer(writer.clone())
+        .finish();
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let mut request_counts = Vec::new();
+    let mut log_counts = Vec::new();
+    async {
+        let empty = provider
+            .human_display_batch(&[], profile, EphemeralCredential::new(token))
+            .await;
+        assert!(empty.is_empty());
+        request_counts.push(server.received_requests().await.unwrap().len());
+        log_counts.push(writer.lines().len());
+        for _ in 0..3 {
+            let observations = provider
+                .human_display_batch(
+                    std::slice::from_ref(&identity),
+                    profile,
+                    EphemeralCredential::new(token),
+                )
+                .await;
+            assert_eq!(observations.len(), 1);
+            assert_eq!(
+                observations[0].as_ref().unwrap().fields["reference"],
+                "applicant-canary"
+            );
+            request_counts.push(server.received_requests().await.unwrap().len());
+            log_counts.push(writer.lines().len());
+        }
+    }
+    .with_subscriber(dispatch)
+    .await;
+    (request_counts, log_counts, writer.lines())
+}
+
+#[tokio::test]
+async fn display_projection_mismatch_warns_once_without_changing_reads_or_disclosure() {
+    let (matching_requests, matching_log_counts, matching_logs) =
+        projection_warning_run(&["reference"]).await;
+    let (mismatch_requests, mismatch_log_counts, mismatch_logs) = projection_warning_run(&[]).await;
+    let (recreated_requests, recreated_log_counts, recreated_logs) =
+        projection_warning_run(&[]).await;
+
+    assert_eq!(matching_requests, vec![0, 2, 4, 6]);
+    assert_eq!(mismatch_requests, matching_requests);
+    assert_eq!(recreated_requests, matching_requests);
+    assert_eq!(matching_log_counts, vec![0, 0, 0, 0]);
+    assert_eq!(mismatch_log_counts, vec![0, 2, 2, 2]);
+    assert_eq!(recreated_log_counts, vec![0, 0, 0, 0]);
+    assert!(matching_logs.is_empty());
+    assert!(recreated_logs.is_empty());
+    assert_eq!(mismatch_logs.len(), 2);
+    for (log, policy) in mismatch_logs
+        .iter()
+        .zip(["address-review", "address-appeal"])
+    {
+        assert_eq!(log["level"], "WARN");
+        assert_eq!(
+            log["fields"],
+            json!({
+                "message":"A source profile cannot supply all required display fields. Compare the paired display schema with the Action's readableContextFields.",
+                "source_projection_mismatch":true,
+                "review_policy":policy,
+                "access_profile":"profile-canary",
+                "action":"correct-address",
+                "missing_fields":"reference"
+            })
+        );
+    }
+    let serialized = serde_json::to_string(&mismatch_logs).unwrap();
+    for canary in ["applicant-canary", ID, "provider-canary", "token-canary"] {
+        assert!(!serialized.contains(canary), "log leaked {canary}");
+    }
+}
 
 #[tokio::test]
 async fn batch_reuses_caller_metadata_but_rechecks_each_subject_and_each_invocation() {

@@ -1873,25 +1873,33 @@ pub(super) fn add(
 
     if project.exists() {
         let provider_id = existing_agreement(project, pattern, &plan, &export)?;
-        let mut check = confirmed(
+        let check = confirmed(
             crate::project::check(project, false, false)?,
             "caseworkctl check",
         )?;
         let runtime_path = project.join("runtime.example.yaml");
-        if runtime_path.is_file() {
-            check = crate::project::check_runtime_config(
+        let (check, sessions) = if runtime_path.is_file() {
+            crate::project::check_runtime_config(
                 project,
                 &runtime_path,
                 false,
                 deny_runtime_warnings,
                 Ok(check),
                 declared,
-            )?;
-        }
+            )?
+        } else {
+            (check, BTreeMap::new())
+        };
         ensure_policy_binding(project, &plan)?;
         let pairing = breg_package
             .map(|package| {
-                crate::provider_pair::compare(project, package, Some(&provider_id), bregctl)
+                crate::provider_pair::compare(
+                    project,
+                    package,
+                    Some(&provider_id),
+                    bregctl,
+                    &sessions,
+                )
             })
             .transpose()?;
         let mut package = breg_package
@@ -1970,7 +1978,7 @@ pub(super) fn add(
     )?;
     let staged_runtime = std::path::absolute(staged_project.join("runtime.example.yaml"))?;
     let destination_runtime = std::path::absolute(project.join("runtime.example.yaml"))?;
-    let runtime_check = crate::project::check_runtime_config(
+    let (runtime_check, sessions) = crate::project::check_runtime_config(
         &staged_project,
         &staged_runtime,
         false,
@@ -2008,7 +2016,13 @@ pub(super) fn add(
             crate::project::check(&staged_project, false, false)?,
             "caseworkctl check",
         )?;
-        crate::provider_pair::compare(&staged_project, package, Some(&provider_id), bregctl)?;
+        crate::provider_pair::compare(
+            &staged_project,
+            package,
+            Some(&provider_id),
+            bregctl,
+            &sessions,
+        )?;
         Some(paired)
     } else {
         None
@@ -2121,7 +2135,7 @@ mod tests {
         ] {
             fs::write(
                 root.join(format!("{name}.json")),
-                serde_json::to_vec(&json!({"ok":true,"explanation":explanation})).unwrap(),
+                serde_json::to_vec(&json!({"ok":true,"command":"explain","packageDigest":package.map(|p| p.0),"explanation":explanation})).unwrap(),
             )
             .unwrap();
         }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use clap::{Arg, Command};
-use registry_casework_core::ReviewContextProvider;
+use registry_casework_core::{ReviewContextPolicy, ReviewContextProvider};
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_config::{
     DeclaredPosture, Posture, SecretError, SecretReference, SecretResolver,
@@ -560,6 +560,16 @@ pub fn build_context_providers(
             .as_deref()
             .and_then(|path| package.context_export(path))
             .ok_or_else(|| RuntimeError::ContextProviderConfiguration(provider.id.clone()))?;
+        let review_policy_ids = project
+            .review_policies
+            .iter()
+            .filter_map(|review_policy| match &review_policy.context {
+                ReviewContextPolicy::CurrentSource {
+                    provider: selected, ..
+                } if selected == &provider.id => Some(review_policy.id.clone()),
+                ReviewContextPolicy::Submitted | ReviewContextPolicy::CurrentSource { .. } => None,
+            })
+            .collect();
         let built = registry_casework_breg::build_provider(
             binding,
             provider,
@@ -567,6 +577,7 @@ pub fn build_context_providers(
             secrets,
             posture,
         )
+        .map(|built| built.with_review_policy_ids(review_policy_ids))
         .map_err(|_| RuntimeError::ContextProviderConfiguration(provider.id.clone()))?;
         providers.push(Arc::new(built));
     }

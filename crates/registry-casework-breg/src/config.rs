@@ -300,6 +300,15 @@ const RESOURCE_URI_RULE: &str =
     "the resource must be one absolute URI without a fragment or userinfo";
 
 impl BregBinding {
+    /// The profile chosen by session transport, if the operator fixed one.
+    pub fn session_profile(&self) -> Option<&str> {
+        let reads = self.human_source_reads.as_ref()?;
+        match reads.mode {
+            HumanSourceReadMode::Session => reads.access_profile.as_deref(),
+            HumanSourceReadMode::Pair => None,
+        }
+    }
+
     fn session_read_settings(&self) -> Result<Option<(&str, &str)>, BindingRefusal> {
         let Some(reads) = &self.human_source_reads else {
             return Ok(None);

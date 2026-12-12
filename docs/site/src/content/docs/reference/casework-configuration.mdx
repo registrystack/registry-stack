@@ -404,10 +404,13 @@ BReg authorises the profile, subject and disclosure in both modes.
 
 The compiled Casework policy pins the producer's context contract and vendored schema; the verified package also includes the provider's exported description.
 `caseworkctl check --against-breg-package` compares that export with a checked native BReg package offline.
+When the offline inputs identify one reviewer profile, the check refuses that profile unless it can
+read every required review-context field.
 Rotate transport credentials by updating their secret references without changing the policy.
 A changed BReg context contract needs a new export, schema pin and Casework package.
 
 {/* Evidence: crates/registry-caseworkctl/src/lib.rs against_breg_package;
+    crates/registry-caseworkctl/tests/provider_projection.rs,
     crates/registry-casework-core/src/http.rs registry-source-profile;
     crates/registry-casework/src/http/source_credentials.rs boundary;
     crates/registry-casework-breg/src/lib.rs human_display */}

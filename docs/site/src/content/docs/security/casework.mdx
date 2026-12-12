@@ -251,6 +251,13 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   This is accepted: the caller is authenticated staff, ids are random UUIDs, and the response
   reveals the context mode only.
   Casework sends the verified source bearer to BReg for each pair-mode human read.
+  Casework checks required fields against the selected BReg profile metadata only when it has a
+  candidate task to read.
+  If the metadata shows a mismatch, Casework logs one warning per policy/profile pair during
+  the process lifetime. The warning names the review policy, BReg access profile, Action and
+  missing required fields. It includes no field values, task IDs or record IDs.
+  This profile-level warning is a live backstop.
+  Use the offline provider check as the guarantee when its inputs identify one reviewer profile.
   Credentials are redacted, zeroised and dropped with the request, with no cross-call cache or
   durable recovery capture.
   This is two independently authorised credentials for one existing human, not delegation,
@@ -264,9 +271,16 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
       crates/registry-casework/src/http/source_credentials.rs, admit, guarded_target,
       a_head_is_held_to_source_authorization_as_its_get_is,
       verified_provider_handles_do_not_forward_casework_or_mix_invocations;
-      crates/registry-casework/src/http.rs, reject_retired_profile_headers, split_access_profile_query;
+      crates/registry-casework/src/review/inbox.rs,
+      crates/registry-casework/src/runtime.rs, build_context_providers,
+      crates/registry-casework-breg/src/lib.rs,
+      crates/registry-casework-breg/tests/context_provider.rs,
+      display_projection_mismatch_warns_once_without_changing_reads_or_disclosure,
+      crates/registry-casework/src/http.rs, reject_retired_profile_headers, split_access_profile_query,
       crates/registry-casework/tests/access_profile_selection.rs,
-      a_retired_profile_header_answers_400_request_invalid. */}
+      a_retired_profile_header_answers_400_request_invalid,
+      crates/registry-casework/tests/review_http.rs,
+      source_projection_warning_changes_no_inbox_response_or_source_read_count. */}
 - Casework counts every refused request by the check that refused it, in
   `casework_request_refusals_total{check}` on the private metrics listener
   ([metrics](../../operate/casework/#scrape-metrics-and-the-running-version)).

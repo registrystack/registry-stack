@@ -12,11 +12,21 @@ standards_referenced: []
 ---
 
 Use this contract when you consume the explanations that `bregctl` produces for a Base Registry
-Engine (BReg) project. `bregctl --format json explain <subject> <project>` writes a `BRegCtlReport` whose `explanation`
-member is a separately versioned document. `bregctl` inserts the subject's `apiVersion` and `kind`
-after it serialises the explanation. The report keeps its own `breg/ctl-report/v1alpha1` version.
+Engine (BReg) project or verified package.
+`bregctl --format json explain <subject> <project>` writes a `BRegCtlReport`.
+Its `explanation` member is a separately versioned document.
+`bregctl` inserts the subject's `apiVersion` and `kind` after it serialises the explanation.
+The report keeps its own `breg/ctl-report/v1alpha1` version.
 
-{/* Evidence: crates/registry-bregctl/src/lib.rs, explain_envelope;
+For Access v2, `bregctl --format json explain access --package DIR` verifies and reads the package
+instead. You cannot pass both `PROJECT` and `--package`. The outer report includes the verified
+`packageDigest`, and the `explanation` member keeps the same Access v2 contract.
+
+{/* Evidence: crates/registry-bregctl/src/lib.rs, ExplainArgs, explain_envelope,
+    crates/registry-bregctl/tests/cli.rs,
+    explain_access_accepts_a_verified_package_and_matches_the_project_report,
+    explain_access_refuses_a_tampered_package_before_rendering,
+    explain_package_refuses_conflicting_sources_and_incompatible_options,
     crates/registry-bregctl/tests/explain_contract.rs. */}
 
 ## Subjects and formats
@@ -40,8 +50,9 @@ name in lowercase kebab-case. For example, the model format is
 `id.registrystack.org/formats/breg/model-explanation/v2`.
 
 `lifecycle` accepts no project and describes the engine-owned Proposal state machine. Every other
-subject requires a project. `proposals` returns the same source-free Action definitions as
-`actions`, filtered to Proposal execution.
+subject requires a project, except package-backed `access`.
+`proposals` returns the same source-free Action definitions as `actions`, filtered to Proposal
+execution.
 
 {/* Evidence: products/breg/contracts/explain/ModelExplanation.schema.json;
     crates/registry-breg/tests/native_inspection_inventory.rs;

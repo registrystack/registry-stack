@@ -847,26 +847,25 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
                 return project::check_review_package(&args.project, provider);
             }
             let require_package_closure = args.require_package_closure || args.production;
-            let mut result = if args.runtime_config.is_some() {
-                project::check(&args.project, require_package_closure, false)
-            } else {
-                project::check_with_acceptances(
-                    &args.project,
-                    require_package_closure,
-                    args.deny_warnings,
-                )
-            };
-            if let Some(runtime) = args.runtime_config {
-                result = project::check_runtime_config(
+            let (mut report, sessions) = if let Some(runtime) = args.runtime_config {
+                project::check_runtime_config(
                     &args.project,
                     &runtime,
                     args.environment,
                     args.deny_warnings,
-                    result,
+                    project::check(&args.project, require_package_closure, false),
                     posture(),
-                );
-            }
-            let mut report = result?;
+                )?
+            } else {
+                (
+                    project::check_with_acceptances(
+                        &args.project,
+                        require_package_closure,
+                        args.deny_warnings,
+                    )?,
+                    Default::default(),
+                )
+            };
             if let Some(package) = args.against_breg_package {
                 let bregctl = bregctl_binary(args.bregctl_bin.as_deref())?;
                 report["bregPackage"] = provider_pair::compare(
@@ -874,6 +873,7 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
                     &package,
                     args.provider_id.as_deref(),
                     &bregctl,
+                    &sessions,
                 )?;
             }
             Ok(report)

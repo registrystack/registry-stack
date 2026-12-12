@@ -21,9 +21,10 @@ use registry_breg::fixtures::{
     validate_fixture_journeys, validate_schema_test_receipt_for_package,
 };
 use registry_breg::package::{
-    load_predecessor_package, prepare_package, PackageBuildRequest, PackageFileRole,
-    PackageLoadContext, PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile,
-    PreparedPackage, FIXTURE_JOURNEYS_PATH, MAX_PACKAGE_SOURCE_FILE_BYTES,
+    load_predecessor_package, prepare_package, prepare_package_with_project_assets,
+    PackageBuildRequest, PackageFileRole, PackageLoadContext, PackageMigrationPlanInput,
+    PackageModuleSource, PackageSourceFile, PreparedPackage, FIXTURE_JOURNEYS_PATH,
+    MAX_PACKAGE_SOURCE_FILE_BYTES,
 };
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::package::{write_sum_file, PackageLimits};
@@ -1789,6 +1790,178 @@ fn access_review_example_explains_simulates_and_refuses_footguns_without_live_da
     assert!(bregctl(&["check", path, "--deny-warnings"])
         .status
         .success());
+}
+
+fn facility_package_fixture() -> (TestProject, PathBuf, String) {
+    let directory = TestProject::from_registry_source(include_bytes!(
+        "../../../products/breg/examples/facility/registry.yaml"
+    ));
+    let prepared =
+        prepare_package_with_project_assets(
+            PackageBuildRequest {
+                from_package_digest: None,
+                compiler_source_revision: "facility-registry-0.1.0".to_owned(),
+                schema_fingerprint:
+                    "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+                        .to_owned(),
+                project: PackageSourceFile {
+                    path: "source/registry.yaml".to_owned(),
+                    bytes: include_bytes!("../../../products/breg/examples/facility/registry.yaml")
+                        .to_vec(),
+                },
+                modules: Vec::new(),
+                fixture_journeys: PackageSourceFile {
+                    path: FIXTURE_JOURNEYS_PATH.to_owned(),
+                    bytes: include_bytes!(
+                        "../../../products/breg/examples/facility/tests/journeys.yaml"
+                    )
+                    .to_vec(),
+                },
+                migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+            },
+            vec![PackageSourceFile {
+                path: "plans/correct-address.rhai".to_owned(),
+                bytes: include_bytes!(
+                    "../../../products/breg/examples/facility/plans/correct-address.rhai"
+                )
+                .to_vec(),
+            }],
+        )
+        .expect("facility package prepares");
+    let package_digest = prepared
+        .package_digest()
+        .expect("facility package digest derives");
+    let package = directory.path().join("package");
+    prepared
+        .publish_to_directory(&package)
+        .expect("facility package publishes");
+    (directory, package, package_digest)
+}
+
+#[test]
+fn explain_access_accepts_a_verified_package_and_matches_the_project_report() {
+    let (_directory, package, package_digest) = facility_package_fixture();
+    let project =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../products/breg/examples/facility");
+    let project_output = bregctl(&[
+        "--format",
+        "json",
+        "explain",
+        "access",
+        path(&project),
+        "--production",
+    ]);
+    assert!(project_output.status.success(), "{project_output:?}");
+    let package_output = bregctl(&[
+        "--format",
+        "json",
+        "explain",
+        "access",
+        "--package",
+        path(&package),
+    ]);
+    assert!(package_output.status.success(), "{package_output:?}");
+
+    let mut project_report = json_stdout(&project_output);
+    let mut package_report = json_stdout(&package_output);
+    assert_eq!(package_report["packageDigest"], package_digest);
+    package_report
+        .as_object_mut()
+        .expect("package report is an object")
+        .remove("packageDigest");
+    let package_source = package.join("source/registry.yaml").display().to_string();
+    for diagnostic in project_report["diagnostics"]
+        .as_array_mut()
+        .expect("project diagnostics are an array")
+    {
+        if diagnostic.get("source").is_some() {
+            diagnostic["source"]["file"] = json!(package_source);
+        }
+        if let Some(related) = diagnostic.get_mut("related").and_then(Value::as_array_mut) {
+            for location in related {
+                location["file"] = json!(package_source);
+            }
+        }
+    }
+    assert_eq!(package_report, project_report);
+}
+
+#[test]
+fn explain_access_refuses_a_tampered_package_before_rendering() {
+    let (_directory, package, _package_digest) = facility_package_fixture();
+    fs::write(package.join("REVISION"), b"tampered\n").expect("package is tampered");
+
+    let output = bregctl(&[
+        "--format",
+        "json",
+        "explain",
+        "access",
+        "--package",
+        path(&package),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = json_stdout(&output);
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "breg.package.integrity-refused"
+    );
+    assert!(report.get("explanation").is_none());
+    assert!(report.get("packageDigest").is_none());
+}
+
+#[test]
+fn explain_package_refuses_conflicting_sources_and_incompatible_options() {
+    let (directory, package, _package_digest) = facility_package_fixture();
+    let scenario = directory.path().join("scenario.json");
+    fs::write(&scenario, b"{}").expect("scenario writes");
+    for (arguments, code) in [
+        (
+            vec![
+                "explain",
+                "access",
+                path(directory.path()),
+                "--package",
+                path(&package),
+            ],
+            "breg.explain.package-project-conflict",
+        ),
+        (
+            vec!["explain", "model", "--package", path(&package)],
+            "breg.explain.package-subject",
+        ),
+        (
+            vec![
+                "explain",
+                "access",
+                "--package",
+                path(&package),
+                "--production",
+            ],
+            "breg.explain.package-profile",
+        ),
+        (
+            vec![
+                "explain",
+                "access",
+                "--package",
+                path(&package),
+                "--scenario",
+                path(&scenario),
+            ],
+            "breg.explain.package-scenario",
+        ),
+    ] {
+        let mut full_arguments = vec!["--format", "json"];
+        full_arguments.extend(arguments);
+        let output = bregctl(&full_arguments);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report = json_stdout(&output);
+        assert_eq!(report["diagnostics"][0]["code"], code, "{report}");
+        assert_eq!(
+            report["diagnostics"][0]["suggestedAction"],
+            "correct-command-usage"
+        );
+    }
 }
 
 #[test]
