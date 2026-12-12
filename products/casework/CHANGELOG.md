@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- BREAKING: `caseworkctl provider pair` and
+  `caseworkctl check --against-breg-package` now refuse when their offline
+  inputs identify one reviewer profile and BReg metadata shows it cannot read
+  every required review-context field. An upgrade can newly fail this check.
+  Grant the approved fields to the reviewer profile, or change the BReg review
+  context. Then rebuild the BReg package and pair again. Changing
+  only the Casework schema still fails its pinned digest. At runtime, Casework
+  logs a warning only when it has a candidate task to read and observes this
+  metadata mismatch. The warning names the review policy, BReg access profile,
+  Action and missing required fields. It includes no field values, task IDs
+  or record IDs. Casework logs it once per policy/profile pair per process.
+  This warning is a backstop.
+  The offline refusal is the guarantee when its inputs identify one reviewer
+  profile.
+
 - The `caseworkctl plan` report, and the `activation` member of
   `caseworkctl doctor`, carry `appliesUnattended` and `unattendedReasons`.
   The answer is true only when nothing needs applying. Any other plan names

@@ -4,8 +4,10 @@ use anyhow::{bail, Context, Result};
 use registry_casework_breg::{BregContextExport, DESCRIPTION_API_VERSION, DESCRIPTION_KIND};
 use registry_casework_core::{ContentDigest, ReviewContextContract, ReviewContextPolicy};
 use registry_platform_config::{sha256_uri, verify_package, PackageLimits, VerifiedPackage};
+use registry_platform_yaml::Report;
 use serde_json::{json, Value};
-use std::{fs, path::Path, process::Command};
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
+mod projection;
 
 /// Closed pairing causes keep diagnostics useful without rendering peer output.
 #[derive(Debug)]
@@ -14,6 +16,8 @@ pub(super) enum PairingFailure {
     UnservedCapability { path: String },
     VersionMismatch,
     NativePackageRefused,
+    AccessRefused,
+    PackageChanged,
     ActionIdInvalid,
     ActionNotExported,
     ProviderNotDeclared,
@@ -43,6 +47,16 @@ impl PairingFailure {
                 "casework.provider-pair.native-package-refused", "--breg-package",
                 "bregctl refused the native producer package",
                 "Run bregctl check --package for the selected package, correct its reported refusal, then pair again.",
+            ),
+            Self::AccessRefused => (
+                "casework.provider-pair.access-refused", "--bregctl-bin",
+                "bregctl did not provide the verified package's Action permissions",
+                "Run bregctl --format json explain access --package DIR with the matching release, correct the reported problem and retry.",
+            ),
+            Self::PackageChanged => (
+                "casework.provider-pair.package-changed", "/packageDigest",
+                "the BReg package digest differs between verification and access inspection",
+                "Keep the same verified BReg package in place throughout the check and retry.",
             ),
             Self::ActionIdInvalid => (
                 "casework.provider-pair.action-id-invalid", "--action-id",
@@ -219,9 +233,13 @@ pub(super) fn compare(
     package: &Path,
     provider_id: Option<&str>,
     bregctl: &Path,
+    sessions: &BTreeMap<String, String>,
 ) -> Result<Value> {
-    let policy = crate::project::load_and_check_policy(project)?;
+    let decoded = crate::project::read_project(project)?;
+    let policy = &decoded.value;
     let (report, verified) = verify(package, bregctl)?;
+    let access = projection::Access::explain(package, &verified, bregctl)?;
+    let mut findings = Report::default();
     let mut compared = Vec::new();
     for provider in &policy.context_providers {
         if provider_id.is_some_and(|id| id != provider.id) {
@@ -261,7 +279,17 @@ pub(super) fn compare(
                 }
             }
         }
+        access.check(
+            &decoded,
+            provider,
+            &native,
+            sessions.get(&provider.deployment_ref).map(String::as_str),
+            &mut findings,
+        )?;
         compared.push(json!({"providerId":provider.id,"contextContract":native.contract,"registryRevision":report["registryRevision"],"schemaDigest":sha256_uri(native.schema_bytes.as_bytes())}));
+    }
+    if findings.has_errors() {
+        return Err(findings.into());
     }
     if compared.is_empty() {
         return Err(PairingFailure::ProviderNotDeclared.into());
@@ -311,7 +339,8 @@ pub(super) fn pair(
     bregctl: &Path,
     apply: bool,
 ) -> Result<Value> {
-    let policy = crate::project::load_and_check_policy(project)?;
+    let decoded = crate::project::read_project(project)?;
+    let policy = &decoded.value;
     let provider = policy
         .context_providers
         .iter()
@@ -343,13 +372,17 @@ pub(super) fn pair(
         }
         .into());
     }
+    let access = projection::Access::explain(package, &verified, bregctl)?;
+    let mut findings = Report::default();
+    access.check(&decoded, provider, &export, None, &mut findings)?;
+    if findings.has_errors() {
+        return Err(findings.into());
+    }
     let relative = pairing_description(provider)?;
     let file = project.join(&relative);
     if apply {
         fs::create_dir_all(file.parent().context("export path has no parent")?)?;
-        let document = crate::project::read_project(project)?
-            .document
-            .to_json_value();
+        let document = decoded.document.to_json_value();
         let bytes = encode_export(&export)?;
         // Both replacements are prepared before mutation and never change BReg inputs.
         // An existing description already names this exact destination. Leave
@@ -821,13 +854,19 @@ mod tests {
             "bregctl package",
         )
         .unwrap();
-        // The fixture CLI supplies only the version/package-check report;
+        // The fixture CLI supplies the version, package check and access report;
         // pair still verifies the sealed native bytes and compiled policy.
         let bregctl = temporary.path().join("bregctl");
+        let access: Value = serde_json::from_str(include_str!(
+            "../../../products/breg/examples/formats/explain/access-explanation.json"
+        ))
+        .unwrap();
+        let report = json!({"ok":true,"command":"explain","packageDigest":verified.digest(),"explanation":access});
+        fs::write(bregctl.with_extension("json"), report.to_string()).unwrap();
         crate::write_executable_stub(
             &bregctl,
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = --version ]; then\n  printf '%s\\n' 'bregctl {}'\nelse\n  printf '%s\\n' '{{\"ok\":true,\"packageDigest\":\"{}\"}}'\nfi\n",
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then\n  printf '%s\\n' 'bregctl {}'\nelif [ \"$3\" = explain ]; then\n  cat \"$0.json\"\nelse\n  printf '%s\\n' '{{\"ok\":true,\"packageDigest\":\"{}\"}}'\nfi\n",
                 registry_platform_buildinfo::DISPLAY_VERSION,
                 verified.digest()
             ),
@@ -889,6 +928,7 @@ mod tests {
             &package,
             Some("facility-proposal-context"),
             &bregctl,
+            &BTreeMap::new(),
         )
         .unwrap();
 
@@ -900,6 +940,7 @@ mod tests {
             &package,
             Some("facility-proposal-context"),
             &bregctl,
+            &BTreeMap::new(),
         )
         .expect_err("agreement requires the runtime JSON grammar");
         assert!(matches!(

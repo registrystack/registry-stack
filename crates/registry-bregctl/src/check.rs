@@ -1353,7 +1353,7 @@ fn check_package(package: &Path, outcome: &mut Outcome) {
 
 /// The package refusal's code, one per class `bregctl` names a package
 /// refusal by.
-fn package_code(error: &PackageError) -> &'static str {
+pub(crate) fn package_code(error: &PackageError) -> &'static str {
     match error {
         PackageError::UnsafePath => "breg.package.path-refused",
         PackageError::Permissions => "breg.package.permissions-refused",

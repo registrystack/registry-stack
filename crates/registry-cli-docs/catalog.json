@@ -5500,7 +5500,7 @@
             },
             {
               "display": "[PROJECT]",
-              "description": "Base Registry Engine project directory. Required for every subject except `lifecycle`, which reports engine behaviour no project changes. A symbolic link at any component of this path is refused.",
+              "description": "Base Registry Engine project directory. Required unless `--package` is used for access or the subject is `lifecycle`. A symbolic link at any component of this path is refused.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -5509,6 +5509,15 @@
             }
           ],
           "options": [
+            {
+              "display": "--package <DIRECTORY>",
+              "description": "Verified package directory to explain. Available only for `access`, in place of PROJECT and without project-only options. A symbolic link at any component of this path is refused.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
             {
               "display": "--production",
               "description": "Enforce production-only package closure requirements",

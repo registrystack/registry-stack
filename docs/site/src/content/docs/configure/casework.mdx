@@ -787,16 +787,25 @@ caseworkctl check ./review \
 Pairing writes the provider export under `context-providers/` and records its path in `casework.yaml`.
 It changes no BReg package, runtime permissions or lifecycle hooks.
 The agreement check verifies the native package and compares its exact source, action, context contract and schema bytes with the imported export.
+Pairing checks the profile when the package has one eligible human grant.
+`check --runtime-config` can instead select the session profile from the runtime file.
+Both commands refuse the selected profile unless it can read every required review-context field.
+Grant the approved fields to that profile or change the BReg review context.
+Then rebuild the BReg package and pair again.
+A Casework-only schema change still fails the pinned digest.
 The registry revision is diagnostic metadata; unrelated package changes do not alter the accepted context binding.
 If the BReg package declares a distinct `get-task-grant-context` profile, the export also declares the `task-grant-context` capability and that exact service profile.
 Regenerate and re-pair if the producer contract changes.
 
 Pairing refusals retain `casework.provider-pair.contract-mismatch`, `casework.provider-pair.unserved-capability` or `casework.provider-pair.version-mismatch`.
-The diagnostic names the review policy's contract path, the provider's capabilities path, or `--bregctl-bin`, with a specific corrective action.
+A known profile with incomplete display authority uses
+`casework.provider-pair.required-context-fields-unreadable`.
+Each diagnostic names its relevant authored path and gives a specific corrective action.
 Peer command output and secret values are excluded.
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_pair.rs contract-mismatch, unserved-capability, version-mismatch;
-    crates/registry-caseworkctl/src/lib.rs against_breg_package */}
+    crates/registry-caseworkctl/src/lib.rs against_breg_package,
+    crates/registry-caseworkctl/tests/provider_projection.rs. */}
 
 ### Bind the provider at runtime
 

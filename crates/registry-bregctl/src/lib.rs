@@ -20,7 +20,8 @@ use registry_breg::compiler::module_digest_with_assets;
 use registry_breg::contract::{FieldTypeSource, ModuleAssetSource, ModuleLockSource};
 use registry_breg::migration_plan::{ReviewedMigrationError, ReviewedMigrationRecovery};
 use registry_breg::package::{
-    load_predecessor_rehearsal_baseline, CompiledRegistryChangeClass, MigrationInspectionPlanKind,
+    inspect_package_integrity_with_verified_envelope, load_predecessor_rehearsal_baseline,
+    verify_shared_package, CompiledRegistryChangeClass, MigrationInspectionPlanKind,
     MigrationInspectionSummary, PackageBuildRequest, PackageError, PackageLoadContext,
     PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile, PreparedPackage,
     FIXTURE_JOURNEYS_PATH, MAX_PACKAGE_SOURCE_FILE_BYTES, MAX_RHAI_PLANNER_PATH_BYTES,
@@ -828,10 +829,15 @@ struct ExplainArgs {
     #[arg(value_name = "SUBJECT", value_enum)]
     subject: ExplainSubject,
 
-    /// Base Registry Engine project directory. Required for every subject
-    /// except `lifecycle`, which reports engine behaviour no project changes.
+    /// Base Registry Engine project directory. Required unless `--package` is
+    /// used for access or the subject is `lifecycle`.
     #[arg(value_name = "PROJECT")]
     project: Option<PathBuf>,
+
+    /// Verified package directory to explain. Available only for `access`, in
+    /// place of PROJECT and without project-only options.
+    #[arg(long, value_name = "DIRECTORY")]
+    package: Option<PathBuf>,
 
     /// Enforce production-only package closure requirements.
     #[arg(long)]
@@ -2049,7 +2055,8 @@ struct SuccessReport {
     /// BReg source description pins as its `sourceRevision`.
     #[serde(skip_serializing_if = "Option::is_none")]
     registry_revision: Option<String>,
-    /// Named only by `check --package`: the digest of the package it verified.
+    /// Named by commands that inspect a verified package: `check --package`
+    /// and `explain access --package`.
     #[serde(skip_serializing_if = "Option::is_none")]
     package_digest: Option<String>,
     #[serde(serialize_with = "serialize_ranked_project_findings")]
@@ -3575,6 +3582,7 @@ where
             return match explain(
                 args.subject,
                 args.project.as_deref(),
+                args.package.as_deref(),
                 profile(args.production),
                 args.scenario.as_deref(),
             ) {
@@ -10557,6 +10565,70 @@ fn explain_render_error() -> FailureReport {
     }
 }
 
+fn explain_package_error(error: &PackageError) -> FailureReport {
+    let action = match error {
+        PackageError::UnsafePath => SuggestedAction::VerifyPackagePath,
+        PackageError::Permissions => SuggestedAction::VerifyPackagePermissions,
+        PackageError::Binding => SuggestedAction::VerifyPackageBinding,
+        PackageError::RetiredApiVersion => SuggestedAction::CorrectPackageBuild,
+        _ => SuggestedAction::VerifyPackageIntegrity,
+    };
+    source_failure(
+        "explain",
+        diagnostic(check::package_code(error), "package", &error.to_string()),
+        DiagnosticArtifact::VerifiedPackage,
+        action,
+    )
+}
+
+fn explain_access_package(package_path: &Path) -> Result<SuccessReport, FailureReport> {
+    let shared =
+        verify_shared_package(package_path).map_err(|error| explain_package_error(&error))?;
+    let inspected = inspect_package_integrity_with_verified_envelope(package_path, &shared)
+        .map_err(|error| explain_package_error(&error))?;
+    let source = capture_verified_package_source(package_path, &shared)
+        .map_err(|error| explain_package_error(&error))?;
+    let compiled = inspected.registry();
+    let explanation = serde_json::to_value(registry_breg::access::explain_access(compiled))
+        .map_err(|_| explain_render_error())?;
+    let mut findings =
+        registry_platform_yaml::Report::new(positioned_compiler_findings(compiled, &source));
+    registry_platform_config::apply_check_acceptances(&source.project_path, &mut findings);
+    // Scope derivation reads the source document by path. Bind that read back
+    // to the retained verified envelope before reporting its positions.
+    verify_captured_package_sources(package_path, &shared, &source)
+        .map_err(|error| explain_package_error(&error))?;
+    if findings.has_errors() {
+        return Err(FailureReport {
+            ok: false,
+            command: "explain",
+            diagnostics: findings
+                .into_diagnostics()
+                .into_iter()
+                .map(|diagnostic| {
+                    positioned_tool_diagnostic(
+                        diagnostic,
+                        DiagnosticArtifact::VerifiedPackage,
+                        SuggestedAction::CorrectAuthoringSource,
+                    )
+                })
+                .collect(),
+        });
+    }
+    Ok(SuccessReport {
+        ok: true,
+        command: "explain",
+        profile: ProfileArg::Production,
+        revision: Some(compiled.revision().to_owned()),
+        registry_revision: None,
+        package_digest: Some(inspected.package_digest().to_owned()),
+        findings: findings.into_diagnostics(),
+        artifacts: Vec::new(),
+        explanation: Some(explain_envelope(&ACCESS_EXPLANATION, explanation)),
+        next_steps: Vec::new(),
+    })
+}
+
 /// `explain lifecycle`: the Proposal lifecycle the engine enforces, reported
 /// without compiling anything.
 ///
@@ -10621,9 +10693,45 @@ fn explain_lifecycle(
 fn explain(
     subject: ExplainSubject,
     project_path: Option<&Path>,
+    package_path: Option<&Path>,
     profile: ProfileArg,
     scenario_path: Option<&Path>,
 ) -> Result<SuccessReport, Refusal> {
+    if let Some(package_path) = package_path {
+        if project_path.is_some() {
+            return Err(explain_usage_error(diagnostic(
+                "breg.explain.package-project-conflict",
+                "package",
+                "name either PROJECT or --package, not both",
+            ))
+            .into());
+        }
+        if subject != ExplainSubject::Access {
+            return Err(explain_usage_error(diagnostic(
+                "breg.explain.package-subject",
+                "package",
+                "--package is available only for explain access",
+            ))
+            .into());
+        }
+        if profile == ProfileArg::Production {
+            return Err(explain_usage_error(diagnostic(
+                "breg.explain.package-profile",
+                "production",
+                "a verified package already contains a production compilation; run explain access --package without --production",
+            ))
+            .into());
+        }
+        if scenario_path.is_some() {
+            return Err(explain_usage_error(diagnostic(
+                "breg.explain.package-scenario",
+                "scenario",
+                "--scenario evaluates an authored project; run explain access --package without --scenario",
+            ))
+            .into());
+        }
+        return explain_access_package(package_path).map_err(Into::into);
+    }
     if matches!(subject, ExplainSubject::Lifecycle) {
         return explain_lifecycle(profile, project_path, scenario_path).map_err(Into::into);
     }
@@ -10938,6 +11046,98 @@ fn capture_resolved_project_source(
         modules,
         diagnostics,
     })
+}
+
+fn capture_verified_package_source(
+    package_path: &Path,
+    shared: &registry_platform_config::package::VerifiedPackage,
+) -> Result<CapturedProjectSource, PackageError> {
+    let source_path = package_path.join("source");
+    validate_project_directory(&source_path).map_err(|_| PackageError::Integrity)?;
+    let project_bytes = read_bounded_source_file(
+        &source_path.join("registry.yaml"),
+        "breg.source.project-missing",
+        "registry.yaml",
+        AUTHORED_SOURCE_REDERIVATION_MAX_BYTES,
+    )
+    .map_err(|_| PackageError::Integrity)?;
+    verify_captured_package_file(shared, "source/registry.yaml", &project_bytes)?;
+    let project = parse_project_yaml(&project_bytes).map_err(|_| PackageError::Integrity)?;
+    let modules = load_module_files(&source_path, &project)
+        .map_err(|_| PackageError::Integrity)?
+        .into_iter()
+        .map(|source| {
+            let ModuleSource {
+                id,
+                bytes,
+                directory: _,
+            } = source;
+            verify_captured_package_file(
+                shared,
+                &format!("source/modules/{id}/module.yaml"),
+                &bytes,
+            )?;
+            let module = parse_module_yaml(&bytes).map_err(|_| PackageError::Integrity)?;
+            ensure_module_id_matches_directory(&module.id, &id)
+                .map_err(|_| PackageError::Integrity)?;
+            Ok(CapturedModuleSource {
+                id,
+                module,
+                bytes,
+                assets: Vec::new(),
+                diagnostics: Vec::new(),
+            })
+        })
+        .collect::<Result<Vec<_>, PackageError>>()?;
+    ensure_every_lock_has_a_source(&project, &modules).map_err(|_| PackageError::Integrity)?;
+    Ok(CapturedProjectSource {
+        project_path: source_path,
+        project,
+        project_bytes,
+        project_assets: Vec::new(),
+        modules,
+        diagnostics: Vec::new(),
+    })
+}
+
+fn verify_captured_package_file(
+    shared: &registry_platform_config::package::VerifiedPackage,
+    relative: &str,
+    bytes: &[u8],
+) -> Result<(), PackageError> {
+    let digest = registry_platform_config::sha256_uri(bytes);
+    if shared.file_digest(relative).as_deref() == Some(digest.as_str()) {
+        Ok(())
+    } else {
+        Err(PackageError::Integrity)
+    }
+}
+
+fn verify_captured_package_sources(
+    package_path: &Path,
+    shared: &registry_platform_config::package::VerifiedPackage,
+    source: &CapturedProjectSource,
+) -> Result<(), PackageError> {
+    let project_bytes = read_bounded_source_file(
+        &source.project_path.join("registry.yaml"),
+        "breg.source.project-missing",
+        "registry.yaml",
+        AUTHORED_SOURCE_REDERIVATION_MAX_BYTES,
+    )
+    .map_err(|_| PackageError::Integrity)?;
+    verify_captured_package_file(shared, "source/registry.yaml", &project_bytes)?;
+    for module in &source.modules {
+        let relative = format!("source/modules/{}/module.yaml", module.id);
+        let bytes = read_bounded_source_file(
+            &package_path.join(&relative),
+            "breg.source.module-missing",
+            &relative,
+            AUTHORED_SOURCE_REDERIVATION_MAX_BYTES,
+        )
+        .map_err(|_| PackageError::Integrity)?;
+        verify_captured_package_file(shared, &relative, &bytes)?;
+    }
+    Ok(())
 }
 
 /// A module directory and the id its source declares are one name, so a rename

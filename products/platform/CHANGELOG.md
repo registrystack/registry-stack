@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- BREAKING: `rstack dev check` now refuses a Casework review binding when BReg
+  metadata identifies a reviewer profile that cannot read every required
+  review-context field. Grant the approved fields to that profile, or change
+  the BReg review context. Then rebuild the BReg package and pair again.
+  Changing only the Casework schema still fails its pinned digest.
+
 - BREAKING: Resource servers now refuse sender-constrained access tokens
   (tokens carrying a `cnf` claim) with `OidcError::SenderConstrained`
   (`failedCheck: sender-constraint`) and delegated access tokens (tokens

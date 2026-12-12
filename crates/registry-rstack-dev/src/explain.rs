@@ -3,7 +3,7 @@
 //! owning tool's published description of a project. The runner never compiles
 //! a BReg project itself.
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,6 +34,8 @@ pub(super) struct BregFacts {
     pub review_status_scopes: ReviewStatusScopes,
     /// Profiles granting current review context, keyed by Action.
     pub review_context_profiles: ReviewContextProfiles,
+    /// Published readable context fields, keyed by Action and human-eligible profile.
+    pub review_context_fields: ReviewContextFields,
 }
 
 /// The owning tool refused the project. `findings` carries its own diagnostics
@@ -158,7 +160,8 @@ fn facts_from_reports(access: &Value, model: &Value) -> Result<BregFacts> {
                         .any(|field| field["encrypted"] == true),
             )
         })?;
-    let (review_status_scopes, review_context_profiles) = review_permissions(access)?;
+    let (review_status_scopes, review_context_profiles, review_context_fields) =
+        review_permissions(access)?;
     Ok(BregFacts {
         principal_claims: strings(&contract["principalClaims"])
             .context("bregctl explain access did not report claimContract.principalClaims")?,
@@ -176,6 +179,7 @@ fn facts_from_reports(access: &Value, model: &Value) -> Result<BregFacts> {
         review_authorities: ids(model, "reviewAuthorities")?,
         review_status_scopes,
         review_context_profiles,
+        review_context_fields,
     })
 }
 
@@ -217,10 +221,18 @@ fn evidence_lookup_profiles(access: &Value) -> BTreeSet<String> {
 }
 
 type ReviewContextProfiles = BTreeMap<String, BTreeSet<String>>;
+type ReviewContextFields = BTreeMap<(String, String), BTreeSet<String>>;
 
-fn review_permissions(access: &Value) -> Result<(ReviewStatusScopes, ReviewContextProfiles)> {
+fn review_permissions(
+    access: &Value,
+) -> Result<(
+    ReviewStatusScopes,
+    ReviewContextProfiles,
+    ReviewContextFields,
+)> {
     let mut status_grants = BTreeMap::new();
     let mut context_profiles = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut context_fields = BTreeMap::new();
     for action in access["actions"]["actions"]
         .as_array()
         .into_iter()
@@ -249,11 +261,26 @@ fn review_permissions(access: &Value) -> Result<(ReviewStatusScopes, ReviewConte
             let profile = permission["profileId"]
                 .as_str()
                 .context("an explained BReg review permission has no profile")?;
+            let human_context = reads_context
+                && permission["actorKind"]
+                    .as_str()
+                    .is_none_or(|kind| kind == "human");
             if reads_context {
                 context_profiles
                     .entry(action.to_owned())
                     .or_default()
                     .insert(profile.to_owned());
+            }
+            if human_context {
+                let fields = strings(&permission["readableContextFields"]).context(
+                    "an explained BReg review permission has no readableContextFields list",
+                )?;
+                ensure!(
+                    context_fields
+                        .insert((action.to_owned(), profile.to_owned()), fields)
+                        .is_none(),
+                    "bregctl explain access returned duplicate human review permissions"
+                );
             }
             if let Some(authority) = status_authority {
                 let scopes = strings(&permission["requiredScopes"])
@@ -265,7 +292,7 @@ fn review_permissions(access: &Value) -> Result<(ReviewStatusScopes, ReviewConte
             }
         }
     }
-    Ok((status_grants, context_profiles))
+    Ok((status_grants, context_profiles, context_fields))
 }
 
 fn strings(value: &Value) -> Option<BTreeSet<String>> {
@@ -316,7 +343,10 @@ mod tests {
                     "id": "correct-status",
                     "execution": {"mode": "proposal", "proposal": {"permissions": [
                         {"profileId": "operator", "operations": ["get"]},
-                        {"profileId": "reviewer", "operations": ["get-review-status", "get-review-context"]},
+                        {"profileId": "reviewer", "operations": ["get-review-status", "get-review-context"],
+                         "readableContextFields": ["summary", "supportingDocument"]},
+                        {"profileId": "service-reader", "actorKind": "service",
+                         "operations": ["get-review-context"], "readableContextFields": ["summary"]},
                         {"profileId": "status-reader", "reviewAuthority": "casework",
                          "operations": ["get-review-status"], "requiredScopes": ["read-status"]}
                     ]}}
@@ -358,7 +388,11 @@ mod tests {
                 review_authorities: set(&["casework"]),
                 review_context_profiles: BTreeMap::from([(
                     "correct-status".to_owned(),
-                    set(&["reviewer"])
+                    set(&["reviewer", "service-reader"])
+                )]),
+                review_context_fields: BTreeMap::from([(
+                    ("correct-status".to_owned(), "reviewer".to_owned()),
+                    set(&["summary", "supportingDocument"])
                 )]),
                 review_status_scopes: BTreeMap::from([(
                     (

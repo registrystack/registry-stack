@@ -1318,7 +1318,7 @@ pub(super) fn check_runtime_config(
     deny_warnings: bool,
     checked: Result<Value>,
     declared: DeclaredPosture,
-) -> Result<Value> {
+) -> Result<(Value, BTreeMap<String, String>)> {
     let policy = load_and_check_policy(project).ok();
     let absolute = std::path::absolute(path)?;
     let runtime =
@@ -1330,6 +1330,7 @@ pub(super) fn check_runtime_config(
         .iter()
         .map(|setting| registry_cli_report::ExplicitSettingLine::from_found(setting, None))
         .collect::<Vec<_>>();
+    let session_profiles = runtime.session_profiles;
     let runtime = Report::new(runtime.diagnostics);
     let (mut combined, mut checked) = match checked {
         Ok(checked) => {
@@ -1363,7 +1364,7 @@ pub(super) fn check_runtime_config(
     if let Some(files) = combined.files_checked() {
         checked["filesChecked"] = json!(files);
     }
-    Ok(checked)
+    Ok((checked, session_profiles))
 }
 pub(super) fn doctor(path: &Path, declared: DeclaredPosture) -> Result<Value> {
     let inputs = ActivationInputs::load(path, declared)?;

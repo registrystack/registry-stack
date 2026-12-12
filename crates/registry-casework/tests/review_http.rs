@@ -8462,6 +8462,17 @@ fn session_breg_provider(
     }
     let secrets =
         SecretResolver::new([SecretProvider::File], root.path().canonicalize().unwrap()).unwrap();
+    let provider_id = &project.context_providers[0].id;
+    let review_policy_ids = project
+        .review_policies
+        .iter()
+        .filter_map(|policy| match &policy.context {
+            ReviewContextPolicy::CurrentSource { provider, .. } if provider == provider_id => {
+                Some(policy.id.clone())
+            }
+            ReviewContextPolicy::Submitted | ReviewContextPolicy::CurrentSource { .. } => None,
+        })
+        .collect();
     Arc::new(
         build_provider(
             &binding,
@@ -8470,8 +8481,316 @@ fn session_breg_provider(
             &secrets,
             Posture::Production,
         )
+        .map(|provider| provider.with_review_policy_ids(review_policy_ids))
         .unwrap(),
     )
+}
+
+#[tokio::test]
+async fn source_projection_warning_changes_no_inbox_response_or_source_read_count() {
+    use wiremock::{
+        matchers::{method, path, query_param},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    const TRACE: &str = "00-223344556677889900aabbccddeeff11-0123456789abcdef-01";
+
+    async fn inbox_response(
+        app: &axum::Router,
+        bearer: &axum::http::HeaderValue,
+        path: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(with_profile(path, "staff"))
+                    .header("traceparent", TRACE)
+                    .header("authorization", bearer.clone())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = to_bytes(response.into_body(), 32 * 1024)
+            .await
+            .unwrap()
+            .to_vec();
+        (status, headers, body)
+    }
+
+    async fn mount_source_refusal(
+        server: &MockServer,
+        input: &ReviewCreateRequest,
+        readable_context_fields: Value,
+        deny_batch: bool,
+    ) {
+        let reply = |body: Value| {
+            ResponseTemplate::new(200)
+                .insert_header(
+                    "registry-engine-version",
+                    registry_platform_buildinfo::DISPLAY_VERSION,
+                )
+                .insert_header(
+                    "traceparent",
+                    "00-223344556677889900aabbccddeeff11-0123456789abcdef-01",
+                )
+                .insert_header("cache-control", "no-store")
+                .insert_header("vary", "authorization, accept")
+                .set_body_json(body)
+        };
+        Mock::given(method("GET"))
+            .and(path("/source/v1/registry"))
+            .and(query_param("accessProfile", "reviewer-source"))
+            .respond_with(reply(json!({
+                "metadataVersion": "2",
+                "id": "registry",
+                "version": "1",
+                "revision": input.subject.digest,
+                "recordTypes": [],
+                "operations": [],
+                "proposals": {
+                    "method": "GET",
+                    "path": "/v1/proposals",
+                    "accessProfiles": [],
+                    "get": {
+                        "method": "GET",
+                        "path": "/v1/proposals/{proposal_id}",
+                        "accessProfiles": []
+                    },
+                    "actions": [{
+                        "actionId": "correct-address",
+                        "accessProfile": "reviewer-source",
+                        "operations": ["get-review-context"],
+                        "readableInputs": [],
+                        "readableContextFields": readable_context_fields
+                    }]
+                }
+            })))
+            .mount(server)
+            .await;
+        let batch = if deny_batch {
+            ResponseTemplate::new(403)
+                .insert_header(
+                    "traceparent",
+                    "00-223344556677889900aabbccddeeff11-0123456789abcdef-01",
+                )
+                .insert_header("cache-control", "no-store")
+                .set_body_raw(
+                    json!({
+                        "type": "https://id.registrystack.org/problems/registry-breg/profile/not-authorized",
+                        "title": "Forbidden",
+                        "status": 403,
+                        "detail": "No access profile admits this caller for this request.",
+                        "code": "profile.not-authorized",
+                        "traceId": "223344556677889900aabbccddeeff11"
+                    })
+                    .to_string(),
+                    "application/problem+json",
+                )
+        } else {
+            reply(json!({
+                "items": [{"id": input.subject.id, "status": "concealed"}]
+            }))
+        };
+        Mock::given(method("GET"))
+            .and(path("/source/v1/proposals/review-context"))
+            .and(query_param("accessProfile", "reviewer-source"))
+            .and(query_param("ids", input.subject.id.as_str()))
+            .respond_with(batch)
+            .mount(server)
+            .await;
+    }
+
+    fn app_with_provider(
+        idp: &MockIdp,
+        service: &CaseworkService,
+        project: &CaseworkProject,
+        provider: Arc<dyn ReviewContextProvider>,
+    ) -> axum::Router {
+        router(HttpState {
+            posture: PostureReport::new(DeclaredPosture {
+                posture: Posture::Production,
+                source: PostureSource::Flag,
+            }),
+            service: CaseworkService::new(service.store().clone(), project.clone(), [provider])
+                .unwrap(),
+            authenticator: Arc::new(session_source_test_authenticator(idp, project)),
+            project: Arc::new(project.clone()),
+        })
+    }
+
+    let idp = MockIdp::start().await;
+    let mut project = project(&idp.issuer());
+    let export = session_breg_export(&mut project);
+    let warning_policy_id = "projection-warning-correction";
+    project
+        .review_policies
+        .iter_mut()
+        .find(|policy| policy.id == "registry-correction")
+        .unwrap()
+        .id = warning_policy_id.into();
+    for producer in &mut project.trusted_producers {
+        for policy in &mut producer.review_policies {
+            if policy == "registry-correction" {
+                *policy = warning_policy_id.into();
+            }
+        }
+    }
+    let (base, service, _, _, _, _, database) = app_with_project(&idp, project.clone()).await;
+    let proposal = Uuid::new_v4().to_string();
+    let mut input = review_request_for_subject(&proposal, "concealed-inbox-item", &idp.issuer());
+    input.policy = PolicySelection::current(warning_policy_id);
+    input.subject.subject_type = "proposal".into();
+    create_task(&base, &database, &idp, &input).await;
+
+    let service_source = MockServer::start().await;
+    let concealed_source = MockServer::start().await;
+    mount_source_refusal(&concealed_source, &input, json!(["summary"]), false).await;
+    let concealed = app_with_provider(
+        &idp,
+        &service,
+        &project,
+        session_breg_provider(
+            &project,
+            &export,
+            &service_source.uri(),
+            &format!("{}/source/", concealed_source.uri()),
+        ),
+    );
+
+    let denied_source = MockServer::start().await;
+    mount_source_refusal(&denied_source, &input, json!(["summary"]), true).await;
+    let denied = app_with_provider(
+        &idp,
+        &service,
+        &project,
+        session_breg_provider(
+            &project,
+            &export,
+            &service_source.uri(),
+            &format!("{}/source/", denied_source.uri()),
+        ),
+    );
+
+    let mismatched_source = MockServer::start().await;
+    mount_source_refusal(&mismatched_source, &input, json!([]), false).await;
+    let mismatched = app_with_provider(
+        &idp,
+        &service,
+        &project,
+        session_breg_provider(
+            &project,
+            &export,
+            &service_source.uri(),
+            &format!("{}/source/", mismatched_source.uri()),
+        ),
+    );
+
+    let reviewer: axum::http::HeaderValue =
+        format!("Bearer {}", reviewer_token(&idp)).parse().unwrap();
+    let outsider = human_token(&idp, "outsider", "staff").authorization_header_value();
+    let concealed_responses = [
+        inbox_response(&concealed, &reviewer, "/v1/review-tasks?limit=1").await,
+        inbox_response(&concealed, &reviewer, "/v1/review-tasks/next?limit=1").await,
+    ];
+    let concealed_requests = concealed_source.received_requests().await.unwrap();
+    let concealed_paths = concealed_requests
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        concealed_paths,
+        [
+            "/source/v1/registry",
+            "/source/v1/proposals/review-context",
+            "/source/v1/registry",
+            "/source/v1/proposals/review-context",
+        ]
+    );
+
+    let denied_responses = [
+        inbox_response(&denied, &reviewer, "/v1/review-tasks?limit=1").await,
+        inbox_response(&denied, &reviewer, "/v1/review-tasks/next?limit=1").await,
+    ];
+    let denied_requests = denied_source.received_requests().await.unwrap();
+    assert_eq!(
+        denied_requests
+            .iter()
+            .map(|request| request.url.path().to_owned())
+            .collect::<Vec<_>>(),
+        concealed_paths,
+        "per-item concealment and a BReg denial make the same source requests"
+    );
+
+    let logs = InboxLogs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(operational_log_level(Some("info")).unwrap())
+        .with_writer(logs.clone())
+        .finish();
+    let mismatched_responses = async {
+        [
+            inbox_response(&mismatched, &reviewer, "/v1/review-tasks?limit=1").await,
+            inbox_response(&mismatched, &reviewer, "/v1/review-tasks/next?limit=1").await,
+        ]
+    }
+    .with_subscriber(subscriber)
+    .await;
+    let mismatched_requests = mismatched_source.received_requests().await.unwrap();
+    assert_eq!(
+        mismatched_requests
+            .iter()
+            .map(|request| request.url.path().to_owned())
+            .collect::<Vec<_>>(),
+        concealed_paths,
+        "projection warnings must not change the source requests"
+    );
+
+    let before_unauthorized = concealed_source.received_requests().await.unwrap().len();
+    let unauthorized_responses = [
+        inbox_response(&concealed, &outsider, "/v1/review-tasks?limit=1").await,
+        inbox_response(&concealed, &outsider, "/v1/review-tasks/next?limit=1").await,
+    ];
+    assert_eq!(
+        concealed_source.received_requests().await.unwrap().len(),
+        before_unauthorized,
+        "work outside the caller's Casework authority must cause no source read"
+    );
+
+    assert_eq!(denied_responses, concealed_responses);
+    assert_eq!(mismatched_responses, concealed_responses);
+    assert_eq!(unauthorized_responses, concealed_responses);
+    for (_, headers, _) in &concealed_responses {
+        assert_eq!(headers["traceparent"], TRACE);
+    }
+    assert_eq!(
+        concealed_responses[0].2, br#"{"items":[],"status":"complete"}"#,
+        "the empty list retains its complete pagination result"
+    );
+    assert_eq!(concealed_responses[1].2, b"null");
+
+    let warnings = logs
+        .entries()
+        .into_iter()
+        .filter(|entry| {
+            entry["fields"]["message"]
+                == "A source profile cannot supply all required display fields. Compare the paired display schema with the Action's readableContextFields."
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(warnings.len(), 1, "warn once per policy/profile pair");
+    assert_eq!(warnings[0]["level"], "WARN");
+    assert_eq!(warnings[0]["fields"]["source_projection_mismatch"], true);
+    assert_eq!(warnings[0]["fields"]["review_policy"], warning_policy_id);
+    assert_eq!(warnings[0]["fields"]["access_profile"], "reviewer-source");
+    assert_eq!(warnings[0]["fields"]["action"], "correct-address");
+    assert_eq!(warnings[0]["fields"]["missing_fields"], "summary");
+    assert_eq!(warnings[0]["fields"].as_object().unwrap().len(), 6);
+    idp.stop().await;
 }
 
 #[tokio::test]

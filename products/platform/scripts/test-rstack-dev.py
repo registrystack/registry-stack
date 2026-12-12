@@ -1780,6 +1780,79 @@ def verify_offline_plan(root, bin_dir, project):
     assert report["diagnostics"] == []
     assert not state.exists()
 
+    review_pair = root / "offline-review-context-fields"
+    shutil.copytree(STACK / "products/breg/examples/facility", review_pair / "registry")
+    shutil.copytree(
+        STACK / "products/casework/examples/canonical-review",
+        review_pair / "casework",
+    )
+    facility = STACK / "products/breg/examples/facility"
+    paired_plan = yaml.safe_load((facility / "dev.yaml").read_text())
+    paired_plan["issuer"] = "https://identity.example.test"
+    paired_plan["products"]["breg"]["projects"]["breg"]["path"] = "registry"
+    paired_plan["products"]["casework"] = {"path": "casework"}
+    paired_plan["audiences"]["casework"] = "urn:facility:casework"
+    paired_plan["bindings"] = {
+        "bregReviewAuthority": {
+            "id": "casework", "producer": "facility-registry", "identity": "producer",
+        },
+        "caseworkContextProvider": {
+            "id": "facility-proposal-context", "identity": "context-status",
+            "action": "correct-address",
+        },
+    }
+    paired_plan["people"]["reviewer"]["roles"].append("staff")
+    paired_plan["people"].update({
+        "producer": {
+            "subject": "facility-registry-review-producer",
+            "client": "facility-registry-producer", "roles": ["requester"],
+        },
+        "context-status": {
+            "subject": "casework-status-reader", "client": "casework-service",
+            "roles": ["review-status"], "purposes": {"breg": "facility-review"},
+        },
+    })
+    (review_pair / "dev.yaml").write_text(yaml.safe_dump(paired_plan, sort_keys=False))
+    paired_service = yaml.safe_load((facility / "service.yaml").read_text())
+    paired_service["roles"].update({
+        "staff": {"actorKind": "human", "accessProfiles": {"casework": ["staff"]}},
+        "requester": {"actorKind": "service", "accessProfiles": {"casework": ["requester"]}},
+        "review-status": {
+            "actorKind": "service", "accessProfiles": {"breg": ["casework-review-status"]},
+        },
+    })
+    (review_pair / "service.yaml").write_text(yaml.safe_dump(paired_service, sort_keys=False))
+    shutil.copyfile(facility / "dev-journeys.yaml", review_pair / "dev-journeys.yaml")
+    accepted = dev(bin_dir, check_env, review_pair, "check", ".")
+    assert accepted["ok"] and accepted["diagnostics"] == [], accepted
+
+    registry = review_pair / "registry/registry.yaml"
+    authored = registry.read_text()
+    complete = "readableContextFields: [facilityId, currentAddressLine, changes, supportingDocument]"
+    incomplete = "readableContextFields: [facilityId, changes]"
+    assert authored.count(complete) == 1
+    registry.write_text(authored.replace(complete, incomplete))
+    refused = dev(bin_dir, check_env, review_pair, "check", ".", expected=1)
+    [diagnostic] = refused["diagnostics"]
+    assert diagnostic["code"] == "rstack.dev.invalid-plan", diagnostic
+    assert diagnostic["path"] == "/required", diagnostic
+    assert Path(diagnostic["source"]["file"]) == review_pair / "casework/schemas/correct-address.schema.json"
+    assert diagnostic["message"] == (
+        "BReg profile proposal-reviewer cannot read required display fields for Action "
+        "correct-address: currentAddressLine, supportingDocument"
+    ), diagnostic
+    assert diagnostic["suggestedAction"] == (
+        "Grant the fields approved for this reviewer to the profile, or change the BReg "
+        "review context, rebuild the BReg package and pair again."
+    ), diagnostic
+    [related] = diagnostic["related"]
+    assert Path(related["file"]) == registry, diagnostic
+    assert related["path"] == (
+        "/accessProfiles/proposal-reviewer/permissions/proposals/0/readableContextFields"
+    ), diagnostic
+    assert related["line"] > 0 and related["column"] > 0, diagnostic
+    assert not state.exists()
+
     retired = root / "offline-retired-grants"
     retired.mkdir()
     (retired / "dev.yaml").write_text(json.dumps({
@@ -1837,7 +1910,7 @@ def verify_offline_plan(root, bin_dir, project):
         "the resource must be one absolute URI without a fragment or userinfo."
     ) in diagnostic["message"], diagnostic
     assert not state.exists()
-    print("Offline checks resolve product profiles with only the authoring tools")
+    print("Offline checks resolve product profiles and review disclosure with only the authoring tools")
 
 
 RUN_LABEL = "org.registrystack.rstack.dev-run"

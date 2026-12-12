@@ -939,7 +939,10 @@ file. Run `caseworkctl status --runtime-config FILE` and `caseworkctl plan --run
 to check the retained activation. For each current-source BReg provider, run
 `caseworkctl provider pair --apply` against its exact BReg package, then run
 `caseworkctl check --against-breg-package`. Keep policy IDs and versions where review semantics
-are unchanged. Check, test, and package the successor, then plan and apply with its new pin and
+are unchanged. These commands now refuse a known reviewer profile that cannot read every required
+review-context field. Grant the approved fields to that profile or change the BReg review context.
+Then rebuild the BReg package and pair again. A Casework-only schema change still fails its pinned
+digest. Check, test, and package the successor, then plan and apply with its new pin and
 confirm status. If the plan reports `casework.activation.stranded-work` for an earlier initiator
 claim, keep the previous compatible deployment and follow
 [the retained review procedure](../../casework/#refuse-a-package-that-strands-pinned-work).

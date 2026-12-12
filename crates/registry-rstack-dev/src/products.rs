@@ -8,7 +8,7 @@ use registry_platform_config::{
     DatabaseTransport,
 };
 use registry_platform_yaml::LocalId;
-use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Node, Report, Source};
+use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Node, Related, Report, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -5354,6 +5354,7 @@ pub(super) fn inspect_with(
 ) -> Result<ProductInspection> {
     let mut breg_authority = None;
     let mut preview_review_source = None;
+    let mut review_context_grant = None;
     let mut breg_projects = BTreeMap::new();
     for (index, entry) in plan
         .products
@@ -5365,7 +5366,7 @@ pub(super) fn inspect_with(
         let primary = entry.key() == plan.product(Product::Breg).key();
         let source_preview = preview.filter(|_| primary);
         let access = review_access.filter(|_| primary);
-        let (authority, source) = breg_authority_for(
+        let (authority, source, grant) = breg_authority_for(
             plan,
             entry,
             &project,
@@ -5377,6 +5378,9 @@ pub(super) fn inspect_with(
         if source.is_some() {
             preview_review_source = source;
         }
+        if primary {
+            review_context_grant = grant;
+        }
         if let Some(id) = &entry.id {
             breg_projects.insert(id.clone(), authority);
         } else {
@@ -5386,8 +5390,14 @@ pub(super) fn inspect_with(
     if let Some(declaration) = plan.preview.as_ref().filter(|_| preview.is_some()) {
         super::browser::check_preview_subjects(plan, declaration.browser_actors(plan))?;
     }
-    let casework_principals =
-        casework_principals(root, plan, breg_authority.as_ref(), terminate, &tool)?;
+    let casework_principals = casework_principals(
+        root,
+        plan,
+        breg_authority.as_ref(),
+        review_context_grant.as_ref(),
+        terminate,
+        &tool,
+    )?;
     for (index, entry) in plan
         .products
         .iter()
@@ -5479,7 +5489,11 @@ fn breg_authority_for(
     review_access: Option<&Value>,
     terminate: &AtomicBool,
     resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
-) -> Result<(BregAuthority, Option<PreviewReviewSource>)> {
+) -> Result<(
+    BregAuthority,
+    Option<PreviewReviewSource>,
+    Option<ReviewContextGrant>,
+)> {
     let tool = resolve_tool(Product::Breg).map_err(|_| {
         InspectionUnavailable::new(
             &project.field,
@@ -5546,6 +5560,7 @@ fn breg_authority_for(
         Some(preview) => PreviewReviewSource::select(plan, preview, &facts)?,
         None => None,
     };
+    let review_grant = selected_review_context_grant(plan, project, source.as_ref(), &facts);
     let authority = BregAuthority {
         principal,
         purpose: facts.purpose_required,
@@ -5553,7 +5568,39 @@ fn breg_authority_for(
         requires_postgis: facts.requires_postgis,
         encrypts_fields: facts.encrypts_fields,
     };
-    Ok((authority, source))
+    Ok((authority, source, review_grant))
+}
+
+struct ReviewContextGrant {
+    action: String,
+    profile: String,
+    readable_fields: BTreeSet<String>,
+    project: PathBuf,
+}
+
+fn selected_review_context_grant(
+    plan: &Plan,
+    project: &SelectedProduct,
+    preview: Option<&PreviewReviewSource>,
+    facts: &BregFacts,
+) -> Option<ReviewContextGrant> {
+    let binding = plan.bindings.casework_context_provider.as_ref()?;
+    let mut matches = facts
+        .review_context_fields
+        .iter()
+        .filter(|((action, profile), _)| {
+            action == &binding.action && preview.is_none_or(|source| &source.profile == profile)
+        });
+    let ((action, profile), readable_fields) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(ReviewContextGrant {
+        action: action.clone(),
+        profile: profile.clone(),
+        readable_fields: readable_fields.clone(),
+        project: project.root.clone(),
+    })
 }
 
 /// The refusal for a BReg project its owning tool rejected. It carries the
@@ -5804,6 +5851,7 @@ fn casework_principals(
     root: &Path,
     plan: &Plan,
     breg: Option<&BregAuthority>,
+    review_grant: Option<&ReviewContextGrant>,
     terminate: &AtomicBool,
     resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
 ) -> Result<BTreeMap<String, String>> {
@@ -5817,32 +5865,34 @@ fn casework_principals(
             "Install the matching Casework tools or provide RSTACK_CASEWORKCTL_BIN, then run the check again.",
         )
     })?;
-    let mut facts = match explain_casework_facts(&tool, &project.root, terminate) {
-        Ok(facts) => facts,
-        Err(error) if error.is::<InvalidCaseworkProject>() => {
-            let findings = error
-                .downcast_ref::<InvalidCaseworkProject>()
-                .map(|invalid| invalid.findings.as_str())
-                .unwrap_or_default();
-            return Err(plan::SemanticRefusal::new(
-                &project.field,
-                format!(
+    let inspection =
+        match explain_casework_facts(&tool, &project.root, review_grant.is_some(), terminate) {
+            Ok(facts) => facts,
+            Err(error) if error.is::<InvalidCaseworkProject>() => {
+                let findings = error
+                    .downcast_ref::<InvalidCaseworkProject>()
+                    .map(|invalid| invalid.findings.as_str())
+                    .unwrap_or_default();
+                return Err(plan::SemanticRefusal::new(
+                    &project.field,
+                    format!(
                     "The Casework project did not pass validation by its owning tool: {findings}."
                 ),
-                "Correct the Casework project where the diagnostics point.",
-            )
-            .into());
-        }
-        Err(error) => {
-            return Err(inspection_failed(
-                Product::Casework,
-                &project.field,
-                "inspect the Casework project",
-                error,
-                terminate,
-            ));
-        }
-    };
+                    "Correct the Casework project where the diagnostics point.",
+                )
+                .into());
+            }
+            Err(error) => {
+                return Err(inspection_failed(
+                    Product::Casework,
+                    &project.field,
+                    "inspect the Casework project",
+                    error,
+                    terminate,
+                ));
+            }
+        };
+    let mut facts = inspection.facts;
     let status_profile = plan
         .bindings
         .casework_context_provider
@@ -5851,6 +5901,12 @@ fn casework_principals(
         .and_then(|person| person.grants.get(&Product::Breg))
         .map(|grant| grant.profile.as_str());
     validate_casework_binding_ids(&plan.bindings, &facts, status_profile)?;
+    check_review_display_fields(
+        &project.root,
+        plan,
+        &inspection.review_displays,
+        review_grant,
+    )?;
     if plan.automatic_review {
         let policy = authored_document(&project.root.join("casework.yaml")).map_err(|_| {
             plan::SemanticRefusal::new(
@@ -5947,8 +6003,9 @@ fn casework_principals_from_facts(
 fn explain_casework_facts(
     tool: &Path,
     project: &Path,
+    inspect_displays: bool,
     terminate: &AtomicBool,
-) -> Result<CaseworkFacts> {
+) -> Result<CaseworkInspection> {
     let (status, report) = tool_report(
         tool,
         "caseworkctl",
@@ -5957,7 +6014,16 @@ fn explain_casework_facts(
         terminate,
     )?;
     if status.success() {
-        return casework_report_facts(&report);
+        let facts = casework_report_facts(&report)?;
+        let review_displays = if inspect_displays {
+            casework_review_displays(&report)?
+        } else {
+            Vec::new()
+        };
+        return Ok(CaseworkInspection {
+            facts,
+            review_displays,
+        });
     }
     if status.code() == Some(1) && casework_domain_refusal(&report, "explain") {
         return Err(InvalidCaseworkProject {
@@ -6256,6 +6322,18 @@ struct CaseworkFacts {
     context_providers: BTreeMap<String, Option<String>>,
 }
 
+struct CaseworkInspection {
+    facts: CaseworkFacts,
+    review_displays: Vec<CaseworkReviewDisplay>,
+}
+
+struct CaseworkReviewDisplay {
+    policy: String,
+    provider: String,
+    action: Option<String>,
+    required: BTreeSet<String>,
+}
+
 fn casework_report_facts(report: &Value) -> Result<CaseworkFacts> {
     ensure!(
         report["apiVersion"] == CASEWORK_REPORT_API_VERSION
@@ -6287,6 +6365,177 @@ fn casework_report_facts(report: &Value) -> Result<CaseworkFacts> {
         profiles: principals,
         trusted_producers: casework_trusted_producers(report)?,
         context_providers: casework_context_providers(report)?,
+    })
+}
+
+fn casework_review_displays(report: &Value) -> Result<Vec<CaseworkReviewDisplay>> {
+    let policies = report["reviewPolicies"]
+        .as_array()
+        .context("caseworkctl explain did not report reviewPolicies")?;
+    policies
+        .iter()
+        .filter(|policy| policy["context"]["mode"] == "current-source")
+        .map(|policy| {
+            let policy_id = policy["binding"]["id"]
+                .as_str()
+                .context("an explained current-source policy has no ID")?;
+            let provider = policy["context"]["provider"]
+                .as_str()
+                .context("an explained current-source policy has no provider")?;
+            let required = policy["displaySchema"]["required"]
+                .as_array()
+                .map(|fields| {
+                    fields
+                        .iter()
+                        .map(|field| {
+                            field.as_str().map(str::to_owned).context(
+                                "an explained display schema has a non-string required field",
+                            )
+                        })
+                        .collect()
+                })
+                .transpose()?
+                .unwrap_or_default();
+            Ok(CaseworkReviewDisplay {
+                policy: policy_id.to_owned(),
+                provider: provider.to_owned(),
+                action: policy["displaySchema"]["x-registry-review-context"]["actionId"]
+                    .as_str()
+                    .map(str::to_owned),
+                required,
+            })
+        })
+        .collect()
+}
+
+fn check_review_display_fields(
+    casework: &Path,
+    plan: &Plan,
+    displays: &[CaseworkReviewDisplay],
+    grant: Option<&ReviewContextGrant>,
+) -> Result<()> {
+    let (Some(binding), Some(grant)) = (&plan.bindings.casework_context_provider, grant) else {
+        return Ok(());
+    };
+    let deficient = displays
+        .iter()
+        .filter(|display| {
+            display.provider == binding.id && display.action.as_deref() == Some(&grant.action)
+        })
+        .filter_map(|display| {
+            let missing = display
+                .required
+                .difference(&grant.readable_fields)
+                .cloned()
+                .collect::<Vec<_>>();
+            (!missing.is_empty()).then_some((display, missing))
+        })
+        .collect::<Vec<_>>();
+    if deficient.is_empty() {
+        return Ok(());
+    }
+
+    let casework_file = casework.join("casework.yaml");
+    let casework_tree = authored_tree(&casework_file)?;
+    let authored = casework_tree.to_json_value();
+    let grant_related = review_grant_related(grant)?;
+    let project = casework.canonicalize()?;
+    let mut diagnostics = Vec::new();
+    for (display, missing) in deficient {
+        let policy_path = format!(
+            "/reviewPolicies/{}/displaySchema",
+            escape_pointer_segment(&display.policy)
+        );
+        let reference = authored
+            .pointer(&format!("{policy_path}/$ref"))
+            .and_then(Value::as_str);
+        let (schema_file, required_path, position, artifact) = if let Some(reference) = reference {
+            let schema_file = casework.join(reference).canonicalize()?;
+            ensure!(
+                schema_file.starts_with(&project) && schema_file.is_file(),
+                "the paired Casework display schema is outside its project"
+            );
+            let schema_tree = authored_tree(&schema_file)?;
+            let required_path = "/required".to_owned();
+            let position = schema_tree
+                .pointer(&required_path)
+                .map(|node| node.span.start);
+            (schema_file, required_path, position, None)
+        } else {
+            let required_path = format!("{policy_path}/required");
+            let position = casework_tree
+                .pointer(&required_path)
+                .map(|node| node.span.start);
+            (
+                casework_file.clone(),
+                required_path,
+                position,
+                Some("CaseworkProject".to_owned()),
+            )
+        };
+        let mut diagnostic = Diagnostic::error(
+            "rstack.dev.invalid-plan",
+            &required_path,
+            format!(
+                "BReg profile {} cannot read required display fields for Action {}: {}",
+                grant.profile,
+                grant.action,
+                missing.join(", ")
+            ),
+            "Grant the fields approved for this reviewer to the profile, or change the BReg review context, rebuild the BReg package and pair again.",
+        );
+        diagnostic.artifact = artifact;
+        diagnostic.source = Some(Source {
+            file: schema_file.display().to_string(),
+            line: position.map(|position| position.line),
+            column: position.map(|position| position.column),
+        });
+        diagnostic.related.push(grant_related.clone());
+        diagnostics.push(diagnostic);
+    }
+    Err(Report::new(diagnostics).into())
+}
+
+fn review_grant_related(grant: &ReviewContextGrant) -> Result<Related> {
+    let source = grant.project.join("registry.yaml");
+    let tree = authored_tree(&source)?;
+    let authored = tree.to_json_value();
+    let profile_path = format!(
+        "/accessProfiles/{}/permissions/proposals",
+        escape_pointer_segment(&grant.profile)
+    );
+    let permissions = authored
+        .pointer(&profile_path)
+        .and_then(Value::as_array)
+        .context("the explained BReg review profile has no authored Proposal permissions")?;
+    let matches = permissions
+        .iter()
+        .enumerate()
+        .filter(|(_, permission)| {
+            permission["action"] == grant.action
+                && permission["operations"]
+                    .as_array()
+                    .is_some_and(|operations| {
+                        operations
+                            .iter()
+                            .any(|operation| operation == "get-review-context")
+                    })
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    ensure!(
+        matches.len() == 1,
+        "the explained BReg review grant does not resolve to one authored permission"
+    );
+    let path = format!("{profile_path}/{}/readableContextFields", matches[0]);
+    let position = tree.pointer(&path).map(|node| node.span.start);
+    Ok(Related {
+        file: source.display().to_string(),
+        line: position.map(|position| position.line),
+        column: position.map(|position| position.column),
+        path,
+        message: "the selected BReg grant declares its readable review context fields here"
+            .to_owned(),
     })
 }
 
@@ -8112,6 +8361,156 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains("private-claim-marker"), "{error}");
+    }
+
+    #[test]
+    fn ambiguous_human_review_profiles_do_not_assert_display_disclosure() {
+        let plan = plan::paired_test_plan();
+        let facts = BregFacts {
+            review_context_fields: BTreeMap::from([
+                (
+                    ("correct-status".to_owned(), "reviewer-a".to_owned()),
+                    BTreeSet::new(),
+                ),
+                (
+                    ("correct-status".to_owned(), "reviewer-b".to_owned()),
+                    BTreeSet::new(),
+                ),
+            ]),
+            ..Default::default()
+        };
+        let project = SelectedProduct {
+            field: "/products/0/project".to_owned(),
+            root: PathBuf::from("unused-ambiguous-project"),
+        };
+        assert!(selected_review_context_grant(&plan, &project, None, &facts).is_none());
+    }
+
+    #[test]
+    fn complete_display_disclosure_does_not_read_authored_paths() {
+        let plan = plan::paired_test_plan();
+        let binding = plan.bindings.casework_context_provider.as_ref().unwrap();
+        let required = BTreeSet::from(["summary".to_owned()]);
+        let displays = [CaseworkReviewDisplay {
+            policy: "paired-review".to_owned(),
+            provider: binding.id.clone(),
+            action: Some(binding.action.clone()),
+            required: required.clone(),
+        }];
+        let grant = ReviewContextGrant {
+            action: binding.action.clone(),
+            profile: "proposal-reviewer".to_owned(),
+            readable_fields: required,
+            project: PathBuf::from("missing-breg-project"),
+        };
+        check_review_display_fields(
+            Path::new("missing-casework-project"),
+            &plan,
+            &displays,
+            Some(&grant),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn display_required_fields_are_checked_at_inline_and_referenced_authored_paths() {
+        for referenced in [false, true] {
+            let scratch = tempfile::tempdir().unwrap();
+            let casework = scratch.path().join("casework");
+            let breg = scratch.path().join("breg");
+            fs::create_dir_all(casework.join("schemas")).unwrap();
+            fs::create_dir(&breg).unwrap();
+            let schema = json!({
+                "type": "object",
+                "required": ["changes", "currentAddressLine", "facilityId", "supportingDocument"]
+            });
+            let display = if referenced {
+                fs::write(
+                    casework.join("schemas/context.schema.json"),
+                    serde_json::to_vec(&schema).unwrap(),
+                )
+                .unwrap();
+                json!({"$ref": "schemas/context.schema.json"})
+            } else {
+                schema
+            };
+            fs::write(
+                casework.join("casework.yaml"),
+                serde_norway::to_string(&json!({
+                    "reviewPolicies": {
+                        "paired-review": {"displaySchema": display.clone()},
+                        "paired-review-two": {"displaySchema": display}
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            fs::write(
+                breg.join("registry.yaml"),
+                serde_norway::to_string(&json!({
+                    "accessProfiles": {"proposal-reviewer": {"permissions": {"proposals": [{
+                        "action": "correct-status",
+                        "operations": ["get-review-context"],
+                        "readableContextFields": ["changes", "facilityId"]
+                    }]}}}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let plan = plan::paired_test_plan();
+            let binding = plan.bindings.casework_context_provider.as_ref().unwrap();
+            let displays = ["paired-review", "paired-review-two"]
+                .into_iter()
+                .map(|policy| CaseworkReviewDisplay {
+                    policy: policy.to_owned(),
+                    provider: binding.id.clone(),
+                    action: Some(binding.action.clone()),
+                    required: BTreeSet::from([
+                        "changes".to_owned(),
+                        "currentAddressLine".to_owned(),
+                        "facilityId".to_owned(),
+                        "supportingDocument".to_owned(),
+                    ]),
+                })
+                .collect::<Vec<_>>();
+            let grant = ReviewContextGrant {
+                action: binding.action.clone(),
+                profile: "proposal-reviewer".to_owned(),
+                readable_fields: BTreeSet::from(["changes".to_owned(), "facilityId".to_owned()]),
+                project: breg,
+            };
+            let error =
+                check_review_display_fields(&casework, &plan, &displays, Some(&grant)).unwrap_err();
+            let report = error.downcast_ref::<Report>().unwrap();
+            assert_eq!(report.diagnostics().len(), 2);
+            for (index, diagnostic) in report.diagnostics().iter().enumerate() {
+                assert_eq!(diagnostic.code, "rstack.dev.invalid-plan");
+                assert_eq!(
+                    diagnostic.artifact.as_deref(),
+                    (!referenced).then_some("CaseworkProject")
+                );
+                assert_eq!(
+                    diagnostic.message,
+                    "BReg profile proposal-reviewer cannot read required display fields for Action correct-status: currentAddressLine, supportingDocument"
+                );
+                assert_eq!(
+                    diagnostic.path,
+                    if referenced {
+                        "/required".to_owned()
+                    } else {
+                        format!(
+                            "/reviewPolicies/paired-review{}/displaySchema/required",
+                            if index == 0 { "" } else { "-two" }
+                        )
+                    }
+                );
+                assert_eq!(diagnostic.related.len(), 1);
+                assert_eq!(
+                    diagnostic.related[0].path,
+                    "/accessProfiles/proposal-reviewer/permissions/proposals/0/readableContextFields"
+                );
+            }
+        }
     }
 
     fn product_bindings() -> Bindings {
@@ -11531,7 +11930,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
 
         let terminate = AtomicBool::new(false);
         let missing = Path::new("/nonexistent/caseworkctl");
-        let error = explain_casework_facts(missing, Path::new("."), &terminate)
+        let error = explain_casework_facts(missing, Path::new("."), false, &terminate)
             .err()
             .expect("the owning tool is absent");
         let failed = inspection_failed(

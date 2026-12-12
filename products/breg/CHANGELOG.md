@@ -11,6 +11,9 @@
 - `breg-mcp` refuses a contract that advertises Proposal Get but hides the
   target. Include the target input identifier in the agent profile's
   `readableInputs` for that Action.
+- `bregctl explain access --package DIR` verifies a sealed package before
+  reporting the same versioned access explanation as its production project,
+  with the verified `packageDigest` in the command report.
 - `bregctl plan` reports `appliesUnattended` and `unattendedReasons`, each
   reason a stable `code`, the plan member as its `path`, and a value-free
   `message`. It is true when nothing is pending and this release would

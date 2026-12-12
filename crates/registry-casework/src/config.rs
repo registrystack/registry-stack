@@ -2250,6 +2250,8 @@ fn hook_destination_diagnostics(
 /// What an offline check of one runtime file found (CFG-CHECK-1).
 #[derive(Debug, Default)]
 pub struct RuntimeCheck {
+    /// Session profiles from the same offline read, keyed by deployment reference.
+    pub session_profiles: BTreeMap<String, String>,
     /// Every finding, each naming the file as the path was given and each
     /// positioned at the member it concerns.
     pub diagnostics: Vec<Diagnostic>,
@@ -2362,8 +2364,19 @@ pub fn check_runtime(
         .as_ref()
         .map(|loaded| loaded.posture.explicit_settings().to_vec())
         .unwrap_or_default();
+    let session_profiles = check
+        .loaded
+        .iter()
+        .flat_map(|loaded| &loaded.config.context_providers)
+        .filter_map(|(id, binding)| {
+            let profile = binding.session_profile()?;
+            let path = format!("/contextProviders/{id}/humanSourceReads/accessProfile");
+            (!check.defers_within(&path)).then(|| (id.clone(), profile.to_owned()))
+        })
+        .collect();
     let report = check.report_with(RUNTIME_CONFIG_KIND, diagnostics);
     RuntimeCheck {
+        session_profiles,
         diagnostics: report.into_diagnostics(),
         unavailable: check.unavailable,
         explicit_settings,
