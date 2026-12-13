@@ -205,7 +205,15 @@ The token-exchange issuer mints a grant from a template a current human holder a
 Registry Casework's task authority accepts Scheduling bounds directly, and stock ThunderID's institutional grant exchange copies those verified bounds into the access token.
 Registry Scheduling is a relying party of that authority and inherits no Casework authorisation.
 
-The Casework project declares the exact destination in a governed template:
+In `casework.yaml`, set `reviewPolicies` to the review policies whose task holders can approve this grant.
+This example uses a policy called `registry-update-review`.
+
+- Check that the `registry-review` team serves the review queue.
+- Check that a stage of the policy lists `staff` in `decidingProfiles`.
+- Set `source` to the policy's source namespace (`registry-requests` here).
+- Check that the policy's `displaySchema` declares `subject-reference` as a scalar field.
+
+{/* Evidence: crates/registry-casework-core/src/task_grant.rs TaskTemplate, unknown-review-policy, policy-namespace, unknown-subject-field. */}
 
 ```yaml
 taskTemplates:
@@ -217,10 +225,8 @@ taskTemplates:
     eligibleProfiles:
       - staff
     source: registry-requests
-    itemKinds:
-      - request
-    itemStates:
-      - claimed
+    reviewPolicies:
+      - registry-update-review
     agent:
       issuer: https://identity.example.test/realms/registry
       subject: scheduling-agent-service-account
