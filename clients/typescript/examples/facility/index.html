@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Facility Registry</title>
+    <style>
+      body {
+        margin: 2rem auto;
+        padding: 0 1rem;
+        max-width: 42rem;
+        color: #173041;
+        font: 1rem/1.5 system-ui;
+      }
+      fieldset {
+        border: 0;
+        margin: 0;
+        padding: 0;
+        min-width: 0;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0 0 0.75rem;
+      }
+      label {
+        display: block;
+        font-weight: 600;
+      }
+      input,
+      button {
+        box-sizing: border-box;
+        padding: 0.5rem 0.75rem;
+        font: inherit;
+        margin-bottom: 1rem;
+      }
+      input {
+        width: 100%;
+        border: 1px solid #627683;
+      }
+      button {
+        background: #005a55;
+        color: white;
+        border: 0;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.6;
+      }
+      #certificate {
+        padding: 1.25rem;
+        border: double 4px #005a55;
+        margin-bottom: 1rem;
+        overflow-wrap: anywhere;
+      }
+      #name {
+        font:
+          bold 1.75rem Georgia,
+          serif;
+      }
+      #error {
+        color: #982318;
+      }
+      @media print {
+        fieldset > :not(#certificate) {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <fieldset id="controls">
+        <h1>Facility Registry</h1>
+        <p>Training data. Open the example record and correct its address.</p>
+        <form id="lookup">
+          <label for="recordId">Record ID</label>
+          <input id="recordId" required />
+          <button>Open record</button>
+        </form>
+        <p id="error" role="alert"></p>
+        <section id="certificate" hidden>
+          <h2>Facility registration certificate</h2>
+          <p id="name"></p>
+          <p id="address"></p>
+          <p id="reference"></p>
+          <small>Training copy only. No signature or seal.</small>
+        </section>
+        <button id="print" hidden>Print certificate</button>
+        <form id="correction" hidden>
+          <h2 id="action"></h2>
+          <label for="line">Address line</label>
+          <input id="line" required />
+          <label for="city">City</label>
+          <input id="city" required />
+          <label for="postal">Postal code</label>
+          <input id="postal" required />
+          <button>Save draft</button>
+        </form>
+        <section id="request" hidden>
+          <h2>Address correction</h2>
+          <p id="proposed"></p>
+          <div role="status">
+            <p id="status"></p>
+            <p id="application"></p>
+          </div>
+          <button id="submit" hidden>Submit for review</button>
+          <button id="refresh">Refresh status</button>
+        </section>
+      </fieldset>
+    </main>
+    <script type="module" src="./page.ts"></script>
+  </body>
+</html>

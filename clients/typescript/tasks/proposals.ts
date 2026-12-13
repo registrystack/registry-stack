@@ -159,10 +159,16 @@ export interface ProposalListFilter {
 interface Options { signal?: AbortSignal }
 interface TransferOptions extends Options { onProgress?: ProgressCallback }
 
+type ProposalPage<Row> = {
+  items: Row[]
+  nextCursor: string | null
+  notFound?: string[]
+}
+
 export interface ProposalCommands {
   start(actionId: string, input?: JsonObject, opts?: Options & { idempotencyKey?: string }): Promise<Proposal>
   get(id: string, opts?: Options): Promise<Proposal>
-  list(filter?: ProposalListFilter, opts?: Options): Promise<{ items: ProposalListRow[]; nextCursor: string | null; notFound?: string[] }>
+  list(filter?: ProposalListFilter, opts?: Options): Promise<ProposalPage<ProposalListRow>>
   edit(p: Proposal, changes: JsonChanges, opts?: Options): Promise<Proposal>
   rebase(p: Proposal, changes?: JsonChanges, opts?: Options): Promise<Proposal>
   attach(p: Proposal, slot: string, file: Blob, opts?: TransferOptions): Promise<Proposal>
@@ -189,7 +195,7 @@ type CommonProposalSlot<Actions extends Record<Action, { slot: string }>, Action
 export type TypedProposalCommands<Actions extends Record<keyof Actions, { input: JsonObject; slot: string }>> =
   Omit<ProposalCommands, 'start' | 'get' | 'list' | 'edit' | 'rebase' | 'attach' | 'submit' | 'resubmit' | 'cancel' | 'download'> & {
     get(id: string, opts?: Options): Promise<ProposalForActions<Actions>>
-    list(filter?: ProposalListFilter, opts?: Options): Promise<{ items: ProposalForActions<Actions>[]; nextCursor: string | null }>
+    list(filter?: ProposalListFilter, opts?: Options): Promise<ProposalPage<ProposalForActions<Actions>>>
     start<Action extends keyof Actions & string>(
       actionId: Action,
       ...args: {} extends Actions[Action]['input']
