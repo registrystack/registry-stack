@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.59.0
+
 - BREAKING: Document Store refuses an access token that carries `act`,
   `may_act`, or `cnf` with HTTP 401 `authentication.refused` under the
   `delegation` or `sender-constraint` check, even when an exchange client is
