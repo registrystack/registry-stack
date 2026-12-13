@@ -66,8 +66,9 @@ automatically resent. Inspection adds accepted or unknown `effects` and named co
 revisions, deadlines, next observations, persistent floors, and count/limit. A wait that
 follows a BReg Proposal also carries `lastObservation` (state, turn, submission version,
 any hand-off refusal code, when it was read and since when Coordinator has seen that state)
-once a read has answered, and `requestLink` when the deployment configures one. Original inputs,
-raw product responses, prepared requests, and protected correlation values remain absent.
+once a read has answered. A BReg Proposal wait or an active Casework review wait can carry
+`requestLink` from its connection's template. Coordinator keeps original inputs, raw product
+responses and prepared requests in protected custody.
 The reviewed Workflow declares any terminal output projection.
 
 `coordinatorctl types --project DIRECTORY --language typescript --output FILE` and the equivalent

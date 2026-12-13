@@ -2527,9 +2527,9 @@ fn casework_connections_name_a_producer_profile_and_bounded_result_checks_offlin
         ),
         ("notices", "resultCheckSeconds", json!(900)),
         (
-            "review",
+            "notices",
             "requestLink",
-            json!("https://casework.example.test/{proposalId}"),
+            json!("https://staff.example.test/{requestId}"),
         ),
     ] {
         let mut document = original.clone();
@@ -2622,6 +2622,29 @@ fn generated_runtime_schema_describes_casework_connections() {
     assert_eq!(connection["resultCheckSeconds"]["default"], json!(900));
     assert_eq!(connection["resultCheckSeconds"]["minimum"], json!(60));
     assert_eq!(connection["resultCheckSeconds"]["maximum"], json!(86_400));
+    for (link, valid) in [
+        (
+            "https://staff.example.test/casework/tasks#requestId={requestId}",
+            true,
+        ),
+        ("https://staff.example.test?requestId={requestId}", true),
+        (
+            "https://staff.example.test/review%20tasks/{requestId}",
+            true,
+        ),
+        ("https://staff.example.test/review tasks/{requestId}", false),
+        ("https://staff.example.test/{requestId}#a b", false),
+        ("http://[::ffff:127.0.0.1]/reviews/{requestId}", true),
+        ("https://staff.example.test/reviews", false),
+        ("https://staff.example.test/{proposalId}", false),
+        ("https://staff.example.test/{requestId}/{requestId}", false),
+        ("https://{requestId}.example.test/reviews", false),
+        ("http://staff.example.test/reviews/{requestId}", false),
+    ] {
+        let mut document = original.clone();
+        document["connections"]["review"]["requestLink"] = json!(link);
+        assert_eq!(validator.is_valid(&document), valid, "{link}");
+    }
     for member in ["producer", "profile"] {
         let mut missing = original.clone();
         missing["connections"]["review"]
@@ -2903,6 +2926,78 @@ fn breg_proposal_follow_settings_are_bounded_and_outside_the_binding_digest() {
 }
 
 const VALID_ID: &str = "018f2f9e-5d7a-7c3b-9a1e-2b3c4d5e6f70";
+
+#[test]
+fn casework_request_links_report_insecure_transport_at_the_template() {
+    let mut document = with_review_connection();
+    for link in [
+        "http://localhost/reviews/{requestId}",
+        "http://staff.example.test/reviews/{requestId}",
+        "ftp://127.0.0.1/reviews/{requestId}",
+    ] {
+        document["connections"]["review"]["requestLink"] = json!(link);
+        let error = refused(&document.to_string());
+        assert_eq!(error.code, "coordinator.runtime.insecure-url");
+        assert_eq!(
+            error.field.as_deref(),
+            Some("/connections/review/requestLink")
+        );
+        assert!(finding_at(&error, "/connections/review/requestLink").contains("HTTPS"));
+    }
+}
+
+#[test]
+fn casework_request_links_use_an_exact_request_placeholder_outside_the_binding_digest() {
+    let mut document = with_review_connection();
+    let binding = load(&document.to_string())
+        .unwrap()
+        .binding_digest()
+        .unwrap();
+    for link in [
+        "https://staff.example.test/casework/tasks#requestId={requestId}",
+        "https://staff.example.test/reviews?requestId={requestId}",
+        "https://staff.example.test?requestId={requestId}",
+        "https://staff.example.test/review%20tasks/{requestId}",
+        "http://127.0.0.1:18090/reviews/{requestId}",
+        "http://[::1]/reviews/{requestId}",
+        "http://[::ffff:127.0.0.1]/reviews/{requestId}",
+    ] {
+        document["connections"]["review"]["requestLink"] = json!(link);
+        let config = load(&document.to_string()).unwrap();
+        assert_eq!(
+            config.document().unwrap()["connections"]["review"]["requestLink"],
+            link
+        );
+        assert_eq!(config.binding_digest().unwrap(), binding);
+    }
+
+    for link in [
+        "https://staff.example.test/reviews",
+        "https://staff.example.test/{requestId}?requestId={requestId}",
+        "https://staff.example.test/{proposalId}",
+        "https://staff.example.test/{requestId}/{proposalId}",
+        "https://{requestId}.example.test/reviews",
+        "https:///reviews/{requestId}",
+        "https://user@staff.example.test/reviews/{requestId}",
+        "http://staff.example.test/reviews/{proposalId}",
+        "https://staff.example.test/review tasks/{requestId}",
+        "https://staff.example.test/{requestId}#a b",
+    ] {
+        document["connections"]["review"]["requestLink"] = json!(link);
+        let error = refused(&document.to_string());
+        assert_eq!(error.code, "config.invalid-value");
+        assert!(finding_at(&error, "/connections/review/requestLink").contains("{requestId}"));
+    }
+
+    let mut document = with_review_connection();
+    document["connections"]["applications"]["requestLink"] =
+        json!("https://staff.example.test/reviews/{requestId}");
+    let error = refused(&document.to_string());
+    assert_eq!(
+        error.field.as_deref(),
+        Some("/connections/applications/requestLink")
+    );
+}
 
 #[test]
 fn an_event_source_signing_key_names_its_replacement() {

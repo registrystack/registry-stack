@@ -92,6 +92,14 @@ test('service Proposal start and attach keep the existing HTTP exchange', async 
   assert.equal(requests[2]?.body, file)
 })
 
+test('the service exposes page-local misses for an exact Proposal lookup', async () => {
+  const { facility: register } = facility({ baseUrl, fetch: async () =>
+    Response.json({ items: [], notFound: [contactId] }) })
+  const page = await register.proposals.list({ id: [contactId] })
+  const misses: string[] | undefined = page.notFound
+  assert.deepEqual(misses, [contactId])
+})
+
 test('the words table covers every Proposal status', () => {
   const statuses = {
     draft: true, 'awaiting-party': true, 'in-review': true, approved: true,

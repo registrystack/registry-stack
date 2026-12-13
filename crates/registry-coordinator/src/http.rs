@@ -8,7 +8,7 @@ use crate::{
     protocol::AdapterSet,
     reason::{parse_wire_reason, CoordinatorReasonCode, OPERATOR_REFERENCE_PATTERN},
     runtime::RuntimeConfig,
-    store::{ProposalTurn, RunListFilter, RunListState, RunStatus, Store},
+    store::{ProposalTurn, RetryBlockReason, RunListFilter, RunListState, RunStatus, Store},
     CoordinatorError, Result,
 };
 use axum::{
@@ -1473,6 +1473,63 @@ mod problem_tests {
     }
 
     #[test]
+    fn openapi_requires_coherent_terminal_and_recovery_evidence() {
+        let document = openapi();
+        let status = &document["components"]["schemas"]["RunStatus"];
+        assert_eq!(
+            status["allOf"],
+            json!([
+                {
+                    "if": {"required": ["state"], "properties": {"state": {"const": "finished"}}},
+                    "then": {"required": ["outcome"], "properties": {"outcome": {"type": "string"}}}
+                },
+                {
+                    "if": {"required": ["output"], "properties": {"output": {"not": {"type": "null"}}}},
+                    "then": {"required": ["outcome"], "properties": {"outcome": {"type": "string"}}}
+                },
+                {
+                    "if": {"required": ["outcome"], "properties": {"outcome": {"type": "string"}}},
+                    "then": {"anyOf": [
+                        {"required": ["state"], "properties": {"state": {"const": "finished"}}},
+                        {"required": ["state", "restoreReviewRequired"], "properties": {
+                            "state": {"const": "attention"},
+                            "restoreReviewRequired": {"const": true}
+                        }}
+                    ]}
+                }
+            ])
+        );
+        let recovery =
+            &document["components"]["schemas"]["RunInspection"]["properties"]["recovery"];
+        assert_eq!(
+            recovery["properties"]["reason"]["enum"],
+            json!([
+                "not-recoverable",
+                "deadline-reached",
+                "receipt-expired",
+                "binding-changed",
+                "other-binding-live",
+                "snapshot-incompatible",
+                "cancelled",
+                "restore-hold",
+                "restore-review-required",
+                "payload-erased",
+                "evaluation-uncertain",
+                "mutation-uncertain",
+                null
+            ])
+        );
+        assert_eq!(
+            recovery["allOf"],
+            json!([{
+                "if": {"required": ["retryAllowed"], "properties": {"retryAllowed": {"const": true}}},
+                "then": {"properties": {"reason": {"type": "null"}}},
+                "else": {"required": ["reason"], "properties": {"reason": {"type": "string"}}}
+            }])
+        );
+    }
+
+    #[test]
     fn every_problem_an_operation_can_answer_is_documented_on_one() {
         let document = openapi();
         let documented: std::collections::BTreeSet<ProblemCode> = operations(&document)
@@ -2446,7 +2503,32 @@ pub fn openapi() -> Value {
         .iter()
         .map(|operation| operation.id)
         .collect();
-    let status = json!({"type":"object","required":["runId","workflow","workflowRevision","bindingDigest","step","state","admittedAt","deadlineAt","uncertain","cancelRequested","authoredCancelRequested","restoreReviewRequired"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"bindingDigest":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"],"description":"The authored label of the current step, as packaged in the workflow definition this run was admitted on; a later package that relabels the step does not change it. Null when the step has no label or retention erased the run payload."},"state":run_state,"outcome":nullable_text,"output":{},"failureCode":nullable_text,"failurePath":nullable_text,"admittedAt":date,"deadlineAt":date,"nextDueAt":{"type":["string","null"],"format":"date-time"},"uncertain":{"type":"boolean"},"cancelRequested":{"type":"boolean","description":"Ordinary cancellation is irreversible and prevents later workflow effects; an uncertain evaluation may still have run at its provider."},"authoredCancelRequested":{"type":"boolean","description":"An authorized cancellation took a parked wait's authored onCancel path; cleanup on that path remains runnable."},"restoreReviewRequired":{"type":"boolean"}}});
+    let mut recovery_block_reasons = [
+        RetryBlockReason::NotRecoverable,
+        RetryBlockReason::DeadlineReached,
+        RetryBlockReason::ReceiptExpired,
+        RetryBlockReason::BindingChanged,
+        RetryBlockReason::OtherBindingLive,
+        RetryBlockReason::SnapshotIncompatible,
+        RetryBlockReason::Cancelled,
+        RetryBlockReason::RestoreHold,
+        RetryBlockReason::RestoreReviewRequired,
+        RetryBlockReason::PayloadErased,
+        RetryBlockReason::EvaluationUncertain,
+        RetryBlockReason::MutationUncertain,
+    ]
+    .into_iter()
+    .map(|reason| serde_json::to_value(reason).expect("recovery reason serializes"))
+    .collect::<Vec<_>>();
+    recovery_block_reasons.push(Value::Null);
+    let status = json!({"type":"object","required":["runId","workflow","workflowRevision","bindingDigest","step","state","admittedAt","deadlineAt","uncertain","cancelRequested","authoredCancelRequested","restoreReviewRequired"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"bindingDigest":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"],"description":"The authored label of the current step, as packaged in the workflow definition this run was admitted on; a later package that relabels the step does not change it. Null when the step has no label or retention erased the run payload."},"state":run_state,"outcome":nullable_text,"output":{},"failureCode":nullable_text,"failurePath":nullable_text,"admittedAt":date,"deadlineAt":date,"nextDueAt":{"type":["string","null"],"format":"date-time"},"uncertain":{"type":"boolean"},"cancelRequested":{"type":"boolean","description":"Ordinary cancellation is irreversible and prevents later workflow effects; an uncertain evaluation may still have run at its provider."},"authoredCancelRequested":{"type":"boolean","description":"An authorized cancellation took a parked wait's authored onCancel path; cleanup on that path remains runnable."},"restoreReviewRequired":{"type":"boolean"}},"allOf":[
+        {"if":{"required":["state"],"properties":{"state":{"const":"finished"}}},"then":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}}},
+        {"if":{"required":["output"],"properties":{"output":{"not":{"type":"null"}}}},"then":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}}},
+        {"if":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}},"then":{"anyOf":[
+            {"required":["state"],"properties":{"state":{"const":"finished"}}},
+            {"required":["state","restoreReviewRequired"],"properties":{"state":{"const":"attention"},"restoreReviewRequired":{"const":true}}}
+        ]}}
+    ]});
     let reason_codes: Vec<&str> = CoordinatorReasonCode::ALL
         .iter()
         .map(|code| code.as_str())
@@ -2461,8 +2543,8 @@ pub fn openapi() -> Value {
       "StepStatus":{"type":"object","required":["step","state","generation","attempt","commandPrepared","uncertain","receiptExpired"],"properties":{"step":{"type":"string"},"state":{"type":"string"},"generation":{"type":"integer"},"attempt":{"type":"integer"},"nextDueAt":{"type":["string","null"],"format":"date-time"},"leaseExpiresAt":{"type":["string","null"],"format":"date-time"},"commandPrepared":{"type":"boolean"},"uncertain":{"type":"boolean"},"receiptExpired":{"type":"boolean"},"failureCode":{"type":["string","null"]},"failurePath":{"type":["string","null"]},"holdDetail":{"type":"object","additionalProperties":false,"required":["date","recordIds"],"properties":{"date":{"type":"string","format":"date"},"recordIds":{"type":"array","items":{"type":"string"}}}}}},
       "OperationIdentity":{"type":"object","additionalProperties":false,"description":"Pinned public operation contract; does not establish current authority or receipt availability.","required":["id","version","product","effect","keyRequirement","requiresPreparation","recovery","readReceipt"],"properties":{"id":{"type":"string","enum":operation_ids},"version":{"type":"integer","minimum":1},"product":{"type":"string"},"effect":{"type":"string","enum":["read","mutation","evaluation"]},"keyRequirement":{"type":"string","enum":["none","required"]},"requiresPreparation":{"type":"boolean"},"recovery":{"type":"string","enum":["read-again","same-command-and-receipt","same-command","hold-after-dispatch"]},"readReceipt":{"type":"boolean"}}},
       "EffectStatus":{"type":"object","additionalProperties":false,"required":["step","operation","operationRevision","state"],"properties":{"step":{"type":"string"},"operation":{"$ref":"#/components/schemas/OperationIdentity"},"operationRevision":{"type":"string"},"state":{"type":"string","enum":["accepted","unknown"]}}},
-      "WaitStatus":{"type":"object","additionalProperties":false,"required":["step","acceptedStep","completion","completionRevision","timeoutAt","nextObservationAt","notBefore","minimumIntervalSeconds","observations","observationLimit"],"properties":{"step":{"type":"string"},"acceptedStep":{"type":"string"},"completion":{"type":"string"},"completionRevision":{"type":"string"},"timeoutAt":date,"nextObservationAt":{"type":["string","null"],"format":"date-time"},"notBefore":date,"minimumIntervalSeconds":{"type":"integer","minimum":30,"maximum":86400},"observations":{"type":"integer","minimum":0},"observationLimit":{"type":"integer","minimum":1},"lastObservation":{"type":"object","additionalProperties":false,"required":["state","submissionVersion","observedAt","stateSince"],"properties":{"state":{"type":"string"},"turn":{"type":"string"},"submissionVersion":{"type":"integer","minimum":0},"handoffRefusal":{"type":"string"},"observedAt":date,"stateSince":date}},"requestLink":{"type":"string","format":"uri"}}},
-      "RunInspection":{"type":"object","required":["run","steps","effects","waits","recovery"],"properties":{"run":{"$ref":"#/components/schemas/RunStatus"},"steps":{"type":"array","items":{"$ref":"#/components/schemas/StepStatus"}},"effects":{"type":"array","items":{"$ref":"#/components/schemas/EffectStatus"}},"waits":{"type":"array","items":{"$ref":"#/components/schemas/WaitStatus"}},"recovery":{"type":"object","required":["retryAllowed"],"properties":{"retryAllowed":{"type":"boolean"},"reason":{"type":["string","null"]},"operation":{"$ref":"#/components/schemas/OperationIdentity"}}}}},
+      "WaitStatus":{"type":"object","additionalProperties":false,"required":["step","acceptedStep","completion","completionRevision","timeoutAt","nextObservationAt","notBefore","minimumIntervalSeconds","observations","observationLimit"],"properties":{"step":{"type":"string"},"acceptedStep":{"type":"string"},"completion":{"type":"string"},"completionRevision":{"type":"string"},"timeoutAt":date,"nextObservationAt":{"type":["string","null"],"format":"date-time"},"notBefore":date,"minimumIntervalSeconds":{"type":"integer","minimum":30,"maximum":86400},"observations":{"type":"integer","minimum":0},"observationLimit":{"type":"integer","minimum":1},"lastObservation":{"type":"object","additionalProperties":false,"required":["state","submissionVersion","observedAt","stateSince"],"properties":{"state":{"type":"string"},"turn":{"type":"string"},"submissionVersion":{"type":"integer","minimum":0},"handoffRefusal":{"type":"string"},"observedAt":date,"stateSince":date}},"requestLink":{"type":"string","format":"uri","description":"Operator-facing request link on inspection of an eligible retained BReg Proposal or Casework review wait when its connection configures a template."}}},
+      "RunInspection":{"type":"object","required":["run","steps","effects","waits","recovery"],"properties":{"run":{"$ref":"#/components/schemas/RunStatus"},"steps":{"type":"array","items":{"$ref":"#/components/schemas/StepStatus"}},"effects":{"type":"array","items":{"$ref":"#/components/schemas/EffectStatus"}},"waits":{"type":"array","items":{"$ref":"#/components/schemas/WaitStatus"}},"recovery":{"type":"object","required":["retryAllowed"],"properties":{"retryAllowed":{"type":"boolean"},"reason":{"type":["string","null"],"enum":recovery_block_reasons},"operation":{"$ref":"#/components/schemas/OperationIdentity"}},"allOf":[{"if":{"required":["retryAllowed"],"properties":{"retryAllowed":{"const":true}}},"then":{"properties":{"reason":{"type":"null"}}},"else":{"required":["reason"],"properties":{"reason":{"type":"string"}}}}]}}},
       "Doctor":{"type":"object","required":["activationReady","state","findings"],"properties":{"activationReady":{"type":"boolean"},"findings":{"type":"array","maxItems":1,"items":{"type":"object","required":["code","message","suggestedAction"],"properties":{"code":{"const":"platform.activation.posture-mismatch"},"message":{"type":"string"},"suggestedAction":{"type":"string"}}}},"state":{"type":"object","required":["databaseId","schemaVersion","restoreHold","auditReady","admissionsHold","restoreReviewRequired","states","uncertain","terminalPayloads","oldestTerminalPayloadAt","proposalWaitsByTurn","heldRunCount","heldRuns"],"properties":{"databaseId":{"type":"string"},"schemaVersion":{"type":"integer"},"restoreHold":{"type":"boolean"},"auditReady":{"type":"boolean"},"admissionsHold":{"type":"boolean"},"restoreReviewRequired":{"type":"integer","minimum":0},"states":{"type":"object","additionalProperties":{"type":"integer"}},"uncertain":{"type":"integer"},"oldestDueAt":{"type":["string","null"],"format":"date-time"},"terminalPayloads":{"type":"integer","minimum":0},"oldestTerminalPayloadAt":{"type":["string","null"],"format":"date-time"},"proposalWaitsByTurn":{"$ref":"#/components/schemas/ProposalWaitsByTurn"},"heldRunCount":{"type":"integer","minimum":0},"heldRuns":{"$ref":"#/components/schemas/HeldRuns"}}}}},
       "RetryScheduled":{"type":"object","required":["runId","status"],"properties":{"runId":{"type":"string","format":"uuid"},"status":{"const":"retry-scheduled"}}},
       "Hold":{"type":"object","required":["restoreHold"],"properties":{"restoreHold":{"type":"boolean"}}},"Erased":{"type":"object","required":["erased"],"properties":{"erased":{"type":"integer","minimum":0}}},

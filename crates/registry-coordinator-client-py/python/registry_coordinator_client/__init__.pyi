@@ -102,6 +102,7 @@ RetryBlockReason: TypeAlias = Literal[
     "restore-review-required",
     "payload-erased",
     "evaluation-uncertain",
+    "mutation-uncertain",
 ]
 OperationEffect: TypeAlias = Literal["read", "mutation", "evaluation"]
 OperationKeyRequirement: TypeAlias = Literal["none", "required"]

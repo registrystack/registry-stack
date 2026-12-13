@@ -617,6 +617,7 @@ async fn inspection_and_reconciliation_require_one_consistent_recovery_decision(
         "restore-review-required",
         "payload-erased",
         "evaluation-uncertain",
+        "mutation-uncertain",
     ] {
         for operation_present in [false, true] {
             for (allowed, block_reason, valid) in [

@@ -2,11 +2,13 @@
 //! Canonical standalone review through the maintained HTTP client and real
 //! Coordinator PostgreSQL. The substitute is source neutral and needs no BReg.
 #![cfg(feature = "postgres-test")]
+#[path = "support/database_clock.rs"]
+mod database_clock;
 mod support;
 
 use registry_casework_client::{submission_digest, ReviewCreateRequest};
 use registry_coordinator::{
-    adapters::{ConnectionConfig, HttpAdapters},
+    adapters::{ConnectionConfig, HttpAdapters, RuntimeConfig},
     definition::Definition,
     protocol::AdapterSet,
     store::{Actor, Store},
@@ -55,6 +57,7 @@ struct Harness {
     _token: MockServer,
     casework: MockServer,
     definition: Definition,
+    runtime: RuntimeConfig,
     adapters: Arc<HttpAdapters>,
     store: Arc<Store>,
     url: String,
@@ -92,6 +95,7 @@ impl Harness {
                     producer: "coordinator".into(),
                     completion: None,
                     result_check_seconds: None,
+                    request_link: None,
                 },
             ),
         );
@@ -115,6 +119,7 @@ impl Harness {
             _token: token,
             casework,
             definition,
+            runtime: config,
             adapters,
             store,
             url,
@@ -159,7 +164,7 @@ impl Harness {
             .await
             .unwrap()
     }
-    async fn sql(&self, sql: &str) {
+    async fn client(&self) -> tokio_postgres::Client {
         let (client, connection) = tokio_postgres::connect(&self.url, tokio_postgres::NoTls)
             .await
             .unwrap();
@@ -167,6 +172,10 @@ impl Harness {
             connection.await.unwrap();
         });
         client
+    }
+    async fn sql(&self, sql: &str) {
+        self.client()
+            .await
             .batch_execute(&sql.replace("{schema}", &self.namespace))
             .await
             .unwrap();
@@ -218,6 +227,197 @@ async fn exact_standalone_results_survive_restart_without_breg_or_source_reads()
             "only the exact retained result is read"
         );
     }
+}
+
+fn operator() -> Actor {
+    Actor {
+        issuer: "https://issuer.example.invalid".into(),
+        subject: "operator".into(),
+        client_id: "operator".into(),
+        operator: true,
+    }
+}
+
+#[tokio::test]
+async fn an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime() {
+    let h = Harness::new().await;
+    h.submit_response(accepted()).await;
+    h.observation(ResponseTemplate::new(202).insert_header("traceparent", support::TRACE))
+        .await;
+    let run = h.start().await;
+    h.drain(&h.worker()).await;
+    let operator = operator();
+
+    let without_link = h
+        .store
+        .inspect_runtime_owned(run, &h.runtime, &operator)
+        .await
+        .unwrap();
+    assert_eq!(without_link.waits.len(), 1);
+    assert!(without_link.waits[0].request_link.is_none());
+
+    let mut document = h.runtime.document().unwrap();
+    document["connections"]["review"]["requestLink"] =
+        json!("https://staff.example.test/casework/tasks#requestId={requestId}");
+    let path = h._root.path().canonicalize().unwrap().join("runtime.yaml");
+    support::private_file(&path, document.to_string().as_bytes());
+    let runtime = RuntimeConfig::load(&path).unwrap();
+    let waiting = h
+        .store
+        .inspect_runtime_owned(run, &runtime, &operator)
+        .await
+        .unwrap();
+    assert_eq!(waiting.waits.len(), 1);
+    assert!(!waiting.recovery.retry_allowed);
+    let response = serde_json::to_value(&waiting).unwrap();
+    assert_eq!(
+        response["waits"][0]["requestLink"],
+        format!("https://staff.example.test/casework/tasks#requestId={REQUEST}")
+    );
+    assert!(!response.to_string().contains(PRIVATE));
+    assert_eq!(
+        waiting.waits[0].observations,
+        without_link.waits[0].observations
+    );
+    assert!(h.store.inspect(run, &h.binding()).await.unwrap().waits[0]
+        .request_link
+        .is_none());
+
+    let outsider = Actor {
+        operator: false,
+        ..operator.clone()
+    };
+    assert_eq!(
+        h.store
+            .inspect_runtime_owned(run, &runtime, &outsider)
+            .await
+            .unwrap_err()
+            .code,
+        "run-absent"
+    );
+    let status = h.store.status_owned(run, &operator).await.unwrap();
+    let list = h
+        .store
+        .list_owned(10, &operator, std::slice::from_ref(&status.workflow))
+        .await
+        .unwrap();
+    assert_eq!(list.len(), 1);
+    for ordinary in [
+        serde_json::to_string(&status).unwrap(),
+        serde_json::to_string(&list).unwrap(),
+    ] {
+        assert!(!ordinary.contains(REQUEST));
+        assert!(!ordinary.contains("requestLink"));
+    }
+
+    document["connections"]["review"]["producer"] = json!("other-producer");
+    support::private_file(&path, document.to_string().as_bytes());
+    let changed = RuntimeConfig::load(&path).unwrap();
+    let rebound = h
+        .store
+        .inspect_runtime_owned(run, &changed, &operator)
+        .await
+        .unwrap();
+    assert_eq!(rebound.waits.len(), 1);
+    assert!(rebound.waits[0].request_link.is_none());
+    assert_eq!(h.casework.received_requests().await.unwrap().len(), 2);
+
+    h.casework.reset().await;
+    h.observation(answer(200, result("approved"))).await;
+    h.sql("UPDATE {schema}.completion_waits SET not_before=clock_timestamp()-interval '1 second'; UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'").await;
+    h.drain(&h.worker()).await;
+    let finished = h
+        .store
+        .inspect_runtime_owned(run, &runtime, &operator)
+        .await
+        .unwrap();
+    assert_eq!(finished.run.state, "finished");
+    assert!(finished.waits.is_empty());
+    let cutoff = database_clock::retention_cutoff(&h.client().await).await;
+    assert_eq!(
+        h.store
+            .retain_terminal(cutoff, 100, &operator)
+            .await
+            .unwrap(),
+        1
+    );
+    let erased = h
+        .store
+        .inspect_runtime_owned(run, &runtime, &operator)
+        .await
+        .unwrap();
+    assert!(erased.waits.is_empty());
+    assert!(!serde_json::to_string(&erased).unwrap().contains(REQUEST));
+}
+
+#[tokio::test]
+async fn a_held_review_retains_its_wait_but_loses_its_request_link_at_the_run_deadline() {
+    let h = Harness::new().await;
+    h.submit_response(accepted()).await;
+    h.observation(
+        ResponseTemplate::new(503)
+            .insert_header("traceparent", support::TRACE)
+            .insert_header("retry-after", "invalid"),
+    )
+    .await;
+    let run = h.start().await;
+    h.drain(&h.worker()).await;
+    let mut document = h.runtime.document().unwrap();
+    document["connections"]["review"]["requestLink"] =
+        json!("https://staff.example.test/review%20tasks/{requestId}");
+    let path = h._root.path().canonicalize().unwrap().join("runtime.yaml");
+    support::private_file(&path, document.to_string().as_bytes());
+    let runtime = RuntimeConfig::load(&path).unwrap();
+    let operator = operator();
+    let held = h
+        .store
+        .inspect_runtime_owned(run, &runtime, &operator)
+        .await
+        .unwrap();
+    assert_eq!(held.run.state, "attention");
+    assert!(held.recovery.retry_allowed);
+    assert_eq!(held.waits.len(), 1);
+    assert_eq!(
+        held.waits[0].request_link,
+        Some(format!(
+            "https://staff.example.test/review%20tasks/{REQUEST}"
+        ))
+    );
+
+    // Only the run deadline passes. No worker, retry or cancellation ends the wait.
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'")
+        .await;
+    let late = h
+        .store
+        .inspect_runtime_owned(run, &runtime, &operator)
+        .await
+        .unwrap();
+    assert_eq!(late.run.state, "attention");
+    assert_eq!(late.waits.len(), 1);
+    assert_eq!(late.waits[0].step, held.waits[0].step);
+    assert_eq!(late.waits[0].observations, held.waits[0].observations);
+    let response = serde_json::to_value(&late).unwrap();
+    assert_eq!(response["recovery"]["retryAllowed"], false);
+    assert_eq!(response["recovery"]["reason"], "deadline-reached");
+    assert!(response["waits"][0].get("requestLink").is_none());
+    assert!(!response.to_string().contains(REQUEST));
+}
+
+#[tokio::test]
+async fn runtime_inspection_refuses_unreadable_retained_review_outputs() {
+    let h = Harness::new().await;
+    h.submit_response(accepted()).await;
+    h.observation(ResponseTemplate::new(202).insert_header("traceparent", support::TRACE))
+        .await;
+    let run = h.start().await;
+    h.drain(&h.worker()).await;
+    h.sql("UPDATE {schema}.runs SET outputs='{}'::jsonb").await;
+    let error = h
+        .store
+        .inspect_runtime_owned(run, &h.runtime, &operator())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "protected-state-unavailable");
 }
 
 #[tokio::test]

@@ -62,7 +62,10 @@ class CapabilityTests(unittest.TestCase):
 
     def test_the_stub_names_the_client_vocabularies(self) -> None:
         stub = _STUB.read_text(encoding="utf-8")
-        for member in ("header-bounds", "media-type", "invalid-request", "evaluation-uncertain"):
+        for member in (
+            "header-bounds", "media-type", "invalid-request",
+            "evaluation-uncertain", "mutation-uncertain",
+        ):
             self.assertIn(f'"{member}"', stub)
         self.assertNotIn("trace", stub.lower())
 

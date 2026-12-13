@@ -4581,6 +4581,35 @@ async fn supervisory_request_lookup_precedes_pagination_and_conceals_inaccessibl
     }
     assert_eq!(found, expected);
     assert_eq!(cursor, None);
+    // An opaque request link only narrows operational discovery. Even after it
+    // reveals task identifiers, the supervisor gains no reviewer detail or
+    // source context authority.
+    let (client, server) = native_review_client(app.clone()).await;
+    let supervisor = human_token(&idp, "supervisor", "supervisor");
+    let supervisor_source = source_token_for(&idp, "supervisor");
+    let linked_auth = || CaseworkAuth::new(&supervisor, "supervisor");
+    let linked_source_auth = || {
+        CaseworkAuth::new(&supervisor, "supervisor").with_source_credential(
+            registry_casework_client::HumanSourceCredential::new(
+                &supervisor_source,
+                "reviewer-source",
+            ),
+        )
+    };
+    assert_client_status(
+        client
+            .review_task(linked_auth(), expected[0])
+            .await
+            .expect_err("request lookup grants no reviewer detail"),
+        404,
+    );
+    assert_client_status(
+        client
+            .review_task_context(linked_source_auth(), expected[0])
+            .await
+            .expect_err("request lookup grants no source content"),
+        404,
+    );
     let submitted = page(
         app.clone()
             .oneshot(
@@ -4611,6 +4640,26 @@ async fn supervisory_request_lookup_precedes_pagination_and_conceals_inaccessibl
     .await;
     assert_eq!(submitted["items"].as_array().unwrap().len(), 1);
     assert_eq!(submitted["items"][0]["taskId"], earlier_task.to_string());
+    assert_client_status(
+        client
+            .claim_review_task(linked_auth(), earlier_task, 1, "claim-from-request-link")
+            .await
+            .expect_err("request lookup grants no claim authority"),
+        403,
+    );
+    assert_client_status(
+        client
+            .decide_review_task(
+                linked_auth(),
+                earlier_task,
+                1,
+                "decide-from-request-link",
+                &answer_decision(),
+            )
+            .await
+            .expect_err("request lookup grants no decision authority"),
+        403,
+    );
     let empty = json!({"items": [], "status": "complete"});
     for (scoped, principal) in [
         (format!("requestId={}", Uuid::new_v4()), "supervisor"),
@@ -4721,16 +4770,22 @@ async fn supervisory_request_lookup_precedes_pagination_and_conceals_inaccessibl
     *source_state.lock().unwrap() = SourceReviewability::Open;
     database
         .execute(
-            "DELETE FROM casework_memberships WHERE subject='supervisor'",
+            "UPDATE casework_memberships SET team_id='other-team' WHERE subject='supervisor'",
             &[],
         )
         .await
-        .unwrap();
+        .expect("move supervisor outside the serving team");
     assert_eq!(
         page(list(query.clone(), "supervisor").await.unwrap()).await,
         empty
     );
-    database.execute("INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind) VALUES('review-team',$1,'supervisor','supervisor')", &[&idp.issuer()]).await.unwrap();
+    database
+        .execute(
+            "UPDATE casework_memberships SET team_id='review-team' WHERE subject='supervisor'",
+            &[],
+        )
+        .await
+        .expect("restore supervisor to the serving team");
     service
         .cancel_review_request(
             &ActorContext {
@@ -4752,6 +4807,7 @@ async fn supervisory_request_lookup_precedes_pagination_and_conceals_inaccessibl
         .unwrap();
     database.execute("UPDATE casework_review_requests SET terminal_at=now()-interval '91 days', result_available_until=now()-interval '1 day' WHERE request_id=$1", &[&target.request_id]).await.unwrap();
     assert_eq!(page(list(query, "supervisor").await.unwrap()).await, empty);
+    server.abort();
     idp.stop().await;
 }
 

@@ -325,6 +325,12 @@ Do not set `authorization.taskAuthority`: a review producer acts under its own i
 Configure one connection for each producer.
 A `wait-for` step reads the result through the same connection, with the same producer authorisation.
 
+To [link an active review wait to Casework](../../operate/coordinator/#link-an-active-review-wait-to-casework), set `requestLink` on this connection.
+Operators who can inspect the workflow can then see the accepted request ID in the link.
+
+{/* Evidence: crates/registry-coordinator/src/runtime.rs CaseworkConnectionConfig, casework_link;
+    crates/registry-coordinator/tests/standalone_review_postgres.rs an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime. */}
+
 Add a `completion` block to let Casework wake a waiting run as soon as a review completes:
 
 ```yaml

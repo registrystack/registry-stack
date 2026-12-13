@@ -525,7 +525,9 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         "activation-changed" => ProblemCode::DeploymentActivationChanged,
         "deployment.refused"
         | "state-key-custody"
+        | "config.invalid-value"
         | "coordinator.deployment.configuration"
+        | "coordinator.runtime.insecure-url"
         | "coordinator.runtime-config.refused" => ProblemCode::DeploymentRefused,
         "status-unavailable" | "run-state-invalid" | "list-workflow-invalid" => {
             ProblemCode::RuntimeFailure
@@ -718,6 +720,11 @@ mod tests {
             ("workflow-binding", ProblemCode::BindingConflict),
             ("deployment.refused", ProblemCode::DeploymentRefused),
             ("state-key-custody", ProblemCode::DeploymentRefused),
+            ("config.invalid-value", ProblemCode::DeploymentRefused),
+            (
+                "coordinator.runtime.insecure-url",
+                ProblemCode::DeploymentRefused,
+            ),
             ("mapping.branch", ProblemCode::DefinitionRefused),
             ("transform.arity", ProblemCode::DefinitionRefused),
             ("mutation-uncertain", ProblemCode::MutationUncertain),

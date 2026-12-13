@@ -571,6 +571,36 @@ coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml check
     RECIPIENT_BINDING_HEADER;
     crates/registry-coordinator/src/http.rs review-completions. */}
 
+### Link an active review wait to Casework
+
+Add `requestLink` to a `casework-review-producer` connection to show a link in run inspection.
+Use your staff application's HTTPS URL with exactly one `{requestId}` after the authority.
+Encode spaces in the URL as `%20`.
+For local development, you can use HTTP with a loopback IP address.
+
+```yaml
+requestLink: https://staff.example.org/casework/tasks#requestId={requestId}
+```
+
+Coordinator fills in the accepted request's opaque ID as `waits[].requestLink` while the review wait is active.
+When the run reaches its deadline, Coordinator omits the link even if you can still inspect a held wait.
+Set the template only if you want to disclose the request ID to operators who can inspect the workflow.
+Leave the setting unset to disable the link.
+
+Put the ID in the URL fragment to keep it out of the browser's navigation request to the staff application.
+Your staff application can read the fragment and pass the ID to `GET /v1/review-tasks/supervision?requestId=…`.
+Casework checks the caller's current supervision and source access.
+The filter can return zero or more visible tasks for the request.
+
+{/* Evidence: products/coordinator/generated/runtime/runtime.schema.json CaseworkConnectionConfig;
+    crates/registry-coordinator/tests/runtime_config.rs
+    casework_request_links_use_an_exact_request_placeholder_outside_the_binding_digest;
+    crates/registry-coordinator/tests/standalone_review_postgres.rs
+    an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime,
+    a_held_review_retains_its_wait_but_loses_its_request_link_at_the_run_deadline;
+    crates/registry-casework/tests/review_http.rs
+    supervisory_request_lookup_precedes_pagination_and_conceals_inaccessible_requests_over_http. */}
+
 ## Apply and start
 
 Use the same declared posture for `plan`, `apply` and startup. The activation
@@ -968,12 +998,19 @@ coordinatorctl list --attention true \
 ```
 
 Status and list show authorised progress and the reviewed terminal projection.
-Inspection shows bounded durable step state, and never returns original inputs, raw product responses, or prepared command payloads; protected command and correlation values stay absent.
+When you inspect a run, Coordinator shows the state it has saved for each step.
+It omits the original inputs and raw product responses.
+It also omits prepared command payloads.
 
 - Inspection reports `effects` as `accepted` or `unknown`, with pinned operation revisions.
 - It reports `waits` with completion revisions, deadlines, next observations, persistent floors, and count and limit.
-- A Proposal wait also shows `lastObservation` (state, turn, submission version, any hand-off refusal code, when it was read, and since when that state held, as first seen by Coordinator) and its "Open the request" link.
-  A hand-off refusal on a request a person submitted shows there while the run keeps waiting; that person resubmits in BReg.
+- If you [link an active review wait to Casework](#link-an-active-review-wait-to-casework), operators can see the request ID in the link.
+- For a Proposal wait, Coordinator reports the state and whose turn it is in `lastObservation`.
+  It includes the submission version and any hand-off refusal code.
+  It records when it last read the Proposal and when it first saw that state.
+  If the hand-off fails after submission, Coordinator keeps the run waiting.
+  The person who submitted the Proposal can resubmit it in BReg.
+  If you configure `requestLink` on the BReg connection, the link includes the Proposal ID.
 - A run held with `in-force-ambiguous` names the two record identifiers and the date in the held step's `holdDetail` until the step is retried.
   Proposal and record identifiers are opaque and grant nothing without the owning product's grant.
 - `recovery.operation` describes a compatible current call, with its pinned ID, version, product, effect, key and preparation requirements, recovery, and `readReceipt` capability.
@@ -1201,7 +1238,7 @@ These observations are read-only and spend no mutation attempt.
 - Each Casework or BReg wait's read budget is sized at that floor, so wake-ups and Check now never exhaust it before the timeout.
 - Restart, event wake-up, retry, and timeout never bypass the floor.
   Retry hints postpone reads within the host ceiling of 86,400 seconds, and unusable hints hold the wait.
-- Inspection exposes the floor, next read, count, and budget without protected correlation values.
+- Inspection exposes the floor, next read, count, and budget.
   A completion event cannot settle a result.
 
 Transient outages leave observations pending within the original deadline.

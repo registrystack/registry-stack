@@ -1022,6 +1022,24 @@ Coordinator's audience, and task authority on a function connection.
     a_declared_refusal_takes_the_workflow_refusal_route,
     an_authority_refusal_the_interpretation_does_not_recognise_holds_the_run. */}
 
+### COORDINATOR-INV-18: an optional Casework link discloses only the accepted request ID
+
+When you set `requestLink` on a Casework review producer connection, use a staff application you trust to receive request IDs.
+Coordinator expands the template from the protected accepted step on the active wait.
+It requires the workflow's current connection binding to match the one recorded with the run.
+It returns the link only in inspection to operators authorised for the workflow.
+
+The URL carries the request ID. Use the caller's Casework authentication when your staff application looks up tasks.
+Casework applies current supervision and source visibility to the request filter.
+Casework checks task detail, source context, claiming and decisions under their own rules.
+
+{/* Evidence: crates/registry-coordinator/src/http.rs run_caller, inspect;
+    crates/registry-coordinator/tests/standalone_review_postgres.rs
+    an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime,
+    runtime_inspection_refuses_unreadable_retained_review_outputs;
+    crates/registry-casework/tests/review_http.rs
+    supervisory_request_lookup_precedes_pagination_and_conceals_inaccessible_requests_over_http. */}
+
 ## Operator obligations
 
 The guarantees hold only when you meet these obligations.

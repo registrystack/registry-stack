@@ -549,7 +549,9 @@ Completion observation is read-only.
   Reads brought forward by a completion wake-up or by Check now therefore fit within the budget, and the wait still reaches its timeout route.
 - Retry hints postpone reads within the host ceiling of 86,400 seconds, and an unusable hint holds the wait.
   Restart, a completion wake-up, a timeout, or recovery cannot bypass the durable floor.
-- Inspection reports the next read, the floor, the count, and the limit, without protected correlation values.
+- When you inspect a wait, Coordinator shows the next read and the minimum interval between reads.
+  It also shows how many reads the wait has used and its limit.
+  If you configure `requestLink`, the link can include a BReg Proposal ID or a Casework request ID.
 - An authenticated Casework completion event only brings forward an eligible result read.
   It carries no decision authority and starts no run.
 
@@ -563,7 +565,8 @@ A refused, mismatched, blocked, or uncertain observation cannot become a busines
 {/* Evidence: crates/registry-coordinator/src/operations.rs MINIMUM_OBSERVATION_INTERVAL_SECONDS;
     crates/registry-coordinator/src/runtime.rs minimum_observation_interval_seconds;
     crates/registry-coordinator/tests/runtime_config.rs minimumObservationIntervalSeconds;
-    crates/registry-coordinator/src/follow_check.rs wait-timed-out. */}
+    crates/registry-coordinator/src/follow_check.rs wait-timed-out;
+    crates/registry-coordinator/src/store.rs WaitStatus, casework_link, request_link. */}
 
 ## Call a BReg Action
 
