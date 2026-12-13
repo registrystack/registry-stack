@@ -1076,6 +1076,35 @@ test('project generator: packed installed package runs generator with yaml and k
   assert.equal(genBad.status, 1, genBad.stdout + genBad.stderr)
   assert.match(genBad.stderr, /AdapterProject/u)
 
+  // Exercise the standalone page against installed declarations and the facility project contract.
+  const example = join(app, 'facility')
+  cpSync(join(root, 'examples/facility'), example, { recursive: true })
+  const fixtures = join(example, 'fixtures')
+  mkdirSync(fixtures)
+  for (const state of ['draft-optional', 'submitted', 'approved', 'applied']) {
+    const file = 'proposal-' + state + '.json'
+    cpSync(join(root, 'tests/fixtures/tasks', file), join(fixtures, file))
+  }
+  const { generateFile } = await import('../generate.ts')
+  const { generateServiceFile } = await import('../generate-service.ts')
+  const source = join(example, 'service.facility.ts')
+  generateFile(join(root, '../../products/breg/generated/facility/generated/openapi.json'), source, false, true)
+  generateServiceFile({
+    registers: { facility: { register: 'breg-facility', authorProfiles: ['facility-correction-author'] } },
+    products: [],
+  }, join(example, 'service.ts'), false, {
+    registers: { facility: { source, import: './service.facility.js' } },
+  })
+  writeFileSync(join(example, 'lookup.ts'), `
+import { createRegistryClient } from './service.js'
+const { facility } = createRegistryClient({ baseUrl: '/registry' })
+export const byIds = (id: string[]) => facility.proposals.list({ id })
+`)
+  const compile = spawnSync(process.execPath, [tsc, '--strict', '--target', 'ES2023', '--module', 'ESNext',
+    '--moduleResolution', 'Bundler', '--resolveJsonModule', '--declaration', '--emitDeclarationOnly',
+    '--outDir', join(dir, 'types'), join(example, 'page.ts'), join(example, 'lookup.ts')], { encoding: 'utf8' })
+  assert.equal(compile.status, 0, compile.stdout + compile.stderr)
+
   // Verify the installed browser entrypoints load without yaml.
   const installedBrowser = await import(join(app, 'node_modules', name, 'dist', 'browser.js'))
   assert.equal(typeof installedBrowser.RegistryError, 'function')

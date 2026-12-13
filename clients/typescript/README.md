@@ -12,6 +12,10 @@ Set `refuseDevelopmentPeer: true` to reject such answers with the `development-p
 The TypeScript client treats mapped IPv4 loopback addresses such as `::ffff:127.0.0.1` as non-loopback.
 The Rust clients accept them as loopback.
 
+Try the [standalone facility page](https://github.com/registrystack/registry-stack/tree/main/clients/typescript/examples/facility).
+It uses generated bindings and scripted replies to open one record, request a
+correction and print the registered address before and after application.
+
 ## Call a product
 
 One generated file per service holds the two entry points. A service has named Base Registry Engine (BReg) registers and shared products. The
@@ -205,7 +209,13 @@ if (proposal.actionId === 'correct-address' && proposal.can.resubmit.available) 
 }
 ```
 
-Use `sentence('proposal.status.' + proposal.status)` from `core.ts` for the default status text.
+Use `sentence('proposal.status.' + proposal.status)` from `@registrystack/client/core` for the default status text.
+
+For one known Proposal use `registry.facility.proposals.get(id)`. For several,
+`registry.facility.proposals.list({ id: ids })` returns `items`, `nextCursor` and
+optional `notFound`. The last field covers only the IDs missing within this
+page's cursor interval. Repeat the filters with each cursor until `nextCursor`
+is null. A missing ID says nothing about whether another caller can see it.
 
 ### File types for attachments and uploads
 
