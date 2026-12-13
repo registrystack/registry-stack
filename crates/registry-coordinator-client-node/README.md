@@ -15,12 +15,20 @@ identically and under the caller's same key, at most `maximumMutationRetries` ti
 scoped to the caller and the workflow, so the same key under two workflows starts two
 runs, and an allowed workflow the deployment does not serve is refused with 404
 `workflow.not-served`, a known outcome never resent. `workflow`, `list`,
-`status`, `inspect`, `reconcile`, `retrySame`, and `cancel` send exactly one
+`status`, `inspect`, `reconcile`, `retrySame`, `retrySameIf`, and `cancel` send exactly one
 request. `reconcile` reads the receipt for the original operation and updates
-recovery state; it never resubmits that operation. `retrySame` and `cancel`
+recovery state; it never resubmits that operation. `retrySame`, `retrySameIf`, and `cancel`
 take no idempotency key, so after an unknown outcome read the run before
 asking again. Operator routes are not part of this binding; `coordinatorctl`
 owns them.
+
+`retrySameIf(token, runId, reason, { step, generation })` is the conditional
+form for an operator interface. The step must be a Coordinator name and the
+generation must be a positive safe integer. Coordinator refuses the request
+if either value no longer matches the current job. The legacy `retrySame`
+method remains available for callers that do not supply that freshness check.
+Inspection's optional `recovery.retryAuthorized` is absent for an older
+Coordinator and otherwise preserves the caller-specific `true` or `false`.
 
 The computed Workflow revision identifies execution semantics, including the typed input,
 graph, declared outcomes, used Operation and Function revisions, and host execution contracts.

@@ -1294,6 +1294,9 @@ export function generate(source: string, settings: Settings = {}): string {
     '}',
     '',
     'export class Client {',
+    ...(breg ? [
+      '  static readonly registryMetadataProblems = Object.freeze({ ...routes.getRegistryMetadata?.problemValidators })',
+    ] : []),
     '  readonly #transport: ' + (breg ? 'Pick<Transport, "call" | "profile">' : 'Transport'),
     '  constructor(transport: ' + (breg ? 'Pick<Transport, "call" | "profile">' : 'Transport') + ') {',
     '    assertClientVersion(' + quote(packageVersion) + ')',

@@ -8,7 +8,8 @@ use std::time::Duration;
 use coordinator_client_sdk::{
     BearerToken, CoordinatorClient as RustClient, CoordinatorClientConfig,
     CoordinatorClientError as RustClientError, CoordinatorComplete, CoordinatorProtocolFailure,
-    CoordinatorReason, ProposalTurn, RunListQuery, RunListState, StartRunRequest, Uuid,
+    CoordinatorReason, ExpectedRetry, ProposalTurn, RunListQuery, RunListState, StartRunRequest,
+    Uuid,
 };
 use pyo3::{
     exceptions::{PyException, PyRuntimeError},
@@ -458,6 +459,27 @@ impl CoordinatorClient {
             py.detach(|| {
                 self.runtime
                     .block_on(self.inner.retry_same(&token, run, &reason))
+            }),
+        )
+    }
+
+    fn retry_same_if<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        run_id_value: &str,
+        reason: &Bound<'_, PyAny>,
+        expected: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let run = run_id(py, run_id_value)?;
+        let reason: CoordinatorReason = input(py, reason)?;
+        let expected: ExpectedRetry = input(py, expected)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime
+                    .block_on(self.inner.retry_same_if(&token, run, &reason, &expected))
             }),
         )
     }

@@ -509,6 +509,29 @@ The runtime checks the recorded client version when you construct a client.
 If either check fails, regenerate with the command from your installed package.
 You can also install the matching package version named in the error.
 
+### Inspect a register from a server
+
+A generated server register has `registryMetadata()`. For example, a function
+with the `facility` register declared under `asCaller` can read its active package
+as the person who called.
+
+```ts
+const { data } = await ctx.asCaller.facility.registryMetadata()
+const { id, version, revision, recordTypes, actions } = data
+```
+
+This calls `GET /v1/registry` on that register with its configured profile, if any.
+BReg decides what the caller can see. The `RegistryMetadata` type from
+`@registrystack/client/tasks` describes the returned summary. Each Record type
+has an ID and route. Each Action has an ID, display text and execution mode,
+with review and application settings for a Proposal. BReg can omit `actions`.
+Absence says nothing about other callers or the authority to perform an Action.
+
+The method accepts `signal` and `maxResponseBytes`. A refusal throws a
+`RegistryError` with the HTTP status. Invalid v2 summary fields fail with
+reason `schema`. Page clients omit the method. Return only the fields the
+page needs from a function.
+
 ### Serve a page without a bundler
 
 Compile the generated TypeScript once with the TypeScript compiler installed

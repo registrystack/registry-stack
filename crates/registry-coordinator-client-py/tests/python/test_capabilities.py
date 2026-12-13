@@ -13,7 +13,10 @@ from registry_coordinator_client import (  # noqa: E402
 )
 from scripted import INSPECTION, STATUS  # noqa: E402
 
-_METHODS = {"start", "workflow", "status", "inspect", "reconcile", "list", "retry_same", "cancel"}
+_METHODS = {
+    "start", "workflow", "status", "inspect", "reconcile", "list",
+    "retry_same", "retry_same_if", "cancel",
+}
 _STUB = (
     pathlib.Path(__file__).resolve().parents[2]
     / "python"
@@ -49,16 +52,36 @@ class CapabilityTests(unittest.TestCase):
 
     def test_the_stub_declares_every_status_member_the_client_returns(self) -> None:
         stub = ast.parse(_STUB.read_text(encoding="utf-8"))
-        declared = {
-            node.name: {
+        declared = {}
+        for node in stub.body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            members = {
                 field.target.id for field in node.body
                 if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)
             }
-            for node in stub.body
-            if isinstance(node, ast.ClassDef) and node.name in {"RunStatus", "StepStatus"}
-        }
+            for base in node.bases:
+                if isinstance(base, ast.Name) and base.id in declared:
+                    members.update(declared[base.id])
+            declared[node.name] = members
         self.assertEqual(declared["RunStatus"], set(STATUS))
-        self.assertEqual(declared["StepStatus"], set(INSPECTION["steps"][0]))
+        self.assertEqual(declared["StepStatus"], set(INSPECTION["steps"][0]) | {"holdDetail"})
+        self.assertEqual(
+            declared["RecoveryStatus"],
+            {"retryAllowed", "retryAuthorized", "reason", "operation"},
+        )
+
+    def test_the_stub_declares_the_conditional_retry_expectation(self) -> None:
+        stub = ast.parse(_STUB.read_text(encoding="utf-8"))
+        expected = next(
+            node for node in stub.body
+            if isinstance(node, ast.ClassDef) and node.name == "ExpectedRetry"
+        )
+        self.assertEqual(
+            {field.target.id for field in expected.body
+             if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)},
+            {"step", "generation"},
+        )
 
     def test_the_stub_names_the_client_vocabularies(self) -> None:
         stub = _STUB.read_text(encoding="utf-8")

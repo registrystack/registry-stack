@@ -7,7 +7,7 @@ import { Client as Register1, type AccessProfile as Profile1, type ProposalActio
 import { Client as CaseworkClient } from "../casework.ts"
 import { Client as DocumentsClient } from "../documents.ts"
 import { Client as EvidenceClient } from "../evidence.ts"
-import { proposalCommands, type TypedProposalCommands, documentCommands, caseworkCommands } from '../../tasks/index.ts'
+import { withRegistryMetadata, proposalCommands, type TypedProposalCommands, documentCommands, caseworkCommands } from '../../tasks/index.ts'
 
 export type { ProposalStatus, AttachmentView } from '../../tasks/index.ts'
 export interface RegisterProposalActions {
@@ -52,7 +52,8 @@ function serverProducts(transport: Transport) {
 }
 
 function member0(transport: Transport, options?: RegisterOptions<Profile0>) {
-  const register = new Register0(transport.register(options?.routePrefix ?? "/facilities", options?.profile))
+  const scoped = transport.register(options?.routePrefix ?? "/facilities", options?.profile)
+  const register = new Register0(scoped)
   type AuthorProfile = "facility-correction-author"
   const allowedProfiles: readonly AuthorProfile[] = ["facility-correction-author"]
   const commandsFor = (accessProfile: AuthorProfile) => proposalCommands(register, { accessProfile }) as TypedProposalCommands<Actions0>
@@ -66,11 +67,12 @@ function member0(transport: Transport, options?: RegisterOptions<Profile0>) {
     }
     return proposals
   }
-  return Object.assign(register, { proposals: proposalsAs("facility-correction-author"), proposalsAs })
+  return { register: Object.assign(register, { proposals: proposalsAs("facility-correction-author"), proposalsAs }), scoped }
 }
 
 function member1(transport: Transport, options?: RegisterOptions<Profile1>) {
-  const register = new Register1(transport.register(options?.routePrefix ?? "/directory", options?.profile))
+  const scoped = transport.register(options?.routePrefix ?? "/directory", options?.profile)
+  const register = new Register1(scoped)
   type AuthorProfile = "directory-editor"
   const allowedProfiles: readonly AuthorProfile[] = ["directory-editor"]
   const commandsFor = (accessProfile: AuthorProfile) => proposalCommands(register, { accessProfile }) as TypedProposalCommands<Actions1>
@@ -84,18 +86,25 @@ function member1(transport: Transport, options?: RegisterOptions<Profile1>) {
     }
     return proposals
   }
-  return Object.assign(register, { proposals: proposalsAs("directory-editor"), proposalsAs })
+  return { register: Object.assign(register, { proposals: proposalsAs("directory-editor"), proposalsAs }), scoped }
 }
 
 function registerMembers(transport: Transport, options: ServiceClientOptions) {
   return {
-    facility: member0(transport, options.registers?.facility),
-    directory: member1(transport, options.registers?.directory),
+    facility: member0(transport, options.registers?.facility).register,
+    directory: member1(transport, options.registers?.directory).register,
+  }
+}
+
+function serverBregMembers(transport: Transport, options: ServiceClientOptions) {
+  return {
+    facility: withRegistryMetadata(member0(transport, options.registers?.facility), Register0.registryMetadataProblems),
+    directory: withRegistryMetadata(member1(transport, options.registers?.directory), Register1.registryMetadataProblems),
   }
 }
 
 export type RegistryClient = ReturnType<typeof registerMembers> & ReturnType<typeof pageProducts>
-export type RegistryServerClient = ReturnType<typeof registerMembers> & ReturnType<typeof serverProducts>
+export type RegistryServerClient = ReturnType<typeof serverBregMembers> & ReturnType<typeof serverProducts>
 
 /**
  * The client for a page. It sends no `Authorization`, sends cookies to the page's own origin
@@ -121,5 +130,5 @@ export function createRegistryServerClient(options: ServerClientOptions): Regist
   if (typeof options.token !== 'function') throw new TypeError('A server client needs a token function.')
   assertClientVersion("0.61.0")
   const transport = new Transport({ ...options, profile: undefined })
-  return { ...registerMembers(transport, options), ...serverProducts(transport) }
+  return { ...serverBregMembers(transport, options), ...serverProducts(transport) }
 }
