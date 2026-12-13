@@ -369,7 +369,7 @@ pub struct CaseworkConnectionConfig {
         deserialize_with = "casework_request_link",
         skip_serializing_if = "Option::is_none"
     )]
-    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("pattern" = r"^(https://[^/?#{}\\@\s]+|http://(127(\.[0-9]{1,3}){3}|\[::1\]|\[::[fF]{4}:(127(\.[0-9]{1,3}){3}|7[fF][0-9a-fA-F]{2}:[0-9a-fA-F]{1,4})\])(:[0-9]{1,5})?)[/?#][^{}]*\{requestId\}[^{}]*$", "maxLength" = 2048)))]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("pattern" = r"^(https://[^/?#{}\\@\s]+|http://(127(\.[0-9]{1,3}){3}|\[::1\]|\[::[fF]{4}:(127(\.[0-9]{1,3}){3}|7[fF][0-9a-fA-F]{2}:[0-9a-fA-F]{1,4})\])(:[0-9]{1,5})?)[/?#][^{}\s]*\{requestId\}[^{}\s]*$", "maxLength" = 2048)))]
     pub request_link: Option<String>,
 }
 
@@ -528,13 +528,15 @@ impl ConnectionConfig {
         }
     }
 
-    pub(crate) fn casework_link(&self, request_id: uuid::Uuid) -> Option<String> {
+    fn casework_link_template(&self) -> Option<&str> {
         let Self::CaseworkReviewProducer(config) = self else {
             return None;
         };
-        config
-            .request_link
-            .as_deref()
+        config.request_link.as_deref()
+    }
+
+    pub(crate) fn casework_link(&self, request_id: uuid::Uuid) -> Option<String> {
+        self.casework_link_template()
             .map(|template| template.replacen(REQUEST_ID_PLACEHOLDER, &request_id.to_string(), 1))
     }
 
@@ -897,6 +899,13 @@ impl RuntimeConfig {
                 ));
             }
             let field = format!("connections.{name}");
+            if let Some(template) = binding.casework_link_template() {
+                if let Err(error) =
+                    check_casework_request_link(template, &format!("{field}.requestLink"))
+                {
+                    errors.push(error);
+                }
+            }
             let Some(binding) = binding.product_binding() else {
                 if let Some(binding) = binding.external_http() {
                     errors.extend(binding.findings(&field));
@@ -1776,65 +1785,69 @@ fn endpoint<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Url, D::Erro
 }
 
 fn request_link<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
-    deserialize_request_link(
-        d,
-        PROPOSAL_ID_PLACEHOLDER,
-        |rest| rest.find('/').is_some_and(|end| !rest[..end].contains('{')),
-        || {
-            serde::de::Error::custom(
-                "use an https URL, or http on a loopback address, with exactly one {proposalId} placeholder after the host",
-            )
-        },
-    )
+    let template = String::deserialize(d)?;
+    let url = request_link_url(&template, PROPOSAL_ID_PLACEHOLDER, |rest| {
+        rest.find('/').is_some_and(|end| !rest[..end].contains('{'))
+    });
+    if !url.as_ref().is_some_and(allowed_link_transport) {
+        return Err(serde::de::Error::custom(
+            "use an https URL, or http on a loopback address, with exactly one {proposalId} placeholder after the host",
+        ));
+    }
+    Ok(Some(template))
 }
 
 fn casework_request_link<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<String>, D::Error> {
-    deserialize_request_link(
-        d,
-        REQUEST_ID_PLACEHOLDER,
-        |rest| {
-            rest.find(['/', '?', '#'])
-                .is_some_and(|end| end > 0 && !rest[..end].contains(['{', '\\', '@']))
-        },
-        || {
-            registry_platform_yaml::Invalid::expected(
-                "an HTTPS URL template or a loopback HTTP URL template",
-                "Use exactly one {requestId} placeholder after the authority and omit URL credentials.",
-            )
-            .into_error()
-        },
-    )
+    // Refuse explicit null. The runtime findings distinguish transport from template errors.
+    String::deserialize(d).map(Some)
 }
 
-fn deserialize_request_link<'de, D: Deserializer<'de>>(
-    d: D,
+fn check_casework_request_link(template: &str, field: &str) -> Result<()> {
+    let url = request_link_url(template, REQUEST_ID_PLACEHOLDER, |rest| {
+        !template.chars().any(char::is_whitespace)
+            && rest.find(['/', '?', '#'])
+                .is_some_and(|end| end > 0 && !rest[..end].contains(['{', '\\', '@']))
+    })
+    .ok_or_else(|| {
+        CoordinatorError::new("config.invalid-value", "expected a Casework request URL template")
+            .at("runtime.yaml", pointer(field))
+            .suggest("Use exactly one {requestId} placeholder after the authority, omit URL credentials and encode spaces as %20.")
+    })?;
+    if !allowed_link_transport(&url) {
+        return Err(CoordinatorError::new(
+            "coordinator.runtime.insecure-url",
+            "the Casework request link uses an insecure transport",
+        )
+        .at("runtime.yaml", pointer(field))
+        .suggest("Use HTTPS or HTTP on a loopback IP address."));
+    }
+    Ok(())
+}
+
+fn allowed_link_transport(url: &Url) -> bool {
+    url.scheme() == "https" || (url.scheme() == "http" && crate::outbound::numeric_loopback(url))
+}
+
+fn request_link_url(
+    template: &str,
     placeholder: &str,
     valid_authority: impl FnOnce(&str) -> bool,
-    invalid: impl Fn() -> D::Error,
-) -> std::result::Result<Option<String>, D::Error> {
-    let template = String::deserialize(d)?;
+) -> Option<Url> {
     if template.len() > 2_048
         || template.matches(placeholder).count() != 1
         || template.chars().any(char::is_control)
     {
-        return Err(invalid());
+        return None;
     }
-    let (_, rest) = template.split_once("://").ok_or_else(&invalid)?;
+    let (_, rest) = template.split_once("://")?;
     if !valid_authority(rest) {
-        return Err(invalid());
+        return None;
     }
     let sample = template.replacen(placeholder, "00000000-0000-4000-8000-000000000000", 1);
-    let url = Url::parse(&sample).map_err(|_| invalid())?;
-    let loopback = crate::outbound::numeric_loopback(&url);
-    if !(url.scheme() == "https" || (loopback && url.scheme() == "http"))
-        || url.host_str().is_none()
-        || sample.contains(['{', '}'])
-    {
-        return Err(invalid());
-    }
-    Ok(Some(template))
+    let url = Url::parse(&sample).ok()?;
+    (url.host_str().is_some() && !sample.contains(['{', '}'])).then_some(url)
 }
 
 pub(crate) fn unique_strings<'de, D: Deserializer<'de>>(

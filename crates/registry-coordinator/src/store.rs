@@ -2065,6 +2065,7 @@ impl Store {
             })
             .collect::<Result<Vec<_>>>()?;
         let row = tx.query_one(&format!("SELECT r.snapshot,j.state,j.receipt_expired,j.pure OR r.deadline_at>transaction_timestamp(),r.cancel_requested,r.payload_erased_at, (SELECT restore_hold FROM {0}.control WHERE id), ({1}) AND NOT r.restore_review_required, EXISTS(SELECT 1 FROM {0}.completion_waits w WHERE w.run_id=r.run_id AND w.step=r.step),r.outputs FROM {0}.runs r JOIN {0}.jobs j ON j.run_id=r.run_id AND j.step=r.step WHERE r.run_id=$1", self.namespace,self.terminal_retention_predicate()), &[&run]).await.map_err(unavailable)?;
+        let deadline_allows_retry: bool = row.get(3);
         // Only genuinely settled terminal history may use its recorded binding.
         // Decide inside this same repeatable-read inspection, never from a stale
         // HTTP status label. Recovery targets must still resolve current bindings.
@@ -2199,6 +2200,7 @@ impl Store {
                         }
                         CompletionKind::CaseworkResult {}
                             if !settled
+                                && deadline_allows_retry
                                 && step == status.step
                                 && status.binding_digest == current_binding_digest =>
                         {
@@ -2234,7 +2236,7 @@ impl Store {
             Some(RetryBlockReason::BindingChanged)
         } else if row.get::<_, bool>(2) {
             Some(RetryBlockReason::ReceiptExpired)
-        } else if !row.get::<_, bool>(3) {
+        } else if !deadline_allows_retry {
             Some(RetryBlockReason::DeadlineReached)
         } else if status.restore_review_required {
             Some(RetryBlockReason::RestoreReviewRequired)
