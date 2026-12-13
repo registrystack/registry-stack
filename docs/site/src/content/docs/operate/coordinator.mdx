@@ -571,6 +571,33 @@ coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml check
     RECIPIENT_BINDING_HEADER;
     crates/registry-coordinator/src/http.rs review-completions. */}
 
+### Link an active review wait to Casework
+
+Add `requestLink` to a `casework-review-producer` connection to show a link in run inspection.
+Use your staff application's HTTPS URL with exactly one `{requestId}` after the authority.
+For local development, you can use HTTP with a loopback IP address.
+
+```yaml
+requestLink: https://staff.example.org/casework/tasks#requestId={requestId}
+```
+
+Coordinator fills in the accepted request's opaque ID as `waits[].requestLink` while the review wait is active.
+Set the template only if you want to disclose the request ID to operators who can inspect the workflow.
+Leave the setting unset to disable the link.
+
+Put the ID in the URL fragment to keep it out of the browser's navigation request to the staff application.
+Your staff application can read the fragment and pass the ID to `GET /v1/review-tasks/supervision?requestId=…`.
+Casework checks the caller's current supervision and source access.
+The filter can return zero or more visible tasks for the request.
+
+{/* Evidence: products/coordinator/generated/runtime/runtime.schema.json CaseworkConnectionConfig;
+    crates/registry-coordinator/tests/runtime_config.rs
+    casework_request_links_use_an_exact_request_placeholder_outside_the_binding_digest;
+    crates/registry-coordinator/tests/standalone_review_postgres.rs
+    an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime;
+    crates/registry-casework/tests/review_http.rs
+    supervisory_request_lookup_precedes_pagination_and_conceals_inaccessible_requests_over_http. */}
+
 ## Apply and start
 
 Use the same declared posture for `plan`, `apply` and startup. The activation
@@ -1201,7 +1228,7 @@ These observations are read-only and spend no mutation attempt.
 - Each Casework or BReg wait's read budget is sized at that floor, so wake-ups and Check now never exhaust it before the timeout.
 - Restart, event wake-up, retry, and timeout never bypass the floor.
   Retry hints postpone reads within the host ceiling of 86,400 seconds, and unusable hints hold the wait.
-- Inspection exposes the floor, next read, count, and budget without protected correlation values.
+- Inspection exposes the floor, next read, count, and budget.
   A completion event cannot settle a result.
 
 Transient outages leave observations pending within the original deadline.

@@ -163,6 +163,7 @@ async fn fixture() -> Fixture {
                 producer: PRODUCER.into(),
                 completion: None,
                 result_check_seconds: None,
+                request_link: None,
             },
         ),
     );
@@ -597,6 +598,7 @@ async fn completion_fixture() -> (HttpAdapters, tempfile::TempDir) {
                 producer: PRODUCER.into(),
                 completion: None,
                 result_check_seconds: Some(registry_platform_yaml::BoundedU32::new(120).unwrap()),
+                request_link: None,
             },
         ),
     );

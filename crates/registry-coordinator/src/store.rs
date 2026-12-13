@@ -3,7 +3,9 @@
 
 use crate::{
     calendar_trigger::{CalendarSchedule, CalendarTriggerError},
-    definition::{Definition, DefinitionCache, Step, DEFINITION_REFUSED, HELD_RUN_ADVICE},
+    definition::{
+        CompletionKind, Definition, DefinitionCache, Step, DEFINITION_REFUSED, HELD_RUN_ADVICE,
+    },
     metrics::{DispatchDepth, Metrics, RunHolds, RunOutcome},
     protected_state::StateKeys,
     protocol::{CallRequest, HoldDetail, ProposalObservation},
@@ -385,7 +387,7 @@ pub struct WaitStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_observation: Option<LastObservation>,
     /// The operator's "Open the request" link, when inspection reads the
-    /// runtime and the BReg connection configures one.
+    /// runtime and the wait's connection configures one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_link: Option<String>,
 }
@@ -2066,11 +2068,10 @@ impl Store {
         // Only genuinely settled terminal history may use its recorded binding.
         // Decide inside this same repeatable-read inspection, never from a stale
         // HTTP status label. Recovery targets must still resolve current bindings.
+        let settled: bool = row.get(7);
         let current_binding_digest = match binding {
             InspectionBinding::Supplied(digest) => digest.to_owned(),
-            InspectionBinding::RecordedOrRuntime(_) if row.get::<_, bool>(7) => {
-                status.binding_digest.clone()
-            }
+            InspectionBinding::RecordedOrRuntime(_) if settled => status.binding_digest.clone(),
             InspectionBinding::RecordedOrRuntime(runtime) => {
                 let sealed: Option<Value> = row.get(0);
                 let snapshot: String = self.open_value(
@@ -2182,30 +2183,35 @@ impl Store {
                     }
                     _ => None,
                 };
-                let request_link = match binding {
-                    InspectionBinding::RecordedOrRuntime(runtime) => {
-                        match definition.workflow.steps.get(&wait_for.step) {
-                            Some(Step::Call { call, .. })
-                                if matches!(
-                                    completion.kind,
-                                    crate::definition::CompletionKind::BregProposal {}
-                                ) =>
-                            {
-                                outputs
-                                    .as_ref()
-                                    .and_then(|values| values.get(&wait_for.step))
-                                    .and_then(|accepted| accepted.get("proposalId"))
-                                    .and_then(Value::as_str)
-                                    .zip(runtime.connections.get(&call.connection))
-                                    .and_then(|(proposal, connection)| {
-                                        connection.request_link(proposal)
-                                    })
-                            }
-                            _ => None,
+                let request_link = (|| {
+                    let InspectionBinding::RecordedOrRuntime(runtime) = binding else {
+                        return None;
+                    };
+                    let Step::Call { call, .. } = definition.workflow.steps.get(&wait_for.step)?
+                    else {
+                        return None;
+                    };
+                    let connection = runtime.connections.get(&call.connection)?;
+                    let accepted = outputs.as_ref()?.get(&wait_for.step)?;
+                    match completion.kind {
+                        CompletionKind::BregProposal {} => {
+                            connection.request_link(accepted.get("proposalId")?.as_str()?)
                         }
+                        CompletionKind::CaseworkResult {}
+                            if !settled
+                                && step == status.step
+                                && status.binding_digest == current_binding_digest =>
+                        {
+                            let accepted =
+                                registry_review_protocol::ReviewRequestAccepted::deserialize(
+                                    accepted,
+                                )
+                                .ok()?;
+                            connection.casework_link(accepted.request_id)
+                        }
+                        _ => None,
                     }
-                    InspectionBinding::Supplied(_) => None,
-                };
+                })();
                 waits.push(WaitStatus {
                     step,
                     accepted_step: wait_for.step.clone(),
