@@ -2628,6 +2628,12 @@ fn generated_runtime_schema_describes_casework_connections() {
             true,
         ),
         ("https://staff.example.test?requestId={requestId}", true),
+        (
+            "https://staff.example.test/review%20tasks/{requestId}",
+            true,
+        ),
+        ("https://staff.example.test/review tasks/{requestId}", false),
+        ("https://staff.example.test/{requestId}#a b", false),
         ("http://[::ffff:127.0.0.1]/reviews/{requestId}", true),
         ("https://staff.example.test/reviews", false),
         ("https://staff.example.test/{proposalId}", false),
@@ -2922,6 +2928,25 @@ fn breg_proposal_follow_settings_are_bounded_and_outside_the_binding_digest() {
 const VALID_ID: &str = "018f2f9e-5d7a-7c3b-9a1e-2b3c4d5e6f70";
 
 #[test]
+fn casework_request_links_report_insecure_transport_at_the_template() {
+    let mut document = with_review_connection();
+    for link in [
+        "http://localhost/reviews/{requestId}",
+        "http://staff.example.test/reviews/{requestId}",
+        "ftp://127.0.0.1/reviews/{requestId}",
+    ] {
+        document["connections"]["review"]["requestLink"] = json!(link);
+        let error = refused(&document.to_string());
+        assert_eq!(error.code, "coordinator.runtime.insecure-url");
+        assert_eq!(
+            error.field.as_deref(),
+            Some("/connections/review/requestLink")
+        );
+        assert!(finding_at(&error, "/connections/review/requestLink").contains("HTTPS"));
+    }
+}
+
+#[test]
 fn casework_request_links_use_an_exact_request_placeholder_outside_the_binding_digest() {
     let mut document = with_review_connection();
     let binding = load(&document.to_string())
@@ -2932,6 +2957,7 @@ fn casework_request_links_use_an_exact_request_placeholder_outside_the_binding_d
         "https://staff.example.test/casework/tasks#requestId={requestId}",
         "https://staff.example.test/reviews?requestId={requestId}",
         "https://staff.example.test?requestId={requestId}",
+        "https://staff.example.test/review%20tasks/{requestId}",
         "http://127.0.0.1:18090/reviews/{requestId}",
         "http://[::1]/reviews/{requestId}",
         "http://[::ffff:127.0.0.1]/reviews/{requestId}",
@@ -2953,12 +2979,13 @@ fn casework_request_links_use_an_exact_request_placeholder_outside_the_binding_d
         "https://{requestId}.example.test/reviews",
         "https:///reviews/{requestId}",
         "https://user@staff.example.test/reviews/{requestId}",
-        "http://localhost/reviews/{requestId}",
-        "http://staff.example.test/reviews/{requestId}",
-        "ftp://127.0.0.1/reviews/{requestId}",
+        "http://staff.example.test/reviews/{proposalId}",
+        "https://staff.example.test/review tasks/{requestId}",
+        "https://staff.example.test/{requestId}#a b",
     ] {
         document["connections"]["review"]["requestLink"] = json!(link);
         let error = refused(&document.to_string());
+        assert_eq!(error.code, "config.invalid-value");
         assert!(finding_at(&error, "/connections/review/requestLink").contains("{requestId}"));
     }
 

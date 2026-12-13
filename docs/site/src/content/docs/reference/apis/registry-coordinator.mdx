@@ -188,11 +188,17 @@ commands. Terminal output is only the authored outcome projection.
 
 Inspection also includes `effects` with accepted or unknown state and pinned Operation revisions,
 and `waits` with their accepted step, named completion, completion revision, timeout, next
-observation, durable floor, observation count, and limit. Protected correlation values and
-commands remain absent. A wait's blocked or uncertain evidence cannot become a business-failure
+observation, durable floor, observation count, and limit.
+Coordinator omits prepared commands.
+By default, it also omits the identifiers it uses to match completions to waits.
+If you configure `requestLink`, `waits[].requestLink` can include a Base Registry Engine Proposal ID or a Casework request ID.
+See how to [link an active review wait to Casework](../../../operate/coordinator/#link-an-active-review-wait-to-casework).
+A wait's blocked or uncertain evidence cannot become a business-failure
 outcome. Persistent read floors and original deadlines survive wake-up, restart, and recovery.
 
 {/* Evidence: crates/registry-coordinator/src/store.rs, EffectStatus, WaitStatus;
+    crates/registry-coordinator/tests/standalone_review_postgres.rs an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime;
+    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs inspection_offers_the_configured_request_link;
     crates/registry-coordinator/tests/external_wait_postgres.rs;
     crates/registry-coordinator/tests/review_wait_postgres.rs. */}
 
