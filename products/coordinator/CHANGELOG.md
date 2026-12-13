@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A Casework review producer connection can set `requestLink` with an
+  exact `{requestId}` placeholder. Authorised run inspection can then
+  link to the tasks for an active review wait (#3313).
+- The Rust and browser clients agree on required terminal outcome and
+  retry eligibility evidence in Coordinator responses (#3314).
+
 - The generated `breg.invoke-action.v1` output schema gains an optional
   `actingFor` party UUID, the party a BReg Action receipt carries when the
   call named one with `Registry-Acting-For`. Coordinator does not send that

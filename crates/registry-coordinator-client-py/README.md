@@ -46,9 +46,9 @@ Presentation titles and descriptions do not change it. Exact package bytes have 
 package checksum. Status retains the admitted `workflow` and `workflowRevision` after upgrades.
 Inspection adds accepted or unknown `effects` and named completion `waits`, including pinned
 revisions, deadlines, next observations, persistent floors, and count/limit. A wait that
-follows a BReg Proposal also carries `lastObservation` once a read has answered, and
-`requestLink` when the deployment configures one. Original inputs,
-raw product responses, prepared requests, and protected correlation values remain absent.
+follows a BReg Proposal also carries `lastObservation` once a read has answered. A BReg Proposal
+wait or an active Casework review wait can carry `requestLink` from its connection's template.
+Coordinator keeps original inputs, raw product responses and prepared requests in protected custody.
 The reviewed Workflow declares any terminal output projection.
 
 `coordinatorctl types --project DIRECTORY --language typescript --output FILE` and the equivalent

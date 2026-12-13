@@ -115,6 +115,7 @@ export type RetryBlockReason =
   | 'restore-review-required'
   | 'payload-erased'
   | 'evaluation-uncertain'
+  | 'mutation-uncertain'
 
 /** Coordinator-authored operation identifier. */
 export type OperationId = string
@@ -173,7 +174,7 @@ export interface WaitStatus {
   observationLimit: SafeInteger
   /** What the latest answered read of a followed BReg Proposal showed. */
   lastObservation?: LastObservation
-  /** The operator's "Open the request" link, when the deployment configures one. */
+  /** The operator's "Open the request" link for an eligible BReg Proposal or Casework review wait, when its connection configures one. */
   requestLink?: string
 }
 

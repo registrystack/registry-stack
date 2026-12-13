@@ -6,6 +6,7 @@ import {
   type RunInspection,
   type RunList,
   type RunStatus,
+  type RetryBlockReason,
   type StepStatus,
   type WaitStatus,
   type WorkflowContract,
@@ -67,7 +68,8 @@ declare const wait: WaitStatus
 const turn: string | undefined = wait.lastObservation?.turn
 const submissionVersion: number | undefined = wait.lastObservation?.submissionVersion
 const requestLink: string | undefined = wait.requestLink
-void [turn, submissionVersion, requestLink]
+const mutationUncertain: RetryBlockReason = 'mutation-uncertain'
+void [turn, submissionVersion, requestLink, mutationUncertain]
 // @ts-expect-error a turn filter is one of party, official or nobody
 client.list('header.payload.signature', 20, null, null, null, null, 'someone')
 // @ts-expect-error an outcome filter is a name, not a list of names
