@@ -16,7 +16,7 @@
       "sha256:3a5438af8369d10035c01ea65b0370a85ec0257d087eb8737806b0d8bd7164f5",
       "sha256:23a22087b079ddaa8e203f8458f0216c7f0620d1aee4a98f96f769b6e02c94c5",
       "sha256:9a42d65673671bfc24caa49fb8e5b10ca6690c091d443d098346e76ae5f16503",
-      "sha256:8db9a7e4ea454ced74f6ab5aa6c1f1f31e96b1e7542c56f00d06c922eb3436be"
+      "sha256:46e299bbab658e784dc0adcdf0597b8b28466c9484dee9a4108785c5940d7146"
     ],
     "config": {
       "user": "65532",
@@ -38,7 +38,7 @@
       "exposed_ports": [],
       "stop_signal": ""
     },
-    "definition_digest": "sha256:709b228ce7448834555a7628db9fdfb27f755968d24f2d714441ce8a630dd4e5"
+    "definition_digest": "sha256:9e7fee1e02815b93121d31f711225aec2e53e36255df1825566a0e701bf0fcb8"
   },
   "policies": [
     {
