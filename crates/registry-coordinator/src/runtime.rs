@@ -295,6 +295,7 @@ pub struct BregConnectionConfig {
 }
 
 const PROPOSAL_ID_PLACEHOLDER: &str = "{proposalId}";
+const REQUEST_ID_PLACEHOLDER: &str = "{requestId}";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -360,6 +361,16 @@ pub struct CaseworkConnectionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = DEFAULT_RESULT_CHECK_SECONDS)))]
     pub result_check_seconds: Option<registry_platform_yaml::BoundedU32<60, 86_400>>,
+    /// An HTTPS URL template, or HTTP on a loopback IP address, with exactly
+    /// one {requestId} placeholder after the authority. Setting it discloses
+    /// the request ID to callers allowed to inspect its active review wait.
+    #[serde(
+        default,
+        deserialize_with = "casework_request_link",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("pattern" = r"^(https://[^/?#{}\\@\s]+|http://(127(\.[0-9]{1,3}){3}|\[::1\]|\[::[fF]{4}:(127(\.[0-9]{1,3}){3}|7[fF][0-9a-fA-F]{2}:[0-9a-fA-F]{1,4})\])(:[0-9]{1,5})?)[/?#][^{}]*\{requestId\}[^{}]*$", "maxLength" = 2048)))]
+    pub request_link: Option<String>,
 }
 
 pub const DEFAULT_RESULT_CHECK_SECONDS: u32 = 900;
@@ -515,6 +526,16 @@ impl ConnectionConfig {
                 .map(|template| template.replacen(PROPOSAL_ID_PLACEHOLDER, proposal_id, 1)),
             _ => None,
         }
+    }
+
+    pub(crate) fn casework_link(&self, request_id: uuid::Uuid) -> Option<String> {
+        let Self::CaseworkReviewProducer(config) = self else {
+            return None;
+        };
+        config
+            .request_link
+            .as_deref()
+            .map(|template| template.replacen(REQUEST_ID_PLACEHOLDER, &request_id.to_string(), 1))
     }
 
     fn interface(&self) -> &'static str {
@@ -1755,28 +1776,56 @@ fn endpoint<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Url, D::Erro
 }
 
 fn request_link<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    deserialize_request_link(
+        d,
+        PROPOSAL_ID_PLACEHOLDER,
+        |rest| rest.find('/').is_some_and(|end| !rest[..end].contains('{')),
+        || {
+            serde::de::Error::custom(
+                "use an https URL, or http on a loopback address, with exactly one {proposalId} placeholder after the host",
+            )
+        },
+    )
+}
+
+fn casework_request_link<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    deserialize_request_link(
+        d,
+        REQUEST_ID_PLACEHOLDER,
+        |rest| {
+            rest.find(['/', '?', '#'])
+                .is_some_and(|end| end > 0 && !rest[..end].contains(['{', '\\', '@']))
+        },
+        || {
+            registry_platform_yaml::Invalid::expected(
+                "an HTTPS URL template or a loopback HTTP URL template",
+                "Use exactly one {requestId} placeholder after the authority and omit URL credentials.",
+            )
+            .into_error()
+        },
+    )
+}
+
+fn deserialize_request_link<'de, D: Deserializer<'de>>(
+    d: D,
+    placeholder: &str,
+    valid_authority: impl FnOnce(&str) -> bool,
+    invalid: impl Fn() -> D::Error,
+) -> std::result::Result<Option<String>, D::Error> {
     let template = String::deserialize(d)?;
-    let invalid = || {
-        serde::de::Error::custom(
-            "use an https URL, or http on a loopback address, with exactly one {proposalId} placeholder after the host",
-        )
-    };
     if template.len() > 2_048
-        || template.matches(PROPOSAL_ID_PLACEHOLDER).count() != 1
+        || template.matches(placeholder).count() != 1
         || template.chars().any(char::is_control)
     {
         return Err(invalid());
     }
-    let (_, rest) = template.split_once("://").ok_or_else(invalid)?;
-    let authority_end = rest.find('/').ok_or_else(invalid)?;
-    if rest[..authority_end].contains('{') {
+    let (_, rest) = template.split_once("://").ok_or_else(&invalid)?;
+    if !valid_authority(rest) {
         return Err(invalid());
     }
-    let sample = template.replacen(
-        PROPOSAL_ID_PLACEHOLDER,
-        "00000000-0000-4000-8000-000000000000",
-        1,
-    );
+    let sample = template.replacen(placeholder, "00000000-0000-4000-8000-000000000000", 1);
     let url = Url::parse(&sample).map_err(|_| invalid())?;
     let loopback = crate::outbound::numeric_loopback(&url);
     if !(url.scheme() == "https" || (loopback && url.scheme() == "http"))
