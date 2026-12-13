@@ -182,9 +182,13 @@ test('Coordinator inspection requires exactly one recovery decision without repl
   const valid = [
     { retryAllowed: true },
     { retryAllowed: true, reason: null },
+    { retryAllowed: true, retryAuthorized: false },
+    { retryAllowed: false, retryAuthorized: true, reason: 'not-recoverable' },
     ...reasons.map(reason => ({ retryAllowed: false, reason })),
   ]
   const invalid = [
+    { retryAllowed: true, retryAuthorized: null },
+    { retryAllowed: true, retryAuthorized: 'true' },
     { retryAllowed: false },
     { retryAllowed: false, reason: null },
     { retryAllowed: true, reason: 'not-recoverable' },
@@ -369,4 +373,22 @@ test('Generated Coordinator TypeScript contract exposes optional dryRun, preserv
     /^  "retainTerminal": \{ input: CallOptions & \(\{ body: Schema_Retention \}\) & \{ accept\?: "application\/json" \| "\*\/\*" \}; required: true; output: Schema_RetentionResult \}$/m,
     'Operations.retainTerminal must accept Schema_Retention and return Schema_RetentionResult',
   )
+})
+
+test('Coordinator confirms the inspected job in a single retry request', async () => {
+  const requests: unknown[] = []
+  const client = new Coordinator(new Transport({
+    baseUrl: 'https://coordinator.example',
+    token: () => 'fixture',
+    fetch: async (url, init) => {
+      assert.equal(new URL(String(url)).pathname, '/v1/runs/' + runId + '/retry-same')
+      requests.push(JSON.parse(String(init?.body)))
+      return Response.json({ runId, status: 'retry-scheduled' })
+    },
+  }))
+  const expected = { step: 'notify', generation: 3 }
+  await client.call('retrySame', {
+    path: { runId }, body: { reasonCode: 'receiver-recovered', expected },
+  })
+  assert.deepEqual(requests, [{ reasonCode: 'receiver-recovered', expected }])
 })

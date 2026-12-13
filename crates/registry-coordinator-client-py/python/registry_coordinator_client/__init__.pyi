@@ -33,6 +33,10 @@ class _OperatorReasonOptional(TypedDict, total=False):
 class OperatorReason(_OperatorReasonOptional):
     reasonCode: CoordinatorReasonCode
 
+class ExpectedRetry(TypedDict):
+    step: str
+    generation: int
+
 class WorkflowContract(TypedDict):
     workflow: str
     workflowRevision: str
@@ -124,6 +128,7 @@ class OperationIdentity(TypedDict):
 
 class _RecoveryStatusOptional(TypedDict, total=False):
     operation: OperationIdentity
+    retryAuthorized: bool
 
 class RecoveryStatus(_RecoveryStatusOptional):
     retryAllowed: bool
@@ -249,6 +254,10 @@ class CoordinatorClient:
     # allows a retry. Takes no key, so it is sent exactly once. `reason` is
     # checked before sending (`operatorReference` is required with "other").
     def retry_same(self, token: str, run_id: RunId, reason: OperatorReason) -> Complete[RetryScheduled]: ...
+    # Retry only while the run is still at the exact step and positive
+    # generation observed by the caller. The expectation is checked before
+    # sending, and the request is sent exactly once.
+    def retry_same_if(self, token: str, run_id: RunId, reason: OperatorReason, expected: ExpectedRetry) -> Complete[RetryScheduled]: ...
     # Stop further progression; never undoes a product effect. Takes no key,
     # so it is sent exactly once. `reason` is checked as for `retry_same`.
     def cancel(self, token: str, run_id: RunId, reason: OperatorReason) -> Complete[RunStatus]: ...

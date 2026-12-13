@@ -4,7 +4,7 @@
 import { assertClientVersion, Transport, type ClientOptions } from '../../core.ts'
 import { Client as Register0, type AccessProfile as Profile0, type ProposalActions as Actions0 } from "../breg-minimal.ts"
 import { Client as CaseworkClient } from "../casework.ts"
-import { proposalCommands, type TypedProposalCommands, caseworkCommands } from '../../tasks/index.ts'
+import { withRegistryMetadata, proposalCommands, type TypedProposalCommands, caseworkCommands } from '../../tasks/index.ts'
 
 export type { ProposalStatus, AttachmentView } from '../../tasks/index.ts'
 export interface RegisterProposalActions {
@@ -46,7 +46,8 @@ function serverProducts(transport: Transport) {
 }
 
 function member0(transport: Transport, options?: RegisterOptions<Profile0>) {
-  const register = new Register0(transport.register(options?.routePrefix ?? "", options?.profile))
+  const scoped = transport.register(options?.routePrefix ?? "", options?.profile)
+  const register = new Register0(scoped)
   type AuthorProfile = "directory-editor"
   const allowedProfiles: readonly AuthorProfile[] = ["directory-editor"]
   const commandsFor = (accessProfile: AuthorProfile) => proposalCommands(register, { accessProfile }) as TypedProposalCommands<Actions0>
@@ -60,17 +61,23 @@ function member0(transport: Transport, options?: RegisterOptions<Profile0>) {
     }
     return proposals
   }
-  return Object.assign(register, { proposals: proposalsAs("directory-editor"), proposalsAs })
+  return { register: Object.assign(register, { proposals: proposalsAs("directory-editor"), proposalsAs }), scoped }
 }
 
 function registerMembers(transport: Transport, options: ServiceClientOptions) {
   return {
-    directory: member0(transport, { ...options.registers?.directory, profile: options.registers?.directory?.profile ?? options.profile }),
+    directory: member0(transport, { ...options.registers?.directory, profile: options.registers?.directory?.profile ?? options.profile }).register,
+  }
+}
+
+function serverBregMembers(transport: Transport, options: ServiceClientOptions) {
+  return {
+    directory: withRegistryMetadata(member0(transport, { ...options.registers?.directory, profile: options.registers?.directory?.profile ?? options.profile }), Register0.registryMetadataProblems),
   }
 }
 
 export type RegistryClient = ReturnType<typeof registerMembers> & ReturnType<typeof pageProducts>
-export type RegistryServerClient = ReturnType<typeof registerMembers> & ReturnType<typeof serverProducts>
+export type RegistryServerClient = ReturnType<typeof serverBregMembers> & ReturnType<typeof serverProducts>
 
 /**
  * The client for a page. It sends no `Authorization`, sends cookies to the page's own origin
@@ -96,5 +103,5 @@ export function createRegistryServerClient(options: ServerClientOptions): Regist
   if (typeof options.token !== 'function') throw new TypeError('A server client needs a token function.')
   assertClientVersion("0.61.0")
   const transport = new Transport({ ...options, profile: undefined })
-  return { ...registerMembers(transport, options), ...serverProducts(transport) }
+  return { ...serverBregMembers(transport, options), ...serverProducts(transport) }
 }

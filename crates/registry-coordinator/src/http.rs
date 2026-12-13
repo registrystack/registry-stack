@@ -8,7 +8,10 @@ use crate::{
     protocol::AdapterSet,
     reason::{parse_wire_reason, CoordinatorReasonCode, OPERATOR_REFERENCE_PATTERN},
     runtime::RuntimeConfig,
-    store::{ProposalTurn, RetryBlockReason, RunListFilter, RunListState, RunStatus, Store},
+    store::{
+        ExpectedRetry, ProposalTurn, RetryBlockReason, RunInspection, RunListFilter, RunListState,
+        RunStatus, Store,
+    },
     CoordinatorError, Result,
 };
 use axum::{
@@ -89,6 +92,38 @@ struct Reason {
     #[serde(default)]
     operator_reference: Option<String>,
 }
+#[derive(Deserialize)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
+struct RetrySame {
+    reason_code: String,
+    operator_reference: Option<String>,
+    #[serde(default, deserialize_with = "expected_retry")]
+    expected: Option<ExpectedRetry>,
+}
+
+impl<'de> Deserialize<'de> for RetrySame {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        // The derived decoder alone also accepts a positional array.
+        let fields = serde_json::Map::deserialize(deserializer)?;
+        RetrySame::deserialize(fields).map_err(serde::de::Error::custom)
+    }
+}
+
+// Only omission selects the legacy request. A null or incomplete confirmation
+// must never turn a conditional retry into an unconditional one.
+fn expected_retry<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<ExpectedRetry>, D::Error> {
+    let fields = serde_json::Map::deserialize(deserializer)?;
+    let expected = ExpectedRetry::deserialize(fields).map_err(serde::de::Error::custom)?;
+    if expected.generation <= 0 || !crate::definition::valid_name(&expected.step) {
+        return Err(serde::de::Error::custom("invalid retry confirmation"));
+    }
+    Ok(Some(expected))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CheckNow {
@@ -1468,6 +1503,44 @@ mod problem_tests {
     }
 
     #[test]
+    fn retry_same_requires_named_request_fields() {
+        let decode = |body: Value| request_body::<RetrySame>(Ok(Bytes::from(body.to_string())));
+        let expected = json!({"step": "notify", "generation": 2});
+        let body = json!({"reasonCode": "receiver-recovered", "operatorReference": "OPS-31"});
+        let parsed = decode(body).unwrap();
+        assert_eq!(parsed.operator_reference.as_deref(), Some("OPS-31"));
+        assert!(parsed.expected.is_none());
+        for reference in [Value::Null, json!("OPS-31")] {
+            for positional in [
+                json!(["receiver-recovered", reference]),
+                json!(["receiver-recovered", reference, expected]),
+            ] {
+                assert!(decode(positional.clone()).is_err(), "{positional}");
+            }
+        }
+    }
+
+    #[test]
+    fn retry_confirmation_requires_an_object_when_present() {
+        let decode = |body: Value| request_body::<RetrySame>(Ok(Bytes::from(body.to_string())));
+        let mut body = json!({"reasonCode": "receiver-recovered"});
+        assert!(decode(body.clone()).unwrap().expected.is_none());
+        body["expected"] = json!({"step": "notify", "generation": 2});
+        let expected = decode(body.clone()).unwrap().expected.unwrap();
+        assert_eq!(expected.step, "notify");
+        assert_eq!(expected.generation, 2);
+        for invalid in [
+            json!(["notify", 2]),
+            Value::Null,
+            json!({"step": "notify"}),
+            json!({"generation": 2}),
+        ] {
+            body["expected"] = invalid;
+            assert!(decode(body.clone()).is_err(), "{body}");
+        }
+    }
+
+    #[test]
     fn openapi_problem_schema_is_the_closed_vocabulary() {
         let document = openapi();
         let schema = &document["components"]["schemas"]["Problem"];
@@ -1480,6 +1553,28 @@ mod problem_tests {
         let types: Vec<String> = codes.iter().map(|code| type_uri(code)).collect();
         assert_eq!(schema["properties"]["code"]["enum"], json!(codes));
         assert_eq!(schema["properties"]["type"]["enum"], json!(types));
+    }
+
+    #[test]
+    fn openapi_limits_the_optional_confirmation_to_retry_same() {
+        let doc = openapi();
+        let schemas = &doc["components"]["schemas"];
+        let recovery = &schemas["RunInspection"]["properties"]["recovery"];
+        assert_eq!(recovery["properties"]["retryAuthorized"]["type"], "boolean");
+        // Clients can still inspect older servers without proof of retry authority.
+        assert_eq!(recovery["required"], json!(["retryAllowed"]));
+        let request = &doc["paths"]["/v1/runs/{runId}/retry-same"]["post"]["requestBody"];
+        assert_eq!(
+            request["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/RetrySame"
+        );
+        let retry = &schemas["RetrySame"];
+        assert_eq!(retry["required"], json!(["reasonCode"]));
+        assert_eq!(
+            retry["properties"]["expected"]["required"],
+            json!(["step", "generation"])
+        );
+        assert!(schemas["Reason"]["properties"].get("expected").is_none());
     }
 
     #[test]
@@ -2153,12 +2248,22 @@ async fn collection_checkout(
     )
 }
 
+fn encode_inspection(caller: &Caller, mut inspection: RunInspection) -> Result<Value> {
+    inspection.recovery.retry_authorized = Some(
+        caller
+            .authorize(Action::RetrySame, Some(&inspection.run.workflow))
+            .is_ok(),
+    );
+    encode(inspection)
+}
+
 async fn inspect(State(s): State<HttpState>, headers: HeaderMap, run: RunPath) -> Response {
     answer(
         async {
             let (c, run) = run_caller(&s, &headers, run, Action::Inspect).await?;
             let run = run.run_id;
-            encode(
+            encode_inspection(
+                &c,
                 s.store
                     .inspect_runtime_owned(run, &s.runtime, &c.actor)
                     .await?,
@@ -2211,11 +2316,17 @@ async fn retry(
         async {
             let (c, run) = run_recovery_caller(&s, &headers, run, Action::RetrySame).await?;
             let run = run.run_id;
-            let body: Reason = json_body(&headers, body).await?;
+            let body: RetrySame = json_body(&headers, body).await?;
             let reason =
                 parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
             s.store
-                .retry_same_owned(run, &binding(&s, run, &c).await?, &c.actor, &reason)
+                .retry_same_owned_if(
+                    run,
+                    &binding(&s, run, &c).await?,
+                    &c.actor,
+                    &reason,
+                    body.expected.as_ref(),
+                )
                 .await?;
             Ok(json!({"runId":run,"status":"retry-scheduled"}))
         }
@@ -2253,7 +2364,8 @@ async fn reconcile(
             let body: Reason = json_body(&headers, body).await?;
             let reason =
                 parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
-            encode(
+            encode_inspection(
+                &c,
                 s.store
                     .reconcile_owned(
                         run,
@@ -2651,7 +2763,7 @@ pub fn openapi() -> Value {
             "/v1/runs/{runId}/retry-same",
             "post",
             "retrySame",
-            Some("Reason"),
+            Some("RetrySame"),
             "RetryScheduled",
             [
                 &BODY_PROBLEMS[..],
@@ -2903,7 +3015,7 @@ pub fn openapi() -> Value {
       "OperationIdentity":{"type":"object","additionalProperties":false,"description":"Pinned public operation contract; does not establish current authority or receipt availability.","required":["id","version","product","effect","keyRequirement","requiresPreparation","recovery","readReceipt"],"properties":{"id":{"type":"string","enum":operation_ids},"version":{"type":"integer","minimum":1},"product":{"type":"string"},"effect":{"type":"string","enum":["read","mutation","evaluation"]},"keyRequirement":{"type":"string","enum":["none","required"]},"requiresPreparation":{"type":"boolean"},"recovery":{"type":"string","enum":["read-again","same-command-and-receipt","same-command","hold-after-dispatch"]},"readReceipt":{"type":"boolean"}}},
       "EffectStatus":{"type":"object","additionalProperties":false,"required":["step","operation","operationRevision","state"],"properties":{"step":{"type":"string"},"operation":{"$ref":"#/components/schemas/OperationIdentity"},"operationRevision":{"type":"string"},"state":{"type":"string","enum":["accepted","unknown"]}}},
       "WaitStatus":{"type":"object","additionalProperties":false,"required":["step","acceptedStep","completion","completionRevision","timeoutAt","nextObservationAt","notBefore","minimumIntervalSeconds","observations","observationLimit"],"properties":{"step":{"type":"string"},"acceptedStep":{"type":"string"},"completion":{"type":"string"},"completionRevision":{"type":"string"},"timeoutAt":date,"nextObservationAt":{"type":["string","null"],"format":"date-time"},"notBefore":date,"minimumIntervalSeconds":{"type":"integer","minimum":30,"maximum":86400},"observations":{"type":"integer","minimum":0},"observationLimit":{"type":"integer","minimum":1},"lastObservation":{"type":"object","additionalProperties":false,"required":["state","submissionVersion","observedAt","stateSince"],"properties":{"state":{"type":"string"},"turn":{"type":"string"},"submissionVersion":{"type":"integer","minimum":0},"handoffRefusal":{"type":"string"},"observedAt":date,"stateSince":date}},"requestLink":{"type":"string","format":"uri","description":"Operator-facing request link on inspection of an eligible retained BReg Proposal or Casework review wait when its connection configures a template."}}},
-      "RunInspection":{"type":"object","required":["run","steps","effects","waits","recovery"],"properties":{"run":{"$ref":"#/components/schemas/RunStatus"},"steps":{"type":"array","items":{"$ref":"#/components/schemas/StepStatus"}},"effects":{"type":"array","items":{"$ref":"#/components/schemas/EffectStatus"}},"waits":{"type":"array","items":{"$ref":"#/components/schemas/WaitStatus"}},"recovery":{"type":"object","required":["retryAllowed"],"properties":{"retryAllowed":{"type":"boolean"},"reason":{"type":["string","null"],"enum":recovery_block_reasons},"operation":{"$ref":"#/components/schemas/OperationIdentity"}},"allOf":[{"if":{"required":["retryAllowed"],"properties":{"retryAllowed":{"const":true}}},"then":{"properties":{"reason":{"type":"null"}}},"else":{"required":["reason"],"properties":{"reason":{"type":"string"}}}}]}}},
+      "RunInspection":{"type":"object","required":["run","steps","effects","waits","recovery"],"properties":{"run":{"$ref":"#/components/schemas/RunStatus"},"steps":{"type":"array","items":{"$ref":"#/components/schemas/StepStatus"}},"effects":{"type":"array","items":{"$ref":"#/components/schemas/EffectStatus"}},"waits":{"type":"array","items":{"$ref":"#/components/schemas/WaitStatus"}},"recovery":{"type":"object","required":["retryAllowed"],"properties":{"retryAllowed":{"type":"boolean","description":"Whether the current run state permits retry, independently of the caller."},"retryAuthorized":{"type":"boolean","description":"Whether the caller has retry-same authority for this workflow. Older servers may omit this field. Require true before offering a retry. The request checks authority again."},"reason":{"type":["string","null"],"enum":recovery_block_reasons},"operation":{"$ref":"#/components/schemas/OperationIdentity"}},"allOf":[{"if":{"required":["retryAllowed"],"properties":{"retryAllowed":{"const":true}}},"then":{"properties":{"reason":{"type":"null"}}},"else":{"required":["reason"],"properties":{"reason":{"type":"string"}}}}]}}},
       "Doctor":{"type":"object","required":["activationReady","state","findings"],"properties":{"activationReady":{"type":"boolean"},"findings":{"type":"array","maxItems":1,"items":{"type":"object","required":["code","message","suggestedAction"],"properties":{"code":{"const":"platform.activation.posture-mismatch"},"message":{"type":"string"},"suggestedAction":{"type":"string"}}}},"state":{"type":"object","required":["databaseId","schemaVersion","restoreHold","auditReady","admissionsHold","restoreReviewRequired","states","uncertain","terminalPayloads","oldestTerminalPayloadAt","proposalWaitsByTurn","heldRunCount","heldRuns"],"properties":{"databaseId":{"type":"string"},"schemaVersion":{"type":"integer"},"restoreHold":{"type":"boolean"},"auditReady":{"type":"boolean"},"admissionsHold":{"type":"boolean"},"restoreReviewRequired":{"type":"integer","minimum":0},"states":{"type":"object","additionalProperties":{"type":"integer"}},"uncertain":{"type":"integer"},"oldestDueAt":{"type":["string","null"],"format":"date-time"},"terminalPayloads":{"type":"integer","minimum":0},"oldestTerminalPayloadAt":{"type":["string","null"],"format":"date-time"},"proposalWaitsByTurn":{"$ref":"#/components/schemas/ProposalWaitsByTurn"},"heldRunCount":{"type":"integer","minimum":0},"heldRuns":{"$ref":"#/components/schemas/HeldRuns"}}}}},
       "RetryScheduled":{"type":"object","required":["runId","status"],"properties":{"runId":{"type":"string","format":"uuid"},"status":{"const":"retry-scheduled"}}},
       "Hold":{"type":"object","required":["restoreHold"],"properties":{"restoreHold":{"type":"boolean"}}},
@@ -2915,6 +3027,15 @@ pub fn openapi() -> Value {
     schemas["ReasonCode"] = json!({"type":"string","enum":reason_codes,"description":"Closed operator reason code recorded in the audit journal in clear."});
     schemas["OperatorReference"] = json!({"type":"string","minLength":1,"maxLength":64,"pattern":OPERATOR_REFERENCE_PATTERN,"description":"The identifier of the operator's change or incident record in an external tracker: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Recorded in the audit journal in clear."});
     schemas["Reason"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}},"allOf":[{"if":{"required":["reasonCode"],"properties":{"reasonCode":{"const":"other"}}},"then":{"required":["operatorReference"]}}]});
+    schemas["RetrySame"] = schemas["Reason"].clone();
+    schemas["RetrySame"]["properties"]["expected"] = json!({
+        "type":"object","additionalProperties":false,"required":["step","generation"],
+        "description":"Confirm the current step and its generation from inspection. A mismatch refuses the retry with 409 retry.refused.",
+        "properties":{
+            "step":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},
+            "generation":{"type":"integer","minimum":1,"format":"int64"}
+        }
+    });
     schemas["ReferencedReason"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
     schemas["ExecutionRecovery"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference","executionHistoryComplete","priorDeploymentFenced"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"},"executionHistoryComplete":{"type":"boolean"},"priorDeploymentFenced":{"type":"boolean"}}});
     schemas["AdmissionRelease"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference","admissionHistoryComplete","priorDeploymentFenced"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"},"admissionHistoryComplete":{"type":"boolean"},"priorDeploymentFenced":{"type":"boolean"}}});

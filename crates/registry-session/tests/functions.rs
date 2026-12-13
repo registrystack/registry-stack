@@ -802,6 +802,71 @@ async fn service_swaps_fail_closed_when_the_audit_sink_stops() {
 }
 
 #[tokio::test]
+async fn a_module_can_refuse_direct_browser_calls_and_still_serve_the_same_caller() {
+    let harness = Harness::start_with(Options {
+        functions: true,
+        audit_sink: Some(AuditSink::default()),
+        edit: Box::new(|text| {
+            text.replace(
+                "    product: breg\n",
+                "    product: breg\n    directBrowserAccess: false\n    signIns: [staff]\n",
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let staff = harness.sign_in("/staff/", "staff-reviewer").await;
+    let unsigned = harness.check("GET", "/api/registry/records", None).await;
+    assert_eq!(unsigned.status, StatusCode::FORBIDDEN);
+    assert!(unsigned.body.contains("session.refused"));
+    for method in [
+        reqwest::Method::GET,
+        reqwest::Method::HEAD,
+        reqwest::Method::POST,
+    ] {
+        let answer = harness
+            .http
+            .request(
+                method,
+                format!("{}/check/api/registry/records", harness.check),
+            )
+            .header("cookie", &staff.cookie)
+            .header("registry-client", "page")
+            .header("origin", &harness.public)
+            .send()
+            .await
+            .expect("check response");
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+        assert!(!answer.headers().contains_key("authorization"));
+        assert!(!answer.headers().contains_key("registry-call-pass"));
+    }
+    // Other modules still admit the same sign-in and shared audience directly.
+    let direct = harness
+        .check("GET", "/api/documents/files", Some(&staff.cookie))
+        .await;
+    assert_eq!(direct.status, StatusCode::OK);
+    let call = harness.function_call(&staff.cookie).await;
+    assert_eq!(call.status, StatusCode::OK);
+    assert!(call.header("authorization").is_none());
+    let path = "/pass/products/permits/records";
+    let swap = harness
+        .door("GET", path, call.header("registry-call-pass"))
+        .await;
+    assert_eq!(swap.status, StatusCode::OK);
+    assert!(bearer(&swap) == bearer(&direct));
+
+    // The function cannot extend its caller's sign-in to an excluded module.
+    let citizen = harness.sign_in("/apply/", "citizen").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    assert_eq!(call.status, StatusCode::OK);
+    let refused = harness
+        .door("GET", path, call.header("registry-call-pass"))
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(refused.header("authorization").is_none());
+}
+
+#[tokio::test]
 async fn a_page_call_gets_a_pass_the_pass_door_swaps_until_sign_out() {
     let sink = AuditSink::default();
     let harness = started(&sink).await;

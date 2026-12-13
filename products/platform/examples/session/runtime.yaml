@@ -23,6 +23,7 @@ modules:
     product: breg
     prefix: /api/registry/
     audience: person
+    directBrowserAccess: true
 pages:
   - prefix: /apply/
     signIn: citizen

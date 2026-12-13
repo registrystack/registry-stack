@@ -599,6 +599,7 @@ for (const [id, definition] of Object.entries(definitions)) {
 }
 
 export class Client {
+  static readonly registryMetadataProblems = Object.freeze({ ...routes.getRegistryMetadata?.problemValidators })
   readonly #transport: Pick<Transport, "call" | "profile">
   constructor(transport: Pick<Transport, "call" | "profile">) {
     assertClientVersion("0.61.0")

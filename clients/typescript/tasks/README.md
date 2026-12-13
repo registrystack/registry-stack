@@ -1,10 +1,13 @@
 # Task helpers: Proposals, files and review tasks
 
-Three helpers sit on the generated clients. The generated service file attaches them, so a page reads
+Three page helpers sit on the generated clients. The generated service file attaches them, so a page reads
 `registry.proposals` (under the service's `authorProfile`), `registry.documents` (when the Document
 Store is installed) and `registry.casework.reviews` (when Casework is installed, in a page client).
 They take the generated client for the module and add no transport of their own: deadlines, caps,
 page mode and errors are the core's.
+
+On server register members, the generator also attaches [registryMetadata()](../README.md#inspect-a-register-from-a-server)
+using the same scoped transport.
 
 ```ts
 import { caseworkCommands, documentCommands, proposalCommands } from './tasks/index.ts'

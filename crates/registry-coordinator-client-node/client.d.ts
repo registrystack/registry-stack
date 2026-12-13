@@ -48,6 +48,12 @@ export interface OperatorReason {
   operatorReference?: string
 }
 
+/** The inspected step and generation that must still be current for a retry. */
+export interface ExpectedRetry {
+  step: string
+  generation: SafeInteger
+}
+
 /** The active compiled contract under current start authority. */
 export interface WorkflowContract {
   workflow: string
@@ -137,6 +143,8 @@ export interface OperationIdentity {
 
 export interface RecoveryStatus {
   retryAllowed: boolean
+  /** Current caller authority when the Coordinator reports it. */
+  retryAuthorized?: boolean
   reason?: RetryBlockReason | null
   operation?: OperationIdentity
 }
@@ -267,6 +275,11 @@ export class CoordinatorClient {
    * `reason` is checked before sending (`operatorReference` is required with `'other'`).
    */
   retrySame(token: string, runId: RunId, reason: OperatorReason): Promise<CoordinatorOutcome<RetryScheduled>>
+  /**
+   * Schedule the saved command only when the current step and generation
+   * still match `expected`. Sent exactly once and takes no idempotency key.
+   */
+  retrySameIf(token: string, runId: RunId, reason: OperatorReason, expected: ExpectedRetry): Promise<CoordinatorOutcome<RetryScheduled>>
   /**
    * Stop further progression. Never undoes a product effect. Takes no
    * idempotency key, so it is sent exactly once. `reason` is checked before

@@ -407,10 +407,20 @@ pub enum RetryBlockReason {
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryStatus {
     pub retry_allowed: bool,
+    /// Only an authenticated HTTP caller has a resolved workflow grant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) retry_authorized: Option<bool>,
     pub reason: Option<RetryBlockReason>,
     /// Pinned public contract, not proof of current downstream authority.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<crate::operations::OperationIdentity>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExpectedRetry {
+    pub step: String,
+    pub generation: i64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2597,6 +2607,7 @@ impl Store {
             waits,
             recovery: RecoveryStatus {
                 retry_allowed: reason.is_none(),
+                retry_authorized: None,
                 reason,
                 operation,
             },
@@ -2604,6 +2615,15 @@ impl Store {
     }
 
     pub async fn retry_same(&self, run: Uuid, binding_digest: &str) -> Result<()> {
+        self.retry_same_if(run, binding_digest, None).await
+    }
+
+    async fn retry_same_if(
+        &self,
+        run: Uuid,
+        binding_digest: &str,
+        expected: Option<&ExpectedRetry>,
+    ) -> Result<()> {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
@@ -2632,6 +2652,14 @@ impl Store {
             )
             .await
             .map_err(unavailable)?;
+        // Dispatch rechecks this exact job and generation under the replay lock.
+        let generation: i64 = row.get(1);
+        if expected.is_some_and(|e| e.step != status.step || e.generation != generation) {
+            return Err(refused(
+                "retry-refused",
+                "inspect the current step and generation before retrying",
+            ));
+        }
         if row.get::<_, bool>(0) {
             return Err(refused(
                 "receipt-expired",
@@ -2657,7 +2685,6 @@ impl Store {
                 }
             }
         }
-        let generation: i64 = row.get(1);
         tx.commit().await.map_err(unavailable)?;
         drop(client);
         let mut replay_store = self.clone();
@@ -2701,7 +2728,10 @@ impl Store {
                         order_by: "run.deadline_at",
                         lock_of: "state",
                     }),
-                    target: SELECT,
+                    target: SelectSql {
+                        predicate: "state.step = run.step",
+                        ..SELECT
+                    },
                 },
                 attempt_timeout: AttemptTimeoutBound::new(ATTEMPT_TIMEOUT, ATTEMPT_TIMEOUT)
                 .map_err(unavailable)?,
