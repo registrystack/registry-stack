@@ -861,11 +861,57 @@
             "type": "array"
           },
           "recovery": {
+            "allOf": [
+              {
+                "else": {
+                  "properties": {
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reason"
+                  ]
+                },
+                "if": {
+                  "properties": {
+                    "retryAllowed": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "retryAllowed"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "reason": {
+                      "type": "null"
+                    }
+                  }
+                }
+              }
+            ],
             "properties": {
               "operation": {
                 "$ref": "#/components/schemas/OperationIdentity"
               },
               "reason": {
+                "enum": [
+                  "not-recoverable",
+                  "deadline-reached",
+                  "receipt-expired",
+                  "binding-changed",
+                  "other-binding-live",
+                  "snapshot-incompatible",
+                  "cancelled",
+                  "restore-hold",
+                  "restore-review-required",
+                  "payload-erased",
+                  "evaluation-uncertain",
+                  "mutation-uncertain",
+                  null
+                ],
                 "type": [
                   "string",
                   "null"
@@ -925,6 +971,94 @@
         "type": "object"
       },
       "RunStatus": {
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "finished"
+                }
+              },
+              "required": [
+                "state"
+              ]
+            },
+            "then": {
+              "properties": {
+                "outcome": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "outcome"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "output": {
+                  "not": {
+                    "type": "null"
+                  }
+                }
+              },
+              "required": [
+                "output"
+              ]
+            },
+            "then": {
+              "properties": {
+                "outcome": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "outcome"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "outcome": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "outcome"
+              ]
+            },
+            "then": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "state": {
+                      "const": "finished"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ]
+                },
+                {
+                  "properties": {
+                    "restoreReviewRequired": {
+                      "const": true
+                    },
+                    "state": {
+                      "const": "attention"
+                    }
+                  },
+                  "required": [
+                    "state",
+                    "restoreReviewRequired"
+                  ]
+                }
+              ]
+            }
+          }
+        ],
         "properties": {
           "admittedAt": {
             "format": "date-time",
@@ -1199,6 +1333,7 @@
             "type": "integer"
           },
           "requestLink": {
+            "description": "Operator-facing request link on inspection of an eligible retained BReg Proposal or Casework review wait when its connection configures a template.",
             "format": "uri",
             "type": "string"
           },

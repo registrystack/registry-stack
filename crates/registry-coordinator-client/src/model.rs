@@ -258,6 +258,7 @@ pub enum RetryBlockReason {
     RestoreReviewRequired,
     PayloadErased,
     EvaluationUncertain,
+    MutationUncertain,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -360,8 +361,8 @@ pub struct WaitStatus {
     /// What the latest answered read of a followed BReg Proposal showed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_observation: Option<LastObservation>,
-    /// The operator's "Open the request" link for a followed Proposal, when
-    /// the deployment configures one.
+    /// The operator's "Open the request" link for an eligible BReg Proposal
+    /// or Casework review wait, when its connection configures one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_link: Option<String>,
 }
