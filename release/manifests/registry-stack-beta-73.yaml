@@ -50,7 +50,7 @@ artifacts:
   registry-client-python: 0.59.0
 identifier_catalog:
   path: products/identifiers/generated/catalog.v1.json
-  sha256: 4f226b52d4aea443665e210081c990e1deffa1f16c1e5f4eb17d594115b29a79
+  sha256: 026aae4849b7bc8797ec9721f92f02838bc4033645bdc5717e9ff8c5a52cb014
   entry_count: 425
 external:
   thunderid:
