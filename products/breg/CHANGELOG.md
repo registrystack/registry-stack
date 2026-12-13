@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.59.0
+
 - BREAKING: Before upgrading `breg-review`, raise `session.maximumSessions` to
   at least 3 and `rateLimits.globalSignIn.burst` to at least 2 if you set
   lower values. The defaults already meet both limits. Run `breg-review

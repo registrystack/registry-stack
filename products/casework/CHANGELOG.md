@@ -2,13 +2,17 @@
 
 ## Unreleased
 
+## 0.59.0
+
 - BREAKING: `caseworkctl provider pair` and
   `caseworkctl check --against-breg-package` now refuse when their offline
   inputs identify one reviewer profile and BReg metadata shows it cannot read
   every required review-context field. An upgrade can newly fail this check.
   Grant the approved fields to the reviewer profile, or change the BReg review
-  context. Then rebuild the BReg package and pair again. Changing
-  only the Casework schema still fails its pinned digest. At runtime, Casework
+  context. Rebuild the BReg package in either case. If the contract changed,
+  copy the exported schema into Casework and update its ID, revision and exact
+  file digest in each affected policy. Then pair again with `--apply` and
+  recompile the review policy. At runtime, Casework
   logs a warning only when it has a candidate task to read and observes this
   metadata mismatch. The warning names the review policy, BReg access profile,
   Action and missing required fields. It includes no field values, task IDs
@@ -36,6 +40,8 @@
   and original `If-Match`) returns the stored grant after a draft save
   advanced the task revision, instead of `412`. A different request under a
   used key answers `409`.
+
+## 0.50.0 to 0.58.0
 
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.

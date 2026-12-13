@@ -2,12 +2,11 @@
 
 ## Unreleased
 
+## 0.59.0
+
 - BREAKING: Messaging refuses an access token that carries `act`, `may_act`, or
   `cnf` with HTTP 401 under the `delegation` or `sender-constraint` check,
   because it declares no delegation and checks no proof of possession.
-
-- Update `lettre` to `0.11.26` to address `RUSTSEC-2026-0665` through
-  `RUSTSEC-2026-0669`.
 
 - `messagingctl plan` reports `appliesUnattended` and `unattendedReasons`.
   The answer is true exactly when `change` is `none`. Any other plan names
@@ -18,6 +17,11 @@
   role's stray authority and a default TRIGGER privilege that apply refuses,
   whatever role mode it observes. It reads the ledger and the runtime role
   from one snapshot.
+
+## 0.50.0 to 0.58.0
+
+- Update `lettre` to `0.11.26` to address `RUSTSEC-2026-0665` through
+  `RUSTSEC-2026-0669`.
 
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.

@@ -2,10 +2,14 @@
 
 ## Unreleased
 
+## 0.59.0
+
 - BREAKING: The Registry Adapter facade refuses an access token that carries
   `act`, `may_act`, or `cnf` with HTTP 401 under the `delegation` or
   `sender-constraint` check, because it declares no delegation and checks no
   proof of possession.
+
+## 0.50.0 to 0.58.0
 
 - BREAKING: Delete `testOnlyPlaintext` from the `database` block of the runtime file and the `store` block of an ingestion job runtime file.
   v0.56.0 refuses the key with `config.unknown-key`, even when it is `false`.
