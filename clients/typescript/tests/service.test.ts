@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { registryClientHeader } from '../core.ts'
+import { registryClientHeader, Transport } from '../core.ts'
+import { withRegistryMetadata } from '../tasks/index.ts'
 import { Client as Facility } from '../generated/breg-facility.ts'
 import { Client as Minimal } from '../generated/breg-minimal.ts'
 import { Client as ListFixture } from './fixtures/breg-list.ts'
@@ -75,6 +76,49 @@ test('the page entry offers no Coordinator and no Messaging, in the type and at 
   assert.ok(page.scheduling)
 })
 
+test('registryMetadata reads only a server register’s caller-filtered v2 summary', async () => {
+  const page = createAll({ baseUrl })
+  // @ts-expect-error Registry metadata is server-only
+  assert.equal(page.facility.registryMetadata, undefined)
+  const revision = 'sha256:' + 'a'.repeat(64)
+  const record = { id: 'facility', route: 'facilities' }
+  const action = { id: 'correct', display: { label: 'Correct' },
+    execution: { mode: 'proposal', review: 'required', application: 'manual' } }
+  const identity = { id: 'directory', version: '1.0', revision }
+  const body = { ...identity, metadataVersion: '2', recordTypes: [{ ...record, readableFields: ['name'] }],
+    actions: [{ ...action, inputs: ['name'] }], operations: [{ accessProfile: 'internal' }] }
+  const seen: string[] = []
+  const server = createAllServer({ baseUrl, token: () => 'server-fixture',
+    registers: { facility: { routePrefix: '/facilities', profile: 'facility-reader' } },
+    fetch: async (url, init) => {
+      seen.push(init?.method + ' ' + url)
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer server-fixture')
+      return Response.json(body)
+    } })
+  const { data } = await server.facility.registryMetadata()
+  assert.deepEqual(seen, ['GET ' + baseUrl + '/facilities/v1/registry?accessProfile=facility-reader'])
+  assert.deepEqual(data, { ...identity, recordTypes: [record], actions: [action] })
+})
+
+test('registryMetadata refuses malformed or reflected summaries and preserves read failures', async () => {
+  const valid = { id: 'directory', version: '1', revision: 'sha256:' + '0'.repeat(64),
+    metadataVersion: '2', recordTypes: [], operations: [] }
+  function read(body: unknown, status = 200) {
+    return createMinimalServer({ baseUrl, token: () => 'server-fixture',
+      fetch: async () => Response.json(body, { status }) }).directory.registryMetadata()
+  }
+  assert.equal((await read(valid)).data.actions, undefined)
+  for (const patch of [{ metadataVersion: '1' }, { revision: 'invalid' }, { recordTypes: [{ id: 'entry' }] },
+    { actions: null }, { actions: [{ id: 'correct', display: {}, execution: { mode: 'unknown' } }] },
+    { version: 'server-fixture' }]) {
+    await assert.rejects(read({ ...valid, ...patch }), { kind: 'unexpected', reason: 'schema' })
+  }
+  const bounded = createMinimalServer({ baseUrl, token: () => 'server-fixture', fetch: async () => Response.json(valid) })
+  await assert.rejects(bounded.directory.registryMetadata({ maxResponseBytes: 4 }), { reason: 'too-large' })
+  await assert.rejects(read({}, 403), { status: 403 })
+  await assert.rejects(read({}, 503), { kind: 'unreachable', status: 503 })
+})
+
 test('the server entry requires a token, in the type and at run time', () => {
   // @ts-expect-error a server client needs a token
   assert.throws(() => createThreeServer({ baseUrl }), { name: 'TypeError', message: /token/u })
@@ -92,6 +136,7 @@ test('the server entry sends the bearer, omits cookies and does not send the pag
 test('the server entry refuses to construct where a document exists', () => {
   Object.defineProperty(globalThis, 'document', { value: hostile, configurable: true })
   try {
+    assert.throws(() => withRegistryMetadata({ register: {}, scoped: new Transport({ baseUrl }) }), /server/u)
     assert.throws(() => createThreeServer({ baseUrl, token: () => 'fixture' }), (error: unknown) =>
       error instanceof TypeError && error.message === 'A server client cannot run in a page, so use createRegistryClient in a page.')
   } finally {
@@ -449,8 +494,8 @@ test('both service entries supply the default profile only on routes that declar
 
 for (const withAdapter of [false, true]) {
   test('both service entries scope the single BReg profile with ' + (withAdapter ? 'an Adapter member' : 'only a BReg member'), async t => {
-    // The page client's Casework member also carries `reviews`, so the server's members are the shared shape.
-    type ProfileMembers = Pick<ReturnType<typeof createAllServer>, 'facility' | 'casework' | 'scheduling'>
+    type ProfileMembers = Pick<ReturnType<typeof createAllServer>, 'casework' | 'scheduling'>
+      & Pick<ReturnType<typeof createAll>, 'facility'>
     let page: (options: Parameters<typeof createAll>[0]) => ProfileMembers = createAll
     let server: (options: Parameters<typeof createAllServer>[0]) => ProfileMembers = createAllServer
     if (withAdapter) {

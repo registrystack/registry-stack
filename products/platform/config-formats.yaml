@@ -293,7 +293,7 @@ formats:
       requiredText: /issuer/id
       optionalText: /audit/path
       integer: /session/absoluteLifetimeSeconds
-      boolean: none
+      boolean: /modules/0/directBrowserAccess
       idList: /modules
       set: /signIns/citizen/scopes
       reference: /pages/0/signIn
@@ -333,6 +333,8 @@ formats:
         whenOmitted: closed
       - pointer: /modules/*/signIns
         whenOmitted: open
+      - pointer: /modules/*/directBrowserAccess
+        whenOmitted: open
       - pointer: /functions/serviceIdentities/*/productSigningKeys
         whenOmitted: closed
       - pointer: /pages/*/signIn
@@ -355,7 +357,7 @@ formats:
         whenOmitted: closed
       - pointer: /session/renewBeforeSeconds
         whenOmitted: closed
-    restrictingMembers: []
+    restrictingMembers: [/modules/*/directBrowserAccess]
 
   - id: platform/session-route-inventory
     product: platform

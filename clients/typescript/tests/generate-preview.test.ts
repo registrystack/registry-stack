@@ -3073,11 +3073,14 @@ test('declared function references select typed clients for every callable produ
     "void page.render",
     "// @ts-expect-error Adapter is server-only",
     "void page.adapter",
+    "// @ts-expect-error Registry metadata is server-only",
+    "void page.licences.registryMetadata",
     "}",
     "export const process = defineFunction('process', async (_request, { asCaller }) => {",
     "  await Promise.allSettled([",
     "    asCaller.licences.list('licence', { accessProfile: 'licence-officer' }),",
     "    asCaller.civilRecords.list('licence', { accessProfile: 'licence-officer' }),",
+    "    asCaller.civilRecords.registryMetadata(),",
     "    asCaller.adapter.call('getCallerCapabilities'),",
     "    asCaller.render.call('getV1DocumentTypes'),",
     "    asCaller.messaging.call('getReady'),",
@@ -3100,7 +3103,8 @@ globalThis.fetch = async (url, init) => {
   if (init.method !== 'DELETE') {
     assert.equal(door, 'products')
     assert.equal(new Headers(init.headers).get('authorization'), 'Bearer ' + pass)
-    references.push(reference)
+    const path = new URL(url).pathname
+    references.push(path.endsWith('/v1/registry') ? init.method + ' ' + path : reference)
   }
   return new Response(null, { status: 503 })
 }
@@ -3108,7 +3112,7 @@ const { process } = await import(new URL('process.js', pathToFileURL(globalThis.
 const answer = await process.handle(new Request('http://127.0.0.1:8080/api/functions/process', { headers: platformHeaders() }), hostCall())
 assert.equal(answer.status, 204)
 assert.deepEqual(references.sort(), JSON.parse(globalThis.process.argv[3]).sort())
-`, compiled, JSON.stringify(products.map(entry => entry.split(':')[0])))
+`, compiled, JSON.stringify([...products.map(entry => entry.split(':')[0]), 'GET /products/civil-records/v1/registry']))
 })
 
 // Generate a short-lived certificate for loopback HTTPS only.

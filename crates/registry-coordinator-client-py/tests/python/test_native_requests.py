@@ -196,6 +196,28 @@ class NativeRequestTests(unittest.TestCase):
                         self.assertIs(error.outcome_unknown, True)
                     self.assertEqual(len(self.observed()), 1)
 
+    def test_inspect_preserves_optional_retry_authority_and_refuses_none(self) -> None:
+        for present, retry_authorized in ((False, None), (True, False), (True, True)):
+            recovery = dict(INSPECTION["recovery"])
+            if present:
+                recovery["retryAuthorized"] = retry_authorized
+            document = {**INSPECTION, "recovery": recovery}
+            self.service.script(ok(document))
+            self.assertEqual(
+                self.client.inspect("token", RUN),
+                {"kind": "complete", "value": document},
+            )
+
+        document = {
+            **INSPECTION,
+            "recovery": {**INSPECTION["recovery"], "retryAuthorized": None},
+        }
+        self.service.script(ok(document))
+        with self.assertRaises(CoordinatorClientError) as refused:
+            self.client.inspect("token", RUN)
+        self.assertEqual(refused.exception.kind, "protocol")
+        self.assertEqual(refused.exception.protocol_failure, "body")
+
     def test_inspect_and_reconcile_validate_wait_budgets_and_preserve_exhausted_waits(self) -> None:
         for interval, observations, limit, valid in (
             (30, 0, 1, True), (86400, 1, 1, True),
@@ -511,6 +533,40 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(observed["authorization"], "Bearer retry-token")
         self.assertEqual(observed["idempotency_key"], "")
         self.assertEqual(json.loads(observed["body"]), REASON_RECOVERED)
+
+    def test_retry_same_if_posts_the_expected_step_and_generation_once(self) -> None:
+        expected = {"step": "read-record", "generation": 7}
+        self.service.script(ok(RETRY_SCHEDULED))
+
+        outcome = self.client.retry_same_if(
+            "retry-token", RUN, REASON_RECOVERED, expected,
+        )
+
+        self.assertEqual(outcome, {"kind": "complete", "value": RETRY_SCHEDULED})
+        (observed,) = self.observed()
+        self.assertEqual(observed["method"], "POST")
+        self.assertEqual(observed["path"], f"/deployment/v1/runs/{RUN}/retry-same")
+        self.assertEqual(observed["idempotency_key"], "")
+        self.assertEqual(json.loads(observed["body"]), {**REASON_RECOVERED, "expected": expected})
+
+        for invalid in (
+            None,
+            {"step": "", "generation": 1},
+            {"step": "has space", "generation": 1},
+            {"step": "s" * 65, "generation": 1},
+            {"step": "read-record", "generation": 0},
+            {"step": "read-record", "generation": -1},
+            {"step": "read-record", "generation": 1.5},
+            {"step": "read-record", "generation": True},
+            {"step": "read-record", "generation": 1, "extra": True},
+        ):
+            with self.subTest(expected=invalid):
+                with self.assertRaises(CoordinatorClientError) as refused:
+                    self.client.retry_same_if(
+                        "retry-token", RUN, REASON_RECOVERED, invalid,
+                    )
+                self.assertEqual(refused.exception.kind, "invalid-request")
+        self.assertEqual(len(self.observed()), 1)
 
     def test_cancel_posts_the_reason_only_and_no_key(self) -> None:
         cancelled = {**STATUS, "cancelRequested": True}

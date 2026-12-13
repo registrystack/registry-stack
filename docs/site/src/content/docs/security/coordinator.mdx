@@ -71,6 +71,12 @@ Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/
       crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet::verify;
       crates/registry-coordinator/src/access/token_characterisation.rs;
       crates/registry-coordinator/tests/refusal_golden.rs. */}
+  HTTP inspection reports the caller's workflow retry permission separately from the job's eligibility.
+  Coordinator checks permission again on every retry. A supplied `expected` pair binds the retry to
+  the inspected step and generation. Requests without it can retry the current job.
+  {/* Evidence: crates/registry-coordinator/src/http.rs encode_inspection, run_recovery_caller;
+      crates/registry-coordinator/src/store.rs retry_same_if;
+      crates/registry-coordinator/tests/deployment_postgres.rs retry_confirmation_is_workflow_authorized_and_fenced_to_the_inspected_job. */}
   Coordinator authenticates and authorises every protected route and reapplies the caller's owner
   and workflow scope on every list page.
   Admission accepts a token only when its access profile lists the token's exact `sub`, and refuses

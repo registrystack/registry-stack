@@ -448,7 +448,7 @@ impl ProblemCode {
                 "Held work remains unresolved, so the restore hold cannot be released."
             }
             Self::RetryRefused => {
-                "Retry-same applies only to held work before its original deadline."
+                "Inspect the run again. Retry-same requires held work before its deadline and any confirmed step and generation must still match."
             }
             Self::RunDefinitionIncompatible => {
                 "This service's Coordinator version cannot interpret the run's pinned definition."

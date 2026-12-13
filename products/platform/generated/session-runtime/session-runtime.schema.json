@@ -708,6 +708,11 @@
           "$ref": "#/$defs/ModuleAudience",
           "description": "The audience of the token the service attaches to calls to the module."
         },
+        "directBrowserAccess": {
+          "default": true,
+          "description": "Set to false to refuse direct browser calls to this module. The module's\nsignIns still apply to functions that declare it in asCaller.",
+          "type": "boolean"
+        },
         "id": {
           "$ref": "#/$defs/LocalId",
           "description": "The module's name in this file, unique among its modules."

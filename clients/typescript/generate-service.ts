@@ -168,11 +168,16 @@ export function generateService(description: ServiceDescription, settings: Servi
     const profileType = canStart ? 'AuthorProfile' : 'ProposalReader'
     const role = canStart ? 'author' : 'reader'
     const commandType = hasTypedProposals ? ' as TypedProposalCommands<Actions' + index + '>' : ''
+    // Keep the standalone page binding independent of server-only metadata.
+    const scope = 'transport.register(options?.routePrefix ?? '
+      + JSON.stringify(setting?.routePrefix ?? '') + ', options?.profile)'
+    const result = (register: string) => '  return ' + (previewPage ? register
+      : '{ ' + (register === 'register' ? register : 'register: ' + register) + ', scoped }')
     return [
       'function member' + index + '(transport: Transport, options?: RegisterOptions<Profile' + index + '>) {',
-      '  const register = new Register' + index + '(transport.register(options?.routePrefix ?? '
-        + JSON.stringify(setting?.routePrefix ?? '') + ', options?.profile))',
-      ...(profiles.length === 0 ? ['  return register'] : [
+      ...(previewPage ? [] : ['  const scoped = ' + scope]),
+      '  const register = new Register' + index + '(' + (previewPage ? scope : 'scoped') + ')',
+      ...(profiles.length === 0 ? [result('register')] : [
         '  type ' + profileType + ' = ' + profiles.map(profile => JSON.stringify(profile)).join(' | '),
         '  const allowedProfiles: readonly ' + profileType + '[] = ' + JSON.stringify(profiles),
         ...(canStart ? [
@@ -194,8 +199,8 @@ export function generateService(description: ServiceDescription, settings: Servi
         '    return proposals',
         '  }',
         canStart
-          ? '  return Object.assign(register, { proposals: proposalsAs(' + JSON.stringify(authors[0]) + '), proposalsAs })'
-          : '  return Object.assign(register, { proposalsAs })',
+          ? result('Object.assign(register, { proposals: proposalsAs(' + JSON.stringify(authors[0]) + '), proposalsAs })')
+          : result('Object.assign(register, { proposalsAs })'),
       ]),
       '}',
       '',
@@ -203,7 +208,8 @@ export function generateService(description: ServiceDescription, settings: Servi
   })
   // A page offers the review task commands on Casework. A server client calls Casework directly.
   const pageReviews = pageEntry && installed.includes('casework')
-  const helpers = [...(hasProposalHelpers ? ['proposalCommands'] : []), ...(typed.length ? ['type TypedProposalCommands'] : []),
+  const helpers = [...(serverEntry && bregMembers.length ? ['withRegistryMetadata'] : []),
+    ...(hasProposalHelpers ? ['proposalCommands'] : []), ...(typed.length ? ['type TypedProposalCommands'] : []),
     ...(installed.includes('documents') ? ['documentCommands'] : []), ...(pageReviews ? ['caseworkCommands'] : [])]
   const fields = (list: readonly (keyof typeof productClients)[], page = false) =>
     list.map(product => {
@@ -247,21 +253,25 @@ export function generateService(description: ServiceDescription, settings: Servi
           + members.map(({ name, index, kind }) => '    ' + name + '?: ' + (kind === 'adapter' ? 'AdapterOptions' : 'RegisterOptions<Profile' + index + '>')).join('\n')
           + '\n  }\n  token: () => string | Promise<string>\n}',
       ]
+  const bregResolvers = (server: boolean) => [
+    'function ' + (server ? 'serverBregMembers' : 'registerMembers') + '(transport: Transport, options: '
+      + (adapterMembers.length ? 'PageClientOptions | ServerClientOptions' : 'ServiceClientOptions') + ') {',
+    '  return {',
+    ...bregMembers.map(({ name, index }) => {
+      const memberOptions = 'options.registers?.' + name
+      const scopedOptions = hasProfileShorthand
+        ? '{ ...' + memberOptions + ', profile: ' + memberOptions + '?.profile ?? options.profile }'
+        : memberOptions
+      const member = 'member' + index + '(transport, ' + scopedOptions + ')'
+      return '    ' + name + ': ' + (server ? 'withRegistryMetadata(' + member + ')' : previewPage ? member : member + '.register') + ','
+    }),
+    '  }',
+    '}',
+    '',
+  ]
   const memberResolvers = [
-    ...(bregMembers.length ? [
-      'function registerMembers(transport: Transport, options: ' + (adapterMembers.length ? 'PageClientOptions | ServerClientOptions' : 'ServiceClientOptions') + ') {',
-      '  return {',
-      ...bregMembers.map(({ name, index }) => {
-        const memberOptions = 'options.registers?.' + name
-        const scopedOptions = hasProfileShorthand
-          ? '{ ...' + memberOptions + ', profile: ' + memberOptions + '?.profile ?? options.profile }'
-          : memberOptions
-        return '    ' + name + ': member' + index + '(transport, ' + scopedOptions + '),'
-      }),
-      '  }',
-      '}',
-      '',
-    ] : []),
+    ...(pageEntry && bregMembers.length ? bregResolvers(false) : []),
+    ...(serverEntry && bregMembers.length ? bregResolvers(true) : []),
     ...(adapterMembers.length ? [
       'function serverRegisterMembers(transport: Transport, options: ServerClientOptions) {',
       '  return {',
@@ -275,7 +285,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     ? 'ReturnType<typeof registerMembers> & ReturnType<typeof pageProducts>'
     : 'ReturnType<typeof pageProducts>'
   const serverClientType = [
-    ...(bregMembers.length ? ['ReturnType<typeof registerMembers>'] : []),
+    ...(bregMembers.length ? ['ReturnType<typeof serverBregMembers>'] : []),
     ...(adapterMembers.length ? ['ReturnType<typeof serverRegisterMembers>'] : []),
     'ReturnType<typeof serverProducts>',
   ].join(' & ')
@@ -284,7 +294,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     ? '  return { ...registerMembers(transport, ' + pageOptionsName + '), ...pageProducts(transport) }'
     : '  return { ...pageProducts(transport) }'
   const serverReturn = '  return { ' + [
-    ...(bregMembers.length ? ['...registerMembers(transport, options)'] : []),
+    ...(bregMembers.length ? ['...serverBregMembers(transport, options)'] : []),
     ...(adapterMembers.length ? ['...serverRegisterMembers(transport, options)'] : []),
     '...serverProducts(transport)',
   ].join(', ') + ' }'
@@ -1613,7 +1623,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     '}',
     '',
     'function callerClient(kind: string, client: keyof RegistryServerClient, transport: Transport, baseUrl: string): unknown {',
-    '  if (kind === "breg") return registerMembers(transport, { baseUrl })[client as keyof ReturnType<typeof registerMembers>]',
+    '  if (kind === "breg") return serverBregMembers(transport, { baseUrl })[client as keyof ReturnType<typeof serverBregMembers>]',
     ...(Object.values(settings.registers).some(register => register.kind === 'adapter') ? [
       '  if (kind === "adapter") return serverRegisterMembers(transport, { baseUrl, token: () => "" })[client as keyof ReturnType<typeof serverRegisterMembers>]',
     ] : []),
