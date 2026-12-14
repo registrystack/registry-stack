@@ -1,0 +1,29 @@
+# Replace these example origins and secret references at deployment.
+apiVersion: id.registrystack.org/formats/adapter/runtime/v1alpha1
+kind: AdapterRuntimeConfig
+id: openspp-consultation-example
+endpoints:
+  - endpoint: openspp
+    baseUrl: https://openspp.example.invalid
+    credential:
+      type: oauth2-client-credentials
+      tokenEndpoint: https://openspp.example.invalid/api/v2/spp/oauth/token
+      clientIdRef: secret:file/openspp-client-id
+      clientSecretRef: secret:file/openspp-client-secret
+      credentialPlacement: form-body
+      maximumCacheSeconds: 300
+listener:
+  bind: 127.0.0.1:8080
+database:
+  runtimeUrlRef: secret:env/ADAPTER_DB_RUNTIME
+  migrationUrlRef: secret:env/ADAPTER_DB_MIGRATION
+oidc:
+  issuers:
+    primary:
+      issuer: https://issuer.example.invalid
+      audience: openspp-consultation
+      allowedClients: [openspp-consultation-reader]
+# Replace this example host with the exact private range you approve.
+allowedPrivateCidrs: [10.0.0.10/32]
+audit:
+  retentionDays: 90

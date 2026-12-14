@@ -1,0 +1,33 @@
+{
+  "apiVersion": "id.registrystack.org/formats/manifest/metadata/v1",
+  "kind": "ManifestMetadata",
+  "catalog": {
+    "id": "social-registry",
+    "baseUrl": "https://social.example.org",
+    "title": "Social registry services",
+    "description": "Public service descriptions from the example social registry.",
+    "publisher": {
+      "name": "Social Registry Office",
+      "iri": "https://social.example.org/office"
+    },
+    "participantId": "https://social.example.org/office"
+  },
+  "datasets": [
+    {
+      "id": "individuals",
+      "title": "Individual registrations",
+      "description": "Restricted records in the social registry.",
+      "entities": []
+    }
+  ],
+  "dataServices": [
+    {
+      "id": "openspp",
+      "iri": "https://social.example.org/services/openspp",
+      "title": "OpenSPP individual status",
+      "description": "Check whether an individual record is active by external ID. Access requires separate approval.",
+      "endpointUrl": "https://adapter.example.org/govstack/registries",
+      "servesDatasets": ["individuals"]
+    }
+  ]
+}

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The `openspp-api-v2` pack and [OpenSPP Consultation example](examples/openspp-consultation/README.md)
+  support Retrieve and Lookup by external identifier. The example exposes only
+  `active` in the Record's data. Synthetic fixtures cover the source exchanges.
+
 ## 0.59.0
 
 - BREAKING: The Registry Adapter facade refuses an access token that carries

@@ -167,6 +167,31 @@ meanings.
 {/* TODO[evidence]: no test names the 256 character recordId bound or the 1 to 200 character
     Idempotency-Key bound in the generated OpenAPI; the live OpenCRVS check has no recorded run. */}
 
+### Read an individual's active flag from OpenSPP
+
+Use the [OpenSPP Consultation example](https://github.com/registrystack/registry-stack/tree/main/products/adapter/examples/openspp-consultation)
+to expose the `individuals` Collection over the OpenSPP v2 API.
+Set the route parameter `id_type` to the code after `#` in your OpenSPP identifier type URI.
+For Retrieve, use the external identifier as `recordId`.
+For Lookup, select `by-external-id` and pass the same identifier in `values.recordId`.
+The example returns only `active` in the Record's `data`.
+
+The Adapter uses its own OAuth 2.0 client credentials to read one individual from OpenSPP.
+Approve callers only if they may read the flag for every individual that client can see.
+The pack combines the configured identifier type with your `recordId` and requests `_elements=active`.
+OpenSPP decides whether the client may read the record.
+The pack checks the returned identifier before the Adapter releases the flag.
+If the read fails, you cannot conclude that the individual is absent from OpenSPP.
+
+The example uses synthetic exchanges.
+Check your OpenSPP deployment against the example before you rely on the result.
+
+{/* Evidence: products/adapter/examples/openspp-consultation/project.yaml id_type;
+    products/adapter/packs/openspp-api-v2/pack.yaml testedVersions;
+    crates/registry-adapter/tests/consultation_builtin_served.rs
+    openspp_retrieve_and_lookup_request_only_active_and_disclose_no_other_identifiers,
+    openspp_does_not_disclose_source_denials_ambiguity_or_mismatched_identity */}
+
 ## Writes
 
 The GovStack Write path through the Adapter is experimental: its behaviour and configuration may change

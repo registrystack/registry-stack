@@ -218,11 +218,12 @@ printf 'Example fixture replay passed\n'
 
 # Built-in Consultation projects own only source bindings, transformations and
 # schemas. Their standard protocol comes from Rust, so no --profile is supplied.
-for example in dhis2-consultation opencrvs-consultation; do
+for example in dhis2-consultation opencrvs-consultation openspp-consultation; do
   project_dir="products/adapter/examples/${example}"
   case "$example" in
   dhis2-consultation) pack="products/adapter/packs/dhis2-tracker/pack.yaml" ;;
   opencrvs-consultation) pack="products/adapter/packs/opencrvs-events/pack.yaml" ;;
+  openspp-consultation) pack="products/adapter/packs/openspp-api-v2/pack.yaml" ;;
   esac
   consultation_flags=()
   for fixture in "${project_dir}"/fixtures/*.yaml; do
