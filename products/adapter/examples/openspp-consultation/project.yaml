@@ -1,0 +1,52 @@
+apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1
+kind: AdapterProject
+project:
+  id: openspp-consultation-example
+  version: 1.0.0
+consultation:
+  contract: https://registry.example/contracts/1.0.0-draft/openapi.yaml
+  collections:
+    - recordType: individuals
+      registry: https://registry.example/registries/social
+      dataSchema: individual-status
+      transform:
+        script: individual-status
+        entrypoint: status_view
+      lookup:
+        selector: by-external-id
+        inputSchema: external-id
+pack:
+  id: openspp-api-v2
+  version: "1"
+  digest: sha256:4f611bc3ca2837caee4df823fb8f83cb676e84d71258e046c38eb9c5db8d5f1c
+artifacts:
+  scripts:
+    - id: individual-status
+      file: scripts/status.rhai
+      digest: sha256:7e8b4c99583d0ec29b2b336c636aa6426b7b073b7c9d39984b9eee336faa3dbc
+  schemas:
+    - id: individual-status
+      file: schemas/individual-status.schema.json
+      digest: sha256:5f29d3ce4e21a5b25fd3e41e895081a86fa7c68350521028474c7cb7b6ad66c3
+    - id: external-id
+      file: schemas/external-id.schema.json
+      digest: sha256:1f2b75f2bce3a06c6aef2af7dfbb165535152f9480b743cf1e6a9dc92b29ffc4
+templatedRoutes:
+  - routeTemplate: read-individual-status
+    routeId: individual-read
+    parameters:
+      id_type: test_national_id
+bindings:
+  - id: individual-retrieve
+    operation: retrieve
+    recordType: individuals
+    route: individual-read
+  - id: individual-lookup
+    operation: lookup
+    recordType: individuals
+    route: individual-read
+accessProfiles:
+  - id: individual-reader
+    scopes: [records.read]
+    operations: [retrieve, lookup]
+    recordTypes: [individuals]

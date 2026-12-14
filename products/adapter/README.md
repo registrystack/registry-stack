@@ -62,8 +62,10 @@ certification.
 Use the [DHIS2 Consultation example](examples/dhis2-consultation/README.md)
 for two public views over the same native source routes, or the
 [OpenCRVS exact-read example](examples/opencrvs-consultation/README.md) for
-schema-bound Retrieve and Lookup. These projects omit `--profile`; the
-GovStack protocol is built in. Source access remains in the reusable pack.
+schema-bound Retrieve and Lookup. Use the
+[OpenSPP API v2 example](examples/openspp-consultation/README.md) to read
+only the `active` flag by external identifier. These projects omit `--profile`
+because the GovStack protocol is built in. Source access remains in the reusable pack.
 The [BReg HTTP Write example](examples/breg-govstack/README.md) selects
 source-assigned Create and strong conditional Update with separate domain
 input schemas and transformations. DHIS2 Write remains unavailable until
@@ -166,7 +168,7 @@ documentation credits Camel and the EIP book regardless.
 |---|---|
 | `schemas/` | Generated JSON Schemas for ten formats (profile, pack, project, runtime, job, job runtime, fixture, effective contract, mapping, preview expectations) |
 | `profiles/` | Facade profiles: `breg-records`, plus `case-api`, which proves the exposed API is configuration. The GovStack Consultation and Write protocol is built in and needs no profile file |
-| `packs/` | Maintained facade and ingestion packs: `dhis2-tracker`, `opencrvs-events`, `breg-records`, `kobotoolbox` and `odk-central` |
+| `packs/` | Maintained facade and ingestion packs: `dhis2-tracker`, `opencrvs-events`, `openspp-api-v2`, `breg-records`, `kobotoolbox` and `odk-central` |
 | `examples/` | Example projects that bind the packs to profiles, and the registered format examples |
 | `fixtures/` | Recorded or documented upstream exchanges for the maintained packs, the bad-authoring `corpus/`, and `source-shapes/` |
 | `fixtures/source-shapes/` | Authored packs over five upstream API shapes (FHIR R4 search and conditional create, Relay GraphQL, JSON:API behind mTLS, and a second target profile); each README states what the shape proves and the gaps it records |

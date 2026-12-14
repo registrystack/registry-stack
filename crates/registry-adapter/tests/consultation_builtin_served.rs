@@ -2,8 +2,8 @@
 
 //! Black-box acceptance for the built-in GovStack Consultation host.
 //! These tests use a project-owned output schema and transformation over the
-//! maintained DHIS2 pack. They do not use the legacy configurable facade
-//! profile. Needs `ADAPTER_TEST_DATABASE_URL`.
+//! maintained DHIS2, OpenCRVS and OpenSPP packs. They do not use the legacy
+//! configurable facade profile. Needs `ADAPTER_TEST_DATABASE_URL`.
 #![cfg(feature = "postgres-test")]
 
 #[allow(dead_code)]
@@ -573,4 +573,208 @@ async fn opencrvs_retrieve_and_lookup_use_the_same_exact_native_read_with_oauth(
             "offset": 0
         })
     );
+}
+
+const OPENSPP_RETRIEVE: &str = "/govstack/registries/v1/collections/individuals/records/SPP-001";
+const OPENSPP_LOOKUP: &str = "/govstack/registries/v1/collections/individuals/lookup";
+
+async fn serve_openspp(upstream: &UpstreamDouble, reads: Vec<Response>) -> Served {
+    let token = Response::json(
+        200,
+        r#"{"access_token":"synthetic-openspp-token","token_type":"Bearer","expires_in":300,"scope":"individual:read"}"#,
+    );
+    upstream.respond_with(std::iter::once(token).chain(reads).collect());
+    let oauth = format!(
+        r#"      type: oauth2-client-credentials
+      tokenEndpoint: {}
+      clientIdRef: secret:env/TEST_UPSTREAM_USERNAME
+      clientSecretRef: secret:env/TEST_UPSTREAM_PASSWORD
+      credentialPlacement: form-body
+      maximumCacheSeconds: 300
+"#,
+        upstream.url("/api/v2/spp/oauth/token")
+    );
+    let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/adapter");
+    Served::start_with_pack_endpoint_and_credential(
+        &upstream.url(""),
+        &adapter.join("examples/openspp-consultation"),
+        &adapter.join("packs/openspp-api-v2/pack.yaml"),
+        "openspp",
+        &oauth,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn openspp_retrieve_and_lookup_request_only_active_and_disclose_no_other_identifiers() {
+    let upstream = UpstreamDouble::start();
+    // OpenSPP retains all live identifiers even with a sparse field selection.
+    let source = serde_json::json!({
+        "type": "Individual",
+        "identifier": [
+            {"system": "urn:openspp:vocab:id-type#other", "value": "SECONDARY-CANARY"},
+            {"system": "urn:openspp:vocab:id-type#test_national_id", "value": "SPP-001"}
+        ],
+        "active": true
+    });
+    let read = Response::json(200, &source.to_string());
+    let served = serve_openspp(&upstream, vec![read.clone(), read]).await;
+    let lookup = serde_json::json!({
+        "selector": "by-external-id",
+        "values": {"recordId": "SPP-001"}
+    });
+    let unscoped = served.token("records.write");
+    assert_eq!(served.get(OPENSPP_RETRIEVE, None).0, 401);
+    assert_eq!(served.post(OPENSPP_LOOKUP, Some(&unscoped), &lookup).0, 403);
+    let reader = served.token("records.read");
+    let capabilities = "/govstack/registries/v1/capabilities";
+    let (status, _, limited) = served.get(capabilities, Some(&unscoped));
+    assert_eq!(status, 200);
+    assert_eq!(limited["collections"], serde_json::json!([]));
+    let (status, _, visible) = served.get(capabilities, Some(&reader));
+    assert_eq!(status, 200);
+    let advertised = operations(&visible["collections"][0]);
+    assert_eq!(advertised.len(), 2);
+    assert_eq!(advertised["lookup"]["operationId"], "lookupIndividuals");
+    assert_eq!(advertised["lookup"]["view"], "individual-status");
+    assert_eq!(advertised["retrieve"]["operationId"], "retrieveIndividuals");
+    let unsupported = serde_json::json!({
+        "selector": "by-external-id", "values": {"recordId": "REG:100"}
+    });
+    assert_eq!(
+        served.post(OPENSPP_LOOKUP, Some(&reader), &unsupported).0,
+        404
+    );
+    assert_eq!(
+        upstream.request_count(),
+        0,
+        "no source token or read before admission"
+    );
+
+    let expected = serde_json::json!({"recordId": "SPP-001", "data": {"active": true}});
+    for (status, head, body) in [
+        served.get(OPENSPP_RETRIEVE, Some(&reader)),
+        served.post(OPENSPP_LOOKUP, Some(&reader), &lookup),
+    ] {
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, expected);
+        assert_eq!(header(&head, "cache-control"), Some("no-store"));
+        assert!(!head.contains("SECONDARY-CANARY"));
+    }
+    assert!(!served.journal_text().await.contains("SECONDARY-CANARY"));
+    assert!(!served.stop_and_read_stderr().contains("SECONDARY-CANARY"));
+
+    let requests = upstream.requests();
+    assert_eq!(requests.len(), 3, "one token grant and two exact reads");
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].target, "/api/v2/spp/oauth/token");
+    assert!(requests[0].header("authorization").is_none());
+    assert!(requests[0]
+        .header("content-type")
+        .is_some_and(|media| media.starts_with("application/x-www-form-urlencoded")));
+    let grant = requests[0].body_text();
+    for field in [
+        "grant_type=client_credentials",
+        "client_id=",
+        "client_secret=",
+    ] {
+        assert!(grant.contains(field));
+    }
+    for read in &requests[1..] {
+        assert_eq!(read.method, "GET");
+        assert_eq!(
+            read.target,
+            "/api/v2/spp/Individual/urn:openspp:vocab:id-type%23test_national_id%7CSPP-001?_elements=active"
+        );
+        assert!(read.header("authorization") == Some("Bearer synthetic-openspp-token"));
+        assert!(read.body.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn openspp_encodes_lookup_values_and_stops_after_one_credential_refresh() {
+    let upstream = UpstreamDouble::start();
+    let denied = Response::json(401, r#"{"detail":"PRIVATE-CANARY"}"#);
+    let grant = Response::json(
+        200,
+        r#"{"access_token":"synthetic-renewal","token_type":"Bearer","expires_in":300}"#,
+    );
+    let served = serve_openspp(&upstream, vec![denied.clone(), grant, denied]).await;
+    let lookup = serde_json::json!({
+        "selector": "by-external-id", "values": {"recordId": "SPP 001"}
+    });
+    let reader = served.token("records.read");
+    let (status, head, body) = served.post(OPENSPP_LOOKUP, Some(&reader), &lookup);
+    assert_eq!(status, 500);
+    assert!(body.get("data").is_none());
+    assert!(!head.contains("PRIVATE-CANARY"));
+    assert!(!body.to_string().contains("PRIVATE-CANARY"));
+    let requests = upstream.requests();
+    assert_eq!(requests.len(), 4);
+    for pair in requests.chunks_exact(2) {
+        assert_eq!(pair[0].target, "/api/v2/spp/oauth/token");
+        assert_eq!(
+            pair[1].target,
+            "/api/v2/spp/Individual/urn:openspp:vocab:id-type%23test_national_id%7CSPP%20001?_elements=active"
+        );
+    }
+    assert!(!served.journal_text().await.contains("PRIVATE-CANARY"));
+    assert!(!served.stop_and_read_stderr().contains("PRIVATE-CANARY"));
+}
+
+#[tokio::test]
+async fn openspp_does_not_disclose_source_denials_ambiguity_or_mismatched_identity() {
+    let upstream = UpstreamDouble::start();
+    let mut reads = Vec::new();
+    for status in [403, 404, 409] {
+        reads.push(Response::json(status, r#"{"detail":"PRIVATE-CANARY"}"#));
+    }
+    // Neither identifier matches both parts of the lookup key.
+    let mismatch = serde_json::json!({
+        "type": "Individual",
+        "identifier": [
+            {"system": "urn:openspp:vocab:id-type#other", "value": "SPP-001"},
+            {"system": "urn:openspp:vocab:id-type#test_national_id", "value": "PRIVATE-CANARY"}
+        ],
+        "active": true
+    });
+    reads.push(Response::json(200, &mismatch.to_string()));
+    // Consent may omit active. Neither Boolean value can be inferred.
+    let withheld = serde_json::json!({
+        "type": "Individual",
+        "identifier": [{"system": "urn:openspp:vocab:id-type#test_national_id", "value": "SPP-001"}]
+    });
+    reads.push(Response::json(200, &withheld.to_string()));
+    let mut invalid = withheld;
+    invalid["active"] = serde_json::json!("false");
+    reads.push(Response::json(200, &invalid.to_string()));
+    invalid["active"] = serde_json::json!(true);
+    let duplicate = invalid["identifier"][0].clone();
+    invalid["identifier"]
+        .as_array_mut()
+        .unwrap()
+        .push(duplicate);
+    reads.push(Response::json(200, &invalid.to_string()));
+    let read_count = reads.len();
+    let served = serve_openspp(&upstream, reads).await;
+    let reader = served.token("records.read");
+    let mut first_problem = None;
+    for _ in 0..read_count {
+        let (status, head, mut body) = served.get(OPENSPP_RETRIEVE, Some(&reader));
+        assert_eq!(status, 502, "{body}");
+        assert_eq!(
+            body["type"],
+            "https://govstack.global/problems/digital-registries/bad-gateway"
+        );
+        assert!(body.get("data").is_none());
+        assert!(!head.contains("PRIVATE-CANARY"));
+        assert!(!body.to_string().contains("PRIVATE-CANARY"));
+        // A field withheld after a successful read must not disclose that a
+        // record exists when the caller would otherwise see a source denial.
+        body.as_object_mut().unwrap().remove("traceId");
+        assert_eq!(first_problem.get_or_insert_with(|| body.clone()), &body);
+    }
+    assert_eq!(upstream.request_count(), read_count + 1);
+    assert!(!served.journal_text().await.contains("PRIVATE-CANARY"));
+    assert!(!served.stop_and_read_stderr().contains("PRIVATE-CANARY"));
 }

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://registry.example/schemas/individual-status/1.0.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["active"],
+  "properties": {
+    "active": { "type": "boolean" }
+  }
+}

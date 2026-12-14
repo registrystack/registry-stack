@@ -1,0 +1,131 @@
+# Synthetic API v2 exchanges. Secondary identifiers and names must stay private.
+apiVersion: id.registrystack.org/formats/adapter/fixture/v1alpha1
+kind: AdapterFixture
+id: openspp-individual-exact-reads
+pack: openspp-api-v2
+upstreamVersion: unverified
+provenance:
+  type: documented
+  reference: OpenSPP2 spp_api_v2/routers/individual.py read_individual and services/field_filter.py
+intercepts:
+  - type: endpoint
+    endpoint: openspp
+  - type: token-endpoint
+    endpoint: openspp
+entries:
+  - facadeRequest:
+      operation: retrieve
+      path: /v1/collections/individuals/records/SPP-001
+    upstream:
+      - request:
+          endpoint: openspp
+          tokenRequest: true
+          method: POST
+          path: /api/v2/spp/oauth/token
+        response:
+          status: 200
+          body:
+            access_token: synthetic-replay-token
+            token_type: Bearer
+            expires_in: 300
+      - request:
+          endpoint: openspp
+          method: GET
+          path: /api/v2/spp/Individual/urn:openspp:vocab:id-type%23test_national_id%7CSPP-001
+          query: _elements=active
+        response:
+          status: 200
+          body:
+            type: Individual
+            identifier:
+              - system: urn:openspp:vocab:id-type#other
+                value: SECONDARY-CANARY
+              - system: urn:openspp:vocab:id-type#test_national_id
+                value: SPP-001
+            active: true
+            name:
+              text: PRIVATE-CANARY
+    expected:
+      type: response
+      status: 200
+      headers:
+        content-type: application/json
+        cache-control: no-store
+      body:
+        recordId: SPP-001
+        data:
+          active: true
+  - facadeRequest:
+      operation: lookup
+      path: /v1/collections/individuals/lookup
+      body:
+        selector: by-external-id
+        values:
+          recordId: SPP-001
+    upstream:
+      - request:
+          endpoint: openspp
+          tokenRequest: true
+          method: POST
+          path: /api/v2/spp/oauth/token
+        response:
+          status: 200
+          body:
+            access_token: synthetic-replay-token
+            token_type: Bearer
+            expires_in: 300
+      - request:
+          endpoint: openspp
+          method: GET
+          path: /api/v2/spp/Individual/urn:openspp:vocab:id-type%23test_national_id%7CSPP-001
+          query: _elements=active
+        response:
+          status: 200
+          body:
+            type: Individual
+            identifier:
+              - system: urn:openspp:vocab:id-type#test_national_id
+                value: SPP-001
+            active: false
+    expected:
+      type: response
+      status: 200
+      headers:
+        content-type: application/json
+        cache-control: no-store
+      body:
+        recordId: SPP-001
+        data:
+          active: false
+  - facadeRequest:
+      operation: retrieve
+      path: /v1/collections/individuals/records/SPP-001
+    upstream:
+      - request:
+          endpoint: openspp
+          tokenRequest: true
+          method: POST
+          path: /api/v2/spp/oauth/token
+        response:
+          status: 200
+          body:
+            access_token: synthetic-replay-token
+            token_type: Bearer
+            expires_in: 300
+      - request:
+          endpoint: openspp
+          method: GET
+          path: /api/v2/spp/Individual/urn:openspp:vocab:id-type%23test_national_id%7CSPP-001
+          query: _elements=active
+        response:
+          status: 200
+          body:
+            type: Individual
+            identifier:
+              - system: urn:openspp:vocab:id-type#test_national_id
+                value: NOT-REQUESTED
+            active: true
+    expected:
+      type: problem
+      class: upstream.malformed
+      code: https://govstack.global/problems/digital-registries/bad-gateway

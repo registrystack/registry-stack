@@ -99,6 +99,44 @@ datasets:
 }
 
 #[test]
+fn openspp_example_publishes_only_the_lookup_from_the_reviewed_contract() {
+    let example = workspace_root().join("products/adapter/examples/openspp-consultation");
+    let contract = example.join("generated/openapi.json");
+    let output = Command::new(bin())
+        .arg("render")
+        .arg(example.join("manifest.json"))
+        .args(["--artifact-format", "catalog", "--openapi"])
+        .arg(format!("openspp={}", contract.display()))
+        .args(["--operation", "openspp=lookupIndividuals"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let catalog: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        catalog["participant_id"],
+        "https://social.example.org/office"
+    );
+    assert_eq!(catalog["data_services"].as_array().unwrap().len(), 1);
+    let service = &catalog["data_services"][0];
+    assert_eq!(
+        service["openapi_digest"],
+        registry_manifest_core::sha256_uri(&fs::read(contract).unwrap())
+    );
+    assert_eq!(
+        service["operations"],
+        serde_json::json!([{
+            "operation_id": "lookupIndividuals",
+            "method": "POST",
+            "path": "/v1/collections/individuals/lookup"
+        }])
+    );
+}
+
+#[test]
 fn catalog_operations_render_and_publish_only_selected_adapter_operations() {
     let root = temp_dir("catalog-operations");
     let manifest = root.join("metadata.yaml");

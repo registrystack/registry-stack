@@ -1,0 +1,83 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/pack/pack.v1alpha1.schema.json
+# OpenSPP API v2. Each deployment selects one external ID type. Only the
+# type code and the requested value are variable, encoded separately by HTTP.
+apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1
+kind: AdapterPack
+id: openspp-api-v2
+version: "1"
+testedVersions: []
+endpoints:
+  - id: openspp
+    component: http
+    authentication:
+      type: oauth2-client-credentials
+    attemptTimeoutMilliseconds: 10000
+    maximumResponseBytes: 1048576
+    requestHeaders: [accept]
+    operations:
+      - id: read-individual
+    testedVersions: []
+routeTemplates:
+  - id: read-individual-status
+    readSupport:
+      type: read-one
+      inputs: [recordId]
+    parameters:
+      - name: id_type
+        type: string
+        required: true
+        description: Code after the hash in the OpenSPP id-type vocabulary URI.
+      - name: code
+        type: string
+        required: false
+        description: HTTP path slot populated from the configured ID type.
+      - name: id
+        type: string
+        required: false
+        description: HTTP path slot populated from the requested record ID.
+    steps:
+      - setProperty:
+          name: idType
+          value:
+            constant: "{{id_type}}"
+      - setProperty:
+          name: requestedId
+          value:
+            jsonpath: "$.recordId"
+      - to:
+          uri: http:openspp
+          parameters:
+            httpMethod: GET
+            operation: read-individual
+            path: /api/v2/spp/Individual/urn:openspp:vocab:id-type%23{{code}}%7C{{id}}
+            pathParameters:
+              code:
+                exchangeProperty: idType
+              id:
+                exchangeProperty: requestedId
+            query:
+              _elements:
+                constant: active
+      - choice:
+          when:
+            - rhai:
+                file: scripts/individual.rhai
+                entrypoint: exact_match
+              steps:
+                - setBody:
+                    rhai:
+                      file: scripts/individual.rhai
+                      entrypoint: individual_status
+          otherwise:
+            steps:
+              # Match the public problem for source denials. A distinct detail
+              # would reveal that an individual exists with a withheld field.
+              - throwException:
+                  exceptionType: upstream.malformed
+scripts:
+  - path: scripts/individual.rhai
+    digest: sha256:8e27859d31fb01a67625a6f8419067912394db42ecf0a5aa25f1d5bb30d0e4ad
+capabilities:
+  components: [http]
+  languages: [constant, exchangeProperty, jsonpath, rhai]
+  eips: [choice, setBody, setProperty, throwException, to]
