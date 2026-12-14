@@ -8,7 +8,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 - BREAKING: datasets that omit `policy` no longer receive a fabricated default
-  `odrl:Offer` granting unconstrained `odrl:use` (which v0.59.0 synthesized as
+  `odrl:Offer` proposing unconstrained `odrl:use` (which v0.59.0 synthesized as
   `#policy-<id>-offer`). `CompiledDataset.policy` is now
   `Option<CompiledDatasetPolicy>`, `render_base_dcat`, `render_breg_dcat_ap`,
   `render_cpsv_ap`, and BReg's projected `dcat.jsonld` emit `odrl:hasPolicy`
@@ -25,7 +25,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   intends to publish ODRL terms; update downstream readers of `index.json` and
   `.well-known/api-catalog` to treat `policies` and `policy_documents` as
   optional; and regenerate and republish rendered DCAT, BRegDCAT-AP, CPSV-AP,
-  and BReg packages so fabricated `odrl:use` offers are removed.
+  and BReg packages in an empty staging directory. Replace the complete
+  publication so retired profile files cannot carry forward old offers.
 
 - BREAKING: removed the unreleased pilot's embedded catalog operation list
   (`render_catalog_with_operations`, `--openapi` and `--operation` flags on

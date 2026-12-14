@@ -339,6 +339,90 @@ fn selects_openspp_lookup_with_transitive_components_and_strips_examples() {
 }
 
 #[test]
+fn extraction_requires_named_security_schemes_but_allows_anonymous_operations() {
+    let mut source = json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Status", "version": "1"},
+        "security": [{"bearerAuth": []}],
+        "paths": {"/status": {"get": {"operationId": "status"}}}
+    });
+    let extract = |document: &Value| {
+        extract_public_openapi(&serde_json::to_vec(document).unwrap(), CONTRACT_URL, None)
+    };
+    assert_eq!(extract(&source), Err(OpenApiError::UnresolvedReference));
+
+    source["components"] = json!({"securitySchemes": {
+        "bearerAuth": {"type": "http", "scheme": "bearer"}
+    }});
+    extract(&source).expect("inherited scheme resolves");
+    source["paths"]["/status"]["get"]["security"] = json!([{"other": []}]);
+    assert_eq!(extract(&source), Err(OpenApiError::UnresolvedReference));
+    source["paths"]["/status"]["get"]["security"] = json!([{}]);
+    extract(&source).expect("an anonymous alternative needs no named scheme");
+    source["paths"]["/status"]["get"]["security"] = json!([]);
+    extract(&source).expect("operation can remove inherited security");
+}
+
+#[test]
+fn projection_respects_selected_path_servers_unless_explicitly_overridden() {
+    let mut source = json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Status", "version": "1"},
+        "servers": [{"url": "/v1"}],
+        "paths": {
+            "/status": {
+                "servers": [{"url": "/v2"}],
+                "get": {"operationId": "status"}
+            },
+            "/other": {"servers": [{"url": "/v3"}], "get": {"operationId": "other"}}
+        }
+    });
+    let bytes = serde_json::to_vec(&source).unwrap();
+    assert_eq!(
+        select_public_openapi(&bytes, &["status"], None),
+        Err(OpenApiError::InvalidServer)
+    );
+    let endpoint = "https://api.example.org/public";
+    let overridden = select_public_openapi(&bytes, &["status"], Some(endpoint)).unwrap();
+    assert_eq!(overridden["servers"], json!([{"url": endpoint}]));
+    assert!(overridden["paths"]["/status"].get("servers").is_none());
+
+    source["paths"]["/status"]["servers"] = json!([{"url": "/v1", "description": "Status"}]);
+    let bytes = serde_json::to_vec(&source).unwrap();
+    let selected = select_public_openapi(&bytes, &["status"], None).unwrap();
+    assert_eq!(
+        selected["paths"]["/status"]["servers"],
+        source["paths"]["/status"]["servers"]
+    );
+}
+
+#[test]
+fn projection_keeps_scheme_and_scope_names_that_resemble_example_fields() {
+    let source = json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Status", "version": "1"},
+        "components": {"securitySchemes": {
+            "example": {"type": "http", "scheme": "bearer"},
+            "examples": {"type": "oauth2", "flows": {"clientCredentials": {
+                "tokenUrl": "https://auth.example.org/token",
+                "scopes": {"example": "Read status"}
+            }}}
+        }},
+        "paths": {"/status": {"get": {
+            "operationId": "status",
+            "security": [{"example": []}, {"examples": ["example"]}]
+        }}}
+    });
+    let bytes = serde_json::to_vec(&source).unwrap();
+    let selected = select_public_openapi(&bytes, &["status"], None).unwrap();
+    assert_eq!(
+        selected["paths"]["/status"]["get"]["security"],
+        source["paths"]["/status"]["get"]["security"]
+    );
+    assert_eq!(selected["components"], source["components"]);
+}
+
+#[test]
 fn select_public_openapi_supports_server_override_and_bounds() {
     let source = br#"{
         "openapi": "3.1.0",

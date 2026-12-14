@@ -298,6 +298,19 @@ fn operation_lookup_distinguishes_missing_records_optional_operation_id_and_cont
 }
 
 #[test]
+fn ordinary_service_cannot_advertise_the_dsp_connector_profile() {
+    let mut index = published();
+    let service = index
+        .data_services
+        .iter_mut()
+        .find(|service| service.record_id == "office-hours")
+        .unwrap();
+    service.conforms_to = vec![DSP_CONFORMS_TO.to_owned()];
+    revise(&mut index);
+    assert_eq!(canonical_index_bytes(&index), Err(IndexError::Invalid));
+}
+
+#[test]
 fn directory_revision_binds_claims_datasets_and_operation_contract_url() {
     let mut index = published();
     let bytes = canonical_index_bytes(&index).unwrap();
