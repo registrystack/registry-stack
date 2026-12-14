@@ -142,9 +142,11 @@ const { data } = await discovery.call('getV1Services', {
 })
 ```
 
-Use `getV1Participants` to browse publishers. Filter by the publication's
-`originId` as well as its claimed `participantId` when selecting a service.
-For example, given a reviewed origin and record ID:
+Use `getV1Participants` to browse published catalogue origins (standard DCAT 3
+JSON-LD catalogs and Eclipse Dataspace Protocol `2025-1` connectors). Pin the
+publication's `originId` and any publisher claim when selecting a service.
+`participantId` is present only when a Dataspace Protocol connector publishes
+`dspace:participantId`. For example, given a reviewed origin and record ID:
 
 ```ts
 const catalog = await discovery.call('getV1Catalog', {
@@ -160,9 +162,12 @@ if (!record || catalog.data.catalogRevision !== operations.catalogRevision ||
 }
 ```
 
-An empty list means the publication describes no operations for this record.
-Compare `openapiDigest` with your reviewed file before relying on an operation.
-Only the provider can authorize a request.
+An empty list means no operator-approved OpenAPI contract is attached for this
+record. Compare `contractUrl` and `openapiDigest` with your reviewed file
+before relying on an operation, and check `serviceKind` before treating a
+record as an ordinary HTTP API (`data-service`) rather than a Dataspace
+Protocol connector (`dsp-connector`). Only the provider can authorize a
+request.
 
 ### Registry Render
 

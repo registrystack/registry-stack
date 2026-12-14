@@ -8,15 +8,17 @@
   adoption_mode: profiled
   used_by:
     - registry-manifest
+    - registry-discovery
   surfaces:
     - metadata rendering
     - catalog JSON-LD
     - access service metadata
+    - Discovery catalogue ingestion and JSON-LD 1.1 export
   evidence_docs:
     - label: Registry Manifest README
       url: https://github.com/registrystack/registry-stack/blob/d45761a0104bd3d9c2e4b4db391d4223f289bd44/products/manifest/README.md
-  last_checked: 2026-08-11
-  notes: Registry Manifest emits DCAT-shaped metadata. Profile conformance claims still require profile-specific validation evidence; no DCAT validator output is pinned.
+  last_checked: 2026-12-15
+  notes: Registry Manifest emits DCAT 3 JSON-LD and checks standalone DCAT 3 catalogues offline. Registry Discovery ingests public DCAT 3 JSON-LD origins and exports matching records as a DCAT 3 JSON-LD 1.1 dataset with named graphs. Profile conformance claims still require profile-specific validation evidence. No DCAT validator output is pinned.
 - id: bregdcat-ap
   name: BRegDCAT-AP
   standards_body: SEMIC
@@ -431,8 +433,8 @@
       url: https://github.com/registrystack/registry-stack/blob/d45761a0104bd3d9c2e4b4db391d4223f289bd44/products/manifest/README.md
     - label: Retired Registry Platform PDP ODRL enforcement profile constants
       url: https://github.com/registrystack/registry-stack/blob/d45761a0104bd3d9c2e4b4db391d4223f289bd44/crates/registry-platform-pdp/src/lib.rs
-  last_checked: 2026-08-11
-  notes: Registry Manifest renders ODRL policy metadata. That publication surface is descriptive and is not itself an access grant. The retired `registry-platform-pdp` crate is removed; Registry Manifest retains the enforcement profile vocabulary, including `odrl:purpose` and `odrl:spatial`, as descriptive metadata, so nothing in the stack enforces an ODRL term today. The technical identifier remains `registry-evidence-gateway-pdp/v1` for compatibility and does not name the Registry Evidence product.
+  last_checked: 2026-12-15
+  notes: Registry Manifest renders ODRL policy metadata only for datasets that declare an explicit policy block, and never fabricates a default `odrl:Offer` when `policy` is omitted. That publication surface is descriptive and is not itself an access grant. Registry Discovery ignores and omits ODRL offers and policies. The retired `registry-platform-pdp` crate is removed. Registry Manifest retains the enforcement profile vocabulary, including `odrl:purpose` and `odrl:spatial`, as descriptive metadata, so nothing in the stack enforces an ODRL term today. The technical identifier remains `registry-evidence-gateway-pdp/v1` for compatibility and does not name the Registry Evidence product.
 - id: prov-o
   name: PROV-O
   standards_body: W3C
@@ -641,3 +643,27 @@
     Render is a client only and runs no timestamp authority. The tests in
     `crates/registry-render/tests/serve_seal.rs` and the validator runs on
     the files they write use a loopback test authority; no public authority is exercised in this repository.
+- id: eclipse-dsp
+  name: Eclipse Dataspace Protocol
+  standards_body: Eclipse Foundation
+  official_url: https://eclipse-dataspace-protocol-base.github.io/DataspaceProtocol/2025-1/
+  version_or_profile: DSP 2025-1 (2025-1-err2 catalog and version consumer profile only)
+  status: used
+  claim_level: implements
+  adoption_mode: profiled
+  used_by:
+    - registry-discovery
+  surfaces:
+    - public catalog consumption via `/.well-known/dspace-version` and `POST <base>/catalog/request`
+    - exact public dataset verification via `GET <base>/catalog/datasets/{id}`
+    - connector `dct:conformsTo` publication on `GET /v1/catalog` and `GET /v1/catalog.jsonld`
+  evidence_docs:
+    - label: Registry Discovery API stability and routes
+      url: /reference/api-stability/
+  last_checked: 2026-12-15
+  notes: >-
+    Registry Discovery acts only as an unauthenticated public catalog consumer
+    over pinned 2025-1-err2 Draft 2019-09 schemas and local JSON-LD 1.1
+    contexts. It never negotiates contracts, initiates transfers, accepts
+    authenticated catalog endpoints, or republishes ODRL offers or policies.
+    No Dataspace Protocol conformance certification is claimed.
