@@ -7,6 +7,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+- Report the selected operation count for every data service on publication,
+  including services with no selection. Check the digest beside each count
+  against the OpenAPI file you reviewed.
+
+- Select public operations from local OpenAPI JSON with paired `--openapi`
+  and `--operation` flags on `rstack manifest render --artifact-format catalog`
+  and `rstack manifest publish`. The catalogue carries each selected service's
+  operation descriptions and the digest of its whole OpenAPI file. Omit both
+  flags to keep the previous output. No metadata file changes are required.
+
 ## [0.59.0]
 
 - Registry Stack beta-73 packages Registry Manifest 0.59.0.

@@ -142,6 +142,28 @@ const { data } = await discovery.call('getV1Services', {
 })
 ```
 
+Use `getV1Participants` to browse publishers. Filter by the publication's
+`originId` as well as its claimed `participantId` when selecting a service.
+For example, given a reviewed origin and record ID:
+
+```ts
+const catalog = await discovery.call('getV1Catalog', {
+  query: { originId: [originId], recordId: [recordId] },
+})
+const { data: operations } = await discovery.call('getV1Operations', {
+  query: { recordId },
+})
+const record = catalog.data.items[0]
+if (!record || catalog.data.catalogRevision !== operations.catalogRevision ||
+    record.originContentDigest !== operations.originContentDigest) {
+  throw new Error('Refresh the selection before reviewing operations')
+}
+```
+
+An empty list means the publication describes no operations for this record.
+Compare `openapiDigest` with your reviewed file before relying on an operation.
+Only the provider can authorize a request.
+
 ### Registry Render
 
 Render sends a correlation key with each rendering or sealing request. Supply

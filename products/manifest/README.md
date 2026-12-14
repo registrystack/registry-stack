@@ -107,6 +107,94 @@ ITB_SEMIC_REMOTE=1 scripts/itb-semic-smoke.sh
 See [ITB/SEMIC validation smoke checks](docs/itb-semic-validation.md) for the
 claim boundary and known BRegDCAT-AP warning behavior.
 
+## Publish selected operations
+
+You can show a benefits team which lookups two Registry Adapter services
+describe without sending a birth registration or a health record.
+The [OpenCRVS](../adapter/examples/opencrvs-consultation/generated/openapi.json)
+and [DHIS2](../adapter/examples/dhis2-consultation/generated/openapi.json)
+examples describe Adapter's consultation API. They make no claims about the
+native systems' APIs or a caller's permissions.
+
+From `products/manifest`, save this example as `metadata.yaml`.
+
+```yaml
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
+catalog:
+  id: directory
+  baseUrl: https://metadata.example.test
+  title: Public services
+  publisher:
+    name: Registry Directory
+dataServices:
+  - id: civil
+    title: Civil registry
+    endpointUrl: https://civil.example.test/govstack/registries
+    servesDatasets: [births]
+  - id: health
+    title: Health registry
+    endpointUrl: https://health.example.test/govstack/registries
+    servesDatasets: [people]
+datasets:
+  - id: births
+    title: Birth registrations
+  - id: people
+    title: People
+```
+
+Use each local `dataServices` ID to pair one file with the operations you
+intend to make public. Repeat `--operation` to select more than one.
+Preview the catalogue before you publish it.
+
+```sh
+cargo run --locked -p registry-manifest-cli -- render metadata.yaml --artifact-format catalog \
+  --openapi civil=../adapter/examples/opencrvs-consultation/generated/openapi.json \
+  --operation civil=lookupBirthRegistrations \
+  --openapi health=../adapter/examples/dhis2-consultation/generated/openapi.json \
+  --operation health=searchPeople
+```
+
+Review each service's `operations` in `data_services`. Both examples use
+`POST`. Check that each path starts where the service's `endpointUrl` ends.
+Check any summary for private details. Manifest reads no remote references
+and takes no endpoint from OpenAPI's `servers`.
+
+Use the same files and selection to write the static bundle.
+
+```sh
+cargo run --locked -p registry-manifest-cli -- publish metadata.yaml --output target/metadata/consultation \
+  --openapi civil=../adapter/examples/opencrvs-consultation/generated/openapi.json \
+  --operation civil=lookupBirthRegistrations \
+  --openapi health=../adapter/examples/dhis2-consultation/generated/openapi.json \
+  --operation health=searchPeople
+```
+
+With the installed launcher, replace `cargo run --locked -p registry-manifest-cli --`
+with `rstack manifest`. Check the complete `catalog.json` before making it public.
+Each `openapi_digest` covers the exact local file, including unselected operations.
+Omit both flags to publish the original catalogue without operation metadata.
+Check the operation count for each service after every publication. If you omit
+the flags, the count drops to zero and the next Discovery rebuild removes
+those operations. Save the reviewed arguments with your publication command.
+The JSON report lists `id`, `operationCount` and, when present, `openapiDigest`
+under `dataServices`.
+
+If Manifest refuses the selection, check these limits.
+
+- Give each selected service an HTTPS endpoint without credentials, query
+  or fragment. For local tests, HTTP works on `localhost`, `127.0.0.1` or `[::1]`.
+- Use local OpenAPI 3.0.x or 3.1.x JSON files up to 4 MiB each and 16 MiB in total.
+  Inline path items and operations. Use distinct paths and unique operation IDs.
+- Select up to 256 operations per service. Each ID allows 1 to 128 ASCII letters,
+  digits, dots, underscores or hyphens.
+- Start each path with `/` and keep it within 2,048 characters. Use unreserved
+  characters or a whole segment such as `{recordId}` for each distinct parameter.
+- Omit the summary or use up to 512 characters of public text on one line.
+
+[Registry Discovery](../discovery/README.md) accepts a public `catalog.json`
+up to 1 MiB. Its DCAT export describes the services without these operations.
+
 ## Evidence Offering Metadata
 
 Registry Manifest can publish public metadata that helps a partner find and

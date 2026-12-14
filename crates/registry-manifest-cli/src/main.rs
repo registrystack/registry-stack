@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
@@ -11,11 +12,12 @@ use registry_manifest_cli::{
     ReadManifest, CTL_REPORT_API_VERSION, CTL_REPORT_KIND,
 };
 use registry_manifest_core::{
-    canonicalize_json, compile_manifest, render_base_dcat, render_breg_dcat_ap, render_catalog,
-    render_cpsv_ap, render_dataset_policy_document, render_dcat_profile,
-    render_entity_schema_draft_2020_12, render_evidence_offering, render_evidence_offerings,
-    render_form_schema_draft_2020_12, render_ogc_records_items, render_policy_collection,
-    render_shacl, sha256_uri, CompiledMetadata,
+    canonicalize_json, compile_manifest, is_valid_manifest_id, render_base_dcat,
+    render_breg_dcat_ap, render_catalog_with_operations, render_cpsv_ap,
+    render_dataset_policy_document, render_dcat_profile, render_entity_schema_draft_2020_12,
+    render_evidence_offering, render_evidence_offerings, render_form_schema_draft_2020_12,
+    render_ogc_records_items, render_policy_collection, render_shacl, sha256_uri, CompiledMetadata,
+    OpenApiSelection, MAX_OPENAPI_BYTES,
 };
 use registry_platform_yaml::{Diagnostic, Report};
 use serde::Serialize;
@@ -295,7 +297,31 @@ struct CtlReport<'a> {
     profiles: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data_services: Option<Vec<ServiceReport<'a>>>,
     diagnostics: &'a [Diagnostic],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServiceReport<'a> {
+    id: &'a str,
+    operation_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    openapi_digest: Option<&'a str>,
+}
+
+fn service_reports(catalog: &serde_json::Value) -> Result<Vec<ServiceReport<'_>>, Failure> {
+    value_array(catalog, "data_services")
+        .iter()
+        .map(|service| {
+            Ok(ServiceReport {
+                id: service["id"].as_str().ok_or(Failure::Internal)?,
+                operation_count: value_array(service, "operations").len(),
+                openapi_digest: service["openapi_digest"].as_str(),
+            })
+        })
+        .collect()
 }
 
 impl<'a> CtlReport<'a> {
@@ -317,6 +343,7 @@ impl<'a> CtlReport<'a> {
             source_manifest_digest: None,
             profiles: None,
             output: None,
+            data_services: None,
             diagnostics: report.diagnostics(),
         }
     }
@@ -467,14 +494,102 @@ fn compile(read: &ReadManifest, sentences: Sentences) -> Result<CompiledMetadata
     })
 }
 
+/// Read only files named directly by the publisher. OpenAPI references and
+/// the data service's endpointDescription are never sources of input.
+fn catalog(
+    matches: &ArgMatches,
+    compiled: &CompiledMetadata,
+) -> Result<serde_json::Value, Failure> {
+    const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+    let mut files = BTreeMap::new();
+    for arg in matches.get_many::<String>("openapi").into_iter().flatten() {
+        let (service, file) = arg
+            .split_once('=')
+            .filter(|(service, file)| is_valid_manifest_id(service) && !file.is_empty())
+            .ok_or(Failure::Usage(
+                "Use --openapi SERVICE=FILE with a data service id and a local file.",
+            ))?;
+        let path = Path::new(file);
+        if file.starts_with("//")
+            || file.starts_with(r"\\")
+            || (!path.is_absolute()
+                && file
+                    .split('/')
+                    .next()
+                    .is_some_and(|part| part.contains(':')))
+        {
+            return Err(Failure::Usage("--openapi requires a local file path."));
+        }
+        if files.insert(service, (path, Vec::new())).is_some() {
+            return Err(Failure::Usage(
+                "Specify --openapi only once per data service.",
+            ));
+        }
+    }
+    for arg in matches
+        .get_many::<String>("operation")
+        .into_iter()
+        .flatten()
+    {
+        let (service, id) = arg
+            .split_once('=')
+            .filter(|(service, id)| is_valid_manifest_id(service) && !id.is_empty())
+            .ok_or(Failure::Usage(
+                "Use --operation SERVICE=OPERATION_ID with a data service id and an operationId.",
+            ))?;
+        let (_, ids) = files.get_mut(service).ok_or(Failure::Usage(
+            "Supply --openapi for each service named by --operation.",
+        ))?;
+        ids.push(id);
+    }
+    let mut inputs = Vec::new();
+    let mut remaining = MAX_TOTAL_BYTES;
+    for (service, (path, ids)) in files {
+        if ids.is_empty() {
+            return Err(Failure::Usage(
+                "Supply at least one --operation for each service named by --openapi.",
+            ));
+        }
+        if !fs::metadata(path)?.is_file() {
+            return Err(Failure::Usage("--openapi requires a regular local file."));
+        }
+        let mut bytes = Vec::new();
+        let limit = remaining.min(MAX_OPENAPI_BYTES);
+        fs::File::open(path)?
+            .take((limit + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
+            return Err(Failure::Refused(
+                "Limit --openapi files to 4 MiB each and 16 MiB in total.".into(),
+            ));
+        }
+        remaining -= bytes.len();
+        inputs.push((service, bytes, ids));
+    }
+    let selections = inputs
+        .iter()
+        .map(|(service_id, openapi, operation_ids)| OpenApiSelection {
+            service_id,
+            openapi,
+            operation_ids,
+        });
+    render_catalog_with_operations(compiled, selections)
+        .map_err(|error| Failure::Refused(error.to_string()))
+}
+
 fn render_command(matches: &ArgMatches) -> Result<(), Failure> {
     let manifest_path = match_value(matches, "metadata")?;
     let format = match_value(matches, "artifact-format")?;
+    if format != "catalog" && (matches.contains_id("operation") || matches.contains_id("openapi")) {
+        return Err(Failure::Usage(
+            "Use --openapi and --operation only with --artifact-format catalog or publish.",
+        ));
+    }
     let profile = matches.get_one::<String>("profile");
     let read = load_manifest(manifest_path, RENDER)?;
     let compiled = compile(&read, RENDER)?;
     let value = match format {
-        "catalog" => render_catalog(&compiled),
+        "catalog" => catalog(matches, &compiled)?,
         "evidence-offerings" => render_evidence_offerings(&compiled),
         "evidence-offering" => {
             let offering = matches
@@ -538,6 +653,8 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
     let json = matches.get_one::<String>("format").map(String::as_str) == Some("json");
     let read = load_manifest(manifest_path, PUBLISH)?;
     let compiled = compile(&read, PUBLISH)?;
+    let catalog = catalog(matches, &compiled)?;
+    let data_services = service_reports(&catalog)?;
     let source_digest = manifest_digest(&read).map_err(|diagnostic| {
         let mut report = Report::new(vec![*diagnostic]);
         report.set_files_checked(1);
@@ -564,7 +681,7 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
     create_contained_dir_all(&out_root, "ogc-records")?;
 
     copy_contained(&out_root, "metadata.yaml", manifest_path)?;
-    write_json(&out_root, "catalog.json", &render_catalog(&compiled))?;
+    write_json(&out_root, "catalog.json", &catalog)?;
     write_json(
         &out_root,
         "evidence-offerings.json",
@@ -748,9 +865,15 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
     write_well_known_discovery(public_root, &index)?;
     if json {
         let mut report = Report::new(Vec::new());
-        report.set_files_checked(1);
+        report.set_files_checked(
+            1 + data_services
+                .iter()
+                .filter(|s| s.openapi_digest.is_some())
+                .count(),
+        );
         let mut written = CtlReport::new("publish", 0, &report);
         written.source_manifest_digest = Some(&source_digest);
+        written.data_services = Some(data_services);
         written.output = Some(out_root.root.display().to_string());
         write_report(&written)?;
     } else {
@@ -758,6 +881,20 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
             "published metadata artifacts to {}",
             out_root.root.display()
         );
+        for service in data_services {
+            let id = service.id;
+            let count = service.operation_count;
+            if let Some(digest) = service.openapi_digest {
+                let noun = if count == 1 {
+                    "operation"
+                } else {
+                    "operations"
+                };
+                println!("{id}: {count} {noun} (OpenAPI {digest})");
+            } else {
+                println!("{id}: 0 operations");
+            }
+        }
     }
     Ok(())
 }

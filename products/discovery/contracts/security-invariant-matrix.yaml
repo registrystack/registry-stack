@@ -7,7 +7,7 @@
       "id": "sec-provider-public-projection",
       "status": "enforced",
       "threat": "Provider generation includes source, authorization, trust, credential, or protected-capability data, or graph merging creates a false cross-capability match.",
-      "enforcementPoint": "Evidence public projection compiler and the closed Evidence profile parser. For operator-approved public Manifest catalogues, discoveryctl selects only data service descriptions, publisher and participant metadata.",
+      "enforcementPoint": "Evidence public projection compiler and the closed Evidence profile parser. For operator-approved public Manifest catalogues, discoveryctl selects only data service descriptions, publisher and participant claims, and bounded operation descriptors with the OpenAPI digest. It never resolves references, requests provider access or calls described operations.",
       "requiredNegativeBehavior": "Exclude private fields through the closed public projection; refuse any authored public-projection value that cannot satisfy the current Evidence-only implementation; preserve each exact Evidence capability under a distinct binding identity; refuse historical Relay input without changing the published profile resources.",
       "negativeTest": "private-provider-fields-are-omitted-and-invalid-public-projection-is-refused",
       "binding": {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_excludes_private_configuration_fields"}
@@ -44,7 +44,7 @@
       "status": "enforced",
       "threat": "Two origins claiming related identifiers are graph-merged or one origin authenticates another.",
       "enforcementPoint": "Origin-scoped normalization and index record identity.",
-      "requiredNegativeBehavior": "Keep records separate or refuse a within-origin collision.",
+      "requiredNegativeBehavior": "Keep records and participant claims separate across origins. Refuse inconsistent claims within one publication and orphan or ambiguous operation sets.",
       "negativeTest": "origin-records-never-merge-across-origins",
       "binding": {"path": "crates/registry-discovery/src/model.rs", "name": "records_from_distinct_origins_never_merge"}
     },

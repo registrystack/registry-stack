@@ -33,6 +33,7 @@ fn index() -> DiscoveryIndex {
         catalog_url: "https://provider.example/catalog.jsonld".into(),
         content_digest: format!("sha256:{}", "1".repeat(64)),
         fetched_at: "2026-08-14T00:00:00Z".into(),
+        manifest: None,
     };
     let services = vec![ServiceRecord {
         record_id: "acceptance-record".into(),
@@ -76,6 +77,7 @@ fn index() -> DiscoveryIndex {
         origins: vec![origin],
         services,
         data_services: Vec::new(),
+        operation_sets: Vec::new(),
         mappings,
     }
 }

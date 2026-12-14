@@ -2,6 +2,11 @@
 //! Portable metadata model and pure renderers for registry catalogs.
 
 pub mod odrl;
+mod operations;
+
+pub use operations::{
+    render_catalog_with_operations, OpenApiSelection, OperationError, MAX_OPENAPI_BYTES,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Strict immutable index and public wire models.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,7 @@ pub const RETIRED_INDEX_HEADER: &str = "schemaVersion";
 pub const MAXIMUM_INDEX_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAXIMUM_ORIGINS: usize = 1_024;
 pub const MAXIMUM_SERVICES: usize = 100_000;
+pub const MAXIMUM_OPERATIONS_PER_SERVICE: usize = 256;
 pub const MAXIMUM_MAPPINGS: usize = 10_000;
 pub const MAXIMUM_ALTERNATIVES_PER_MAPPING: usize = 128;
 pub const MAXIMUM_EVIDENCE_TYPES_PER_ALTERNATIVE: usize = 128;
@@ -67,6 +68,8 @@ pub struct DiscoveryIndex {
     pub services: Vec<ServiceRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data_services: Vec<DataServiceRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operation_sets: Vec<OperationSet>,
     pub mappings: Vec<CompiledEvidenceMapping>,
 }
 
@@ -105,6 +108,33 @@ pub struct OriginSummary {
     pub catalog_url: String,
     pub content_digest: String,
     pub fetched_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<ManifestParticipant>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ManifestParticipant {
+    pub participant_id: String,
+    pub publisher: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OperationSet {
+    pub record_id: String,
+    pub openapi_digest: String,
+    pub operations: Vec<PublicOperation>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PublicOperation {
+    pub operation_id: String,
+    pub method: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -425,6 +455,130 @@ pub fn full_catalog_revision(
     semantic_revision(&(evidence, descriptions))
 }
 
+/// Keep the original v1 digest when a package carries no directory extensions.
+/// Fetch times and publication byte digests describe provenance, not semantics.
+pub fn index_catalog_revision(
+    services: &[ServiceRecord],
+    data_services: &[DataServiceRecord],
+    origins: &[OriginSummary],
+    operation_sets: &[OperationSet],
+) -> Result<String, IndexError> {
+    let base = full_catalog_revision(services, data_services)?;
+    let participants: Vec<_> = origins
+        .iter()
+        .filter_map(|origin| {
+            origin
+                .manifest
+                .as_ref()
+                .map(|claim| (&origin.origin_id, &origin.catalog_url, claim))
+        })
+        .collect();
+    if participants.is_empty() && operation_sets.is_empty() {
+        return Ok(base);
+    }
+    semantic_revision(&(base, participants, operation_sets))
+}
+
+fn unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+}
+
+fn valid_operation_path(path: &str) -> bool {
+    if path == "/" {
+        return true;
+    }
+    let Some(relative) = path.strip_prefix('/') else {
+        return false;
+    };
+    let mut names = BTreeSet::new();
+    path.len() <= 2048
+        && relative.split('/').all(|segment| {
+            if let Some(name) = segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                !matches!(name, "" | "." | "..")
+                    && name.len() <= 128
+                    && name.bytes().all(unreserved)
+                    && names.insert(name)
+            } else {
+                !matches!(segment, "" | "." | "..") && segment.bytes().all(unreserved)
+            }
+        })
+}
+
+pub fn validate_operation_set(set: &OperationSet) -> Result<(), IndexError> {
+    if set.operations.len() > MAXIMUM_OPERATIONS_PER_SERVICE {
+        return Err(IndexError::BoundExceeded);
+    }
+    if !valid_identifier(&set.record_id)
+        || !valid_digest(&set.openapi_digest)
+        || set.operations.is_empty()
+        || !set
+            .operations
+            .windows(2)
+            .all(|pair| pair[0].operation_id < pair[1].operation_id)
+    {
+        return Err(IndexError::Invalid);
+    }
+    let mut routes = BTreeSet::new();
+    let mut templates = BTreeMap::new();
+    for operation in &set.operations {
+        if !(1..=128).contains(&operation.operation_id.len())
+            || !operation
+                .operation_id
+                .bytes()
+                .all(|b| unreserved(b) && b != b'~')
+            || !matches!(
+                operation.method.as_str(),
+                "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "TRACE"
+            )
+            || !valid_operation_path(&operation.path)
+            || !routes.insert((&operation.method, &operation.path))
+            || operation.summary.as_deref().is_some_and(|s| {
+                s.trim().is_empty()
+                    || s.chars().count() > 512
+                    || s.chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            })
+        {
+            return Err(IndexError::Invalid);
+        }
+        // Distinct paths with the same template hierarchy are ambiguous in OpenAPI.
+        let shape = operation
+            .path
+            .split('/')
+            .map(|part| if part.starts_with('{') { "{}" } else { part })
+            .collect::<Vec<_>>();
+        if templates
+            .insert(shape, &operation.path)
+            .is_some_and(|previous| previous != &operation.path)
+        {
+            return Err(IndexError::Invalid);
+        }
+    }
+    Ok(())
+}
+
+fn validate_operation_sets(index: &DiscoveryIndex) -> Result<(), IndexError> {
+    if index.operation_sets.len() > index.data_services.len()
+        || !index
+            .operation_sets
+            .windows(2)
+            .all(|p| p[0].record_id < p[1].record_id)
+    {
+        return Err(IndexError::Invalid);
+    }
+    for set in &index.operation_sets {
+        validate_operation_set(set)?;
+        let pos = index
+            .data_services
+            .binary_search_by(|s| s.record_id.cmp(&set.record_id))
+            .map_err(|_| IndexError::Invalid)?;
+        if index.data_services[pos].endpoint_url.is_none() {
+            return Err(IndexError::Invalid);
+        }
+    }
+    Ok(())
+}
+
 pub fn mapping_revision(mappings: &[CompiledEvidenceMapping]) -> Result<String, IndexError> {
     semantic_revision(mappings)
 }
@@ -496,28 +650,39 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
         {
             return Err(IndexError::Invalid);
         }
-        Ok(())
+        Ok(origin.manifest.as_ref())
     };
     let mut record_ids = BTreeSet::new();
     for service in &index.services {
         validate_service(service)?;
-        validate_source(
+        if validate_source(
             &service.origin_id,
             &service.origin_url,
             &service.origin_content_digest,
             &service.origin_fetched_at,
-        )?;
+        )?
+        .is_some()
+        {
+            return Err(IndexError::Invalid);
+        }
         record_ids.insert(&service.record_id);
     }
+    let mut claims = BTreeMap::new();
     for service in &index.data_services {
         validate_data_service(service)?;
-        validate_source(
+        let claim = validate_source(
             &service.origin_id,
             &service.origin_url,
             &service.origin_content_digest,
             &service.origin_fetched_at,
         )?;
-        if !record_ids.insert(&service.record_id) {
+        let identity = (&service.participant_id, &service.publisher);
+        if claim.is_some_and(|c| (&c.participant_id, &c.publisher) != identity)
+            || claims
+                .insert(&service.origin_id, identity)
+                .is_some_and(|other| other != identity)
+            || !record_ids.insert(&service.record_id)
+        {
             return Err(IndexError::Invalid);
         }
     }
@@ -533,6 +698,7 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
         return Err(IndexError::Invalid);
     }
 
+    validate_operation_sets(index)?;
     let mut mapping_keys = BTreeSet::new();
     let mut mapping_ids = BTreeSet::new();
     for mapping in &index.mappings {
@@ -553,7 +719,12 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
     {
         return Err(IndexError::Invalid);
     }
-    if full_catalog_revision(&index.services, &index.data_services)? != index.catalog_revision
+    if index_catalog_revision(
+        &index.services,
+        &index.data_services,
+        &index.origins,
+        &index.operation_sets,
+    )? != index.catalog_revision
         || mapping_revision(&index.mappings)? != index.mapping_revision
     {
         return Err(IndexError::Invalid);
@@ -566,6 +737,9 @@ fn validate_origin(origin: &OriginSummary) -> Result<(), IndexError> {
         || !valid_public_url(&origin.catalog_url)
         || !valid_digest(&origin.content_digest)
         || !valid_timestamp(&origin.fetched_at)
+        || origin.manifest.as_ref().is_some_and(|claim| {
+            !valid_identifier(&claim.participant_id) || !valid_text(&claim.publisher)
+        })
     {
         return Err(IndexError::Invalid);
     }
@@ -728,6 +902,7 @@ pub(crate) mod tests {
             catalog_url: "https://provider.example/catalog.jsonld".into(),
             content_digest: format!("sha256:{}", "1".repeat(64)),
             fetched_at: "2026-08-14T00:00:00Z".into(),
+            manifest: None,
         };
         let services = vec![ServiceRecord {
             record_id: "record-a".into(),
@@ -771,6 +946,7 @@ pub(crate) mod tests {
             origins: vec![origin],
             services,
             data_services: Vec::new(),
+            operation_sets: Vec::new(),
             mappings,
         }
     }

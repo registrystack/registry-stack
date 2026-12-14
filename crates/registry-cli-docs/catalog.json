@@ -25485,6 +25485,24 @@
           ],
           "options": [
             {
+              "display": "--openapi <SERVICE=FILE>",
+              "description": "Read local OpenAPI 3.0 or 3.1 JSON for a data service (catalog only, 4 MiB per file, 16 MiB total). Repeat once per selected service",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--operation <SERVICE=OPERATION_ID>",
+              "description": "Include one public operation and its summary from --openapi in the catalog. Repeat for each selected operation",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--artifact-format <ARTIFACT>",
               "description": "Artifact to render to standard output",
               "always_required": true,
@@ -25582,6 +25600,24 @@
             }
           ],
           "options": [
+            {
+              "display": "--openapi <SERVICE=FILE>",
+              "description": "Read local OpenAPI 3.0 or 3.1 JSON for a data service (catalog only, 4 MiB per file, 16 MiB total). Repeat once per selected service",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--operation <SERVICE=OPERATION_ID>",
+              "description": "Include one public operation and its summary from --openapi in the catalog. Repeat for each selected operation",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
             {
               "display": "--output <DIRECTORY>",
               "description": "Directory that receives the metadata bundle",

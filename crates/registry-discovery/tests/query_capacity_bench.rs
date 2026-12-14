@@ -114,6 +114,7 @@ fn synthetic_index(service_count: usize, values_per_filtered_field: usize) -> Di
         catalog_url: "https://o.example/c".into(),
         content_digest: format!("sha256:{}", "1".repeat(64)),
         fetched_at: "2026-10-24T00:00:00Z".into(),
+        manifest: None,
     };
     let services = (0..service_count)
         .map(|index| service(index, &origin, values_per_filtered_field))
@@ -127,6 +128,7 @@ fn synthetic_index(service_count: usize, values_per_filtered_field: usize) -> Di
         origins: vec![origin],
         services,
         data_services: Vec::new(),
+        operation_sets: Vec::new(),
         mappings: Vec::new(),
     }
 }

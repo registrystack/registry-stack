@@ -401,6 +401,38 @@ async fn successful_packages_publish_a_stable_runtime_readable_file_mode() {
 }
 
 #[tokio::test]
+async fn package_errors_identify_only_the_configured_origin() {
+    for status in [StatusCode::FOUND, StatusCode::OK] {
+        let (url, server) = provider(
+            b"private-body-canary".to_vec(),
+            status,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+        let project = authoring_project(&url);
+        let output = tempfile::tempdir().unwrap();
+        let result = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(env!("CARGO_BIN_EXE_discoveryctl"))
+                .args(["package", "--project"])
+                .arg(project.path())
+                .arg("--output")
+                .arg(output.path().join("package"))
+                .args(["--posture", "development"])
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        server.abort();
+        assert!(!result.status.success());
+        let diagnostic = String::from_utf8(result.stderr).unwrap();
+        assert!(diagnostic.contains("evidence-one"), "{diagnostic}");
+        assert!(!diagnostic.contains(&url));
+        assert!(!diagnostic.contains("private-body-canary"));
+    }
+}
+
+#[tokio::test]
 async fn failed_origin_fetch_leaves_the_previous_output_untouched() {
     let counter = Arc::new(AtomicUsize::new(0));
     let (catalog_url, task) =

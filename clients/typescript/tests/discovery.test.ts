@@ -36,6 +36,57 @@ test('Discovery calls the public index without credentials and repeats query val
   assert.equal((await client.call('getOpenapiJson')).data.openapi, '3.1.0')
 })
 
+test('public browsing binds operations to one record and sends no credentials', async () => {
+  const revision = 'sha256:' + 'b'.repeat(64)
+  const common = { catalogRevision: revision, builtAt: '2026-12-01T00:00:00Z' }
+  const participant = {
+    originId: 'civil', participantId: 'urn:example:civil', publisher: 'Civil registry',
+    originUrl: 'https://civil.example/catalog.json', originContentDigest: revision,
+    originFetchedAt: common.builtAt,
+  }
+  const record = { recordId: 'births', serviceId: 'urn:example:births', originContentDigest: revision }
+  const operation = { operationId: 'lookupBirths', method: 'POST', path: '/v1/births' }
+  const client = new Client(new Transport({
+    baseUrl: 'https://directory.example',
+    token: () => assert.fail('Public metadata must never request a token'),
+    fetch: async (url, init) => {
+      const address = new URL(String(url))
+      assert.equal(new Headers(init?.headers).has('authorization'), false)
+      assert.equal(init?.credentials, 'omit')
+      switch (address.pathname) {
+        case '/v1/participants':
+          assert.deepEqual(address.searchParams.getAll('originId'), ['civil', 'health'])
+          return Response.json({ ...common, items: [{ ...participant, serviceCount: 1 }] })
+        case '/v1/catalog':
+          assert.equal(address.searchParams.get('participantId'), participant.participantId)
+          return Response.json({ ...common, items: [{
+            ...participant, ...record, serviceKind: 'data-service', title: 'Births',
+            description: '', conformsTo: [], endpointUrl: 'https://civil.example/api',
+          }] })
+        case '/v1/catalog.jsonld':
+          assert.equal(address.searchParams.get('originId'), participant.originId)
+          return Response.json({
+            '@context': { dcat: 'http://www.w3.org/ns/dcat#' }, '@type': 'dcat:Catalog',
+            'dcat:record': [], 'dcat:service': [], 'dcat:version': revision,
+          }, { headers: { 'content-type': 'application/ld+json' } })
+        case '/v1/operations':
+          assert.deepEqual([...address.searchParams], [['recordId', record.recordId]])
+          return Response.json({ ...common, ...record, openapiDigest: revision, items: [operation] })
+        default: assert.fail('Unexpected route ' + address.pathname)
+      }
+    },
+  }))
+  const people = await client.call('getV1Participants', { query: { originId: ['civil', 'health'] } })
+  const participantId = people.data.items[0]!.participantId
+  const catalog = await client.call('getV1Catalog', { query: { participantId: [participantId] } })
+  const recordId = catalog.data.items[0]!.recordId
+  const result = await client.call('getV1Operations', { query: { recordId } })
+  assert.deepEqual(result.data.items, [operation])
+  assert.equal(result.data.catalogRevision, catalog.data.catalogRevision)
+  const dcat = await client.call('getV1CatalogJsonld', { query: { originId: [participant.originId] } })
+  assert.equal(dcat.data['dcat:version'], catalog.data.catalogRevision)
+})
+
 test('Discovery decodes a rejected query to RegistryError', async () => {
   const traceId = 'a'.repeat(32)
   const problem = {

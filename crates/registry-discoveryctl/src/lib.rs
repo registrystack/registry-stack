@@ -551,7 +551,7 @@ fn run(
             .map_err(|_| "the Discovery package runtime could not start".to_owned())
             .and_then(|runtime| {
                 runtime
-                    .block_on(package_project(
+                    .block_on(build::package_with_context(
                         &project,
                         &output,
                         declared.expect("package resolves posture"),

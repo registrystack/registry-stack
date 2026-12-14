@@ -75,6 +75,304 @@ fn output_with_timeout(command: &mut Command, timeout: Duration) -> Output {
     }
 }
 
+fn write_services(path: &Path) {
+    write_minimal_manifest(
+        path,
+        r#"dataServices:
+  - id: civil
+    title: Civil registry
+    endpointUrl: https://civil.example.test/govstack/registries
+    servesDatasets: [births]
+  - id: health
+    title: Health registry
+    endpointUrl: https://health.example.test/govstack/registries
+    servesDatasets: [people]
+  - id: other
+    title: Other service
+    servesDatasets: [people]
+datasets:
+  - id: births
+    title: Birth registrations
+  - id: people
+    title: People"#,
+    );
+}
+
+#[test]
+fn catalog_operations_render_and_publish_only_selected_adapter_operations() {
+    let root = temp_dir("catalog-operations");
+    let manifest = root.join("metadata.yaml");
+    write_services(&manifest);
+    let examples = workspace_root().join("products/adapter/examples");
+    let civil = examples.join("opencrvs-consultation/generated/openapi.json");
+    let health = examples.join("dhis2-consultation/generated/openapi.json");
+    let options = [
+        "--openapi",
+        &format!("health={}", health.display()),
+        "--openapi",
+        &format!("civil={}", civil.display()),
+        "--operation",
+        "civil=retrieveBirthRegistrations",
+        "--operation",
+        "health=searchPeople",
+        "--operation",
+        "civil=lookupBirthRegistrations",
+    ];
+    let render = |args: &[&str]| {
+        let output = Command::new(bin())
+            .arg("render")
+            .arg(&manifest)
+            .args(["--artifact-format", "catalog"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let mut expected = render(&[]);
+    let services = &mut expected["data_services"];
+    for (index, file) in [civil, health].iter().enumerate() {
+        assert!(services[index].get("operations").is_none());
+        assert!(services[index].get("openapi_digest").is_none());
+        services[index]["openapi_digest"] =
+            registry_manifest_core::sha256_uri(&fs::read(file).unwrap()).into();
+    }
+    services[0]["operations"] = serde_json::json!([
+        {"operation_id":"lookupBirthRegistrations","method":"POST","path":"/v1/collections/birth-registrations/lookup"},
+        {"operation_id":"retrieveBirthRegistrations","method":"GET","path":"/v1/collections/birth-registrations/records/{recordId}"}
+    ]);
+    services[1]["operations"] = serde_json::json!([
+        {"operation_id":"searchPeople","method":"POST","path":"/v1/collections/people/search"}
+    ]);
+    assert_eq!(render(&options), expected);
+    let out = root.join("published");
+    let output = Command::new(bin())
+        .arg("publish")
+        .arg(&manifest)
+        .args(options)
+        .arg("--output")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bytes = fs::read(out.join("catalog.json")).unwrap();
+    assert_eq!(bytes, serde_json::to_vec_pretty(&expected).unwrap());
+    let human = String::from_utf8(output.stdout).unwrap();
+    let civil_digest = expected["data_services"][0]["openapi_digest"]
+        .as_str()
+        .unwrap();
+    let health_digest = expected["data_services"][1]["openapi_digest"]
+        .as_str()
+        .unwrap();
+    assert!(human.contains(&format!("civil: 2 operations (OpenAPI {civil_digest})")));
+    assert!(human.contains(&format!("health: 1 operation (OpenAPI {health_digest})")));
+    assert!(human.contains("other: 0 operations"));
+    let index: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("index.json")).unwrap()).unwrap();
+    assert!(index["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|artifact| artifact["path"] == "catalog.json"
+            && artifact["sha256"] == registry_manifest_core::sha256_uri(&bytes)));
+    let publish = |args: &[&str]| {
+        let output = Command::new(bin())
+            .arg("publish")
+            .arg(&manifest)
+            .args(args)
+            .args(["--format", "json", "--output"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let enriched = publish(&options);
+    assert_eq!(
+        enriched["dataServices"],
+        serde_json::json!([
+            {"id":"civil", "operationCount":2, "openapiDigest":civil_digest},
+            {"id":"health", "operationCount":1, "openapiDigest":health_digest},
+            {"id":"other", "operationCount":0}
+        ])
+    );
+    assert_eq!(enriched["filesChecked"], 3);
+    let legacy = publish(&[]);
+    assert_eq!(
+        legacy["dataServices"],
+        serde_json::json!([
+            {"id":"civil", "operationCount":0},
+            {"id":"health", "operationCount":0},
+            {"id":"other", "operationCount":0}
+        ])
+    );
+    assert_eq!(legacy["filesChecked"], 1);
+    assert_eq!(
+        legacy["sourceManifestDigest"],
+        enriched["sourceManifestDigest"]
+    );
+    assert_eq!(
+        fs::read(out.join("catalog.json")).unwrap(),
+        serde_json::to_vec_pretty(&render(&[])).unwrap()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn invalid_operation_inputs_leave_existing_publication_intact() {
+    let root = temp_dir("operation-refusal");
+    write_services(&root.join("metadata.yaml"));
+    fs::write(
+        root.join("api.json"),
+        r#"{"openapi":"3.0.3","paths":{"/api":{"get":{"operationId":"lookup"}}}}"#,
+    )
+    .unwrap();
+    fs::write(root.join("large.json"), vec![b' '; 4 * 1024 * 1024 + 1]).unwrap();
+    let out = root.join("published");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("catalog.json"), "existing").unwrap();
+    for (args, exit, reason) in [
+        ("--openapi civil=api.json", 2, "--operation"),
+        ("--operation civil=lookup", 2, "--openapi"),
+        (
+            "--openapi api.json --operation civil=lookup",
+            2,
+            "--openapi",
+        ),
+        (
+            "--openapi civil=api.json --operation other=lookup",
+            2,
+            "--openapi",
+        ),
+        (
+            "--openapi civil=api.json --openapi civil=api.json --operation civil=lookup",
+            2,
+            "--openapi",
+        ),
+        (
+            "--openapi civil=https://example.test/api.json --operation civil=lookup",
+            2,
+            "local",
+        ),
+        (
+            "--openapi civil=missing.json --operation civil=lookup",
+            3,
+            "file",
+        ),
+        (
+            "--openapi civil=large.json --operation civil=lookup",
+            1,
+            "4 MiB",
+        ),
+        (
+            "--openapi other=api.json --operation other=lookup",
+            1,
+            "endpointUrl",
+        ),
+        (
+            "--openapi absent=api.json --operation absent=lookup",
+            1,
+            "data service",
+        ),
+        (
+            "--openapi civil=api.json --operation civil=privateValue",
+            1,
+            "operationId",
+        ),
+    ] {
+        let output = Command::new(bin())
+            .current_dir(&root)
+            .args([
+                "publish",
+                "metadata.yaml",
+                "--output",
+                "published",
+                "--format",
+                "json",
+            ])
+            .args(args.split_ascii_whitespace())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(exit));
+        assert!(output.stderr.is_empty());
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(report.contains(reason), "{report}");
+        assert!(!report.contains("privateValue"));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+        assert_eq!(fs::read(out.join("catalog.json")).unwrap(), b"existing");
+    }
+    let output = Command::new(bin())
+        .current_dir(&root)
+        .args([
+            "render",
+            "metadata.yaml",
+            "--artifact-format",
+            "dcat",
+            "--openapi",
+            "civil=api.json",
+            "--operation",
+            "civil=lookup",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("catalog"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn openapi_reads_are_bounded_per_file_and_in_total() {
+    let root = temp_dir("openapi-limits");
+    let mut body = "datasets:\n  - id: births\n    title: Births\ndataServices:\n".to_owned();
+    let mut command = Command::new(bin());
+    command
+        .current_dir(&root)
+        .args(["render", "metadata.yaml", "--artifact-format", "catalog"]);
+    let mut bytes =
+        br#"{"openapi":"3.1.0","paths":{"/":{"get":{"operationId":"lookup"}}}}"#.to_vec();
+    bytes.resize(4 * 1024 * 1024, b' ');
+    fs::write(root.join("api.json"), bytes).unwrap();
+    for i in 0..5 {
+        body.push_str(&format!("  - id: registry{i}\n    title: Registry {i}\n    endpointUrl: https://example.test/{i}\n    servesDatasets: [births]\n"));
+        if i < 4 {
+            command
+                .arg("--openapi")
+                .arg(format!("registry{i}=api.json"))
+                .arg("--operation")
+                .arg(format!("registry{i}=lookup"));
+        }
+    }
+    write_minimal_manifest(&root.join("metadata.yaml"), &body);
+    let accepted = command.output().unwrap();
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let refused = command
+        .args([
+            "--openapi",
+            "registry4=api.json",
+            "--operation",
+            "registry4=lookup",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("16 MiB"));
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn help_flags_exit_zero_and_print_usage_to_stdout() {
     for flag in &["--help", "-h", "help"] {

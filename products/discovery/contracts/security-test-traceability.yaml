@@ -10,6 +10,9 @@
       "tests": [
         {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_excludes_private_configuration_fields"},
         {"path": "crates/registry-discovery/tests/catalog.rs", "name": "dcat_keeps_source_identity_and_does_not_offer_access"},
+        {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "manifest_operations_require_an_endpoint_digest_and_closed_public_projection"},
+        {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "additive_operation_metadata_never_enters_the_index"},
+        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "operation_descriptors_are_bounded_and_unambiguous"},
         {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "manifest_keeps_only_declared_services_and_never_fabricates_an_endpoint"},
         {"path": "crates/registry-discoveryctl/tests/manifest_catalog.rs", "name": "mixed_catalog_keeps_manifest_records_origin_scoped_and_out_of_evidence"},
         {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_preserves_evidence_type_profile_correlation"},
@@ -72,6 +75,8 @@
       "testId": "discovery_index::origin_records_isolated",
       "tests": [
         {"path": "crates/registry-discovery/src/model.rs", "name": "records_from_distinct_origins_never_merge"},
+        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "participants_preserve_empty_origins_and_distinct_claims"},
+        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "directory_revision_binds_claims_and_operation_bytes"},
         {"path": "crates/registry-discoveryctl/tests/manifest_catalog.rs", "name": "mixed_catalog_keeps_manifest_records_origin_scoped_and_out_of_evidence"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "identical_claimed_service_ids_from_distinct_origins_remain_separate"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "duplicate_binding_within_one_origin_is_refused_without_replacing_the_output"}
@@ -83,6 +88,7 @@
       "testId": "discoveryctl::atomic_index_package",
       "tests": [
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "failed_origin_fetch_leaves_the_previous_output_untouched"},
+        {"path": "crates/registry-discoveryctl/tests/manifest_catalog.rs", "name": "manifest_operations_are_bound_to_the_selected_record_and_empty_origins_survive"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "wrong_profile_media_type_is_refused_without_replacing_the_output"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "duplicate_profile_media_type_is_refused_without_replacing_the_output"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "duplicate_binding_within_one_origin_is_refused_without_replacing_the_output"},
@@ -144,6 +150,7 @@
       "testId": "discovery_server::diagnostics_minimized",
       "tests": [
         {"path": "crates/registry-discovery/src/server.rs", "name": "real_trace_and_problem_output_exclude_request_canaries"},
+        {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "package_errors_identify_only_the_configured_origin"},
         {"path": "crates/registry-discovery-client/src/client.rs", "name": "client_diagnostics_never_log_request_values"}
       ]
     }
