@@ -22,26 +22,31 @@ You can then find [Registry Evidence](../../reference/glossary/#evidence-gateway
 
 ## Choose a search
 
-To find a data service, [browse the catalogue](../../configure/discovery/#add-a-manifest-catalogue).
-It lists services from [Registry Manifest](../../products/registry-manifest/) alongside Evidence
-services. You can [inspect a published operation](../../configure/discovery/#inspect-a-published-operation)
-without submitting a record. Only the provider can authorise a call.
-You can share service descriptions with a partner as DCAT 3 JSON-LD.
+To find a data service or connector, [browse the catalogue](../../configure/discovery/#add-a-dcat-or-dsp-catalogue).
+It lists standard W3C DCAT 3 data services (from [Registry Manifest](../../products/registry-manifest/)
+or independent publishers) and public Eclipse Dataspace Protocol `2025-1` connectors alongside
+Evidence services. You can [inspect a published operation](../../configure/discovery/#inspect-a-published-operation)
+from an operator-approved OpenAPI contract without submitting a record. Only the provider can
+authorise a call. You can share service descriptions with a partner as a DCAT 3 JSON-LD 1.1
+dataset. Named graphs isolate origins, with zero ODRL offers or policies.
 
 To match a requirement to an Evidence provider, use the
 [Registry Stack client](../../reference/client-api/#registry-discovery).
 Only Evidence services take part in this search.
 
-{/* Evidence: crates/registry-discoveryctl/tests/manifest_catalog.rs;
+{/* Evidence: crates/registry-discoveryctl/tests/dcat_and_dsp.rs;
+    crates/registry-discovery/tests/catalog.rs;
     crates/registry-discovery/openapi.json. */}
 
 ## What an operator maintains
 
-An operator keeps one project directory. `origins.yaml` lists the HTTPS description URLs it
-approved, each once. Mapping files say which Evidence types meet which requirement. A runtime file
-for the `discovery` server usually sits beside them. `discoveryctl` checks the project offline, then
-fetches each enabled origin once and writes an immutable, digest-sealed package. `discovery` serves that one package
-read-only, needs no database, and never contacts a provider while it runs.
+An operator keeps one project directory. `origins.yaml` lists the approved public HTTPS origins,
+each once, using `registry-discovery-v1` (Evidence), `dcat-jsonld` (standard W3C DCAT 3 JSON-LD,
+with optional approved OpenAPI contracts), or `dsp-2025-1` (public DSP `2025-1` connectors).
+Mapping files say which Evidence types meet which requirement. A runtime file for the `discovery`
+server usually sits beside them. `discoveryctl` checks the project offline, then fetches each
+enabled origin and writes an immutable, digest-sealed package. `discovery` serves that one
+package read-only, needs no database, and never contacts a provider while it runs.
 
 {/* Evidence: crates/registry-discoveryctl/src/project.rs (origins.yaml);
     crates/registry-discovery/src/startup.rs, load_runtime(). */}
@@ -136,8 +141,9 @@ received, and the time of the fetch. The digest lets anyone compare what the ind
 with what the provider publishes now. It is not a signature: it records which bytes were fetched,
 not who wrote them.
 
-Reformatting the published catalogue changes `originContentDigest` but leaves `catalogRevision` unchanged.
-Reformatting a selected OpenAPI file changes both digests when you republish and rebuild.
+Reformatting a DCAT 3 JSON-LD catalogue into an equivalent RDF serialisation changes
+`originContentDigest` but leaves `catalogRevision` unchanged. Changing an approved OpenAPI
+contract changes `openapiDigest` and `catalogRevision` when you rebuild.
 For data services, [review changes to either pinned file](../../configure/discovery/#inspect-a-published-operation) before you use the connection.
 A change to an Evidence endpoint or type changes its binding.
 A saved Evidence selection can be renewed from a fresh
@@ -145,6 +151,8 @@ search only when everything that bears on trust is unchanged. The
 [operator guide](../../configure/discovery/#maintain-the-index) lists what counts.
 
 {/* Evidence: crates/registry-discoveryctl/src/build.rs, fetch loop and sha256_digest();
+    crates/registry-discoveryctl/tests/dcat_and_dsp.rs,
+    dcat_equivalent_serializations_produce_identical_catalog_revision;
     crates/registry-discovery/src/model.rs, build_time_provenance_does_not_change_semantic_revisions;
     products/discovery/README.md; crates/registry-discovery-client/src/selection.rs,
     renew_unchanged_service_selection(), same_acceptance_subject(). */}

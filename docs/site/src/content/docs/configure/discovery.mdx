@@ -12,6 +12,7 @@ standards_referenced:
   - dcat
   - bregdcat-ap
   - json-ld
+  - eclipse-dsp
 tutorial_test:
   toolset: discovery
   after: tutorials/publish-and-consume-discovery-index
@@ -26,7 +27,7 @@ Discovery index](../../tutorials/publish-and-consume-discovery-index/), and a se
 checkout root for the commands that run beside it.
 
 {/* Evidence: products/discovery/README.md, the check, package, deploy, restart loop;
-    crates/registry-discoveryctl/src/lib.rs exposes only `check` and `package`. */}
+    crates/registry-discoveryctl/src/lib.rs, Command. */}
 
 ## Install the binaries
 
@@ -78,7 +79,7 @@ error[discovery.posture.loopback-catalog-url] discovery-project/origins.yaml:5:1
 
 In production, write one entry per approved URL with its own origin ID.
 Keep `profile: registry-discovery-v1` for Registry Evidence.
-You can [add a Manifest catalogue](#add-a-manifest-catalogue) after you restart the local example.
+You can [add a DCAT or DSP catalogue](#add-a-dcat-or-dsp-catalogue) after you restart the local example.
 
 Add a file under `discovery-project/mappings/` for each Evidence requirement applications resolve.
 A mapping may list several alternatives. The application chooses one and must satisfy every type in it.
@@ -195,10 +196,13 @@ warning[discovery.posture.loopback-catalog-url] <package-index> /services/0/orig
 0 errors, 2 warnings in 1 file
 ```
 
-The check verifies the package and reports the loopback catalog and origin URL warnings. A package that fails verification is reported as `discovery.runtime.package-refused` at `/package/root` and exits 1. A package file the check cannot read exits 3. If the package root lookup fails, both check and startup report `discovery.runtime.package-refused` at `/package/root`. Offline check skips a missing package directory so you can check the runtime before building the package. Startup requires the package.
+The check verifies the package and reports the loopback catalogue and origin URL warnings. A package that fails verification is reported as `discovery.runtime.package-refused` at `/package/root` and exits 1. A package file the check cannot read exits 3. If the package root lookup fails, both check and startup report `discovery.runtime.package-refused` at `/package/root`. The check also verifies that the unfiltered full catalogue fits `limits.maximumResultRecords` and `limits.maximumResponseBytes` in JSON and JSON-LD. A package that exceeds those bounds fails with `discovery.runtime.export-record-limit-exceeded` or `discovery.runtime.export-response-limit-exceeded`. Offline check skips a missing package directory so you can check the runtime before building the package. Startup requires the package.
 Without `--environment`, the check reads the file without filling its `${NAME}` expressions.
 
 {/* Evidence: crates/registry-discovery/src/runtime_config.rs, check_runtime_with_package;
+    crates/registry-discovery/src/dcat.rs, verify_full_directory_export_bounds();
+    crates/registry-discovery/tests/catalog.rs,
+    pre_activation_checks_refuse_packages_exceeding_full_export_record_or_byte_bounds;
     crates/registry-discoveryctl/src/lib.rs, runtime_config_check_reports_package_posture. */}
 
 ## Restart on the new package
@@ -231,8 +235,9 @@ curl -s http://127.0.0.1:38080/ready
 ```
 
 Before it listens, Discovery recomputes every `SHA256SUMS` entry and refuses a changed, missing, or
-extra file by name. It serves that index until it stops. A new revision always means a new package
-and a restart.
+extra file by name. It also checks that the full catalogue fits `limits.maximumResultRecords` and
+`limits.maximumResponseBytes` in both JSON and JSON-LD. It serves that index until it stops. A
+new revision always means a new package and a restart.
 
 Discovery defaults to production and refuses loopback catalog, endpoint and origin URLs in a production package.
 Choose one posture across your stack. Production peers refuse responses marked as development.
@@ -250,181 +255,280 @@ symbolic links.
     exact_consumed_index_bytes_remain_bound_to_the_verified_package,
     startup_refuses_changed_missing_and_extra_package_files_by_name. */}
 
-## Add a Manifest catalogue
+## Add a DCAT or DSP catalogue
 
-Ask the provider for the public `catalog.json` from its
-[Registry Manifest bundle](../../products/registry-manifest/validate-and-render/).
-Discovery lists the participant even when the provider publishes no `data_services`.
-Anyone who can reach Discovery can read the origin URL and the selected operation descriptions.
-Review the public file with the provider before you approve its URL.
-If you also publish the file, [select the operations](#publish-selected-operations) before you package the index.
+Alongside `registry-discovery-v1` for Registry Evidence, Discovery ingests two public standards
+profiles: W3C DCAT 3 JSON-LD (`dcat-jsonld`) and Eclipse Dataspace Protocol `2025-1`
+(`dsp-2025-1`).
 
-Upgrade every Discovery replica and other index reader before you deploy a package with participant claims or operations.
-Older readers can refuse the extra fields. Keep the previous complete package and its digest pin for rollback.
+A `dcat-jsonld` origin works with `dcat.jsonld` from a
+[Registry Manifest bundle](../../products/registry-manifest/validate-and-render/) or with any
+independent W3C DCAT 3 publisher. It requires no Registry Manifest file, no Registry Stack
+vocabulary, no `participantId`, and no `description`. Discovery never invents a `participantId`
+for a DCAT origin. Discovery lists every DCAT and DSP origin on `/v1/participants`, even when
+that origin publishes zero services.
 
-Check that the publication fits Discovery's limits before you add it.
+Anyone who can reach Discovery can read the origin URL, service metadata, and approved operation
+descriptions. Review every public file with the provider before you approve its URL. If you
+publish an API contract alongside a DCAT catalogue,
+[project a public OpenAPI contract](#project-a-public-openapi-contract) before you package the
+index.
 
-- Each origin can list up to 1,024 data services. Give each service a unique IRI.
-- Keep the publisher name, titles and descriptions on one line each. Discovery allows up to 16,384 characters per field and refuses control characters.
-- Use a participant ID without whitespace.
-- Use HTTPS for endpoint and description URLs. Omit credentials, query strings and fragments. Discovery also accepts loopback HTTP in development.
+Upgrade every Discovery replica and other index reader before you deploy a package with
+`dcat-jsonld` or `dsp-2025-1` origins. Older readers refuse the updated index schema. Keep the
+previous complete package and its digest pin for rollback.
 
-Add the following entry under `origins` in `discovery-project/origins.yaml`.
-Replace the example URL with the exact HTTPS address you approved.
+Check that each DCAT publication fits Discovery's limits before you add it:
+
+- Keep each DCAT 3 JSON-LD file within 1 MiB, 64 JSON nesting levels, and 100,000 expanded quads.
+- Inline every `@context` definition. Discovery refuses remote context URLs and `@import`.
+- List up to 1,024 data services (each with a unique IRI) and 4,096 datasets per origin.
+- Keep publisher names, titles, and optional descriptions within 16,384 characters with no control characters.
+- Use HTTPS for origin, endpoint, description, and contract URLs. Omit credentials, query strings, and fragments. Discovery accepts loopback HTTP in development.
+
+Add a `dcat-jsonld` entry under `origins` in `discovery-project/origins.yaml`. Replace the example
+URLs with the exact HTTPS addresses you approved.
 
 ```yaml
   civil:
-    catalogUrl: https://civil.example.org/metadata/catalog.json
-    profile: registry-manifest-catalog/v1
+    catalogUrl: https://civil.example.org/metadata/dcat.jsonld
+    profile: dcat-jsonld
+    contracts:
+      - url: https://civil.example.org/metadata/status.openapi.json
 ```
 
-Keep the `mappings/` directory even if you leave it empty.
-Data services need no Evidence mappings.
+The `contracts` list is optional and holds up to 64 entries. Omit it when you do not need
+operation lookup for that origin. To read an approved OpenAPI JSON document from your project
+directory instead of fetching it over HTTP, add `contractFile` beside `url` with a
+project-relative path. Discovery never fetches an unapproved `dcat:endpointDescription`. Every
+`contracts` entry must match at least one service's `dcat:endpointDescription` in that origin,
+and that service must declare `dcat:endpointURL`.
 
-[Package the index](#package-a-revision) into a fresh directory.
-If you kept the tutorial origin, restart its publication server first.
-Use `package-3` in place of `package-2` when you package and pin the index.
-For each enabled origin, `discoveryctl package` sends one GET request and follows no redirects.
-If the fetch fails, check that the URL returns `200` and serves the file as `application/json` without credentials.
-Each origin file must fit within 1 MiB. The complete index must fit within 64 MiB.
+Keep the `mappings/` directory even if you leave it empty. Data services and DSP connectors need
+no Evidence mappings.
 
-### Publish selected operations
+[Package the index](#package-a-revision) into a fresh directory. If you kept the tutorial origin,
+restart its publication server first. Use `package-3` in place of `package-2` when you package
+and pin the index. For each `dcat-jsonld` origin, `discoveryctl package` sends one GET request
+without redirects and accepts `application/ld+json` or `application/json` (optional UTF-8
+charset). For each remote approved contract, it sends one GET request without redirects and
+accepts `application/openapi+json` or `application/json` up to 4 MiB. The complete index must fit
+within 64 MiB.
 
-If you publish a catalogue, choose which operations callers can see.
-The [OpenCRVS and DHIS2 example](https://github.com/registrystack/registry-stack/blob/main/products/manifest/README.md#publish-selected-operations)
-uses two [Registry Adapter consultation services](../adapter-consultation/).
-The civil registry describes a birth lookup. The health registry describes a search for people.
+### Project a public OpenAPI contract
 
-For the civil service, save its reviewed OpenAPI JSON as `civil.json`.
-Use its local `dataServices` ID, `civil`, with the exact OpenAPI `operationId`.
+If you publish a DCAT 3 catalogue, project a self-contained public OpenAPI file for the
+operations callers may inspect. The
+[OpenSPP, OpenCRVS, and DHIS2 examples](https://github.com/registrystack/registry-stack/blob/main/products/manifest/README.md#project-a-public-openapi-contract-and-validate-dcat-3)
+use [Registry Adapter consultation services](../adapter-consultation/).
 
-```sh test-skip="requires the provider's local Manifest and OpenAPI files"
-rstack manifest render metadata.yaml --artifact-format catalog \
-  --openapi civil=civil.json --operation civil=lookupBirthRegistrations
+Save the service's reviewed OpenAPI JSON locally as `civil.openapi.json`. Project only the
+operations you intend to advertise:
+
+```sh test-skip="requires the provider's local OpenAPI file"
+rstack manifest select-openapi civil.openapi.json \
+  --operation lookupBirthRegistrations \
+  --server https://civil.example.org/api > status.openapi.json
 ```
 
-Set `endpointUrl` on each service you select. Check the path against that endpoint.
-Review any summary for information you cannot publish. Manifest copies it into `catalog.json`.
-Manifest reads local OpenAPI 3.0.x or 3.1.x JSON without following links.
-Limit files to 4 MiB each and 16 MiB in total.
-Repeat `--operation` for up to 256 distinct operations per service.
+`select-openapi` reads a local OpenAPI 3.0.x or 3.1.x JSON file up to 4 MiB. It refuses duplicate
+keys and external or unresolved `$ref` pointers. It keeps the selected `operationId` entries
+(1 to 256 distinct values), their transitive local `#/components/...` definitions, and referenced
+`securitySchemes`. It strips `example` and `examples` recursively. Omit `--server` when the
+source `servers` URL is already the public endpoint. Review every retained summary before
+publishing.
 
-Publish with the same files and selection.
+Point your `dcat:DataService` entry's `dcat:endpointDescription` at the hosted
+`status.openapi.json` URL. When rendering from Registry Manifest, render `dcat.jsonld` and check
+it offline before hosting:
 
-```sh test-skip="writes the provider's static publication from its local files"
-rstack manifest publish metadata.yaml --output public/metadata \
-  --openapi civil=civil.json --operation civil=lookupBirthRegistrations
+```sh test-skip="requires the provider's local Manifest file"
+rstack manifest render metadata.yaml --artifact-format dcat > dcat.jsonld
+rstack manifest validate-dcat dcat.jsonld \
+  --document-url https://civil.example.org/metadata/dcat.jsonld
 ```
 
-Check `public/metadata/catalog.json` before you serve it.
-Each selected service carries `operations` and `openapi_digest`.
-This SHA-256 digest covers the entire input file, including operations you did not select.
-Omit both flags to keep the catalogue free of operation descriptions.
+`validate-dcat` checks inline `@context` definitions offline and reports service count, dataset
+count, publisher claim, and whether ODRL policy claims appear. Omitting `datasets[].policy` in
+Registry Manifest emits no ODRL offer or policy in `dcat.jsonld`.
 
-{/* Evidence: crates/registry-manifest-cli/tests/cli.rs, catalog_operations_render_and_publish_only_selected_adapter_operations;
-    crates/registry-manifest-core/src/operations.rs; crates/registry-rstack/README.md. */}
+{/* Evidence: crates/registry-manifest-cli/tests/cli.rs,
+    openspp_example_selects_lookup_and_renders_policy_free_dcat,
+    select_openapi_projects_operations_and_refuses_invalid_inputs,
+    validate_dcat_checks_standalone_catalogs_and_refuses_unsafe_inputs;
+    crates/registry-manifest-core/src/openapi.rs;
+    crates/registry-manifest-core/src/dcat_reader.rs;
+    crates/registry-rstack/README.md. */}
+
+### Add a DSP 2025-1 connector
+
+Discovery can index unauthenticated public Eclipse Dataspace Protocol (DSP) `2025-1` connectors.
+Add a `dsp-2025-1` entry under `origins` in `discovery-project/origins.yaml`:
+
+```yaml
+  partner-dsp:
+    catalogUrl: https://connector.example.org
+    profile: dsp-2025-1
+    dsp:
+      path: /protocol
+```
+
+Set `catalogUrl` to the connector origin root only (scheme, host, and optional port, with no
+path). Set `dsp.path` to the protocol base path announced by `/.well-known/dspace-version`,
+starting with `/`. Add `dsp.serviceId` if the connector announces multiple `2025-1` entries on
+that path.
+
+During `discoveryctl package`, Discovery fetches `/.well-known/dspace-version` and sends
+`POST <base>/catalog/request` calls. It follows RFC 8288 `Link` `rel="next"` headers on the same
+origin and protocol base path using `POST` with `CatalogRequestMessage` across up to 64 pages
+(1 MiB per response and 65,536 quads), tolerates `rel="previous"`, and refuses loops or conflicting
+continuation links. Multi-page `POST` continuation is verified with local fixtures. It checks every
+response offline against pinned `2025-1-err2` schemas and JSON-LD 1.1 contexts. It refuses
+connectors that return `401` or `403`. Discovery indexes connector services (`dsp-connector`) and
+dataset distributions, and never persists ODRL offers, policies, or continuation URLs.
+
+To fetch and check one exact public dataset from a DSP `2025-1` connector without packaging a
+full index, run `discoveryctl dsp-dataset`:
+
+```sh test-skip="fetches one public dataset from a live DSP 2025-1 connector"
+discoveryctl dsp-dataset \
+  --root https://connector.example.org \
+  --dsp-path /protocol \
+  --dataset-id urn:uuid:dataset-1
+```
+
+Pass `--service-id` when multiple `2025-1` version entries share one path, and `--posture
+development` for a loopback test connector. The command calls `GET <base>/catalog/datasets/{id}`,
+verifies the response against the pinned `2025-1-err2` profile, and omits ODRL offers and
+policies.
+
+{/* Evidence: crates/registry-discoveryctl/src/build/dsp.rs, MAX_DSP_PAGES;
+    crates/registry-discoveryctl/src/lib.rs, Command;
+    crates/registry-discoveryctl/tests/dcat_and_dsp.rs,
+    dsp_catalog_empty_inline_referenced_access_service_and_dataset_fetch,
+    dsp_refuses_schema_and_normative_violations,
+    dsp_pagination_two_pages_and_negative_link_cases;
+    products/discovery/dsp/2025-1-err2/PIN.yaml. */}
 
 ### Find a data service
 
 [Pin the package](#pin-the-package) and [restart Discovery](#restart-on-the-new-package).
 Find the publication you approved on the local listener.
 
-```sh test-skip="requires a package with the provider's public catalogue"
+```sh test-skip="requires a package with an approved DCAT or DSP origin"
 curl --fail 'http://127.0.0.1:38080/v1/participants?originId=civil'
 ```
 
-Check `catalogRevision` against the revision you packaged.
-In `items`, look for `originId` set to `civil`. Check the publication's `publisher` and `participantId`.
-Each Manifest origin has its own row, even when several publishers claim the same ID.
-Manifest uses the catalogue base URL if the publisher omits `participantId`.
-An ID alone cannot verify a publisher's identity. A `serviceCount` of zero means the publication lists no data services.
-Discovery derives no participants from Evidence.
+Check `catalogRevision` against the revision you packaged. In `items`, look for `originId` set to
+`civil`. Each row reports `sourceKind` (`dcat` or `dsp`), `serviceCount`, `datasetCount`, and any
+published publisher claims (`publisher`, `publisherId`, and `publisherLanguage`). Each `dcat` and
+`dsp` origin has its own row, even when two origins publish the same publisher claim or list zero
+services. Only `dsp` origins carry `participantId` (from `dspace:participantId`). An identifier
+alone cannot verify a publisher's identity. Discovery derives no participant rows from Evidence.
 
-List the data services from that origin.
+List the services from that origin.
 
-```sh test-skip="requires a package with the provider's public catalogue"
+```sh test-skip="requires a package with an approved DCAT or DSP origin"
 curl --fail 'http://127.0.0.1:38080/v1/catalog?originId=civil&serviceKind=data-service'
 ```
 
-Discovery uses each service's `iri` as its `serviceId`.
-For data services, Discovery hashes `originId` and `serviceId` to produce `recordId`.
-Two origins can list the same service under different `recordId` values.
-The same record can change publisher or endpoint. Check both before you call the service.
-The provider can omit `endpointUrl` or `endpointDescription`.
-Your application decides which endpoint to trust and contacts the provider directly.
+`/v1/catalog` lists all three service kinds: `evidence`, `data-service`, and `dsp-connector`.
+Discovery uses each service's IRI as its `serviceId`. For data services and DSP connectors,
+Discovery hashes `originId` and `serviceId` to produce `recordId`. Two origins can list the same
+service under different `recordId` values. The same record can change publisher or endpoint.
+Check both before you call the service. Fields such as `description`, `publisher`, `endpointUrl`,
+`endpointDescription`, and `servesDatasets` appear only when the origin published them.
+`participantId` appears only on `dsp-connector` records. Your application decides which endpoint
+to trust and contacts the provider directly.
 
-Use `originId` or `participantId` on the participant list and both catalogue routes.
-Filtering by participant excludes Evidence. Omit all filters to browse both kinds of service on the catalogue routes.
-Use `serviceKind=evidence` for Evidence alone.
-Filter by `recordId` for one publication or `serviceId` across origins.
-Use `conformsTo` to find services that claim a particular profile.
-Discovery matches values exactly. Repeat a filter with different values to accept any of them.
-Each different filter must match. If you exceed the result limit, narrow the search.
+Use `originId` or `participantId` on `/v1/participants` and both catalogue routes. An absent
+`participantId` never matches a `participantId` filter, so filtering by `participantId` excludes
+Evidence and DCAT records. Omit all filters to browse every service kind on the catalogue routes.
+Use `serviceKind=evidence`, `serviceKind=data-service`, or `serviceKind=dsp-connector` to narrow
+by kind. Filter by `recordId` for one publication or `serviceId` across origins. Use `conformsTo`
+to find services that claim a particular profile. Discovery matches values exactly. Repeat a
+filter with different values to accept any of them. Each different filter must match. If you
+exceed the result limit, narrow the search.
 
 ### Inspect a published operation
 
-Copy the chosen service's `recordId` from the catalogue into this request.
+Copy the chosen `data-service` record's `recordId` from `/v1/catalog` into this request.
 
-```sh test-skip="requires the record ID from the selected publication"
+```sh test-skip="requires the record ID from a data service with an approved OpenAPI contract"
 curl --fail --get 'http://127.0.0.1:38080/v1/operations' \
   --data-urlencode 'recordId=<recordId>'
 ```
 
-Compare `catalogRevision` and `originContentDigest` with the catalogue response.
-During a rollout, replicas can serve different packages.
-If either value differs, repeat both reads once. Stop if they still disagree.
-Check `builtAt` for the package age and `originFetchedAt` on the catalogue item for the publication's fetch time.
-Neither timestamp proves the service is still available.
+Compare `catalogRevision` and `originContentDigest` with the catalogue response. During a rollout,
+replicas can serve different packages. If either value differs, repeat both reads once. Stop if
+they still disagree. Check `builtAt` for the package age and `originFetchedAt` on the catalogue
+item for the publication's fetch time. Neither timestamp proves the service is still available.
 
-Discovery returns `404` for an unknown record. A known record without published operations returns `200` with empty `items` and no `openapiDigest`.
-If Discovery returns `422`, check that the complete list fits `limits.maximumResultRecords` and `limits.maximumResponseBytes`.
-You cannot infer access from either result or a missing route.
+When the operator approved an OpenAPI contract for that record, the response includes
+`contractUrl`, `openapiDigest`, and `items`. Each item carries `method`, `path`, optional
+`operationId`, and optional `summary`. Discovery returns `404` for an unknown `recordId`. A known
+record without an approved contract (including Evidence, DSP connectors, and DCAT services without
+approved contracts) returns `200` with empty `items` and no `contractUrl` or `openapiDigest`. If
+Discovery returns `422`, check that the complete list fits `limits.maximumResultRecords` and
+`limits.maximumResponseBytes`. You cannot infer access from either result or a missing route.
 
-Before you configure a connection, compare the following with the provider's approved description.
+Before you configure a connection, compare the following with the provider's approved description:
 
-- The origin, participant and service identifiers
+- The origin and service identifiers (plus `participantId` for a DSP connector)
 - The service endpoint
-- The SHA-256 digests of the publication and the local OpenAPI file
-- Each `operationId` with its HTTP method and path relative to the endpoint
+- The SHA-256 digests of the publication and the approved OpenAPI contract, plus `contractUrl`
+- Each HTTP method, path relative to the endpoint, and optional `operationId`
 
-Pin these values in your application. Review any change before sending credentials.
-Even a single changed byte in the selected publication or its OpenAPI file changes a digest.
-If only an unrelated origin changes, read the catalogue again. You can keep your approval when every pinned value matches.
-Treat path templates as descriptions. Discovery neither runs the operation nor checks your access.
-The provider authorises each business request.
+Pin these values in your application. Review any change before sending credentials. Even a single
+changed byte in the publication or the approved OpenAPI file changes a digest. If only an
+unrelated origin changes, read the catalogue again. You can keep your approval when every pinned
+value matches. Treat path templates as descriptions. Discovery neither runs the operation nor
+checks your access. The provider authorises each business request.
 
 {/* Evidence: crates/registry-discovery/src/query/directory.rs;
     crates/registry-discovery/src/query.rs;
     crates/registry-discovery/src/server.rs;
-    crates/registry-discoveryctl/tests/manifest_catalog.rs. */}
+    crates/registry-discovery/tests/catalog.rs,
+    participants_preserve_empty_origins_distinct_claims_and_absent_participant_id,
+    operation_lookup_distinguishes_missing_records_optional_operation_id_and_contract_url,
+    catalog_filters_all_three_service_kinds_with_one_shared_result_budget. */}
 
 ### Share descriptions with a partner
 
-Use the same filters to export JSON-LD with
-[W3C's DCAT 3 vocabulary](https://www.w3.org/TR/vocab-dcat-3/).
+Use the same filters to export a
+[W3C DCAT 3](https://www.w3.org/TR/vocab-dcat-3/) JSON-LD 1.1 dataset.
 
-```sh test-skip="requires a package with the provider's public catalogue"
+```sh test-skip="requires a package with an approved DCAT or DSP origin"
 curl --fail 'http://127.0.0.1:38080/v1/catalog.jsonld?serviceKind=data-service'
 ```
 
-Each `dcat:service` describes an API. Match each `dcat:record` to its service using `foaf:primaryTopic`.
-The export omits operation descriptions and participants without services.
-Follow the record's `dct:source` to identify the original publication.
-For Manifest, the source identifies the publisher and participant.
-You cannot infer who operates the API from the participant ID.
+The default graph holds a `dcat:Catalog` whose `dcat:record` list contains one
+`dcat:CatalogRecord` per matching record. Match each `dcat:CatalogRecord` to its subject using
+`foaf:primaryTopic`, and follow `dct:source` for the origin URL, origin ID, and SHA-256 checksum.
+`prov:wasAttributedTo` appears on `dct:source` only when a DSP connector published
+`participantId`.
 
-Discovery implements no Dataspace Protocol operations. It makes no offers and grants no access.
-Use the [Evidence search](../../tutorials/publish-and-consume-discovery-index/#resolve-a-requirement)
+Each record lives in its own named graph under `@graph`. Named graphs keep original service and
+dataset IRIs intact while isolating claims from distinct origins, even when two origins describe
+the same service IRI. `dcat:endpointURL`, `dcat:endpointDescription`, and `dcat:accessService`
+serialise as IRI nodes (`@id`). DSP connectors carry `dct:conformsTo` set to
+`https://w3id.org/dspace/2025/1`. DSP dataset named graphs carry `dcat:distribution` entries and
+their referenced connector `dcat:DataService` nodes.
+
+The export emits zero ODRL offers or policies, and omits operation lists and origins without
+matching records. It claims no DCAT-AP or BRegDCAT-AP conformance and implements no Dataspace
+Protocol negotiation or transfer. Use the
+[Evidence search](../../tutorials/publish-and-consume-discovery-index/#resolve-a-requirement)
 only for Evidence services.
 
-{/* Evidence: crates/registry-manifest-core/src/lib.rs, render_catalog();
-    crates/registry-discoveryctl/src/project.rs, read_mappings();
+{/* Evidence: crates/registry-discoveryctl/src/project.rs, read_mappings();
     crates/registry-discoveryctl/src/build.rs;
-    crates/registry-discoveryctl/src/build/manifest.rs;
-    crates/registry-discovery/src/model.rs, validate_data_service();
-    crates/registry-discovery-profile/src/lib.rs, MAX_DESCRIPTION_BYTES;
-    crates/registry-discoveryctl/tests/manifest_catalog.rs;
-    crates/registry-discovery/tests/catalog.rs;
+    crates/registry-discoveryctl/src/build/dcat.rs;
+    crates/registry-discoveryctl/src/build/dsp.rs;
+    crates/registry-discovery/src/model.rs, validate_data_service(), validate_dsp_dataset();
+    crates/registry-discoveryctl/tests/dcat_and_dsp.rs;
+    crates/registry-discovery/tests/catalog.rs,
+    dcat_export_uses_named_graphs_isolates_duplicate_iris_and_omits_offers;
     crates/registry-discovery/src/dcat.rs;
     crates/registry-discovery/openapi.json. */}
 
@@ -453,8 +557,11 @@ Check for withdrawn listings that the old package would restore.
 
 For a native Evidence selection alone, a new `catalogRevision` or `originContentDigest` does not require fresh approval if all trust inputs still match.
 
-Reformatting `catalog.json` changes `originContentDigest` but leaves `catalogRevision` and
-every record identity alone. The revision covers participant claims and operation descriptions, including the OpenAPI file digest.
+Reformatting a DCAT 3 JSON-LD file into an equivalent RDF serialisation changes
+`originContentDigest` but leaves `catalogRevision` and every record identity alone.
+`catalogRevision` covers Evidence services, data services, DSP connectors, DSP datasets, origin
+publisher and participant claims, and approved operation sets (including `contractUrl` and
+`openapiDigest`).
 A change to an Evidence endpoint or type changes its binding. `originContentDigest`
 is the SHA-256 of the exact bytes the package build fetched, so it lets anyone compare the index with
 what the provider publishes now. It is not a signature: it records which bytes were fetched, not who
@@ -462,7 +569,12 @@ wrote them. An index that changed in place would be one nobody reviewed, so a re
 new package.
 
 {/* Evidence: crates/registry-discoveryctl/src/build.rs, fetch loop and sha256_digest();
-    crates/registry-discovery/src/model.rs, index_catalog_revision() and build_time_provenance_does_not_change_semantic_revisions;
+    crates/registry-discoveryctl/tests/dcat_and_dsp.rs,
+    dcat_equivalent_serializations_produce_identical_catalog_revision;
+    crates/registry-discovery/src/model.rs, index_catalog_revision() and
+    build_time_provenance_does_not_change_semantic_revisions;
+    crates/registry-discovery/tests/catalog.rs,
+    directory_revision_binds_claims_datasets_and_operation_contract_url;
     crates/registry-discovery-client/src/selection.rs, same_acceptance_subject(). */}
 
 Discovery never trusts a provider for the application. The [Registry Discovery
@@ -474,6 +586,8 @@ overview](../../start/discovery/#what-a-selection-holds-and-what-it-does-not-do)
 | --- | --- | --- |
 | `discoveryctl check` refuses a file | It does not match its closed format | Make the edit each finding names at its line and column |
 | Packaging cannot fetch an origin | The description is unavailable or the URL breaks the fetch policy | Restore the approved publication, then package into a new directory |
+| Packaging refuses a DCAT or DSP origin | Remote `@context`, redirect, size limit, `401` or `403` auth challenge, unmatched contract, or schema error | Check the reported origin ID, inline JSON-LD contexts, match approved contracts, and confirm unauthenticated public access |
+| Check or startup refuses full-export bounds | The unfiltered catalogue exceeds `limits.maximumResultRecords` or `limits.maximumResponseBytes` | Raise the runtime limits or reduce indexed origins, then check and restart |
 | Startup reports a digest mismatch | The package is incomplete, changed, or not the pinned one | Deploy the complete pinned package, or update `package.expectedDigest` |
 | Startup reports an older index format | The package predates the v1 index or its header | Remove any Relay origins, configure v1 Evidence publications, then build a fresh package and update the pin |
 | Search returns no items | No indexed description matches every filter | Review the indexed descriptions and the identifiers you sent |
