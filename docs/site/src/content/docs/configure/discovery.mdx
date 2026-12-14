@@ -276,7 +276,8 @@ index.
 
 Upgrade every Discovery replica and other index reader before you deploy a package with
 `dcat-jsonld` or `dsp-2025-1` origins. Older readers refuse the updated index schema. Keep the
-previous complete package and its digest pin for rollback.
+previous complete package only while its contents remain approved. Control the approved
+digest pins separately from the package archives.
 
 Check that each DCAT publication fits Discovery's limits before you add it:
 
@@ -373,12 +374,13 @@ Add a `dsp-2025-1` entry under `origins` in `discovery-project/origins.yaml`:
       path: /protocol
 ```
 
-Set `catalogUrl` to the connector origin root only (scheme, host, and optional port, with no
-path). Set `dsp.path` to the protocol base path announced by `/.well-known/dspace-version`,
-starting with `/`. Add `dsp.serviceId` if the connector announces multiple `2025-1` entries on
-that path.
+Set `catalogUrl` to the connector root, including any deployment prefix. Set
+`dsp.path` to the advertised path beginning with `/`. For example, a root of
+`https://connector.example.org/exchange` and a path of `/protocol` give a base of
+`https://connector.example.org/exchange/protocol`. Add `dsp.serviceId` if the connector
+announces multiple `2025-1` entries on that path.
 
-During `discoveryctl package`, Discovery fetches `/.well-known/dspace-version` and sends
+During `discoveryctl package`, Discovery fetches `<root>/.well-known/dspace-version` and sends
 `POST <base>/catalog/request` calls. It follows RFC 8288 `Link` `rel="next"` headers on the same
 origin and protocol base path using `POST` with `CatalogRequestMessage` across up to 64 pages
 (1 MiB per response and 65,536 quads), tolerates `rel="previous"`, and refuses loops or conflicting
@@ -540,13 +542,19 @@ check the origin ID reported by `discoveryctl package` in `origins.yaml`.
 Your running index keeps serving its previous contents.
 This delays all updates, including withdrawals from other origins.
 
-To withdraw an origin, set `enabled: false` under its entry in `origins.yaml`.
-Fix any other failing origin or explicitly disable it too.
-Build and pin a fresh package. Restart every replica and check the catalogue again.
+When publication approval is withdrawn, retire every deployment and rollback pin
+containing the listing. Set `enabled: false` under the origin in `origins.yaml`.
+Build, verify and pin a fresh package immediately. Take affected replicas offline until
+the replacement is ready, including when a different origin fails to refresh.
+Restart every replica, check the listing is absent and invalidate cached copies.
 The provider must revoke access separately.
 
-To roll back, restore the previous complete package and its matching pin before restarting every replica.
-Check for withdrawn listings that the old package would restore.
+For rollback, choose a package whose entire contents are still approved.
+Set `package.expectedDigest` from the current deployment approvals and point
+`package.root` at that package. Run `discoveryctl check --runtime-config runtime.yaml`
+before restarting every replica. A stale package fails the current pin check.
+Never restore the pin from the archive. Discovery has no withdrawal history and would
+accept a withdrawn package if you also restored its old pin.
 
 | Who | Keeps | Acts when | By |
 | --- | --- | --- | --- |

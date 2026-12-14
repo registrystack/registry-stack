@@ -726,11 +726,57 @@ origins:
     .await
     .expect("v2 withdrawal packages");
     assert!(v2.index.data_services.is_empty());
-    // Rollback: v1 package remains intact and valid.
+    // A structurally valid archive is not an approved rollback target.
     assert_eq!(
         parse_index(&fs::read(pkg_v1.join(INDEX_FILE)).unwrap()).unwrap(),
         v1.index
     );
+
+    let pkg_v3 = project.path().join("pkg-v3");
+    let v3 = package_project_at(
+        project.path(),
+        &pkg_v3,
+        DEVELOPMENT,
+        Some("v3"),
+        datetime!(2026-08-16 00:00:00 UTC),
+    )
+    .await
+    .expect("refresh after withdrawal");
+    assert!(v3.index.data_services.is_empty());
+
+    // The deployment owns its pin independently of the archives. Only v2
+    // and v3 remain approved after withdrawal.
+    let start = |root: &std::path::Path, digest: &str| {
+        let runtime = project.path().join("runtime.yaml");
+        fs::write(
+            &runtime,
+            format!(
+                r#"apiVersion: id.registrystack.org/formats/discovery/runtime/v1
+kind: DiscoveryRuntimeConfig
+listener: {{ bind: 127.0.0.1:8080, requestTimeoutMilliseconds: 10000 }}
+package:
+  root: {}
+  expectedDigest: {digest}
+limits:
+  maximumRequestBytes: 65536
+  maximumResponseBytes: 1048576
+  maximumResultRecords: 100
+  maximumResultAlternatives: 100
+  shutdownGraceMilliseconds: 10000
+logLevel: info
+"#,
+                root.display()
+            ),
+        )
+        .unwrap();
+        registry_discovery::prepare(&runtime, DEVELOPMENT)
+    };
+    start(&pkg_v3, &v3.package_digest).expect("current package starts");
+    for pin in [&v3.package_digest, &v2.package_digest] {
+        let error = start(&pkg_v1, pin).err().expect("withdrawn package");
+        assert!(error.to_string().contains("package.expectedDigest"));
+    }
+    start(&pkg_v2, &v2.package_digest).expect("still-approved rollback starts");
 
     server.abort();
 }
@@ -903,7 +949,9 @@ origins:
                 )
             }),
         );
-    let (base, server) = serve(full_app).await;
+    // The connector and its well-known endpoint may sit behind a path prefix.
+    let (host, server) = serve(Router::new().nest("/exchange", full_app)).await;
+    let base = format!("{host}/exchange/");
     let project = project_dir(&format!(
         r#"apiVersion: id.registrystack.org/formats/discovery/origins/v1
 kind: DiscoveryOrigins
@@ -928,6 +976,11 @@ origins:
 
     assert_eq!(pkg.index.data_services.len(), 2);
     assert_eq!(pkg.index.dsp_datasets.len(), 2);
+    assert!(pkg
+        .index
+        .data_services
+        .iter()
+        .any(|s| s.endpoint_url.as_deref() == Some("https://inline-dsp.example/protocol")));
     let raw_index = fs::read_to_string(output.join(INDEX_FILE)).unwrap();
     assert!(!raw_index.contains("hasPolicy"));
     assert!(!raw_index.contains("urn:example:offer:"));
@@ -1023,6 +1076,19 @@ async fn dsp_refuses_schema_and_normative_violations() {
             "2024-1",
             StatusCode::OK,
             json!({}),
+            "version",
+        ),
+        (
+            "connector-advertises-only-an-older-version",
+            "2025-1",
+            StatusCode::OK,
+            json!({
+                "@context": [DSP_CONTEXT],
+                "@id": "urn:cat",
+                "@type": "Catalog",
+                "participantId": "urn:p",
+                "service": [{"@id": "urn:s", "@type": "DataService", "endpointURL": "https://s.example/old/"}]
+            }),
             "version",
         ),
         (
@@ -1189,7 +1255,10 @@ async fn dsp_refuses_schema_and_normative_violations() {
                     json_response(
                         StatusCode::OK,
                         "application/json",
-                        version_response("/protocol", &version),
+                        json!({"protocolVersions": [
+                            {"version": version, "path": "/protocol", "binding": "HTTPS"},
+                            {"version": "2024-1", "path": "/old", "binding": "HTTPS"}
+                        ]}),
                     )
                 }
             }),
@@ -1331,7 +1400,7 @@ async fn dsp_pagination_two_pages_and_negative_link_cases() {
                                 "participantId": "urn:p:1",
                                 "service": [{"@id": "urn:s:1", "@type": "DataService", "dct:title": "Conn", "endpointURL": "https://dsp.example/protocol"}],
                                 "dataset": [{
-                                    "@id": "urn:ds:page2",
+                                    "@id": "#page2",
                                     "@type": "Dataset",
                                     "hasPolicy": [sample_offer("urn:offer:p2")],
                                     "distribution": [{"@type": "Distribution", "format": "HttpData-PULL", "accessService": "urn:s:1"}]
@@ -1354,7 +1423,7 @@ async fn dsp_pagination_two_pages_and_negative_link_cases() {
                                 "dataset": [{
                                     "@id": "urn:ds:1",
                                     "@type": "Dataset",
-                                    "hasPolicy": [sample_offer("urn:offer:dup")],
+                                    "hasPolicy": [sample_offer("offer")],
                                     "distribution": [{"@type": "Distribution", "format": "HttpData-PULL", "accessService": "urn:s:1"}]
                                 }]
                             })
@@ -1368,7 +1437,7 @@ async fn dsp_pagination_two_pages_and_negative_link_cases() {
                             "dataset": [{
                                 "@id": "urn:ds:2",
                                 "@type": "Dataset",
-                                "hasPolicy": [sample_offer("urn:offer:dup")],
+                                "hasPolicy": [sample_offer("./offer")],
                                 "distribution": [{"@type": "Distribution", "format": "HttpData-PULL", "accessService": "urn:s:1"}]
                             }]
                         }),
@@ -1486,6 +1555,9 @@ origins:
     .expect("two-page DSP catalog packages");
     assert_eq!(pkg.index.data_services.len(), 1);
     assert_eq!(pkg.index.dsp_datasets.len(), 2);
+    assert!(pkg.index.dsp_datasets.iter().any(|dataset| {
+        dataset.dataset_iri == format!("{base}/protocol/catalog/request#page2")
+    }));
     let index_text = fs::read_to_string(out.join(INDEX_FILE)).unwrap();
     assert!(!index_text.contains("secret-continuation-canary"));
     assert!(!index_text.contains("hasPolicy"));

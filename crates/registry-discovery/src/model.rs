@@ -1046,9 +1046,13 @@ pub fn validate_data_service(service: &DataServiceRecord) -> Result<(), IndexErr
     {
         return Err(IndexError::Invalid);
     }
+    let advertises_dsp = service
+        .conforms_to
+        .iter()
+        .any(|profile| profile == DSP_CONFORMS_TO);
     match service.service_kind {
         DataServiceKind::DataService => {
-            if service.participant_id.is_some() {
+            if service.participant_id.is_some() || advertises_dsp {
                 return Err(IndexError::Invalid);
             }
         }
@@ -1058,10 +1062,7 @@ pub fn validate_data_service(service: &DataServiceRecord) -> Result<(), IndexErr
                 .as_deref()
                 .is_some_and(valid_identifier)
                 || service.endpoint_url.is_none()
-                || !service
-                    .conforms_to
-                    .iter()
-                    .any(|profile| profile == DSP_CONFORMS_TO)
+                || !advertises_dsp
             {
                 return Err(IndexError::Invalid);
             }

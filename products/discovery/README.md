@@ -22,9 +22,9 @@ or carry credentials.
   `contracts` list; Discovery never fetches an unapproved
   `dcat:endpointDescription`.
 - `dsp-2025-1`: unauthenticated public Eclipse Dataspace Protocol (DSP) 2025-1
-  catalog consumer. Each `dsp-2025-1` origin specifies the connector's origin
-  root as `catalogUrl` and a `dsp` block naming the protocol base `path` (and
-  optional `serviceId`). Discovery resolves `/.well-known/dspace-version`,
+  catalog consumer. Set `catalogUrl` to the connector root, including any
+  deployment prefix. The `dsp` block names the advertised `path` and optional
+  `serviceId`. Discovery reads `<root>/.well-known/dspace-version`,
   requests catalogs from `POST <base>/catalog/request`, follows RFC 8288 `Link`
   `rel="next"` headers on the same origin and protocol base path using `POST`
   with `CatalogRequestMessage` (tolerating `rel="previous"` and refusing loops,
@@ -37,10 +37,13 @@ or carry credentials.
   continuation is verified against local fixtures; interoperability against a
   single-page third-party DSP 2025-1 connector is verified separately.
 
+Use a DSP origin for connectors. A DCAT service declaring the DSP profile
+(`https://w3id.org/dspace/2025/1`) cannot be indexed as an ordinary API.
+
 Upgrade every runtime and index reader before deploying a package built with
 `dcat-jsonld` or `dsp-2025-1` origins. Older readers refuse the updated index
-schema. Keep the previous complete package directory and `package.expectedDigest`
-pin for rollback.
+schema. Retain only still-approved rollback packages. Keep their digest pins
+under separate deployment control.
 
 ## Public HTTP surface
 
@@ -87,11 +90,16 @@ keep their exact v1 `catalogRevision`.
    posture rules, and that the unfiltered full catalogue fits
    `limits.maximumResultRecords` and `limits.maximumResponseBytes` before
    binding the listener.
-4. To withdraw an origin, set `enabled: false` (or remove it from
-   `origins.yaml`), package into a fresh output directory, update `runtime.yaml`,
-   and restart.
-5. To roll back, point `package.root` and `package.expectedDigest` back at the
-   previous immutable package directory and restart `discovery`.
+4. On withdrawal, retire every deployment and rollback pin containing the
+   listing. Disable the origin with `enabled: false`, rebuild, pin and restart
+   every replica immediately. Take affected replicas offline until a verified
+   replacement is ready. Check the listing is gone and clear any cached copies.
+   The provider revokes access separately.
+5. Roll back only to a package still approved for all its contents. Set
+   `package.expectedDigest` from the current deployment approvals, verify the
+   selected `package.root` as in step 3, then restart. Never restore an archived
+   pin alongside its package. Discovery checks integrity but cannot detect
+   that an operator restored both withdrawn bytes and their old pin.
 
 ## Clients, profiles, and development
 

@@ -633,14 +633,6 @@ fn check_origins(
                  whitespace, or control character",
                 "Write an https catalog URL with no query or fragment, or, for an HTTP loopback origin, declare development with REGISTRY_STACK_POSTURE=development or --posture development.",
             ));
-        } else if origin.profile == OriginProfile::Dsp2025_1 && parsed_url.path() != "/" {
-            findings.push(error_at(
-                document,
-                "discovery.origins.dsp-root-has-path",
-                &url_pointer,
-                "a dsp-2025-1 catalogUrl must be the connector origin root without a path",
-                "Put only the origin (scheme, host, and optional port) in catalogUrl, and put the protocol path in dsp.path.",
-            ));
         } else if let Some(first) = urls.get(origin.catalog_url.as_str()) {
             let mut diagnostic = error_at(
                 document,
@@ -780,7 +772,8 @@ fn check_origins(
                         "discovery.origins.invalid-dsp-path",
                         &format!("{dsp_pointer}/path"),
                         "dsp.path must start with `/`, stay within 1024 characters, and contain \
-                         no `.` or `..` segments, `//`, `?`, `#`, whitespace, or control characters",
+                         no `.` or `..` segments (including encoded dots), backslashes, `//`, `?`, `#`, \
+                         whitespace, or control characters",
                         "Write the connector's protocol base path starting with `/`, such as `/protocol`.",
                     ));
                 }
@@ -886,7 +879,14 @@ pub fn valid_dsp_path(path: &str) -> bool {
         && !path
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '?' || ch == '#')
-        && !path.split('/').any(|seg| seg == "." || seg == "..")
+        // URL path normalization must not remove the approved connector root.
+        && !path.contains('\\')
+        && !path.split('/').any(|segment| {
+            matches!(
+                segment.to_ascii_lowercase().as_str(),
+                "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
+            )
+        })
 }
 
 /// Where a mapping's identity was first written, for duplicate notes.
@@ -2198,12 +2198,18 @@ origins:
             "https://connector.example",
             "https://connector.example/protocol",
         );
-        assert_eq!(
-            codes(&refusal(project(&with_path, &[]).path())),
-            ["discovery.origins.dsp-root-has-path"]
-        );
+        check_project(project(&with_path, &[]).path(), PRODUCTION)
+            .expect("the connector root may include a path prefix");
 
-        for bad_path in ["protocol", "/a//b", "/a/../b", "/a?x=1", "/a#b"] {
+        for bad_path in [
+            "protocol",
+            "/a//b",
+            "/a/../b",
+            "/%2e%2e/b",
+            "/a\\b",
+            "/a?x=1",
+            "/a#b",
+        ] {
             let bad = valid.replace("/protocol/v1", bad_path);
             assert_eq!(
                 codes(&refusal(project(&bad, &[]).path())),

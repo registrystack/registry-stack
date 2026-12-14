@@ -76,8 +76,8 @@ pub enum BuildError {
     #[error("an operator-approved OpenAPI contract could not be matched, fetched, or validated")]
     Contract,
     #[error(
-        "an approved DSP 2025-1 origin did not announce a unique matching 2025-1 HTTPS protocol \
-         entry at /.well-known/dspace-version"
+        "an approved DSP origin must announce one matching 2025-1 HTTPS protocol entry at \
+         <root>/.well-known/dspace-version and use a consistent connector version"
     )]
     DspVersionMismatch,
     #[error(

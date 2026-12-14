@@ -45,7 +45,7 @@ pub enum OpenApiError {
     InvalidDocument,
     #[error("OpenAPI documents must be self-contained; external $ref references are not allowed.")]
     ExternalReference,
-    #[error("Every local $ref in the OpenAPI document must resolve cleanly inside the document without cycles or path-item indirection.")]
+    #[error("Define named security schemes in components.securitySchemes and resolve every local $ref inside the document without cycles or path-item indirection.")]
     UnresolvedReference,
     #[error("Set an unambiguous HTTPS server URL without server variables, credentials, query, fragment, or empty path segments (HTTP is allowed only on localhost, 127.0.0.1, or [::1]).")]
     InvalidServer,
@@ -112,6 +112,10 @@ pub fn extract_public_openapi(
     let mut seen_paths = BTreeSet::new();
     let mut seen_ids = BTreeSet::new();
     let mut operations = Vec::new();
+    let mut security_schemes = BTreeSet::new();
+    if let Some(security) = document.get("security") {
+        collect_security_scheme_names(security, &mut security_schemes)?;
+    }
 
     for (path, item) in paths {
         if path.starts_with("x-") {
@@ -143,6 +147,9 @@ pub fn extract_public_openapi(
                 return Err(OpenApiError::UnresolvedReference);
             }
             check_server_override(op_map.get("servers"), &contract_iri, &resolved_server_url)?;
+            if let Some(security) = op_map.get("security") {
+                collect_security_scheme_names(security, &mut security_schemes)?;
+            }
 
             let operation_id = match op_map.get("operationId") {
                 Some(id_value) => {
@@ -177,6 +184,13 @@ pub fn extract_public_openapi(
 
     if operations.is_empty() {
         return Err(OpenApiError::InvalidDocument);
+    }
+    let declared_schemes = &document["components"]["securitySchemes"];
+    if security_schemes
+        .iter()
+        .any(|name| !declared_schemes[name].is_object())
+    {
+        return Err(OpenApiError::UnresolvedReference);
     }
 
     operations.sort_by(|left, right| {
@@ -329,6 +343,11 @@ pub fn select_public_openapi(
         }
 
         if !selected_item.is_empty() {
+            if server_url_override.is_none() {
+                if let Some(servers) = item.get("servers") {
+                    selected_item.insert("servers".to_owned(), servers.clone());
+                }
+            }
             if let Some(parameters) = item.get("parameters") {
                 selected_item.insert(
                     "parameters".to_owned(),
@@ -745,24 +764,29 @@ fn parse_component_ref(reference: &str) -> Result<Option<(String, String)>, Open
     )))
 }
 
-fn strip_examples(value: Value, in_property_map: bool) -> Value {
+fn strip_examples(value: Value, in_name_map: bool) -> Value {
     match value {
         Value::Object(map) => {
             let mut cleaned = Map::new();
             for (key, child) in map {
-                if !in_property_map && matches!(key.as_str(), "example" | "examples") {
+                if !in_name_map && matches!(key.as_str(), "example" | "examples") {
                     continue;
                 }
-                let child_is_property_map =
-                    !in_property_map && matches!(key.as_str(), "properties" | "patternProperties");
-                cleaned.insert(key, strip_examples(child, child_is_property_map));
+                // Scheme names inside security requirements and OAuth scope names
+                // are data, just like schema property names.
+                let child_is_name_map = !in_name_map
+                    && matches!(
+                        key.as_str(),
+                        "properties" | "patternProperties" | "security" | "scopes"
+                    );
+                cleaned.insert(key, strip_examples(child, child_is_name_map));
             }
             Value::Object(cleaned)
         }
         Value::Array(items) => Value::Array(
             items
                 .into_iter()
-                .map(|item| strip_examples(item, false))
+                .map(|item| strip_examples(item, in_name_map))
                 .collect(),
         ),
         scalar => scalar,

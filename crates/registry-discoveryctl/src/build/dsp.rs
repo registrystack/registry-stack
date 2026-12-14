@@ -109,16 +109,18 @@ fn normalize_dsp_path(path: &str) -> &str {
     }
 }
 
-fn join_dsp_endpoint(root: &Url, base_path: &str, suffix: &str) -> Result<Url, BuildError> {
-    if !valid_dsp_path(base_path) {
-        return Err(BuildError::DspVersionMismatch);
-    }
-    let prefix = base_path.trim_end_matches('/');
+fn append_dsp_path(root: &Url, suffix: &str) -> Url {
+    let prefix = root.path().trim_end_matches('/');
     let mut url = root.clone();
     url.set_query(None);
     url.set_fragment(None);
     url.set_path(&format!("{prefix}{suffix}"));
-    Ok(url)
+    url
+}
+
+struct DspEndpoints {
+    base: Url,
+    incompatible_paths: BTreeSet<String>,
 }
 
 fn root_origin_key(url: &Url) -> Option<(&str, &str, u16)> {
@@ -139,14 +141,11 @@ async fn resolve_dsp_base(
     root: &Url,
     dsp: &DspOriginConfig,
     fetch: &FetchContext<'_>,
-) -> Result<String, BuildError> {
+) -> Result<DspEndpoints, BuildError> {
     if !valid_dsp_path(&dsp.path) {
         return Err(BuildError::DspVersionMismatch);
     }
-    let mut well_known = root.clone();
-    well_known.set_query(None);
-    well_known.set_fragment(None);
-    well_known.set_path("/.well-known/dspace-version");
+    let well_known = append_dsp_path(root, "/.well-known/dspace-version");
 
     let response = send_get(&well_known, JSON_ACCEPT, fetch, MAX_DSP_RESPONSE_BYTES).await?;
     if matches!(
@@ -163,27 +162,42 @@ async fn resolve_dsp_base(
     if !validate_version_response(&value) {
         return Err(BuildError::DspVersionMismatch);
     }
-    select_protocol_version(&value, dsp)
+    select_protocol_version(root, &value, dsp)
 }
 
-fn select_protocol_version(value: &Value, dsp: &DspOriginConfig) -> Result<String, BuildError> {
+fn select_protocol_version(
+    root: &Url,
+    value: &Value,
+    dsp: &DspOriginConfig,
+) -> Result<DspEndpoints, BuildError> {
     let expected_path = normalize_dsp_path(&dsp.path);
     let versions = value["protocolVersions"]
         .as_array()
         .ok_or(BuildError::DspVersionMismatch)?;
-    let mut matched = Vec::new();
+    let mut matched = None;
+    let mut supported_paths = BTreeSet::new();
+    let mut incompatible_paths = BTreeSet::new();
     for entry in versions {
-        if entry.get("version").and_then(Value::as_str) != Some(DSP_WIRE_VERSION)
-            || entry.get("binding").and_then(Value::as_str) != Some("HTTPS")
-        {
+        if entry.get("binding").and_then(Value::as_str) != Some("HTTPS") {
             continue;
         }
         let Some(path) = entry.get("path").and_then(Value::as_str) else {
             continue;
         };
+        let supported = entry.get("version").and_then(Value::as_str) == Some(DSP_WIRE_VERSION);
         if !valid_dsp_path(path) {
+            if !supported {
+                continue;
+            }
             return Err(BuildError::DspVersionMismatch);
         }
+        let endpoint = append_dsp_path(root, path);
+        let endpoint_path = normalize_dsp_path(endpoint.path()).to_owned();
+        if !supported {
+            incompatible_paths.insert(endpoint_path);
+            continue;
+        }
+        supported_paths.insert(endpoint_path);
         if normalize_dsp_path(path) != expected_path {
             continue;
         }
@@ -192,12 +206,15 @@ fn select_protocol_version(value: &Value, dsp: &DspOriginConfig) -> Result<Strin
                 continue;
             }
         }
-        matched.push(path.to_owned());
+        if matched.replace(endpoint).is_some() {
+            return Err(BuildError::DspVersionMismatch);
+        }
     }
-    if matched.len() != 1 {
-        return Err(BuildError::DspVersionMismatch);
-    }
-    Ok(matched.remove(0))
+    incompatible_paths.retain(|path| !supported_paths.contains(path));
+    Ok(DspEndpoints {
+        base: matched.ok_or(BuildError::DspVersionMismatch)?,
+        incompatible_paths,
+    })
 }
 
 fn validate_single_json_content_type(headers: &HeaderMap) -> Result<(), BuildError> {
@@ -399,6 +416,7 @@ fn extract_connector(
     base_iri: &Iri<String>,
     graph: &ExpandedGraph,
     policy: &FetchUrlPolicy,
+    endpoints: &DspEndpoints,
 ) -> Result<(String, ConnectorMeta), BuildError> {
     let raw_id = service_obj
         .get("@id")
@@ -412,6 +430,14 @@ fn extract_connector(
         .filter(|url| valid_public_url(url))
         .ok_or(BuildError::Description)?;
     let parsed_endpoint = Url::parse(endpoint_url).map_err(|_| BuildError::Description)?;
+    // A connector may publish a different host. Preserve its exact URL, but
+    // reject paths advertised exclusively for a different wire version.
+    if endpoints
+        .incompatible_paths
+        .contains(normalize_dsp_path(parsed_endpoint.path()))
+    {
+        return Err(BuildError::DspVersionMismatch);
+    }
     if !policy.allow_localhost
         && (parsed_endpoint.scheme() != "https"
             || parsed_endpoint
@@ -501,17 +527,17 @@ fn check_offers(
             .and_then(Value::as_str)
             .filter(|id| valid_identifier(id))
             .ok_or(BuildError::Description)?;
-        if let Ok(offer_iri) = resolve_iri(base_iri, offer_id) {
-            if graph.has_predicate(&offer_iri, ODRL_TARGET) {
-                return Err(BuildError::Description);
-            }
+        // Relative and absolute spellings can identify the same offer, even
+        // when the two enclosing datasets came from different pages.
+        let offer_iri = resolve_iri(base_iri, offer_id)?;
+        if graph.has_predicate(&offer_iri, ODRL_TARGET) {
+            return Err(BuildError::Description);
         }
-        if let Some(existing_dataset) = offer_ids_by_dataset.get(offer_id) {
-            if existing_dataset != dataset_id {
-                return Err(BuildError::Description);
-            }
-        } else {
-            offer_ids_by_dataset.insert(offer_id.to_owned(), dataset_id.to_owned());
+        let owner = offer_ids_by_dataset
+            .entry(offer_iri)
+            .or_insert_with(|| dataset_id.to_owned());
+        if owner != dataset_id {
+            return Err(BuildError::Description);
         }
     }
     Ok(())
@@ -521,6 +547,7 @@ struct CatalogAccumulator<'a> {
     origin_id: &'a str,
     origin_url: &'a str,
     policy: &'a FetchUrlPolicy,
+    endpoints: &'a DspEndpoints,
     participant_id: Option<String>,
     connectors_by_iri: BTreeMap<String, ConnectorMeta>,
     datasets: Vec<DspDatasetRecord>,
@@ -570,8 +597,14 @@ impl CatalogAccumulator<'_> {
         let mut by_raw_id = BTreeMap::new();
         let mut by_iri = BTreeMap::new();
         for service_obj in services {
-            let (raw_id, meta) =
-                extract_connector(service_obj, self.origin_id, &base_iri, &graph, self.policy)?;
+            let (raw_id, meta) = extract_connector(
+                service_obj,
+                self.origin_id,
+                &base_iri,
+                &graph,
+                self.policy,
+                self.endpoints,
+            )?;
             by_raw_id.insert(raw_id, (meta.service_iri.clone(), meta.record_id.clone()));
             by_iri.insert(meta.service_iri.clone(), meta.record_id.clone());
             self.register_connector(meta)?;
@@ -723,8 +756,14 @@ impl CatalogAccumulator<'_> {
                 }
             }
             Some(inline @ Value::Object(_)) => {
-                let (_, meta) =
-                    extract_connector(inline, self.origin_id, base_iri, graph, self.policy)?;
+                let (_, meta) = extract_connector(
+                    inline,
+                    self.origin_id,
+                    base_iri,
+                    graph,
+                    self.policy,
+                    self.endpoints,
+                )?;
                 let pair = (meta.service_iri.clone(), meta.record_id.clone());
                 self.register_connector(meta)?;
                 pair
@@ -752,8 +791,9 @@ pub(super) async fn collect(
         .as_ref()
         .ok_or(BuildError::DspVersionMismatch)?;
     let root = approved.catalog_url.to_url();
-    let base_path = resolve_dsp_base(&root, dsp, fetch).await?;
-    let mut current_url = join_dsp_endpoint(&root, &base_path, "/catalog/request")?;
+    let endpoints = resolve_dsp_base(&root, dsp, fetch).await?;
+    let catalog_url = append_dsp_path(&endpoints.base, "/catalog/request");
+    let mut current_url = catalog_url.clone();
     let request_body = catalog_request_body();
 
     let mut visited_urls = BTreeSet::new();
@@ -762,6 +802,7 @@ pub(super) async fn collect(
         origin_id: approved.id.as_str(),
         origin_url: approved.catalog_url.as_str(),
         policy: fetch.policy,
+        endpoints: &endpoints,
         participant_id: None,
         connectors_by_iri: BTreeMap::new(),
         datasets: Vec::new(),
@@ -793,7 +834,9 @@ pub(super) async fn collect(
         }
         validate_single_json_content_type(&response.headers)?;
         page_digests.push(sha256_digest(&response.body));
-        acc.process_page(&current_url, &response.body)?;
+        // Continuation URLs are transport state. A fragment-only @id would
+        // otherwise inherit the opaque continuation query in the public graph.
+        acc.process_page(&catalog_url, &response.body)?;
 
         match parse_link_headers(&response.headers)? {
             None => break,
@@ -802,7 +845,7 @@ pub(super) async fn collect(
                     return Err(BuildError::DspPagination);
                 }
                 current_url =
-                    validate_next_url(&current_url, &root, &base_path, &raw_next, &visited_urls)?;
+                    validate_next_url(&current_url, &endpoints.base, &raw_next, &visited_urls)?;
             }
         }
     }
@@ -889,9 +932,6 @@ pub async fn fetch_dsp_dataset(
         return Err(BuildError::Description);
     }
     let root = Url::parse(root_url).map_err(|_| BuildError::Description)?;
-    if root.path() != "/" {
-        return Err(BuildError::Description);
-    }
     let policy = match declared.posture {
         Posture::Production => FetchUrlPolicy::strict(),
         Posture::Development => FetchUrlPolicy::https_or_loopback(),
@@ -909,13 +949,9 @@ pub async fn fetch_dsp_dataset(
         dns_timeout: DNS_TIMEOUT,
         fetch_timeout: FETCH_TIMEOUT,
     };
-    let base_path = resolve_dsp_base(&root, dsp, &fetch).await?;
+    let endpoints = resolve_dsp_base(&root, dsp, &fetch).await?;
     let encoded_id = encode_path_segment(dataset_id);
-    let dataset_url = join_dsp_endpoint(
-        &root,
-        &base_path,
-        &format!("/catalog/datasets/{encoded_id}"),
-    )?;
+    let dataset_url = append_dsp_path(&endpoints.base, &format!("/catalog/datasets/{encoded_id}"));
 
     let response = send_get(&dataset_url, JSON_ACCEPT, &fetch, MAX_DSP_RESPONSE_BYTES).await?;
     if matches!(
@@ -931,7 +967,13 @@ pub async fn fetch_dsp_dataset(
         return Err(BuildError::Description);
     }
     validate_single_json_content_type(&response.headers)?;
-    parse_verified_dataset(&dataset_url, &response.body, dataset_id, &policy)
+    parse_verified_dataset(
+        &dataset_url,
+        &response.body,
+        dataset_id,
+        &policy,
+        &endpoints,
+    )
 }
 
 fn parse_verified_dataset(
@@ -939,6 +981,7 @@ fn parse_verified_dataset(
     body: &[u8],
     expected_dataset_id: &str,
     policy: &FetchUrlPolicy,
+    endpoints: &DspEndpoints,
 ) -> Result<FetchedDspDataset, BuildError> {
     let value = parse_json_strict(body).map_err(|_| BuildError::Description)?;
     verify_dsp_contexts(&value)?;
@@ -1001,7 +1044,7 @@ fn parse_verified_dataset(
             }
             Some(inline @ Value::Object(_)) => {
                 let (_, meta) =
-                    extract_connector(inline, "dsp-dataset", &base_iri, &graph, policy)?;
+                    extract_connector(inline, "dsp-dataset", &base_iri, &graph, policy, endpoints)?;
                 (meta.service_iri, Some(meta.endpoint_url))
             }
             _ => return Err(BuildError::Description),
@@ -1238,8 +1281,7 @@ fn is_token_char(byte: u8) -> bool {
 
 fn validate_next_url(
     current_url: &Url,
-    root: &Url,
-    base_path: &str,
+    base: &Url,
     raw_next: &str,
     visited: &BTreeSet<String>,
 ) -> Result<Url, BuildError> {
@@ -1249,10 +1291,10 @@ fn validate_next_url(
     if next.fragment().is_some() || !next.username().is_empty() || next.password().is_some() {
         return Err(BuildError::DspPagination);
     }
-    if root_origin_key(&next) != root_origin_key(root) {
+    if root_origin_key(&next) != root_origin_key(base) {
         return Err(BuildError::DspPagination);
     }
-    let prefix = base_path.trim_end_matches('/');
+    let prefix = base.path().trim_end_matches('/');
     let catalog_path = format!("{prefix}/catalog");
     let catalog_request_path = format!("{prefix}/catalog/request");
     if next.path() != catalog_path && next.path() != catalog_request_path {
@@ -1267,6 +1309,42 @@ fn validate_next_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_selection_distinguishes_services_and_rejects_only_incompatible_paths() {
+        let root = Url::parse("https://connector.example/exchange").unwrap();
+        let versions = json!({"protocolVersions": [
+            {"version": "2024-1", "path": "/legacy", "binding": "HTTPS"},
+            {"version": "2024-1", "path": "/shared", "binding": "HTTPS"},
+            {"version": "2025-1", "path": "/shared/", "binding": "HTTPS", "serviceId": "urn:a"},
+            {"version": "2025-1", "path": "/shared", "binding": "HTTPS", "serviceId": "urn:b"}
+        ]});
+        let mut dsp = DspOriginConfig {
+            path: "/shared".into(),
+            service_id: None,
+        };
+        assert!(matches!(
+            select_protocol_version(&root, &versions, &dsp),
+            Err(BuildError::DspVersionMismatch)
+        ));
+        dsp.service_id = Some("urn:b".into());
+        let endpoints = select_protocol_version(&root, &versions, &dsp).unwrap();
+        assert_eq!(endpoints.base.path(), "/exchange/shared");
+        assert_eq!(
+            endpoints.incompatible_paths,
+            BTreeSet::from(["/exchange/legacy".to_owned()])
+        );
+        let current = append_dsp_path(&endpoints.base, "/catalog/request");
+        let visited = BTreeSet::from([current.to_string()]);
+        assert!(validate_next_url(&current, &endpoints.base, "?page=2", &visited).is_ok());
+        assert!(validate_next_url(
+            &current,
+            &endpoints.base,
+            "/shared/catalog/request?page=2",
+            &visited
+        )
+        .is_err());
+    }
 
     #[test]
     fn link_header_parser_supports_rfc8288_and_refuses_conflicts_or_malformed_values() {
@@ -1334,15 +1412,14 @@ mod tests {
 
     #[test]
     fn next_url_validation_confines_pagination_to_origin_and_catalog_paths() {
-        let root = Url::parse("https://connector.example").unwrap();
+        let base = Url::parse("https://connector.example/protocol").unwrap();
         let current = Url::parse("https://connector.example/protocol/catalog/request").unwrap();
         let mut visited = BTreeSet::new();
         visited.insert(current.as_str().to_owned());
 
         let ok = validate_next_url(
             &current,
-            &root,
-            "/protocol",
+            &base,
             "/protocol/catalog/request?cursor=abc",
             &visited,
         )
@@ -1353,8 +1430,7 @@ mod tests {
         );
         assert!(validate_next_url(
             &current,
-            &root,
-            "/protocol",
+            &base,
             "/protocol/catalog?continuationToken=xyz",
             &visited,
         )
@@ -1371,7 +1447,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    validate_next_url(&current, &root, "/protocol", bad, &visited),
+                    validate_next_url(&current, &base, bad, &visited),
                     Err(BuildError::DspPagination)
                 ),
                 "{bad}"

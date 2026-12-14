@@ -238,8 +238,9 @@ application profile.
 It writes `policies.jsonld` and `policies/<dataset-id>.jsonld` only when at least one dataset
 declares `policy`. When present, `index.json` adds `policies` and `policy_documents`, and
 `.well-known/api-catalog` adds a `policies` link.
-On re-publish into an existing directory, `publish` removes stale `policies.jsonld` and
-`policies/*.jsonld` files when no dataset declares a policy.
+Publish into a fresh staging directory and replace the complete publication after review.
+When no dataset declares a policy, in-place publication cleans up `policies.jsonld` and
+`policies/*.jsonld` but can leave older profile outputs containing obsolete offers.
 `publish` always writes two well-known documents under `.well-known/` too:
 `api-catalog` (a linkset of the published artifact URLs) and `registry-manifest.json` (schema
 `registry-manifest-discovery/v1`, which points to `/metadata/index.json` and the main artifacts).
