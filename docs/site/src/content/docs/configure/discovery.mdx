@@ -262,11 +262,22 @@ profiles: W3C DCAT 3 JSON-LD (`dcat-jsonld`) and Eclipse Dataspace Protocol `202
 (`dsp-2025-1`).
 
 A `dcat-jsonld` origin works with `dcat.jsonld` from a
-[Registry Manifest bundle](../../products/registry-manifest/validate-and-render/) or with any
-independent W3C DCAT 3 publisher. It requires no Registry Manifest file, no Registry Stack
-vocabulary, no `participantId`, and no `description`. Discovery never invents a `participantId`
-for a DCAT origin. Discovery lists every DCAT and DSP origin on `/v1/participants`, even when
-that origin publishes zero services.
+[Registry Manifest bundle](../../products/registry-manifest/validate-and-render/) or an independent
+publisher that uses the following subset of DCAT 3 JSON-LD. You need no Registry Stack vocabulary.
+
+- Put exactly one `dcat:Catalog` in the default graph. Link each service by IRI with
+  `dcat:service`. Discovery ignores unlinked services and services in named graphs.
+- Give each service a non-empty `dct:title`. The description is optional. Supply at most one
+  `dct:publisher` per catalogue or service. A service publisher takes precedence over the
+  catalogue publisher.
+- Supply at most one `dcat:endpointURL` and one `dcat:endpointDescription` per service.
+  Use IRI nodes such as `{"@id":"https://civil.example.org/api"}` or an equivalent inline
+  context that treats the value as an IRI.
+- Use a DSP origin for a service that declares `https://w3id.org/dspace/2025/1` in
+  `dct:conformsTo`. Packaging fails if you include it as an ordinary DCAT service.
+
+Discovery omits `participantId` for DCAT origins. It lists every DCAT and DSP origin on
+`/v1/participants`, even when that origin publishes zero services.
 
 Anyone who can reach Discovery can read the origin URL, service metadata, and approved operation
 descriptions. Review every public file with the provider before you approve its URL. If you
@@ -299,11 +310,16 @@ URLs with the exact HTTPS addresses you approved.
 ```
 
 The `contracts` list is optional and holds up to 64 entries. Omit it when you do not need
-operation lookup for that origin. To read an approved OpenAPI JSON document from your project
-directory instead of fetching it over HTTP, add `contractFile` beside `url` with a
-project-relative path. Discovery never fetches an unapproved `dcat:endpointDescription`. Every
-`contracts` entry must match at least one service's `dcat:endpointDescription` in that origin,
-and that service must declare `dcat:endpointURL`.
+operation lookup for that origin. Each `url` must match a service's `dcat:endpointDescription`
+in that origin, and that service must declare `dcat:endpointURL`. Discovery never fetches an
+unapproved `dcat:endpointDescription`.
+
+Approving a URL lets each build use the valid OpenAPI document served there at build time.
+The publisher can change it between builds. If you need to review the exact bytes first,
+save the reviewed JSON in the project and set `contractFile` beside `url` to its project-relative
+path. Discovery reads the local file. Check the resulting operations and `openapiDigest`
+before activating the package. A client that pins the digest needs fresh approval when the
+contract bytes change.
 
 Keep the `mappings/` directory even if you leave it empty. Data services and DSP connectors need
 no Evidence mappings.
@@ -395,8 +411,11 @@ origin and protocol base path using `POST` with `CatalogRequestMessage` across u
 (1 MiB per response and 65,536 quads), tolerates `rel="previous"`, and refuses loops or conflicting
 continuation links. Multi-page `POST` continuation is verified with local fixtures. It checks every
 response offline against pinned `2025-1-err2` schemas and JSON-LD 1.1 contexts. It refuses
-connectors that return `401` or `403`. Discovery indexes connector services (`dsp-connector`) and
-dataset distributions, and never persists ODRL offers, policies, or continuation URLs.
+connectors that return `401` or `403`. Discovery indexes the top-level connector services
+(`dsp-connector`) and datasets on each page, including their distributions. It does not
+traverse nested catalogues. Discovery discards ODRL offers, policies and continuation URLs.
+The source digest covers the response bytes, so a changing offer ID can change the digest
+even when the indexed descriptions stay the same.
 
 To fetch and check one exact public dataset from a DSP `2025-1` connector without packaging a
 full index, run `discoveryctl dsp-dataset`:
@@ -526,6 +545,11 @@ serialise as IRI nodes (`@id`). DSP connectors carry `dct:conformsTo` set to
 `https://w3id.org/dspace/2025/1`. DSP dataset named graphs carry `dcat:distribution` entries and
 their referenced connector `dcat:DataService` nodes.
 
+Read the export with an RDF dataset reader that preserves named graphs. To build a second
+Discovery index, configure the original origins. Using this export as a `dcat-jsonld` input
+yields no services because the default graph links records with `dcat:record` and has no
+`dcat:service` links.
+
 The export emits zero ODRL offers or policies, and omits operation lists and origins without
 matching records. It claims no DCAT-AP or BRegDCAT-AP conformance and implements no Dataspace
 Protocol negotiation or transfer. Use the
@@ -613,7 +637,7 @@ overview](../../start/discovery/#what-a-selection-holds-and-what-it-does-not-do)
 | --- | --- | --- |
 | `discoveryctl check` refuses a file | It does not match its closed format | Make the edit each finding names at its line and column |
 | Packaging cannot fetch an origin | The description is unavailable or the URL breaks the fetch policy | Restore the approved publication, then package into a new directory |
-| Packaging refuses a DCAT or DSP origin | Remote `@context`, redirect, size limit, `401` or `403` auth challenge, unmatched contract, or schema error | Check the reported origin ID, inline JSON-LD contexts, match approved contracts, and confirm unauthenticated public access |
+| Packaging refuses a DCAT or DSP origin | Remote `@context`, redirect, size limit, `401` or `403` auth challenge, unmatched contract, or schema error | Check the reported origin ID and the upstream HTTP status without credentials. A missing page, rate limit or server error can also appear as an invalid description. Inline contexts and match approved contracts. |
 | Check or startup refuses full-export bounds | The unfiltered catalogue exceeds `limits.maximumResultRecords` or `limits.maximumResponseBytes` | Raise the runtime limits or reduce indexed origins, then check and restart |
 | Startup reports a digest mismatch | The package is incomplete, changed, or not the pinned one | Deploy the complete pinned package, or update `package.expectedDigest` |
 | Startup reports an older index format | The package predates the v1 index or its header | Remove any Relay origins, configure v1 Evidence publications, then build a fresh package and update the pin |

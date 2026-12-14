@@ -28,13 +28,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and BReg packages in an empty staging directory. Replace the complete
   publication so retired profile files cannot carry forward old offers.
 
-- BREAKING: removed the unreleased pilot's embedded catalog operation list
-  (`render_catalog_with_operations`, `--openapi` and `--operation` flags on
-  `render` and `publish`, and `dataServices` operation counts in publish
-  reports). Publish standard DCAT 3 JSON-LD linking `dcat:endpointDescription`
-  to a self-contained public OpenAPI JSON document projected with
-  `select-openapi` instead.
-
 - Added an offline, bounded DCAT 3 JSON-LD catalog reader
   (`registry_manifest_core::dcat_reader::parse_dcat_catalog`) and
   `registry-manifest validate-dcat <FILE> --document-url <URL> [--format human|json]`
