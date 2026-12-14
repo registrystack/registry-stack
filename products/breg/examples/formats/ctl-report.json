@@ -1624,5 +1624,5 @@
   "profile": "authoring",
   "revision": "sha256:7d066afd2e90003a9ae54cb30b95fbbc85c7eb7f9c348deeae305fd044711f5e",
   "status": "complete",
-  "version": "0.59.0-dev"
+  "version": "0.60.0-dev"
 }

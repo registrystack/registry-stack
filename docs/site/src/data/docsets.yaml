@@ -1,5 +1,5 @@
 current: latest
-released: v0.58.0
+released: v0.59.0
 published_archive_limit: 3
 docsets:
   - id: latest
@@ -51,48 +51,48 @@ docsets:
     label: v0.59.0
     path: /v/0.59.0/
     status: archived
-    availability: candidate
+    availability: released
     source: registry-stack-v0.59.0
     repo_docs_source: monorepo
     published_at: 2026-12-13
-    description: Registry Stack v0.59.0 beta-73 candidate documentation set.
+    description: Released Registry Stack v0.59.0 beta-73 documentation set.
     products:
       registry-stack:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-discovery:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-manifest:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-evidence:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-casework:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-scheduling:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-render:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-messaging:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-breg-services:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-coordinator:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-documents:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
       registry-adapter:
         version: v0.59.0
-        ref: v0.59.0
+        ref: c8d81624248168d0beb1758cbf89cac76bba3887
   - id: v0.58.0
     label: v0.58.0
     path: /v/0.58.0/
