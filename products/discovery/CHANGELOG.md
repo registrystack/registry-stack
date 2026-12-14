@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add public Registry Manifest `catalog.json` origins with the
+  `registry-manifest-catalog/v1` profile. Browse data services alongside
+  Evidence services at `GET /v1/catalog` or export their descriptions as
+  DCAT 3 at `GET /v1/catalog.jsonld`. Existing Evidence origins and clients
+  need no changes. A listing grants no access.
 - BREAKING: Discovery origins, evidence mappings, runtime configuration, and
   packaged indexes now use the `/v1` format IDs. Upgrade Evidence publishers
   so their packages serve `registry-discovery-v1` catalogs, change the

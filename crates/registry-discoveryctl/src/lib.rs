@@ -461,7 +461,7 @@ fn check(
         if let Some(index) = &index {
             body["index"] = json!({
                 "origins": index.origins.len(),
-                "services": index.services.len(),
+                "services": index.services.len() + index.data_services.len(),
                 "mappings": index.mappings.len(),
                 "catalogRevision": index.catalog_revision,
                 "mappingRevision": index.mapping_revision,
@@ -482,7 +482,7 @@ fn check(
                 "valid index origins={} services={} mappings={} catalogRevision={} \
                  mappingRevision={}",
                 index.origins.len(),
-                index.services.len(),
+                index.services.len() + index.data_services.len(),
                 index.mappings.len(),
                 index.catalog_revision,
                 index.mapping_revision

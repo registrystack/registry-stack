@@ -1,6 +1,6 @@
 ---
 title: Registry Discovery overview
-description: What Registry Discovery gives an application looking for an Evidence provider, how its index is curated and identified, what a saved selection holds, what it refuses to decide, and where to start.
+description: Browse public service descriptions in Registry Discovery or find a Registry Evidence provider that meets your application's requirement.
 status: draft
 owner: registry-docs
 source_repos:
@@ -15,13 +15,23 @@ standards_referenced:
   - json-ld
 ---
 
-If an application knows what it must establish about a person but not which institution can
-answer, [Registry Discovery](../../reference/glossary/#registry-discovery) tells it which Evidence
-types meet that requirement and which [Registry Evidence](../../reference/glossary/#evidence-gateway)
-services assert them. An application asks two questions over plain HTTP: what a requirement
-resolves to, and which provider serves each answer. The Discovery namespace of the
-[Registry Stack client](../../reference/client-api/#registry-discovery) does this from Rust,
-Node.js, or Python.
+Use [Registry Discovery](../../reference/glossary/#registry-discovery) when your application needs
+to find a provider. You can browse public service descriptions over HTTP.
+If you need to establish something about a person, Discovery tells you which Evidence types meet your requirement.
+You can then find [Registry Evidence](../../reference/glossary/#evidence-gateway) services that assert those types.
+
+## Choose a search
+
+To find a data service, [browse the catalogue](../../configure/discovery/#add-a-manifest-catalogue).
+It lists services from [Registry Manifest](../../products/registry-manifest/) alongside Evidence
+services. You can share these descriptions with a partner as DCAT 3 JSON-LD.
+
+To match a requirement to an Evidence provider, use the
+[Registry Stack client](../../reference/client-api/#registry-discovery).
+Only Evidence services take part in this search.
+
+{/* Evidence: crates/registry-discoveryctl/tests/manifest_catalog.rs;
+    crates/registry-discovery/openapi.json. */}
 
 ## What an operator maintains
 
@@ -51,8 +61,7 @@ no call.
     products/discovery/contracts/security-invariant-matrix.yaml, sec-provider-public-projection;
     products/discovery/README.md and products/discovery/profile/README.md;
     crates/registry-discovery-profile/src/lib.rs accepts only the Evidence service kind;
-    crates/registry-discovery/src/server.rs, the router serves health, ready, openapi,
-    /v1/services and /v1/evidence-types/resolve with no authentication. */}
+    crates/registry-discovery/src/server.rs, public routes. */}
 
 ## What a requirement resolves to
 
@@ -80,7 +89,7 @@ match and the results are not ranked. When more services match than the configur
 Discovery refuses the search instead of returning a partial list. Each result carries the provider's
 public endpoint and its `originContentDigest`, described below.
 
-Each result is one record: one exact capability of one service, as one approved origin published it.
+Each Evidence result describes one exact capability of one service as one approved origin published it.
 Its `bindingId` is a digest of the service identifier, endpoint, profiles, and Evidence types, and
 its `recordId` is a digest of the origin and the binding. Two origins that describe the same service
 produce two records that never merge, so an application always knows which publication it read.
@@ -151,9 +160,9 @@ shows the commands.
 
 ## When it is not the right product
 
-An application that already knows its provider needs no index. Discovery describes only Registry
-Evidence services. [Registry Manifest](../../products/registry-manifest/) describes a registry's
-datasets and services for catalogues.
+If you already know your provider, you can call it directly.
+To publish a description of your own datasets and services, use
+[Registry Manifest](../../products/registry-manifest/).
 
 ## Where to start
 

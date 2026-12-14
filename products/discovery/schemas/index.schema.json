@@ -13,6 +13,7 @@
     "builtAt": {"type": "string", "format": "date-time", "maxLength": 64},
     "origins": {"type": "array", "maxItems": 1024, "items": {"$ref": "#/$defs/origin"}},
     "services": {"type": "array", "maxItems": 100000, "items": {"$ref": "#/$defs/service"}},
+    "dataServices": {"type": "array", "minItems": 1, "maxItems": 100000, "items": {"$ref": "#/$defs/dataService"}},
     "mappings": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/mapping"}}
   },
   "$defs": {
@@ -67,6 +68,27 @@
         "evidenceTypeIds": {"$ref": "#/$defs/nonEmptyUriSet"},
         "semanticClassIds": {"type": "array", "maxItems": 0},
         "operationFamilyIds": {"type": "array", "maxItems": 0},
+        "originId": {"$ref": "#/$defs/identifier"},
+        "originUrl": {"$ref": "#/$defs/publicUrl"},
+        "originContentDigest": {"$ref": "#/$defs/Digest"},
+        "originFetchedAt": {"type": "string", "format": "date-time", "maxLength": 64}
+      }
+    },
+    "dataService": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recordId", "serviceId", "serviceKind", "title", "description", "publisher", "participantId", "conformsTo", "originId", "originUrl", "originContentDigest", "originFetchedAt"],
+      "properties": {
+        "recordId": {"$ref": "#/$defs/identifier"},
+        "serviceId": {"$ref": "#/$defs/uriIdentifier"},
+        "serviceKind": {"const": "data-service"},
+        "title": {"$ref": "#/$defs/text"},
+        "description": {"anyOf": [{"$ref": "#/$defs/text"}, {"const": ""}]},
+        "publisher": {"$ref": "#/$defs/text"},
+        "participantId": {"$ref": "#/$defs/identifier"},
+        "endpointUrl": {"$ref": "#/$defs/publicUrl"},
+        "endpointDescription": {"$ref": "#/$defs/publicUrl"},
+        "conformsTo": {"$ref": "#/$defs/uriSet"},
         "originId": {"$ref": "#/$defs/identifier"},
         "originUrl": {"$ref": "#/$defs/publicUrl"},
         "originContentDigest": {"$ref": "#/$defs/Digest"},

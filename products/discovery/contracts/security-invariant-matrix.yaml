@@ -7,7 +7,7 @@
       "id": "sec-provider-public-projection",
       "status": "enforced",
       "threat": "Provider generation includes source, authorization, trust, credential, or protected-capability data, or graph merging creates a false cross-capability match.",
-      "enforcementPoint": "Evidence public projection compiler and the current Evidence-only profile parser before packaging.",
+      "enforcementPoint": "Evidence public projection compiler and the closed Evidence profile parser. For operator-approved public Manifest catalogues, discoveryctl selects only data service descriptions, publisher and participant metadata.",
       "requiredNegativeBehavior": "Exclude private fields through the closed public projection; refuse any authored public-projection value that cannot satisfy the current Evidence-only implementation; preserve each exact Evidence capability under a distinct binding identity; refuse historical Relay input without changing the published profile resources.",
       "negativeTest": "private-provider-fields-are-omitted-and-invalid-public-projection-is-refused",
       "binding": {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_excludes_private_configuration_fields"}
@@ -25,7 +25,7 @@
       "id": "sec-profile-parser-confinement",
       "status": "enforced",
       "threat": "A description uses a remote context, duplicate member, unknown field, graph form, import, schema, or shape to change its meaning.",
-      "enforcementPoint": "registry-discovery-profile strict JSON parser and closed Rust model.",
+      "enforcementPoint": "Strict JSON parsing, a closed Evidence publication model and an explicit field list for Manifest data services. Additional Manifest fields are neither indexed nor resolved.",
       "requiredNegativeBehavior": "Refuse before any resolution or secondary I/O.",
       "negativeTest": "unknown-or-remote-context-and-duplicate-members-are-refused",
       "binding": {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "unknown_or_remote_context_is_refused_without_resolution"}

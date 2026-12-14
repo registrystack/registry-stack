@@ -9,6 +9,9 @@
       "testId": "discovery_publication::private_projection_refused",
       "tests": [
         {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_excludes_private_configuration_fields"},
+        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "dcat_keeps_source_identity_and_does_not_offer_access"},
+        {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "manifest_keeps_only_declared_services_and_never_fabricates_an_endpoint"},
+        {"path": "crates/registry-discoveryctl/tests/manifest_catalog.rs", "name": "mixed_catalog_keeps_manifest_records_origin_scoped_and_out_of_evidence"},
         {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_preserves_evidence_type_profile_correlation"},
         {"path": "crates/registry-evidence/src/runtime_tests.rs", "name": "provider_discovery_description_serves_exact_bytes_without_authentication_or_side_effects"}
       ]
@@ -34,6 +37,7 @@
       "testId": "discovery_profile::remote_context_and_duplicate_members_refused",
       "tests": [
         {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "unknown_or_remote_context_is_refused_without_resolution"},
+        {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "manifest_rejects_duplicate_json_members_and_ambiguous_services"},
         {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "duplicate_members_are_refused_before_deserialization"},
         {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "retired_context_and_profile_are_refused_individually"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "retired_profile_media_type_requires_republishing_before_rebuilding"},
@@ -51,6 +55,8 @@
       "testId": "discovery_build::resource_bounds",
       "tests": [
         {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "maximum_description_bytes_are_refused_before_parsing"},
+        {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "manifest_refuses_invalid_profiles_records_and_excessive_collections"},
+        {"path": "crates/registry-discoveryctl/src/build.rs", "name": "record_budget_counts_records_and_projected_bytes_across_origins"},
         {"path": "crates/registry-discoveryctl/tests/schema_contract.rs", "name": "shared_negative_corpus_is_refused_by_both_schema_and_rust"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "oversized_origin_body_leaves_the_previous_output_untouched"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "encoded_origin_body_is_refused_without_replacing_the_output"},
@@ -66,6 +72,7 @@
       "testId": "discovery_index::origin_records_isolated",
       "tests": [
         {"path": "crates/registry-discovery/src/model.rs", "name": "records_from_distinct_origins_never_merge"},
+        {"path": "crates/registry-discoveryctl/tests/manifest_catalog.rs", "name": "mixed_catalog_keeps_manifest_records_origin_scoped_and_out_of_evidence"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "identical_claimed_service_ids_from_distinct_origins_remain_separate"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "duplicate_binding_within_one_origin_is_refused_without_replacing_the_output"}
       ]
@@ -96,7 +103,8 @@
         {"path": "crates/registry-discovery/src/startup.rs", "name": "startup_refuses_a_hash_covered_non_index_file_by_name"},
         {"path": "crates/registry-discovery/src/startup.rs", "name": "exact_consumed_index_bytes_remain_bound_to_the_verified_package"},
         {"path": "crates/registry-discovery/tests/http_journey.rs", "name": "verified_package_startup_serves_the_packaged_index_through_the_real_router"},
-        {"path": "crates/registry-discovery/tests/http_journey.rs", "name": "production_refuses_loopback_package_urls"}
+        {"path": "crates/registry-discovery/tests/http_journey.rs", "name": "production_refuses_loopback_package_urls"},
+        {"path": "crates/registry-discovery/tests/http_journey.rs", "name": "production_refuses_manifest_loopback_endpoints_even_for_a_public_origin"}
       ]
     },
     {

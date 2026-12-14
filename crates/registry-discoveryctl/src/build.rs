@@ -5,10 +5,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use registry_discovery::{
-    canonical_index_bytes, catalog_revision, mapping_revision, record_index_posture,
-    validate_index, CompiledEvidenceMapping, DiscoveryIndex, EvidenceTypeAlternative,
-    OriginSummary, ServiceRecord, INDEX_API_VERSION, INDEX_FILE, INDEX_KIND, MAXIMUM_INDEX_BYTES,
-    MAXIMUM_PACKAGE_BYTES, MAXIMUM_PACKAGE_DEPTH, MAXIMUM_PACKAGE_FILES, PACKAGE_COMMAND,
+    canonical_index_bytes, full_catalog_revision, mapping_revision, record_index_posture,
+    validate_index, CompiledEvidenceMapping, DataServiceRecord, DiscoveryIndex,
+    EvidenceTypeAlternative, OriginSummary, ServiceRecord, INDEX_API_VERSION, INDEX_FILE,
+    INDEX_KIND, MAXIMUM_INDEX_BYTES, MAXIMUM_PACKAGE_BYTES, MAXIMUM_PACKAGE_DEPTH,
+    MAXIMUM_PACKAGE_FILES, MAXIMUM_SERVICES, PACKAGE_COMMAND,
 };
 use registry_platform_config::{
     write_package, DeclaredPosture, PackageError, PackageLimits, Posture, PostureReport,
@@ -23,7 +24,11 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
-use crate::project::{check_project, AuthoredEvidenceMapping, CheckedProject, ProjectError};
+use crate::project::{
+    check_project, AuthoredEvidenceMapping, CheckedProject, OriginProfile, ProjectError,
+};
+
+mod manifest;
 
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -121,10 +126,11 @@ async fn package_project_with_timeouts(
         Posture::Production => FetchUrlPolicy::strict(),
         Posture::Development => FetchUrlPolicy::https_or_loopback(),
     };
-    let (mut origins, mut services) =
+    let (mut origins, mut services, mut data_services) =
         fetch_origins(&checked, declared, &policy, dns_timeout, fetch_timeout).await?;
     origins.sort_by(|left, right| left.origin_id.cmp(&right.origin_id));
     services.sort_by(|left, right| left.record_id.cmp(&right.record_id));
+    data_services.sort_by(|left, right| left.record_id.cmp(&right.record_id));
     let mut mappings = compile_mappings(checked.mappings);
     mappings.sort_by(|left, right| {
         left.requirement_id
@@ -132,7 +138,8 @@ async fn package_project_with_timeouts(
             .then(left.jurisdiction.cmp(&right.jurisdiction))
             .then(left.mapping_id.cmp(&right.mapping_id))
     });
-    let catalog_revision = catalog_revision(&services).map_err(|_| BuildError::Compile)?;
+    let catalog_revision =
+        full_catalog_revision(&services, &data_services).map_err(|_| BuildError::Compile)?;
     let mapping_revision = mapping_revision(&mappings).map_err(|_| BuildError::Compile)?;
     let timestamp = fixed_built_at
         .unwrap_or_else(OffsetDateTime::now_utc)
@@ -147,6 +154,7 @@ async fn package_project_with_timeouts(
         built_at: timestamp,
         origins,
         services,
+        data_services,
         mappings,
     };
     let mut posture = PostureReport::new(declared);
@@ -184,23 +192,62 @@ fn write_index_package(
         .map_err(BuildError::from)
 }
 
+// Account for repeated origin and publisher metadata before collecting
+// records for revision hashing. The complete package is bounded separately.
+struct RecordBudget {
+    records: usize,
+    bytes: u64,
+}
+
+impl Default for RecordBudget {
+    fn default() -> Self {
+        Self {
+            records: MAXIMUM_SERVICES,
+            bytes: MAXIMUM_INDEX_BYTES,
+        }
+    }
+}
+
+impl RecordBudget {
+    fn include(&mut self, record: &(impl serde::Serialize + ?Sized)) -> Result<(), BuildError> {
+        self.records = self.records.checked_sub(1).ok_or(BuildError::Compile)?;
+        let bytes = serde_json::to_vec(record).map_err(|_| BuildError::Compile)?;
+        let len = u64::try_from(bytes.len()).map_err(|_| BuildError::Compile)?;
+        self.bytes = self.bytes.checked_sub(len).ok_or(BuildError::Compile)?;
+        Ok(())
+    }
+}
+
 async fn fetch_origins(
     project: &CheckedProject,
     declared: DeclaredPosture,
     policy: &FetchUrlPolicy,
     dns_timeout: Duration,
     fetch_timeout: Duration,
-) -> Result<(Vec<OriginSummary>, Vec<ServiceRecord>), BuildError> {
+) -> Result<
+    (
+        Vec<OriginSummary>,
+        Vec<ServiceRecord>,
+        Vec<DataServiceRecord>,
+    ),
+    BuildError,
+> {
     let peer_policy = match declared.posture {
         Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
         Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
     };
     let mut origins = Vec::new();
     let mut services = Vec::new();
+    let mut data_services = Vec::new();
+    let mut budget = RecordBudget::default();
     let mut record_ids = BTreeSet::new();
 
     for approved in project.origins.iter().filter(|origin| origin.enabled) {
         let url = approved.catalog_url.to_url();
+        let accept = match approved.profile {
+            OriginProfile::RegistryDiscoveryV1 => registry_discovery_profile::MEDIA_TYPE,
+            OriginProfile::RegistryManifestCatalogV1 => manifest::MEDIA_TYPE,
+        };
         // Named hosts and HTTPS keep their existing DNS admission policy.
         let response = if url.scheme() == "http"
             && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
@@ -208,10 +255,7 @@ async fn fetch_origins(
             let selected = select_destination(&url, None, &[]).map_err(|_| BuildError::Fetch)?;
             validate_selected_fetch(&selected)
                 .map_err(|_| BuildError::Fetch)?
-                .get(
-                    &HeaderValue::from_static(registry_discovery_profile::MEDIA_TYPE),
-                    fetch_timeout,
-                )
+                .get(&HeaderValue::from_static(accept), fetch_timeout)
                 .await
                 .map_err(|_| BuildError::Fetch)?
         } else {
@@ -221,7 +265,7 @@ async fn fetch_origins(
                 .map_err(|_| BuildError::Fetch)?
                 .immediate_get_with_timeout(fetch_timeout)
                 .map_err(|_| BuildError::Fetch)?
-                .header(ACCEPT, registry_discovery_profile::MEDIA_TYPE)
+                .header(ACCEPT, accept)
                 .send()
                 .await
                 .map_err(|_| BuildError::Fetch)?
@@ -240,7 +284,7 @@ async fn fetch_origins(
         {
             return Err(BuildError::Fetch);
         }
-        validate_profile_media_type(response.headers())?;
+        validate_profile_media_type(approved.profile, response.headers())?;
         let bytes = read_bounded(
             response,
             u64::try_from(registry_discovery_profile::MAX_DESCRIPTION_BYTES)
@@ -253,22 +297,26 @@ async fn fetch_origins(
         let fetched_at = OffsetDateTime::now_utc()
             .format(&Rfc3339)
             .map_err(|_| BuildError::Compile)?;
-        let description = registry_discovery_profile::parse_description(&bytes)
-            .map_err(|_| BuildError::Description)?;
-        let content_digest = sha256_digest(&bytes);
-        origins.push(OriginSummary {
+        let origin = OriginSummary {
             origin_id: approved.id.to_string(),
             catalog_url: approved.catalog_url.to_string(),
-            content_digest: content_digest.clone(),
-            fetched_at: fetched_at.clone(),
-        });
+            content_digest: sha256_digest(&bytes),
+            fetched_at,
+        };
+        if approved.profile == OriginProfile::RegistryManifestCatalogV1 {
+            manifest::collect(&bytes, &origin, &mut budget, &mut data_services)?;
+            origins.push(origin);
+            continue;
+        }
+        let description = registry_discovery_profile::parse_description(&bytes)
+            .map_err(|_| BuildError::Description)?;
         for advertised in description.services() {
-            let record_id = record_id(&approved.id, advertised.binding_id())?;
+            let record_id = record_id(&origin.origin_id, "bindingId", advertised.binding_id())?;
             if !record_ids.insert(record_id.clone()) {
                 return Err(BuildError::Compile);
             }
             let roles = advertised.roles();
-            services.push(ServiceRecord {
+            let record = ServiceRecord {
                 record_id,
                 binding_id: advertised.binding_id().to_owned(),
                 service_id: advertised.service_id().to_owned(),
@@ -286,23 +334,37 @@ async fn fetch_origins(
                 evidence_type_ids: advertised.evidence_type_ids().to_vec(),
                 semantic_class_ids: advertised.semantic_class_ids().to_vec(),
                 operation_family_ids: advertised.operation_family_ids().to_vec(),
-                origin_id: approved.id.to_string(),
-                origin_url: approved.catalog_url.to_string(),
-                origin_content_digest: content_digest.clone(),
-                origin_fetched_at: fetched_at.clone(),
-            });
+                origin_id: origin.origin_id.clone(),
+                origin_url: origin.catalog_url.clone(),
+                origin_content_digest: origin.content_digest.clone(),
+                origin_fetched_at: origin.fetched_at.clone(),
+            };
+            budget.include(&record)?;
+            services.push(record);
         }
+        origins.push(origin);
     }
-    Ok((origins, services))
+    Ok((origins, services, data_services))
 }
 
-fn validate_profile_media_type(headers: &reqwest::header::HeaderMap) -> Result<(), BuildError> {
+fn validate_profile_media_type(
+    profile: OriginProfile,
+    headers: &reqwest::header::HeaderMap,
+) -> Result<(), BuildError> {
     const RETIRED_MEDIA_TYPE: &[u8] =
         b"application/ld+json;profile=\"https://registrystack.org/discovery/profile/v1alpha1\"";
     let mut values = headers.get_all(CONTENT_TYPE).iter();
-    match (values.next().map(HeaderValue::as_bytes), values.next()) {
-        (Some(value), None) if value == registry_discovery_profile::MEDIA_TYPE.as_bytes() => Ok(()),
-        (Some(value), None) if value == RETIRED_MEDIA_TYPE => Err(BuildError::RetiredMediaType),
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return Err(BuildError::Fetch);
+    };
+    match profile {
+        OriginProfile::RegistryManifestCatalogV1 if manifest::accepts(value) => Ok(()),
+        OriginProfile::RegistryDiscoveryV1 if value == registry_discovery_profile::MEDIA_TYPE => {
+            Ok(())
+        }
+        OriginProfile::RegistryDiscoveryV1 if value.as_bytes() == RETIRED_MEDIA_TYPE => {
+            Err(BuildError::RetiredMediaType)
+        }
         _ => Err(BuildError::Fetch),
     }
 }
@@ -327,13 +389,13 @@ fn compile_mappings(mappings: Vec<AuthoredEvidenceMapping>) -> Vec<CompiledEvide
         .collect()
 }
 
-fn record_id(origin_id: &str, binding_id: &str) -> Result<String, BuildError> {
+fn record_id(origin_id: &str, member: &str, id: &str) -> Result<String, BuildError> {
     // The hash input keeps the label `originId`, the index member name, so a
     // record id stays the same however the authored origins file spells the
     // origin's key.
     let value = serde_json::json!({
         "originId": origin_id,
-        "bindingId": binding_id,
+        (member): id,
     });
     let bytes = registry_platform_canonical_json::canonicalize_json(&value)
         .map_err(|_| BuildError::Compile)?;
@@ -368,6 +430,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manifest_media_type_only_accepts_one_json_response_with_optional_utf8() {
+        let profile = OriginProfile::RegistryManifestCatalogV1;
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert!(validate_profile_media_type(profile, &headers).is_err());
+        for value in [
+            "application/json",
+            "Application/JSON; charset=UTF-8",
+            "application/json;charset=\"utf-8\"",
+        ] {
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static(value));
+            validate_profile_media_type(profile, &headers).unwrap();
+            assert!(
+                validate_profile_media_type(OriginProfile::RegistryDiscoveryV1, &headers).is_err()
+            );
+        }
+        headers.append(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        assert!(validate_profile_media_type(profile, &headers).is_err());
+        for value in [
+            MEDIA_TYPE,
+            "text/json",
+            "application/json; charset=ascii",
+            "application/json; charset=UTF-8; charset=UTF-8",
+            "application/json; profile=x",
+        ] {
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static(value));
+            assert!(validate_profile_media_type(profile, &headers).is_err());
+        }
+    }
+
+    #[test]
+    fn record_budget_counts_records_and_projected_bytes_across_origins() {
+        let mut budget = RecordBudget {
+            records: 1,
+            bytes: 10,
+        };
+        budget.include("one").unwrap();
+        assert!(matches!(budget.include("two"), Err(BuildError::Compile)));
+        let mut budget = RecordBudget {
+            records: 2,
+            bytes: 9,
+        };
+        budget.include("one").unwrap();
+        assert!(matches!(budget.include("two"), Err(BuildError::Compile)));
+    }
+
+    #[test]
     fn compiled_index_byte_overflow_preserves_the_previous_output() {
         let services = Vec::new();
         let mappings = Vec::new();
@@ -379,6 +487,7 @@ mod tests {
             built_at: "2026-08-14T00:00:00Z".into(),
             origins: Vec::new(),
             services,
+            data_services: Vec::new(),
             mappings,
         };
         let directory = TempDir::new().expect("temporary directory");
@@ -407,6 +516,7 @@ mod tests {
             built_at: "2026-08-14T00:00:00Z".into(),
             origins: Vec::new(),
             services,
+            data_services: Vec::new(),
             mappings,
         };
         let directory = TempDir::new().expect("temporary directory");

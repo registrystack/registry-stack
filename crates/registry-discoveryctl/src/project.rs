@@ -96,6 +96,8 @@ const MAPPING_FORMAT: FormatSpec<'static> = FormatSpec {
 pub enum OriginProfile {
     #[serde(rename = "registry-discovery-v1")]
     RegistryDiscoveryV1,
+    #[serde(rename = "registry-manifest-catalog/v1")]
+    RegistryManifestCatalogV1,
 }
 
 /// The origins the operator approves for one index.

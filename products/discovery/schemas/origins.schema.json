@@ -8,7 +8,8 @@
     "OriginProfile": {
       "description": "The publication profile an approved origin implements.",
       "enum": [
-        "registry-discovery-v1"
+        "registry-discovery-v1",
+        "registry-manifest-catalog/v1"
       ],
       "type": "string"
     },
