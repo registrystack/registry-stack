@@ -137,6 +137,9 @@
 //! affects the membership fixture. DDL and Action fingerprints stay fixed.
 //! The party discovery description covers all non-delegated callers. Its
 //! OpenAPI bytes change only the membership fixture's artifact revision.
+//! The three Action fixtures project Manifest datasets without authored
+//! policies. Omitting the default ODRL offers changes their DCAT bytes and
+//! compiled revisions while preserving SQL and Action fingerprints.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -170,7 +173,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:f76076f28ca52e65761ff6813f41de628ccc06a484e88e6e692dbeb936083d9f",
+        revision: "sha256:ff85e4b88b909788b67edab3bb29de5febc308643dba411c8d1f13ae4902cc19",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -181,7 +184,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:dcb673436d985461fa970ba59b4a367272e3df7f74333c99a885729f1d3534bc",
+        revision: "sha256:e67accdacd8edc233045490a5e1ace42c731117d4bd7e2942bd0c9f1f0f43edd",
     },
     Fixture {
         name: "household-contact-actions",
@@ -192,7 +195,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:204917e177a60d6e9c0b7f15ffa14e6e49b03de438bf5b4c7d94b01faea870c3",
+        revision: "sha256:244973751309c7569e305b8b24b9aeda6e7b75eb592870c7c99ab896f7336bbb",
     },
 ];
 
