@@ -12,15 +12,18 @@ or carry credentials.
 - `registry-discovery-v1`: closed JSON-LD profile for Evidence services. The
   public profile resources are in `profile/`; standards alignment, security
   traceability, and the Definition of Done contract are in `contracts/`.
-- `dcat-jsonld`: standards-based public DCAT 3 JSON-LD catalog (for example,
-  output from `registry-manifest` or any independent DCAT 3 publisher).
-  Discovery parses the RDF graph offline without remote `@context` fetches,
+- `dcat-jsonld`: public DCAT 3 JSON-LD from Manifest or another publisher.
+  Use inline contexts or full IRIs. Link services by IRI from exactly one
+  `dcat:Catalog` in the default graph using `dcat:service`. Each service needs
+  a `dct:title`. Supply at most one `dct:publisher` per catalog or service
+  and at most one IRI each for `dcat:endpointURL` and
+  `dcat:endpointDescription` per service. Discovery reads the graph offline,
   preserves optional descriptions and language tags, keeps empty origins visible
   on `GET /v1/participants`, and never invents a `participantId`. To index
   public operations for a DCAT data service, approve the exact OpenAPI contract
-  URL (and optional project-relative `contractFile`) in the origin's
-  `contracts` list; Discovery never fetches an unapproved
-  `dcat:endpointDescription`.
+  URL in the origin's `contracts` list. With a URL alone, each build reads
+  the current document. To use reviewed bytes, set `contractFile` beside
+  `url` to a project-relative file. Check the package before activation.
 - `dsp-2025-1`: unauthenticated public Eclipse Dataspace Protocol (DSP) 2025-1
   catalog consumer. Set `catalogUrl` to the connector root, including any
   deployment prefix. The `dsp` block names the advertised `path` and optional
@@ -32,8 +35,10 @@ or carry credentials.
   pinned Draft 2019-09 schemas and pinned JSON-LD 1.1 contexts under
   `dsp/2025-1-err2/`, indexes connector `dsp-connector` services and
   `dspDatasets` metadata, and never persists ODRL offers, policies, or
-  continuation URLs. Use `discoveryctl dsp-dataset` to fetch and verify one
-  dataset from `GET <base>/catalog/datasets/{id}`. Multi-page `POST`
+  continuation URLs. Only top-level services and datasets on each page are
+  indexed. Changes to offer IDs can change the response digest. Use
+  `discoveryctl dsp-dataset` to fetch and verify one dataset from
+  `GET <base>/catalog/datasets/{id}`. Multi-page `POST`
   continuation is verified against local fixtures; interoperability against a
   single-page third-party DSP 2025-1 connector is verified separately.
 
@@ -58,7 +63,7 @@ under separate deployment control.
   origins with zero services), keeping identical publisher claims from distinct
   origins separate. Evidence contributes no rows.
 - `GET /v1/operations?recordId=...` lists public operations extracted from an
-  operator-approved OpenAPI contract for one `data-service` record, along with
+  approved OpenAPI source for one `data-service` record, along with
   `contractUrl` and `openapiDigest`. `operationId` is optional. Listing an
   operation grants no access.
 - `GET /v1/catalog.jsonld` exports matching records as a DCAT 3 JSON-LD 1.1
@@ -68,6 +73,9 @@ under separate deployment control.
   distributions and their referenced connector `dcat:DataService` nodes, with
   zero ODRL offers or policies. This export claims no DCAT-AP or BRegDCAT-AP
   conformance and implements no Dataspace Protocol negotiation or transfer.
+  Read it with an RDF dataset reader. To populate another Discovery index,
+  configure the original sources. The export has no default-graph
+  `dcat:service` links for the `dcat-jsonld` reader.
 
 `catalogRevision` covers Evidence services, data services, DSP connectors, DSP
 datasets, origin publisher and participant claims, and approved operation sets

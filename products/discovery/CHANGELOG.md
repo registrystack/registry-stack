@@ -2,29 +2,20 @@
 
 ## Unreleased
 
-- BREAKING: Replace the pilot `registry-manifest-catalog/v1` origin profile
-  with standards-based `dcat-jsonld` (public DCAT 3 JSON-LD catalogs) and
-  `dsp-2025-1` (unauthenticated Eclipse Dataspace Protocol 2025-1 public
-  catalogs). Migration: update Manifest and external DCAT origins to
-  `profile: dcat-jsonld`, move any approved OpenAPI URLs (or project-relative
-  `contractFile` paths) into `origins.<id>.contracts`, and configure DSP 2025-1
-  connectors with `profile: dsp-2025-1` and `dsp: { path: /... }`. Rebuild into
-  a fresh package directory with `discoveryctl package`, update `package.root`
-  and `package.expectedDigest`, and restart `discovery`. To withdraw an origin,
-  disable or remove it in `origins.yaml` and package a fresh directory; to roll
-  back, restore the previous package directory and digest pin.
-- BREAKING: `GET /v1/catalog.jsonld` now exports DCAT 3 Catalogue Records and
-  JSON-LD 1.1 named graphs (`@context` and `@graph`), preserving original
-  service and dataset IRIs while keeping distinct origins isolated under RDF
-  dataset expansion. ODRL offers and policies are never emitted.
-- BREAKING: `GET /v1/catalog` adds `serviceKind=dsp-connector` alongside
-  `evidence` and `data-service`; `DataServiceRecord` makes `description`,
-  `publisher`, and `participantId` optional (omitting `participantId` for DCAT
-  services so absent values never match `participantId=` filters) and adds
-  language tags and `servesDatasets`. `GET /v1/participants` reports every
-  `dcat` and `dsp` origin with `sourceKind`, optional publisher/participant
-  claims, `serviceCount`, and `datasetCount`. `GET /v1/operations` adds
-  `contractUrl` and makes `operationId` optional on `PublicOperation`.
+- Add public DCAT 3 JSON-LD (`dcat-jsonld`) and unauthenticated Eclipse
+  Dataspace Protocol 2025-1 (`dsp-2025-1`) catalog sources. Configure each
+  source in `origins.yaml` and approve OpenAPI sources in its `contracts`
+  list. Upgrade all readers before activating a package with these origins.
+- Add `GET /v1/catalog` to browse Evidence, data services and DSP connectors
+  with language tags and dataset links. Only DSP connectors carry a
+  `participantId`. List DCAT and DSP origins, including those without
+  services, with `GET /v1/participants`.
+- Add `GET /v1/operations` for public operations from approved OpenAPI
+  sources. Each indexed contract has a `contractUrl` and `openapiDigest`.
+  Operations without an `operationId` remain visible.
+- Add `GET /v1/catalog.jsonld` to export DCAT 3 catalogue records with one
+  JSON-LD 1.1 named graph per record. Preserve original service and dataset
+  IRIs, isolate claims from distinct origins and omit ODRL offers and policies.
 - Add `discoveryctl dsp-dataset` to retrieve and verify a single public dataset
   from a DSP 2025-1 connector (`GET <base>/catalog/datasets/{id}`).
 - Verify before activating a package (in `discovery` startup and
