@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
@@ -11,15 +11,18 @@ use registry_manifest_cli::{
     check_metadata_file, check_profiles, command, manifest_digest, metadata_error_diagnostics,
     ReadManifest, CTL_REPORT_API_VERSION, CTL_REPORT_KIND,
 };
-use registry_manifest_core::{
-    canonicalize_json, compile_manifest, is_valid_manifest_id, render_base_dcat,
-    render_breg_dcat_ap, render_catalog_with_operations, render_cpsv_ap,
-    render_dataset_policy_document, render_dcat_profile, render_entity_schema_draft_2020_12,
-    render_evidence_offering, render_evidence_offerings, render_form_schema_draft_2020_12,
-    render_ogc_records_items, render_policy_collection, render_shacl, sha256_uri, CompiledMetadata,
-    OpenApiSelection, MAX_OPENAPI_BYTES,
+use registry_manifest_core::dcat_reader::{
+    parse_dcat_catalog, DcatReadError, MAX_DCAT_INPUT_BYTES,
 };
-use registry_platform_yaml::{Diagnostic, Report};
+use registry_manifest_core::openapi::{select_public_openapi, MAX_OPENAPI_BYTES};
+use registry_manifest_core::{
+    canonicalize_json, compile_manifest, render_base_dcat, render_breg_dcat_ap, render_catalog,
+    render_cpsv_ap, render_dataset_policy_document, render_dcat_profile,
+    render_entity_schema_draft_2020_12, render_evidence_offering, render_evidence_offerings,
+    render_form_schema_draft_2020_12, render_ogc_records_items, render_policy_collection,
+    render_shacl, sha256_uri, CompiledMetadata,
+};
+use registry_platform_yaml::{Diagnostic, Report, Source};
 use serde::Serialize;
 
 /// The command line was incomplete, conflicting, or unsupported.
@@ -117,6 +120,8 @@ fn run(args: &[String]) -> u8 {
     let result = match matches.subcommand() {
         Some(("validate", matches)) => validate_command(matches),
         Some(("validate-profiles", matches)) => validate_profiles_command(matches),
+        Some(("validate-dcat", matches)) => validate_dcat_command(matches),
+        Some(("select-openapi", matches)) => select_openapi_command(matches).map(|()| 0),
         Some(("render", matches)) => render_command(matches).map(|()| 0),
         Some(("publish", matches)) => publish_command(matches).map(|()| 0),
         _ => Err(Failure::Usage("registry-manifest needs a command")),
@@ -141,7 +146,9 @@ fn migration_error(args: &[String]) -> Option<&'static str> {
         Some("publish") if has_option("--out") => {
             Some("publish --out is retired; use --output instead")
         }
-        Some("validate" | "validate-profiles" | "publish") if has_option("--json") => {
+        Some("validate" | "validate-profiles" | "validate-dcat" | "publish")
+            if has_option("--json") =>
+        {
             Some("--json is retired; use --format json instead")
         }
         _ => None,
@@ -238,11 +245,13 @@ fn command_name(args: &[String]) -> &str {
 /// Whether a usage error is reported as JSON: `--format json` was asked of a
 /// command whose `--format` selects the report format.
 fn machine_readable(args: &[String]) -> bool {
-    !matches!(args.first().map(String::as_str), Some("render"))
-        && args.iter().enumerate().any(|(index, arg)| {
-            arg == "--format=json"
-                || (arg == "--format" && args.get(index + 1).map(String::as_str) == Some("json"))
-        })
+    !matches!(
+        args.first().map(String::as_str),
+        Some("render" | "select-openapi")
+    ) && args.iter().enumerate().any(|(index, arg)| {
+        arg == "--format=json"
+            || (arg == "--format" && args.get(index + 1).map(String::as_str) == Some("json"))
+    })
 }
 
 /// The options `validate` and `validate-profiles` share.
@@ -298,30 +307,25 @@ struct CtlReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     output: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    data_services: Option<Vec<ServiceReport<'a>>>,
+    service_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dataset_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publisher_claim: Option<DcatPublisherReport<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_policy_claims: Option<bool>,
     diagnostics: &'a [Diagnostic],
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ServiceReport<'a> {
-    id: &'a str,
-    operation_count: usize,
+struct DcatPublisherReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    openapi_digest: Option<&'a str>,
-}
-
-fn service_reports(catalog: &serde_json::Value) -> Result<Vec<ServiceReport<'_>>, Failure> {
-    value_array(catalog, "data_services")
-        .iter()
-        .map(|service| {
-            Ok(ServiceReport {
-                id: service["id"].as_str().ok_or(Failure::Internal)?,
-                operation_count: value_array(service, "operations").len(),
-                openapi_digest: service["openapi_digest"].as_str(),
-            })
-        })
-        .collect()
+    id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<&'a str>,
 }
 
 impl<'a> CtlReport<'a> {
@@ -343,7 +347,10 @@ impl<'a> CtlReport<'a> {
             source_manifest_digest: None,
             profiles: None,
             output: None,
-            data_services: None,
+            service_count: None,
+            dataset_count: None,
+            publisher_claim: None,
+            has_policy_claims: None,
             diagnostics: report.diagnostics(),
         }
     }
@@ -494,102 +501,173 @@ fn compile(read: &ReadManifest, sentences: Sentences) -> Result<CompiledMetadata
     })
 }
 
-/// Read only files named directly by the publisher. OpenAPI references and
-/// the data service's endpointDescription are never sources of input.
-fn catalog(
-    matches: &ArgMatches,
-    compiled: &CompiledMetadata,
-) -> Result<serde_json::Value, Failure> {
-    const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-    let mut files = BTreeMap::new();
-    for arg in matches.get_many::<String>("openapi").into_iter().flatten() {
-        let (service, file) = arg
-            .split_once('=')
-            .filter(|(service, file)| is_valid_manifest_id(service) && !file.is_empty())
-            .ok_or(Failure::Usage(
-                "Use --openapi SERVICE=FILE with a data service id and a local file.",
-            ))?;
-        let path = Path::new(file);
-        if file.starts_with("//")
-            || file.starts_with(r"\\")
-            || (!path.is_absolute()
-                && file
-                    .split('/')
-                    .next()
-                    .is_some_and(|part| part.contains(':')))
-        {
-            return Err(Failure::Usage("--openapi requires a local file path."));
+/// `validate-dcat`: check one standalone DCAT 3 JSON-LD catalog offline.
+fn validate_dcat_command(matches: &ArgMatches) -> Result<u8, Failure> {
+    let path = match_value(matches, "catalog")?;
+    let document_url = match_value(matches, "document-url")?;
+    let json = matches.get_one::<String>("format").map(String::as_str) == Some("json");
+    let bytes = read_bounded_local_file(path, MAX_DCAT_INPUT_BYTES, "validate-dcat")?;
+    match parse_dcat_catalog(&bytes, document_url) {
+        Ok(catalog) => {
+            if json {
+                let mut report = Report::new(Vec::new());
+                report.set_files_checked(1);
+                let mut written = CtlReport::new("validate-dcat", 0, &report);
+                written.service_count = Some(catalog.services.len());
+                written.dataset_count = Some(catalog.datasets.len());
+                written.publisher_claim =
+                    catalog
+                        .publisher
+                        .as_ref()
+                        .map(|publisher| DcatPublisherReport {
+                            id: publisher.id.as_deref(),
+                            name: publisher.name.as_ref().map(|text| text.value.as_str()),
+                            language: publisher
+                                .name
+                                .as_ref()
+                                .and_then(|text| text.language.as_deref()),
+                        });
+                written.has_policy_claims = Some(catalog.has_policy_claims);
+                write_report(&written)?;
+            } else {
+                println!("DCAT catalog valid: {path}");
+                println!("services: {}", catalog.services.len());
+                println!("datasets: {}", catalog.datasets.len());
+                if let Some(publisher) = catalog.publisher.as_ref() {
+                    let claim = match (publisher.name.as_ref(), publisher.id.as_deref()) {
+                        (Some(name), Some(id)) => format!("{} ({id})", name.value),
+                        (Some(name), None) => name.value.clone(),
+                        (None, Some(id)) => id.to_owned(),
+                        (None, None) => "none".to_owned(),
+                    };
+                    println!("publisher_claim: {claim}");
+                } else {
+                    println!("publisher_claim: none");
+                }
+                println!("has_policy_claims: {}", catalog.has_policy_claims);
+            }
+            Ok(0)
         }
-        if files.insert(service, (path, Vec::new())).is_some() {
-            return Err(Failure::Usage(
-                "Specify --openapi only once per data service.",
-            ));
+        Err(error) => {
+            let mut diagnostic = Diagnostic::error(
+                dcat_error_code(&error),
+                "",
+                error.to_string(),
+                dcat_error_action(&error),
+            );
+            diagnostic.source = Some(Source {
+                file: path.to_owned(),
+                line: None,
+                column: None,
+            });
+            let mut report = Report::new(vec![diagnostic]);
+            report.set_files_checked(1);
+            Err(Failure::Diagnostics {
+                report,
+                exit: 1,
+                sentence: "registry-manifest validate-dcat refused the catalog.",
+            })
         }
     }
-    for arg in matches
+}
+
+fn dcat_error_code(error: &DcatReadError) -> &'static str {
+    match error {
+        DcatReadError::TooLarge => "manifest.dcat.too-large",
+        DcatReadError::InvalidJson => "manifest.dcat.invalid-json",
+        DcatReadError::RemoteContextNotAllowed => "manifest.dcat.remote-context-not-allowed",
+        DcatReadError::UnsupportedBase => "manifest.dcat.unsupported-base",
+        DcatReadError::InvalidJsonLd => "manifest.dcat.invalid-jsonld",
+        DcatReadError::ExpansionBoundExceeded => "manifest.dcat.expansion-bound-exceeded",
+        DcatReadError::MissingOrAmbiguousCatalog => "manifest.dcat.missing-or-ambiguous-catalog",
+        DcatReadError::InvalidCatalogStructure => "manifest.dcat.invalid-catalog-structure",
+        DcatReadError::CollectionBoundExceeded => "manifest.dcat.collection-bound-exceeded",
+        _ => "manifest.dcat.invalid",
+    }
+}
+
+fn dcat_error_action(error: &DcatReadError) -> &'static str {
+    match error {
+        DcatReadError::TooLarge => "Keep the DCAT JSON-LD document within 1 MiB and retry.",
+        DcatReadError::InvalidJson => {
+            "Supply valid duplicate-free JSON within the nesting depth limit and retry."
+        }
+        DcatReadError::RemoteContextNotAllowed => {
+            "Embed every JSON-LD @context inline without remote URLs or @import directives."
+        }
+        DcatReadError::UnsupportedBase => "Use an http, https, or urn document URL and @base IRI.",
+        DcatReadError::InvalidJsonLd => "Correct the JSON-LD syntax or term mappings and retry.",
+        DcatReadError::ExpansionBoundExceeded => {
+            "Reduce the RDF graph size within the 100,000-quad bound and retry."
+        }
+        DcatReadError::MissingOrAmbiguousCatalog => {
+            "Describe exactly one dcat:Catalog resource in the document and retry."
+        }
+        DcatReadError::InvalidCatalogStructure => {
+            "Give each service an IRI and title, keep single endpoint URLs, and retry."
+        }
+        DcatReadError::CollectionBoundExceeded => {
+            "Keep datasets and services within the documented collection limits and retry."
+        }
+        _ => "Correct the DCAT JSON-LD document and retry.",
+    }
+}
+
+/// `select-openapi`: project selected public operations into a self-contained OpenAPI JSON file.
+fn select_openapi_command(matches: &ArgMatches) -> Result<(), Failure> {
+    let file = match_value(matches, "openapi")?;
+    let bytes = read_bounded_local_file(file, MAX_OPENAPI_BYTES, "select-openapi")?;
+    let operation_ids = matches
         .get_many::<String>("operation")
         .into_iter()
         .flatten()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let server = matches.get_one::<String>("server").map(String::as_str);
+    let projected = select_public_openapi(&bytes, &operation_ids, server)
+        .map_err(|error| Failure::Refused(error.to_string()))?;
+    print_json(&projected)
+}
+
+fn read_bounded_local_file(
+    file: &str,
+    max_bytes: usize,
+    command: &'static str,
+) -> Result<Vec<u8>, Failure> {
+    let path = Path::new(file);
+    if file.starts_with("//")
+        || file.starts_with(r"\\")
+        || (!path.is_absolute()
+            && file
+                .split('/')
+                .next()
+                .is_some_and(|part| part.contains(':')))
     {
-        let (service, id) = arg
-            .split_once('=')
-            .filter(|(service, id)| is_valid_manifest_id(service) && !id.is_empty())
-            .ok_or(Failure::Usage(
-                "Use --operation SERVICE=OPERATION_ID with a data service id and an operationId.",
-            ))?;
-        let (_, ids) = files.get_mut(service).ok_or(Failure::Usage(
-            "Supply --openapi for each service named by --operation.",
-        ))?;
-        ids.push(id);
+        return Err(Failure::Usage(match command {
+            "validate-dcat" => "validate-dcat requires a local file path.",
+            _ => "select-openapi requires a local file path.",
+        }));
     }
-    let mut inputs = Vec::new();
-    let mut remaining = MAX_TOTAL_BYTES;
-    for (service, (path, ids)) in files {
-        if ids.is_empty() {
-            return Err(Failure::Usage(
-                "Supply at least one --operation for each service named by --openapi.",
-            ));
-        }
-        if !fs::metadata(path)?.is_file() {
-            return Err(Failure::Usage("--openapi requires a regular local file."));
-        }
-        let mut bytes = Vec::new();
-        let limit = remaining.min(MAX_OPENAPI_BYTES);
-        fs::File::open(path)?
-            .take((limit + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > limit {
-            return Err(Failure::Refused(
-                "Limit --openapi files to 4 MiB each and 16 MiB in total.".into(),
-            ));
-        }
-        remaining -= bytes.len();
-        inputs.push((service, bytes, ids));
+    if !fs::metadata(path)?.is_file() {
+        return Err(Failure::Usage(match command {
+            "validate-dcat" => "validate-dcat requires a regular local file.",
+            _ => "select-openapi requires a regular local file.",
+        }));
     }
-    let selections = inputs
-        .iter()
-        .map(|(service_id, openapi, operation_ids)| OpenApiSelection {
-            service_id,
-            openapi,
-            operation_ids,
-        });
-    render_catalog_with_operations(compiled, selections)
-        .map_err(|error| Failure::Refused(error.to_string()))
+    let mut bytes = Vec::new();
+    let limit = u64::try_from(max_bytes).map_or(u64::MAX, |bound| bound.saturating_add(1));
+    fs::File::open(path)?.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn render_command(matches: &ArgMatches) -> Result<(), Failure> {
     let manifest_path = match_value(matches, "metadata")?;
     let format = match_value(matches, "artifact-format")?;
-    if format != "catalog" && (matches.contains_id("operation") || matches.contains_id("openapi")) {
-        return Err(Failure::Usage(
-            "Use --openapi and --operation only with --artifact-format catalog or publish.",
-        ));
-    }
     let profile = matches.get_one::<String>("profile");
     let read = load_manifest(manifest_path, RENDER)?;
     let compiled = compile(&read, RENDER)?;
     let value = match format {
-        "catalog" => catalog(matches, &compiled)?,
+        "catalog" => render_catalog(&compiled),
         "evidence-offerings" => render_evidence_offerings(&compiled),
         "evidence-offering" => {
             let offering = matches
@@ -600,11 +678,20 @@ fn render_command(matches: &ArgMatches) -> Result<(), Failure> {
         }
         "policies" => render_policy_collection(&compiled),
         "policy" => {
-            let dataset = matches
+            let dataset_id = matches
                 .get_one::<String>("dataset")
                 .ok_or_else(|| "policy render requires --dataset <id>".to_string())?;
-            render_dataset_policy_document(&compiled, dataset)
-                .ok_or_else(|| format!("dataset not found: {dataset}"))?
+            let Some(dataset) = compiled.dataset(dataset_id) else {
+                return Err(format!("dataset not found: {dataset_id}").into());
+            };
+            if dataset.policy.is_none() {
+                return Err(format!(
+                    "dataset declares no policy: {dataset_id}; Registry Manifest does not fabricate default policy terms"
+                )
+                .into());
+            }
+            render_dataset_policy_document(&compiled, dataset_id)
+                .ok_or_else(|| format!("dataset declares no policy: {dataset_id}"))?
         }
         "dcat" => {
             if let Some(profile) = profile.map(String::as_str) {
@@ -653,8 +740,7 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
     let json = matches.get_one::<String>("format").map(String::as_str) == Some("json");
     let read = load_manifest(manifest_path, PUBLISH)?;
     let compiled = compile(&read, PUBLISH)?;
-    let catalog = catalog(matches, &compiled)?;
-    let data_services = service_reports(&catalog)?;
+    let catalog = render_catalog(&compiled);
     let source_digest = manifest_digest(&read).map_err(|diagnostic| {
         let mut report = Report::new(vec![*diagnostic]);
         report.set_files_checked(1);
@@ -673,11 +759,14 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
             prepare_publish_root(&site_root, "metadata.publish.site_root_not_directory")
         })
         .transpose()?;
+    let has_policies = compiled.datasets().any(|dataset| dataset.policy.is_some());
     create_contained_dir_all(&out_root, "schema")?;
     create_contained_dir_all(&out_root, "forms")?;
     create_contained_dir_all(&out_root, "profiles")?;
     create_contained_dir_all(&out_root, "evidence-offerings")?;
-    create_contained_dir_all(&out_root, "policies")?;
+    if has_policies {
+        create_contained_dir_all(&out_root, "policies")?;
+    }
     create_contained_dir_all(&out_root, "ogc-records")?;
 
     copy_contained(&out_root, "metadata.yaml", manifest_path)?;
@@ -687,11 +776,13 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
         "evidence-offerings.json",
         &render_evidence_offerings(&compiled),
     )?;
-    write_json(
-        &out_root,
-        "policies.jsonld",
-        &render_policy_collection(&compiled),
-    )?;
+    if has_policies {
+        write_json(
+            &out_root,
+            "policies.jsonld",
+            &render_policy_collection(&compiled),
+        )?;
+    }
     write_json(&out_root, "dcat.jsonld", &render_base_dcat(&compiled))?;
     let mut dcat_profiles = Vec::new();
     let mut service_catalogues = Vec::new();
@@ -728,24 +819,21 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
 
     let mut schemas = Vec::new();
     let mut policy_documents = Vec::new();
+    let mut written_policy_files = BTreeSet::new();
     for dataset in compiled.datasets() {
-        let policy_filename = format!("{}.jsonld", dataset.dataset_id);
-        let policy =
-            render_dataset_policy_document(&compiled, &dataset.dataset_id).ok_or_else(|| {
-                format!(
-                    "metadata.publish.compiled_renderer_missing: dataset policy for {}",
-                    dataset.dataset_id
-                )
-            })?;
-        write_json(
-            &out_root,
-            PathBuf::from("policies").join(&policy_filename),
-            &policy,
-        )?;
-        policy_documents.push(serde_json::json!({
-            "dataset": dataset.dataset_id,
-            "url": format!("/metadata/policies/{policy_filename}"),
-        }));
+        if let Some(policy) = render_dataset_policy_document(&compiled, &dataset.dataset_id) {
+            let policy_filename = format!("{}.jsonld", dataset.dataset_id);
+            write_json(
+                &out_root,
+                PathBuf::from("policies").join(&policy_filename),
+                &policy,
+            )?;
+            written_policy_files.insert(policy_filename.clone());
+            policy_documents.push(serde_json::json!({
+                "dataset": dataset.dataset_id,
+                "url": format!("/metadata/policies/{policy_filename}"),
+            }));
+        }
 
         let schema_dir = PathBuf::from("schema").join(&dataset.dataset_id);
         create_contained_dir_all(&out_root, &schema_dir)?;
@@ -772,6 +860,7 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
             }));
         }
     }
+    remove_stale_policy_artifacts(&out_root, has_policies.then_some(&written_policy_files))?;
 
     let mut form_schemas = Vec::new();
     for form in compiled.forms() {
@@ -839,7 +928,7 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
         .collect::<Vec<_>>();
     let artifact_digests = collect_artifact_digests(&out_root)?;
     let package_digest = publication_package_digest(&source_digest, &artifact_digests)?;
-    let index = serde_json::json!({
+    let mut index = serde_json::json!({
         "schema_version": "registry-manifest-index/v1",
         "source_manifest_digest": source_digest,
         "package_digest": package_digest,
@@ -848,8 +937,6 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
         "catalog": "/metadata/catalog.json",
         "evidence_offerings": "/metadata/evidence-offerings.json",
         "evidence_offering_documents": evidence_offerings,
-        "policies": "/metadata/policies.jsonld",
-        "policy_documents": policy_documents,
         "dcat": "/metadata/dcat.jsonld",
         "dcat_profiles": dcat_profiles,
         "service_catalogues": service_catalogues,
@@ -860,20 +947,18 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
         "profiles": profiles,
         "application_profiles": application_profiles,
     });
+    if has_policies {
+        index["policies"] = serde_json::json!("/metadata/policies.jsonld");
+        index["policy_documents"] = serde_json::json!(policy_documents);
+    }
     write_json(&out_root, "index.json", &index)?;
     let public_root = site_root.as_ref().unwrap_or(&out_root);
     write_well_known_discovery(public_root, &index)?;
     if json {
         let mut report = Report::new(Vec::new());
-        report.set_files_checked(
-            1 + data_services
-                .iter()
-                .filter(|s| s.openapi_digest.is_some())
-                .count(),
-        );
+        report.set_files_checked(1);
         let mut written = CtlReport::new("publish", 0, &report);
         written.source_manifest_digest = Some(&source_digest);
-        written.data_services = Some(data_services);
         written.output = Some(out_root.root.display().to_string());
         write_report(&written)?;
     } else {
@@ -881,19 +966,44 @@ fn publish_command(matches: &ArgMatches) -> Result<(), Failure> {
             "published metadata artifacts to {}",
             out_root.root.display()
         );
-        for service in data_services {
-            let id = service.id;
-            let count = service.operation_count;
-            if let Some(digest) = service.openapi_digest {
-                let noun = if count == 1 {
-                    "operation"
-                } else {
-                    "operations"
-                };
-                println!("{id}: {count} {noun} (OpenAPI {digest})");
-            } else {
-                println!("{id}: 0 operations");
+    }
+    Ok(())
+}
+
+fn remove_stale_policy_artifacts(
+    out_root: &PublishRoot,
+    keep_policy_files: Option<&BTreeSet<String>>,
+) -> Result<(), Failure> {
+    if keep_policy_files.is_none() {
+        let collection_path = contained_path(out_root, "policies.jsonld")?;
+        reject_existing_symlink_components(out_root, Path::new("policies.jsonld"))?;
+        if collection_path.is_file() {
+            fs::remove_file(collection_path)?;
+        }
+    }
+    let policies_dir = contained_path(out_root, "policies")?;
+    reject_existing_symlink_components(out_root, Path::new("policies"))?;
+    if policies_dir.is_dir() {
+        for entry in fs::read_dir(&policies_dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let relative = PathBuf::from("policies").join(&name);
+            reject_existing_symlink_components(out_root, &relative)?;
+            if entry.file_type()?.is_file() {
+                let keep = name.to_str().is_some_and(|file_name| {
+                    keep_policy_files.is_some_and(|set| set.contains(file_name))
+                });
+                if !keep
+                    && name
+                        .to_str()
+                        .is_some_and(|file_name| file_name.ends_with(".jsonld"))
+                {
+                    fs::remove_file(entry.path())?;
+                }
             }
+        }
+        if keep_policy_files.is_none() && fs::read_dir(&policies_dir)?.next().is_none() {
+            fs::remove_dir(&policies_dir)?;
         }
     }
     Ok(())

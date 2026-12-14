@@ -35,21 +35,30 @@ out of both the manifest and the catalogue, relationship edges included.
 - `validate` checks one manifest offline and reports every finding at each stage together:
   first the document's shape, then the manifest rules. Each finding has its code, line, column,
   and fix.
-- `render` writes one format to standard output: catalog JSON, DCAT or BRegDCAT-AP, CPSV-AP,
-  SHACL, JSON Schema, form JSON Schema, OGC API Records, ODRL policies, or Evidence offerings.
-  It renders BRegDCAT-AP and CPSV-AP only for a catalogue that lists that profile in
-  `catalog.applicationProfiles`.
-- `publish` writes every format into a directory: catalog JSON, DCAT, SHACL, JSON Schema, form
-  JSON Schema, OGC API Records, ODRL policies, and Evidence offerings always, plus the files for
-  each profile in `catalog.applicationProfiles`: `cpsv-ap.jsonld` and its extensionless alias
-  `cpsv-ap` for `cpsv-ap`, and `dcat.<profile>.jsonld` for `dcat-ap` and `bregdcat-ap`. Its
-  `index.json` records the digest of the source manifest and of each file, so an operator can
-  compare or pin a bundle.
-  It does not empty the directory first, so publish into a clean one.
+- `render` writes one artifact format to standard output. Formats cover catalogue JSON, DCAT,
+  BRegDCAT-AP, CPSV-AP, SHACL, JSON Schema, form JSON Schema, OGC API Records, ODRL policies,
+  and Evidence offerings. It renders BRegDCAT-AP and CPSV-AP only when
+  `catalog.applicationProfiles` lists that profile. It emits ODRL policy terms only for datasets
+  that declare `policy`, and never generates a default `odrl:Offer`.
+- `publish` writes a static bundle into an output directory. It always writes catalogue JSON, DCAT,
+  SHACL, JSON Schema, form JSON Schema, OGC API Records, and Evidence offerings. It writes
+  `cpsv-ap.jsonld` (and its extensionless alias `cpsv-ap`) or `dcat.<profile>.jsonld` only for
+  profiles listed in `catalog.applicationProfiles`. It writes `policies.jsonld`, `policies/`
+  files, and policy links in `index.json` and `.well-known/api-catalog` only when a dataset
+  declares `policy`. On re-publish, it removes stale policy files from the output directory.
+  `index.json` records the digest of the source manifest and every artifact so an operator can
+  compare or pin a bundle. Other files are not removed first, so publish into a clean directory.
+- `validate-dcat` checks a W3C DCAT 3 JSON-LD catalogue offline. It requires inline `@context`
+  definitions and refuses remote context fetches or `@import`. It reports service and dataset
+  counts, any publisher claim, and whether ODRL policy claims appear.
+- `select-openapi` projects chosen `operationId` entries from a local OpenAPI 3.0 or 3.1 JSON
+  file to standard output. It keeps transitive local `#/components/...` definitions and referenced
+  security schemes, and strips `example` and `examples` recursively.
 - `validate-profiles` checks profile descriptors and their fixture manifests.
 
-[Validate and render a manifest](./validate-and-render.md) walks through the first three, and
-[Validate against profile fixtures](./profile-fixtures.md) covers the last.
+[Validate and render a manifest](./validate-and-render.md) walks through validating, rendering,
+projecting public OpenAPI contracts, checking DCAT 3 files, and publishing a bundle.
+[Validate against profile fixtures](./profile-fixtures.md) covers `validate-profiles`.
 [ITB/SEMIC validation smoke checks](./itb-semic-validation.md) runs rendered DCAT and
 BRegDCAT-AP through the public EU Interoperability Test Bed validators.
 

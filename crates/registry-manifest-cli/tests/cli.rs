@@ -75,339 +75,332 @@ fn output_with_timeout(command: &mut Command, timeout: Duration) -> Output {
     }
 }
 
-fn write_services(path: &Path) {
-    write_minimal_manifest(
-        path,
-        r#"dataServices:
-  - id: civil
-    title: Civil registry
-    endpointUrl: https://civil.example.test/govstack/registries
-    servesDatasets: [births]
-  - id: health
-    title: Health registry
-    endpointUrl: https://health.example.test/govstack/registries
-    servesDatasets: [people]
-  - id: other
-    title: Other service
-    servesDatasets: [people]
-datasets:
-  - id: births
-    title: Birth registrations
-  - id: people
-    title: People"#,
-    );
-}
-
 #[test]
-fn openspp_example_publishes_only_the_lookup_from_the_reviewed_contract() {
+fn openspp_example_selects_lookup_and_renders_policy_free_dcat() {
     let example = workspace_root().join("products/adapter/examples/openspp-consultation");
     let contract = example.join("generated/openapi.json");
-    let output = Command::new(bin())
+    let expected_status = example.join("generated/status.openapi.json");
+
+    let selected = Command::new(bin())
+        .arg("select-openapi")
+        .arg(&contract)
+        .args(["--operation", "lookupIndividuals"])
+        .output()
+        .unwrap();
+    assert!(
+        selected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selected.stderr)
+    );
+    assert!(selected.stderr.is_empty());
+    let projected: serde_json::Value = serde_json::from_slice(&selected.stdout).unwrap();
+    let expected: serde_json::Value =
+        serde_json::from_slice(&fs::read(&expected_status).unwrap()).unwrap();
+    assert_eq!(projected, expected);
+    assert_eq!(
+        selected.stdout,
+        fs::read(&expected_status).unwrap(),
+        "status.openapi.json must match select-openapi output byte-for-byte"
+    );
+
+    let dcat_out = Command::new(bin())
         .arg("render")
         .arg(example.join("manifest.json"))
-        .args(["--artifact-format", "catalog", "--openapi"])
-        .arg(format!("openspp={}", contract.display()))
-        .args(["--operation", "openspp=lookupIndividuals"])
+        .args(["--artifact-format", "dcat"])
         .output()
         .unwrap();
     assert!(
-        output.status.success(),
+        dcat_out.status.success(),
         "{}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&dcat_out.stderr)
     );
-    let catalog: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        catalog["participant_id"],
-        "https://social.example.org/office"
-    );
-    assert_eq!(catalog["data_services"].as_array().unwrap().len(), 1);
-    let service = &catalog["data_services"][0];
-    assert_eq!(
-        service["openapi_digest"],
-        registry_manifest_core::sha256_uri(&fs::read(contract).unwrap())
-    );
-    assert_eq!(
-        service["operations"],
-        serde_json::json!([{
-            "operation_id": "lookupIndividuals",
-            "method": "POST",
-            "path": "/v1/collections/individuals/lookup"
-        }])
-    );
-}
-
-#[test]
-fn catalog_operations_render_and_publish_only_selected_adapter_operations() {
-    let root = temp_dir("catalog-operations");
-    let manifest = root.join("metadata.yaml");
-    write_services(&manifest);
-    let examples = workspace_root().join("products/adapter/examples");
-    let civil = examples.join("opencrvs-consultation/generated/openapi.json");
-    let health = examples.join("dhis2-consultation/generated/openapi.json");
-    let options = [
-        "--openapi",
-        &format!("health={}", health.display()),
-        "--openapi",
-        &format!("civil={}", civil.display()),
-        "--operation",
-        "civil=retrieveBirthRegistrations",
-        "--operation",
-        "health=searchPeople",
-        "--operation",
-        "civil=lookupBirthRegistrations",
-    ];
-    let render = |args: &[&str]| {
-        let output = Command::new(bin())
-            .arg("render")
-            .arg(&manifest)
-            .args(["--artifact-format", "catalog"])
-            .args(args)
-            .output()
-            .unwrap();
+    let dcat_text = String::from_utf8(dcat_out.stdout.clone()).unwrap();
+    for forbidden in ["odrl:hasPolicy", "odrl:Offer", "odrl:use"] {
         assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            !dcat_text.contains(forbidden),
+            "OpenSPP DCAT output must not fabricate {forbidden}"
         );
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
-    };
-    let mut expected = render(&[]);
-    let services = &mut expected["data_services"];
-    for (index, file) in [civil, health].iter().enumerate() {
-        assert!(services[index].get("operations").is_none());
-        assert!(services[index].get("openapi_digest").is_none());
-        services[index]["openapi_digest"] =
-            registry_manifest_core::sha256_uri(&fs::read(file).unwrap()).into();
     }
-    services[0]["operations"] = serde_json::json!([
-        {"operation_id":"lookupBirthRegistrations","method":"POST","path":"/v1/collections/birth-registrations/lookup"},
-        {"operation_id":"retrieveBirthRegistrations","method":"GET","path":"/v1/collections/birth-registrations/records/{recordId}"}
-    ]);
-    services[1]["operations"] = serde_json::json!([
-        {"operation_id":"searchPeople","method":"POST","path":"/v1/collections/people/search"}
-    ]);
-    assert_eq!(render(&options), expected);
-    let out = root.join("published");
-    let output = Command::new(bin())
-        .arg("publish")
-        .arg(&manifest)
-        .args(options)
-        .arg("--output")
-        .arg(&out)
+
+    let root = temp_dir("openspp-validate-dcat");
+    let dcat_file = root.join("dcat.jsonld");
+    fs::write(&dcat_file, &dcat_out.stdout).unwrap();
+    let checked = Command::new(bin())
+        .arg("validate-dcat")
+        .arg(&dcat_file)
+        .args([
+            "--document-url",
+            "https://social.example.org/metadata/dcat.jsonld",
+            "--format",
+            "json",
+        ])
         .output()
         .unwrap();
     assert!(
-        output.status.success(),
+        checked.status.success(),
         "{}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&checked.stderr)
     );
-    let bytes = fs::read(out.join("catalog.json")).unwrap();
-    assert_eq!(bytes, serde_json::to_vec_pretty(&expected).unwrap());
-    let human = String::from_utf8(output.stdout).unwrap();
-    let civil_digest = expected["data_services"][0]["openapi_digest"]
-        .as_str()
-        .unwrap();
-    let health_digest = expected["data_services"][1]["openapi_digest"]
-        .as_str()
-        .unwrap();
-    assert!(human.contains(&format!("civil: 2 operations (OpenAPI {civil_digest})")));
-    assert!(human.contains(&format!("health: 1 operation (OpenAPI {health_digest})")));
-    assert!(human.contains("other: 0 operations"));
-    let index: serde_json::Value =
-        serde_json::from_slice(&fs::read(out.join("index.json")).unwrap()).unwrap();
-    assert!(index["artifacts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|artifact| artifact["path"] == "catalog.json"
-            && artifact["sha256"] == registry_manifest_core::sha256_uri(&bytes)));
-    let publish = |args: &[&str]| {
-        let output = Command::new(bin())
-            .arg("publish")
-            .arg(&manifest)
-            .args(args)
-            .args(["--format", "json", "--output"])
-            .arg(&out)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert!(output.stderr.is_empty());
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
-    };
-    let enriched = publish(&options);
+    assert!(checked.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["command"], "validate-dcat");
+    assert_eq!(report["serviceCount"], 1);
+    assert_eq!(report["datasetCount"], 1);
+    assert_eq!(report["hasPolicyClaims"], false);
     assert_eq!(
-        enriched["dataServices"],
-        serde_json::json!([
-            {"id":"civil", "operationCount":2, "openapiDigest":civil_digest},
-            {"id":"health", "operationCount":1, "openapiDigest":health_digest},
-            {"id":"other", "operationCount":0}
-        ])
-    );
-    assert_eq!(enriched["filesChecked"], 3);
-    let legacy = publish(&[]);
-    assert_eq!(
-        legacy["dataServices"],
-        serde_json::json!([
-            {"id":"civil", "operationCount":0},
-            {"id":"health", "operationCount":0},
-            {"id":"other", "operationCount":0}
-        ])
-    );
-    assert_eq!(legacy["filesChecked"], 1);
-    assert_eq!(
-        legacy["sourceManifestDigest"],
-        enriched["sourceManifestDigest"]
-    );
-    assert_eq!(
-        fs::read(out.join("catalog.json")).unwrap(),
-        serde_json::to_vec_pretty(&render(&[])).unwrap()
+        report["publisherClaim"],
+        serde_json::json!({
+            "id": "https://social.example.org/office",
+            "name": "Social Registry Office"
+        })
     );
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn invalid_operation_inputs_leave_existing_publication_intact() {
-    let root = temp_dir("operation-refusal");
-    write_services(&root.join("metadata.yaml"));
+fn validate_dcat_checks_standalone_catalogs_and_refuses_unsafe_inputs() {
+    let root = temp_dir("validate-dcat");
+    let valid_path = root.join("catalog.jsonld");
     fs::write(
-        root.join("api.json"),
-        r#"{"openapi":"3.0.3","paths":{"/api":{"get":{"operationId":"lookup"}}}}"#,
+        &valid_path,
+        r#"{
+            "@context": {
+                "dcat": "http://www.w3.org/ns/dcat#",
+                "dct": "http://purl.org/dc/terms/",
+                "foaf": "http://xmlns.com/foaf/0.1/"
+            },
+            "@id": "https://social.example.org/catalog",
+            "@type": "dcat:Catalog",
+            "dct:publisher": {
+                "@id": "https://social.example.org/office",
+                "foaf:name": { "@value": "Registre social", "@language": "fr" }
+            },
+            "dcat:service": [{
+                "@id": "https://social.example.org/services/openspp",
+                "@type": "dcat:DataService",
+                "dct:title": "OpenSPP individual status",
+                "dcat:endpointURL": { "@id": "https://adapter.example.org/govstack/registries" },
+                "dcat:endpointDescription": { "@id": "https://adapter.example.org/status.openapi.json" }
+            }]
+        }"#,
     )
     .unwrap();
-    fs::write(root.join("large.json"), vec![b' '; 4 * 1024 * 1024 + 1]).unwrap();
-    let out = root.join("published");
-    fs::create_dir(&out).unwrap();
-    fs::write(out.join("catalog.json"), "existing").unwrap();
-    for (args, exit, reason) in [
-        ("--openapi civil=api.json", 2, "--operation"),
-        ("--operation civil=lookup", 2, "--openapi"),
-        (
-            "--openapi api.json --operation civil=lookup",
-            2,
-            "--openapi",
-        ),
-        (
-            "--openapi civil=api.json --operation other=lookup",
-            2,
-            "--openapi",
-        ),
-        (
-            "--openapi civil=api.json --openapi civil=api.json --operation civil=lookup",
-            2,
-            "--openapi",
-        ),
-        (
-            "--openapi civil=https://example.test/api.json --operation civil=lookup",
-            2,
-            "local",
-        ),
-        (
-            "--openapi civil=missing.json --operation civil=lookup",
-            3,
-            "file",
-        ),
-        (
-            "--openapi civil=large.json --operation civil=lookup",
-            1,
-            "4 MiB",
-        ),
-        (
-            "--openapi other=api.json --operation other=lookup",
-            1,
-            "endpointUrl",
-        ),
-        (
-            "--openapi absent=api.json --operation absent=lookup",
-            1,
-            "data service",
-        ),
-        (
-            "--openapi civil=api.json --operation civil=privateValue",
-            1,
-            "operationId",
-        ),
-    ] {
-        let output = Command::new(bin())
-            .current_dir(&root)
-            .args([
-                "publish",
-                "metadata.yaml",
-                "--output",
-                "published",
-                "--format",
-                "json",
-            ])
-            .args(args.split_ascii_whitespace())
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(exit));
-        assert!(output.stderr.is_empty());
-        let report = String::from_utf8(output.stdout).unwrap();
-        assert!(report.contains(reason), "{report}");
-        assert!(!report.contains("privateValue"));
-        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
-        assert_eq!(fs::read(out.join("catalog.json")).unwrap(), b"existing");
-    }
-    let output = Command::new(bin())
-        .current_dir(&root)
+
+    let human = Command::new(bin())
+        .arg("validate-dcat")
+        .arg(&valid_path)
         .args([
-            "render",
-            "metadata.yaml",
-            "--artifact-format",
-            "dcat",
-            "--openapi",
-            "civil=api.json",
-            "--operation",
-            "civil=lookup",
+            "--document-url",
+            "https://social.example.org/catalog.jsonld",
         ])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("catalog"));
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn openapi_reads_are_bounded_per_file_and_in_total() {
-    let root = temp_dir("openapi-limits");
-    let mut body = "datasets:\n  - id: births\n    title: Births\ndataServices:\n".to_owned();
-    let mut command = Command::new(bin());
-    command
-        .current_dir(&root)
-        .args(["render", "metadata.yaml", "--artifact-format", "catalog"]);
-    let mut bytes =
-        br#"{"openapi":"3.1.0","paths":{"/":{"get":{"operationId":"lookup"}}}}"#.to_vec();
-    bytes.resize(4 * 1024 * 1024, b' ');
-    fs::write(root.join("api.json"), bytes).unwrap();
-    for i in 0..5 {
-        body.push_str(&format!("  - id: registry{i}\n    title: Registry {i}\n    endpointUrl: https://example.test/{i}\n    servesDatasets: [births]\n"));
-        if i < 4 {
-            command
-                .arg("--openapi")
-                .arg(format!("registry{i}=api.json"))
-                .arg("--operation")
-                .arg(format!("registry{i}=lookup"));
-        }
-    }
-    write_minimal_manifest(&root.join("metadata.yaml"), &body);
-    let accepted = command.output().unwrap();
     assert!(
-        accepted.status.success(),
+        human.status.success(),
         "{}",
-        String::from_utf8_lossy(&accepted.stderr)
+        String::from_utf8_lossy(&human.stderr)
     );
-    let refused = command
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(stdout.contains("services: 1"));
+    assert!(stdout.contains("datasets: 0"));
+    assert!(stdout.contains("Registre social"));
+    assert!(stdout.contains("has_policy_claims: false"));
+
+    let remote_ctx = root.join("remote-context.jsonld");
+    fs::write(
+        &remote_ctx,
+        r#"{"@context": "https://example.org/ctx.jsonld", "@type": "Catalog"}"#,
+    )
+    .unwrap();
+    let refused = Command::new(bin())
+        .arg("validate-dcat")
+        .arg(&remote_ctx)
         .args([
-            "--openapi",
-            "registry4=api.json",
-            "--operation",
-            "registry4=lookup",
+            "--document-url",
+            "https://social.example.org/catalog.jsonld",
+            "--format",
+            "json",
         ])
         .output()
         .unwrap();
     assert_eq!(refused.status.code(), Some(1));
-    assert!(refused.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("16 MiB"));
+    assert!(refused.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["status"], "domain-refusal");
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "manifest.dcat.remote-context-not-allowed"
+    );
+
+    let missing = Command::new(bin())
+        .arg("validate-dcat")
+        .arg(root.join("missing.jsonld"))
+        .args([
+            "--document-url",
+            "https://social.example.org/catalog.jsonld",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(3));
+
+    let url_input = Command::new(bin())
+        .args([
+            "validate-dcat",
+            "https://social.example.org/catalog.jsonld",
+            "--document-url",
+            "https://social.example.org/catalog.jsonld",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(url_input.status.code(), Some(2));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn select_openapi_projects_operations_and_refuses_invalid_inputs() {
+    let root = temp_dir("select-openapi");
+    let source = root.join("api.json");
+    fs::write(
+        &source,
+        r##"{
+            "openapi": "3.1.0",
+            "info": { "title": "Social API", "version": "1.0.0" },
+            "servers": [{ "url": "/govstack/registries" }],
+            "components": {
+                "schemas": {
+                    "Status": {
+                        "type": "object",
+                        "example": { "active": true, "secretNote": "PRIVATE_EXAMPLE" },
+                        "properties": { "active": { "type": "boolean" } }
+                    },
+                    "UnusedAdmin": { "type": "object" }
+                },
+                "securitySchemes": {
+                    "bearerAuth": { "type": "http", "scheme": "bearer" },
+                    "adminKey": { "type": "apiKey", "in": "header", "name": "X-Admin" }
+                }
+            },
+            "paths": {
+                "/v1/status": {
+                    "post": {
+                        "operationId": "checkStatus",
+                        "summary": "Check status",
+                        "security": [{ "bearerAuth": [] }],
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": { "$ref": "#/components/schemas/Status" },
+                                        "examples": { "sample": { "value": { "active": false } } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "/v1/admin": {
+                    "delete": {
+                        "operationId": "deleteAll",
+                        "security": [{ "adminKey": [] }],
+                        "responses": { "204": { "description": "deleted" } }
+                    }
+                }
+            }
+        }"##,
+    )
+    .unwrap();
+
+    let projected_out = Command::new(bin())
+        .arg("select-openapi")
+        .arg(&source)
+        .args([
+            "--operation",
+            "checkStatus",
+            "--server",
+            "https://adapter.example.org/govstack/registries",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        projected_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&projected_out.stderr)
+    );
+    assert!(projected_out.stderr.is_empty());
+    let text = String::from_utf8(projected_out.stdout.clone()).unwrap();
+    assert!(!text.contains("PRIVATE_EXAMPLE"));
+    assert!(!text.contains("UnusedAdmin"));
+    assert!(!text.contains("deleteAll"));
+    assert!(!text.contains("adminKey"));
+    let projected: serde_json::Value = serde_json::from_slice(&projected_out.stdout).unwrap();
+    assert_eq!(
+        projected["servers"],
+        serde_json::json!([{ "url": "https://adapter.example.org/govstack/registries" }])
+    );
+    assert!(projected["components"]["securitySchemes"]
+        .as_object()
+        .unwrap()
+        .contains_key("bearerAuth"));
+
+    let unknown = Command::new(bin())
+        .arg("select-openapi")
+        .arg(&source)
+        .args(["--operation", "privateValue"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(unknown.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&unknown.stderr);
+    assert!(stderr.contains("operationId"));
+    assert!(!stderr.contains("privateValue"));
+
+    let large = root.join("large.json");
+    fs::write(&large, vec![b' '; 4 * 1024 * 1024 + 1]).unwrap();
+    let too_large = Command::new(bin())
+        .arg("select-openapi")
+        .arg(&large)
+        .args(["--operation", "checkStatus"])
+        .output()
+        .unwrap();
+    assert_eq!(too_large.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&too_large.stderr).contains("4 MiB"));
+
+    let url_input = Command::new(bin())
+        .args([
+            "select-openapi",
+            "https://example.test/api.json",
+            "--operation",
+            "checkStatus",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(url_input.status.code(), Some(2));
+
+    let missing = Command::new(bin())
+        .arg("select-openapi")
+        .arg(root.join("missing.json"))
+        .args(["--operation", "checkStatus"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(3));
+
+    // The retired pilot flags on render are refused as unknown options.
+    let manifest = root.join("metadata.yaml");
+    write_minimal_manifest(&manifest, "datasets: []\n");
+    let retired_flag = Command::new(bin())
+        .args([
+            "render",
+            manifest.to_str().unwrap(),
+            "--artifact-format",
+            "catalog",
+            "--openapi",
+            "openspp=api.json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(retired_flag.status.code(), Some(2));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1000,13 +993,10 @@ fn publish_writes_every_indexed_artifact_without_undeclared_profiles() {
     assert_eq!(index["schema_version"], "registry-manifest-index/v1");
     assert_eq!(index["dcat_profiles"], serde_json::json!([]));
     assert_eq!(index["evidence_offering_documents"], serde_json::json!([]));
-    assert_eq!(
-        index["policy_documents"]
-            .as_array()
-            .expect("policies")
-            .len(),
-        1
-    );
+    assert!(index.get("policies").is_none());
+    assert!(index.get("policy_documents").is_none());
+    assert!(!out.join("policies.jsonld").exists());
+    assert!(!out.join("policies").exists());
     let ogc_records_path = out.join("ogc-records").join("items.json");
     assert!(ogc_records_path.exists());
     assert_eq!(
@@ -1100,7 +1090,8 @@ struct BetaPublishIndexReader {
     manifest: String,
     catalog: String,
     evidence_offerings: String,
-    policies: String,
+    #[serde(default)]
+    policies: Option<String>,
     dcat: String,
     shacl: String,
 }
@@ -1160,7 +1151,7 @@ fn publish_bundle_readers_tolerate_additive_artifacts() {
         parsed.evidence_offerings,
         "/metadata/evidence-offerings.json"
     );
-    assert_eq!(parsed.policies, "/metadata/policies.jsonld");
+    assert!(parsed.policies.is_none());
     assert_eq!(parsed.dcat, "/metadata/dcat.jsonld");
     assert_eq!(parsed.shacl, "/metadata/shacl.jsonld");
     assert!(parsed.artifacts.iter().any(|artifact| {
@@ -1350,14 +1341,13 @@ datasets:
         ])
         .output()
         .expect("run cli");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr.contains("declares no policy") && stderr.contains("fabricate"),
+        "unexpected stderr: {stderr}"
     );
-    let policy: serde_json::Value = serde_json::from_slice(&output.stdout).expect("policy json");
-    assert_eq!(policy["@type"], "odrl:Offer");
-    assert_eq!(policy["@id"], "#policy-vital-events-offer");
 
     let out = dir.join("public");
     let output = Command::new(bin())
@@ -1381,11 +1371,144 @@ datasets:
         index["evidence_offering_documents"][0]["url"],
         "/metadata/evidence-offerings/person_evidence.json"
     );
+    assert!(index.get("policies").is_none());
+    assert!(index.get("policy_documents").is_none());
+    assert!(!out.join("policies.jsonld").exists());
+    assert!(!out.join("policies").exists());
+    assert!(index["artifacts"]
+        .as_array()
+        .expect("artifacts")
+        .iter()
+        .all(|artifact| !artifact["path"].as_str().unwrap().starts_with("policies")));
+    assert_index_urls_exist(&out, &index);
+    assert_api_catalog_points_at_index_and_catalogs(&out, &index);
+
+    // Publish a manifest with an authored restricted policy, then re-publish without policy
+    // into the same output directory and confirm stale policy files and links are removed.
+    let authored_manifest = dir.join("metadata-with-policy.yaml");
+    fs::write(
+        &authored_manifest,
+        r#"
+apiVersion: id.registrystack.org/formats/manifest/metadata/v1
+kind: ManifestMetadata
+catalog:
+  id: evidence-and-policy
+  baseUrl: https://metadata.example.test
+  title: Evidence and Policy
+  publisher:
+    name: Publisher
+    iri: https://metadata.example.test/publisher
+datasets:
+  - id: vital-events
+    title: Vital Events
+    policy:
+      uid: https://metadata.example.test/policies/vital-events#offer
+      permissions:
+        - action: odrl:read
+          constraints:
+            - leftOperand: odrl:purpose
+              operator: odrl:eq
+              rightOperand:
+                iri: https://metadata.example.test/purposes/eligibility
+      prohibitions:
+        - action: odrl:sell
+    entities:
+      - name: person
+        fields:
+          - name: person_id
+            type: string
+"#,
+    )
+    .expect("write authored policy manifest");
+
+    let rendered_policy = Command::new(bin())
+        .args([
+            "render",
+            authored_manifest.to_str().unwrap(),
+            "--artifact-format",
+            "policy",
+            "--dataset",
+            "vital-events",
+        ])
+        .output()
+        .expect("run policy render");
+    assert!(
+        rendered_policy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered_policy.stderr)
+    );
+    let policy: serde_json::Value =
+        serde_json::from_slice(&rendered_policy.stdout).expect("policy json");
+    assert_eq!(policy["@type"], "odrl:Offer");
     assert_eq!(
-        index["policy_documents"][0]["url"],
+        policy["@id"],
+        "https://metadata.example.test/policies/vital-events#offer"
+    );
+    assert_eq!(
+        policy["odrl:permission"][0]["odrl:constraint"][0]["odrl:rightOperand"]["@id"],
+        "https://metadata.example.test/purposes/eligibility"
+    );
+    assert_eq!(
+        policy["odrl:prohibition"][0]["odrl:action"]["@id"],
+        "odrl:sell"
+    );
+
+    let publish_with_policy = Command::new(bin())
+        .args([
+            "publish",
+            authored_manifest.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("publish with policy");
+    assert!(
+        publish_with_policy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish_with_policy.stderr)
+    );
+    let index_with_policy: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("index.json")).expect("index reads"))
+            .expect("index json");
+    assert_eq!(index_with_policy["policies"], "/metadata/policies.jsonld");
+    assert_eq!(
+        index_with_policy["policy_documents"][0]["url"],
         "/metadata/policies/vital-events.jsonld"
     );
-    assert_index_urls_exist(&out, &index);
+    assert_index_urls_exist(&out, &index_with_policy);
+    assert_api_catalog_points_at_index_and_catalogs(&out, &index_with_policy);
+    let published_policy: serde_json::Value = serde_json::from_slice(
+        &fs::read(out.join("policies/vital-events.jsonld")).expect("policy file"),
+    )
+    .expect("policy file json");
+    assert_eq!(
+        published_policy["odrl:permission"][0]["odrl:constraint"][0]["odrl:rightOperand"]["@id"],
+        "https://metadata.example.test/purposes/eligibility"
+    );
+
+    let republish_without_policy = Command::new(bin())
+        .args([
+            "publish",
+            manifest.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("republish without policy");
+    assert!(
+        republish_without_policy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&republish_without_policy.stderr)
+    );
+    let index_cleaned: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("index.json")).expect("index reads"))
+            .expect("index json");
+    assert!(index_cleaned.get("policies").is_none());
+    assert!(index_cleaned.get("policy_documents").is_none());
+    assert!(!out.join("policies.jsonld").exists());
+    assert!(!out.join("policies").exists());
+    assert_index_urls_exist(&out, &index_cleaned);
+    assert_api_catalog_points_at_index_and_catalogs(&out, &index_cleaned);
 }
 
 #[test]
@@ -1483,21 +1606,30 @@ fn assert_index_urls_exist(out: &Path, index: &serde_json::Value) {
         "manifest",
         "catalog",
         "evidence_offerings",
-        "policies",
         "dcat",
         "shacl",
         "ogc_records_items",
     ] {
         assert_url_exists(out, index[key].as_str().expect("url"));
     }
+    match (index.get("policies"), index.get("policy_documents")) {
+        (Some(policies_url), Some(policy_docs)) => {
+            assert_url_exists(out, policies_url.as_str().expect("policies url"));
+            for entry in policy_docs.as_array().expect("policy documents") {
+                assert_url_exists(out, entry["url"].as_str().expect("policy url"));
+            }
+        }
+        (None, None) => {
+            assert!(!out.join("policies.jsonld").exists());
+            assert!(!out.join("policies").exists());
+        }
+        other => panic!("inconsistent policy index fields: {other:?}"),
+    }
     for entry in index["evidence_offering_documents"]
         .as_array()
         .expect("evidence offerings")
     {
         assert_url_exists(out, entry["url"].as_str().expect("evidence offering url"));
-    }
-    for entry in index["policy_documents"].as_array().expect("policies") {
-        assert_url_exists(out, entry["url"].as_str().expect("policy url"));
     }
     for entry in index["schemas"].as_array().expect("schemas") {
         assert_url_exists(out, entry["url"].as_str().expect("schema url"));
@@ -1552,6 +1684,11 @@ fn assert_api_catalog_points_at_index_and_catalogs(out: &Path, index: &serde_jso
         .collect::<Vec<_>>();
     assert!(item_hrefs.contains(&index["catalog"].as_str().expect("catalog url")));
     assert!(item_hrefs.contains(&index["dcat"].as_str().expect("dcat url")));
+    assert_eq!(
+        item_hrefs.contains(&"/metadata/policies.jsonld"),
+        index.get("policies").is_some(),
+        "api-catalog policies link must match whether authored policies were published"
+    );
     assert!(item_hrefs.contains(
         &index["ogc_records_items"]
             .as_str()

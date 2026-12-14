@@ -63,6 +63,26 @@ validate-profiles [profiles-dir] [--format human|json] [--deny-warnings]
 `--format json` writes the same `ManifestCtlReport` document as `validate`, with a
 `profiles` count instead of the digest.
 
+### `validate-dcat`
+
+Validates one standalone W3C DCAT 3 JSON-LD catalogue document offline without
+network context fetches. Reports findings in human or JSON report form.
+
+```text
+validate-dcat <file> --document-url <url> [--format human|json]
+```
+
+### `select-openapi`
+
+Projects selected public operations from a local OpenAPI 3.0 or 3.1 JSON
+document into a self-contained public OpenAPI JSON document on standard output,
+retaining only the local `$ref` closure, used security schemes, and optional
+`--server` override.
+
+```text
+select-openapi <file> --operation <operation-id>... [--server <url>]
+```
+
 ### Check exit codes and diagnostics
 
 `validate` and `validate-profiles` are the offline checks for the metadata
@@ -575,8 +595,8 @@ documents, which are relative to `--site-root` when that flag is set.
 | `shacl.jsonld` | JSON-LD | `render_shacl()` | `schema_version: registry-manifest-shacl/v1` |
 | `evidence-offerings.json` | JSON | `render_evidence_offerings()` | `schema_version: registry-manifest-evidence-offerings/v1` |
 | `evidence-offerings/<offering-id>.json` | JSON | `render_evidence_offering()` per offering | `schema_version: registry-manifest-evidence-offering/v1` |
-| `policies.jsonld` | JSON-LD | `render_policy_collection()` | `schema_version: registry-manifest-policy-collection/v1` |
-| `policies/<dataset-id>.jsonld` | JSON-LD | `render_dataset_policy_document()` per dataset | `schema_version: registry-manifest-policy/v1` |
+| `policies.jsonld` | JSON-LD | `render_policy_collection()` when at least one dataset authors a `policy` | `schema_version: registry-manifest-policy-collection/v1` |
+| `policies/<dataset-id>.jsonld` | JSON-LD | `render_dataset_policy_document()` for each dataset with an authored `policy` | `schema_version: registry-manifest-policy/v1` |
 | `schema/<dataset-id>/<entity-name>/schema.json` | JSON Schema Draft 2020-12 | `render_entity_schema_draft_2020_12()` per entity | `schema_version: registry-manifest-entity-json-schema/v1` |
 | `forms/<form-id>/schema.json` | JSON Schema Draft 2020-12 | `render_form_schema_draft_2020_12()` per form | `schema_version: registry-manifest-form-json-schema/v1` |
 | `ogc-records/items.json` | GeoJSON FeatureCollection | `render_ogc_records_items()` | `schema_version: registry-manifest-ogc-records/v1` |
@@ -639,8 +659,6 @@ Minimal example shape:
   "catalog": "/metadata/catalog.json",
   "evidence_offerings": "/metadata/evidence-offerings.json",
   "evidence_offering_documents": [],
-  "policies": "/metadata/policies.jsonld",
-  "policy_documents": [],
   "dcat": "/metadata/dcat.jsonld",
   "dcat_profiles": [],
   "service_catalogues": [

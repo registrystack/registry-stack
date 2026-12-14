@@ -11,10 +11,16 @@ its own trust configuration. Evidence consumers invoke the native Evidence
 client. Other applications use the selected provider's own API. Discovery
 carries no credentials and proxies no native operation.
 
-Manifest origins supply public data service metadata through the same
-packaging path. Only the catalogue routes include ordinary data services.
-The DCAT export describes services and the sources of their records.
-A service listing supplies no offer or permission.
+Public DCAT 3 (`dcat-jsonld`) and Eclipse DSP 2025-1 (`dsp-2025-1`) origins
+supply public data service, connector, and dataset metadata through the same
+offline packaging path. Only the catalogue routes include ordinary data
+services and DSP connectors; Evidence routes stay Evidence-only. OpenAPI
+contracts are extracted only when explicitly approved in `origins.yaml`
+`contracts`. DSP responses are validated offline against pinned Draft 2019-09
+schemas and pinned JSON-LD 1.1 contexts under `dsp/2025-1-err2/`. The DCAT 3
+JSON-LD 1.1 named-graph export isolates claims by origin while preserving IRIs
+and never emits ODRL offers, policies, or continuation URLs. A listing supplies
+no offer or permission.
 
 `registry-discovery-profile` owns the closed v1 provider publication model
 used by Evidence. The immutable published v1alpha1 resources validate

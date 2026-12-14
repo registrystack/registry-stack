@@ -10,10 +10,11 @@ use axum::body::{to_bytes, Body};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{Request, StatusCode};
 use registry_discovery::{
-    canonical_index_bytes, catalog_revision, mapping_revision, package_limits, prepare, router,
-    CompiledEvidenceMapping, Directory, DiscoveryIndex, DiscoveryService, EvidenceTypeAlternative,
-    EvidenceTypeResolveResponse, OriginSummary, ServiceKind, ServiceRecord, ServiceSearchResponse,
-    INDEX_API_VERSION, INDEX_FILE, INDEX_KIND, PACKAGE_COMMAND,
+    canonical_index_bytes, catalog_revision, index_catalog_revision, mapping_revision,
+    package_limits, prepare, router, CompiledEvidenceMapping, Directory, DiscoveryIndex,
+    DiscoveryService, EvidenceTypeAlternative, EvidenceTypeResolveResponse, OriginKind,
+    OriginSummary, ServiceKind, ServiceRecord, ServiceSearchResponse, INDEX_API_VERSION,
+    INDEX_FILE, INDEX_KIND, PACKAGE_COMMAND,
 };
 use registry_platform_config::{write_package, DeclaredPosture, Posture, PostureSource};
 
@@ -33,7 +34,9 @@ fn index() -> DiscoveryIndex {
         catalog_url: "https://provider.example/catalog.jsonld".into(),
         content_digest: format!("sha256:{}", "1".repeat(64)),
         fetched_at: "2026-08-14T00:00:00Z".into(),
-        manifest: None,
+        source_kind: None,
+        publisher: None,
+        participant_id: None,
     };
     let services = vec![ServiceRecord {
         record_id: "acceptance-record".into(),
@@ -77,6 +80,7 @@ fn index() -> DiscoveryIndex {
         origins: vec![origin],
         services,
         data_services: Vec::new(),
+        dsp_datasets: Vec::new(),
         operation_sets: Vec::new(),
         mappings,
     }
@@ -232,6 +236,7 @@ fn startup_reports_package_root_lookup_failure() {
 fn production_refuses_manifest_loopback_endpoints_even_for_a_public_origin() {
     let mut index = index();
     index.services.clear();
+    index.origins[0].source_kind = Some(OriginKind::Dcat);
     let origin = &index.origins[0];
     index
         .data_services
@@ -240,19 +245,30 @@ fn production_refuses_manifest_loopback_endpoints_even_for_a_public_origin() {
             service_id: "urn:example:coverage".into(),
             service_kind: registry_discovery::DataServiceKind::DataService,
             title: "Coverage".into(),
-            description: String::new(),
-            publisher: "Health office".into(),
-            participant_id: "health".into(),
+            title_language: None,
+            description: None,
+            description_language: None,
+            publisher: Some("Health office".into()),
+            publisher_id: None,
+            publisher_language: None,
+            participant_id: None,
             endpoint_url: Some("http://127.0.0.1/coverage".into()),
             endpoint_description: Some("http://localhost/openapi.json".into()),
             conforms_to: vec![],
+            serves_datasets: vec![],
             origin_id: origin.origin_id.clone(),
             origin_url: origin.catalog_url.clone(),
             origin_content_digest: origin.content_digest.clone(),
             origin_fetched_at: origin.fetched_at.clone(),
         });
-    index.catalog_revision =
-        registry_discovery::full_catalog_revision(&index.services, &index.data_services).unwrap();
+    index.catalog_revision = index_catalog_revision(
+        &index.services,
+        &index.data_services,
+        &index.dsp_datasets,
+        &index.origins,
+        &index.operation_sets,
+    )
+    .unwrap();
     let (_temporary, runtime) = packaged_runtime(&index);
     let Err(error) = prepare(&runtime, PRODUCTION) else {
         panic!("production admitted a loopback endpoint");

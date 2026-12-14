@@ -2,21 +2,38 @@
 
 ## Unreleased
 
+- BREAKING: Replace the pilot `registry-manifest-catalog/v1` origin profile
+  with standards-based `dcat-jsonld` (public DCAT 3 JSON-LD catalogs) and
+  `dsp-2025-1` (unauthenticated Eclipse Dataspace Protocol 2025-1 public
+  catalogs). Migration: update Manifest and external DCAT origins to
+  `profile: dcat-jsonld`, move any approved OpenAPI URLs (or project-relative
+  `contractFile` paths) into `origins.<id>.contracts`, and configure DSP 2025-1
+  connectors with `profile: dsp-2025-1` and `dsp: { path: /... }`. Rebuild into
+  a fresh package directory with `discoveryctl package`, update `package.root`
+  and `package.expectedDigest`, and restart `discovery`. To withdraw an origin,
+  disable or remove it in `origins.yaml` and package a fresh directory; to roll
+  back, restore the previous package directory and digest pin.
+- BREAKING: `GET /v1/catalog.jsonld` now exports DCAT 3 Catalogue Records and
+  JSON-LD 1.1 named graphs (`@context` and `@graph`), preserving original
+  service and dataset IRIs while keeping distinct origins isolated under RDF
+  dataset expansion. ODRL offers and policies are never emitted.
+- BREAKING: `GET /v1/catalog` adds `serviceKind=dsp-connector` alongside
+  `evidence` and `data-service`; `DataServiceRecord` makes `description`,
+  `publisher`, and `participantId` optional (omitting `participantId` for DCAT
+  services so absent values never match `participantId=` filters) and adds
+  language tags and `servesDatasets`. `GET /v1/participants` reports every
+  `dcat` and `dsp` origin with `sourceKind`, optional publisher/participant
+  claims, `serviceCount`, and `datasetCount`. `GET /v1/operations` adds
+  `contractUrl` and makes `operationId` optional on `PublicOperation`.
+- Add `discoveryctl dsp-dataset` to retrieve and verify a single public dataset
+  from a DSP 2025-1 connector (`GET <base>/catalog/datasets/{id}`).
+- Verify before activating a package (in `discovery` startup and
+  `discoveryctl check --runtime-config`) that the unfiltered full catalogue
+  fits `limits.maximumResultRecords` and `limits.maximumResponseBytes`.
 - Identify a failed fetch or invalid publication by its configured origin ID
   in `discoveryctl package`. The diagnostic omits the URL and response body.
 - Browse the catalogue, DCAT export, participants and operations through the
   generated TypeScript Discovery client.
-
-- List Manifest publishers at `GET /v1/participants` and inspect a selected
-  record at `GET /v1/operations?recordId=…`. Both catalogue routes accept
-  `originId` and `participantId`. Evidence search and resolution stay unchanged.
-  Upgrade all readers before you deploy packages with Manifest origin claims
-  or operations. To roll back, restore the previous complete package and pin.
-- Add public Registry Manifest `catalog.json` origins with the
-  `registry-manifest-catalog/v1` profile. Browse data services alongside
-  Evidence services at `GET /v1/catalog` or export their descriptions as
-  DCAT 3 at `GET /v1/catalog.jsonld`. Existing Evidence origins and clients
-  need no changes. A listing grants no access.
 - BREAKING: Discovery origins, evidence mappings, runtime configuration, and
   packaged indexes now use the `/v1` format IDs. Upgrade Evidence publishers
   so their packages serve `registry-discovery-v1` catalogs, change the

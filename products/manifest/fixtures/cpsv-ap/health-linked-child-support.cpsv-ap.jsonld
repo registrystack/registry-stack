@@ -103,36 +103,6 @@
     "eli": "http://data.europa.eu/eli/ontology#",
     "foaf": "http://xmlns.com/foaf/0.1/",
     "odrl": "http://www.w3.org/ns/odrl/2/",
-    "odrl:action": {
-      "@type": "@id"
-    },
-    "odrl:assignee": {
-      "@type": "@id"
-    },
-    "odrl:assigner": {
-      "@type": "@id"
-    },
-    "odrl:hasPolicy": {
-      "@type": "@id"
-    },
-    "odrl:leftOperand": {
-      "@type": "@id"
-    },
-    "odrl:operator": {
-      "@type": "@id"
-    },
-    "odrl:profile": {
-      "@type": "@id"
-    },
-    "odrl:target": {
-      "@type": "@id"
-    },
-    "odrl:uid": {
-      "@type": "@id"
-    },
-    "odrl:unit": {
-      "@type": "@id"
-    },
     "rdfs": "http://www.w3.org/2000/01/rdf-schema#",
     "rdfs:seeAlso": {
       "@type": "@id"
@@ -711,28 +681,7 @@
       "dcterms:conformsTo": [],
       "dcterms:description": "Case records produced by the eligibility review.",
       "dcterms:identifier": "child-support-cases",
-      "dcterms:title": "Child Support Cases",
-      "odrl:hasPolicy": {
-        "@id": "#policy-child-support-cases-offer",
-        "@type": "odrl:Offer",
-        "odrl:assigner": {
-          "@id": "https://child-support.example.gov/authorities/child-support-authority"
-        },
-        "odrl:permission": [
-          {
-            "odrl:action": {
-              "@id": "odrl:use"
-            },
-            "odrl:assigner": {
-              "@id": "https://child-support.example.gov/authorities/child-support-authority"
-            },
-            "odrl:target": {
-              "@id": "#dataset-child-support-cases"
-            }
-          }
-        ],
-        "odrl:uid": "#policy-child-support-cases-offer"
-      }
+      "dcterms:title": "Child Support Cases"
     },
     {
       "@id": "#dataset-health-coverage",
@@ -744,28 +693,7 @@
       "dcterms:conformsTo": [],
       "dcterms:description": "Registry data used to verify child health coverage.",
       "dcterms:identifier": "health-coverage",
-      "dcterms:title": "Health Coverage",
-      "odrl:hasPolicy": {
-        "@id": "#policy-health-coverage-offer",
-        "@type": "odrl:Offer",
-        "odrl:assigner": {
-          "@id": "https://child-support.example.gov/authorities/child-support-authority"
-        },
-        "odrl:permission": [
-          {
-            "odrl:action": {
-              "@id": "odrl:use"
-            },
-            "odrl:assigner": {
-              "@id": "https://child-support.example.gov/authorities/child-support-authority"
-            },
-            "odrl:target": {
-              "@id": "#dataset-health-coverage"
-            }
-          }
-        ],
-        "odrl:uid": "#policy-health-coverage-offer"
-      }
+      "dcterms:title": "Health Coverage"
     }
   ],
   "@id": "https://child-support.example.gov/metadata/cpsv-ap",

@@ -7,16 +7,16 @@
       "id": "sec-provider-public-projection",
       "status": "enforced",
       "threat": "Provider generation includes source, authorization, trust, credential, or protected-capability data, or graph merging creates a false cross-capability match.",
-      "enforcementPoint": "Evidence public projection compiler and the closed Evidence profile parser. For operator-approved public Manifest catalogues, discoveryctl selects only data service descriptions, publisher and participant claims, and bounded operation descriptors with the OpenAPI digest. It never resolves references, requests provider access or calls described operations.",
-      "requiredNegativeBehavior": "Exclude private fields through the closed public projection; refuse any authored public-projection value that cannot satisfy the current Evidence-only implementation; preserve each exact Evidence capability under a distinct binding identity; refuse historical Relay input without changing the published profile resources.",
+      "enforcementPoint": "Evidence public projection compiler, closed Evidence profile parser, standards DCAT 3 consumer with operator-approved OpenAPI contracts, and unauthenticated DSP 2025-1 catalog consumer. Discovery indexes only public service, dataset, publisher, DSP participant, and approved operation metadata. It never fetches unapproved endpoint descriptions, never persists ODRL offers or policies, never requests provider access, and never calls described operations.",
+      "requiredNegativeBehavior": "Exclude private fields through the closed public projection; refuse any authored public-projection value that cannot satisfy the current Evidence-only implementation; preserve each exact Evidence capability under a distinct binding identity; keep unapproved DCAT endpoint descriptions unfetched and ODRL offers out of the index and export; refuse historical Relay input without changing the published profile resources.",
       "negativeTest": "private-provider-fields-are-omitted-and-invalid-public-projection-is-refused",
       "binding": {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_excludes_private_configuration_fields"}
     },
     {
       "id": "sec-origin-target-confinement",
       "status": "enforced",
-      "threat": "An approved origin redirects or reaches an ambient, private, or metadata target, or a production build consumes a development-marked response.",
-      "enforcementPoint": "discoveryctl exact-target network client.",
+      "threat": "An approved origin redirects, returns an off-origin or off-scope DSP pagination link, or reaches an ambient, private, or metadata target, or a production build consumes a development-marked response.",
+      "enforcementPoint": "discoveryctl exact-target network client, confined local contract-file resolver, and strict RFC 8288 DSP pagination validator.",
       "requiredNegativeBehavior": "Refuse the build and leave no new visible index.",
       "negativeTest": "origin-target-is-confined-to-exact-approved-https",
       "binding": {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "production_policy_refuses_loopback_before_connecting"}
@@ -25,16 +25,16 @@
       "id": "sec-profile-parser-confinement",
       "status": "enforced",
       "threat": "A description uses a remote context, duplicate member, unknown field, graph form, import, schema, or shape to change its meaning.",
-      "enforcementPoint": "Strict JSON parsing, a closed Evidence publication model and an explicit field list for Manifest data services. Additional Manifest fields are neither indexed nor resolved.",
-      "requiredNegativeBehavior": "Refuse before any resolution or secondary I/O.",
+      "enforcementPoint": "Strict JSON parsing, a closed Evidence publication model, an offline DCAT 3 JSON-LD reader refusing remote contexts, and offline pinned Draft 2019-09 schemas plus pinned JSON-LD contexts for DSP 2025-1.",
+      "requiredNegativeBehavior": "Refuse before any remote context resolution or secondary I/O.",
       "negativeTest": "unknown-or-remote-context-and-duplicate-members-are-refused",
       "binding": {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "unknown_or_remote_context_is_refused_without_resolution"}
     },
     {
       "id": "sec-build-resource-bounds",
       "status": "enforced",
-      "threat": "Oversized fetch, decompression, JSON, collection, normalization, or output work exhausts build resources.",
-      "enforcementPoint": "discoveryctl fetch and build limits.",
+      "threat": "Oversized fetch, decompression, JSON, pagination, collection, normalization, or output work exhausts build resources.",
+      "enforcementPoint": "discoveryctl fetch, pagination, quad, contract, and build limits, plus pre-activation full-export bound verification.",
       "requiredNegativeBehavior": "Refuse with no partial index.",
       "negativeTest": "build-bound-excess-is-refused-without-an-index",
       "binding": {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "maximum_description_bytes_are_refused_before_parsing"}
@@ -43,8 +43,8 @@
       "id": "sec-origin-record-isolation",
       "status": "enforced",
       "threat": "Two origins claiming related identifiers are graph-merged or one origin authenticates another.",
-      "enforcementPoint": "Origin-scoped normalization and index record identity.",
-      "requiredNegativeBehavior": "Keep records and participant claims separate across origins. Refuse inconsistent claims within one publication and orphan or ambiguous operation sets.",
+      "enforcementPoint": "Origin-scoped normalization, index record identity, and JSON-LD 1.1 named-graph isolation in /v1/catalog.jsonld.",
+      "requiredNegativeBehavior": "Keep records, datasets, and publisher or participant claims separate across origins. Refuse inconsistent claims within one publication, unresolved DSP accessService references, reused DSP offer IDs, and orphan or ambiguous operation sets.",
       "negativeTest": "origin-records-never-merge-across-origins",
       "binding": {"path": "crates/registry-discovery/src/model.rs", "name": "records_from_distinct_origins_never_merge"}
     },
@@ -60,9 +60,9 @@
     {
       "id": "sec-package-integrity",
       "status": "enforced",
-      "threat": "Discovery serves index bytes that differ from the verified package, accepts a changed, missing, or extra package file, or starts on a package other than the optional deployment pin.",
-      "enforcementPoint": "Runtime package verification, exact index-byte capture, and posture decision before listener binding.",
-      "requiredNegativeBehavior": "Refuse invalid packages and production packages with loopback URL claims before constructing the query directory.",
+      "threat": "Discovery serves index bytes that differ from the verified package, accepts a changed, missing, or extra package file, activates a package exceeding full-export bounds, or starts on a package other than the optional deployment pin.",
+      "enforcementPoint": "Runtime package verification, exact index-byte capture, posture decision, and pre-activation full-export bound verification before listener binding.",
+      "requiredNegativeBehavior": "Refuse invalid packages, production packages with loopback URL claims, and packages whose full export exceeds configured limits before listener activation.",
       "negativeTest": "package-envelope-pin-and-consumed-index-bytes-are-bound",
       "binding": {"path": "crates/registry-discovery/src/startup.rs", "name": "startup_verifies_package_and_refuses_expected_digest_mismatch_with_common_shape"}
     },
@@ -87,9 +87,9 @@
     {
       "id": "sec-query-and-log-minimization",
       "status": "enforced",
-      "threat": "Problems, server or client logs, or traces retain full filters, requirements, descriptions, origin documents, credentials, subjects, claims, or native values.",
-      "enforcementPoint": "Discovery runtime and client diagnostics.",
-      "requiredNegativeBehavior": "Emit only value-free bounded diagnostic categories.",
+      "threat": "Problems, server or client logs, or traces retain full filters, requirements, descriptions, origin documents, DSP continuation URLs, credentials, subjects, claims, or native values.",
+      "enforcementPoint": "Discovery runtime, discoveryctl diagnostics, and client diagnostics.",
+      "requiredNegativeBehavior": "Emit only value-free bounded diagnostic categories and never persist or log DSP continuation URLs or auth payloads.",
       "negativeTest": "discovery-diagnostics-redact-query-and-description-canaries",
       "binding": {"path": "crates/registry-discovery/src/server.rs", "name": "real_trace_and_problem_output_exclude_request_canaries"}
     }

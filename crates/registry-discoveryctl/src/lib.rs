@@ -27,13 +27,17 @@ pub mod build_info {
     include!(concat!(env!("OUT_DIR"), "/product_build_info.rs"));
 }
 
-pub use build::{package_project, package_project_at, BuildError, PackagedDiscovery};
+pub use build::{
+    fetch_dsp_dataset, package_project, package_project_at, BuildError, FetchedDspDataset,
+    FetchedDspDistribution, PackagedDiscovery, DSP_WIRE_VERSION, MAX_DSP_PAGES,
+};
 pub use index::{inspect_index_file, IndexReport};
 pub use project::{
-    check_project, inspect_project, inspect_runtime_file, ApprovedOrigin, AuthoredEvidenceMapping,
-    AuthoredEvidenceTypeAlternative, CheckedProject, OriginProfile, OriginsFile, ProjectError,
-    ProjectOptions, ProjectReport, MAPPINGS_DIRECTORY, MAPPING_API_VERSION, MAPPING_KIND,
-    ORIGINS_API_VERSION, ORIGINS_FILE, ORIGINS_KIND,
+    check_project, inspect_project, inspect_runtime_file, valid_dsp_path, ApprovedContract,
+    ApprovedOrigin, AuthoredEvidenceMapping, AuthoredEvidenceTypeAlternative, CheckedProject,
+    DspOriginConfig, OriginProfile, OriginsFile, ProjectError, ProjectOptions, ProjectReport,
+    MAPPINGS_DIRECTORY, MAPPING_API_VERSION, MAPPING_KIND, ORIGINS_API_VERSION, ORIGINS_FILE,
+    ORIGINS_KIND,
 };
 
 /// The `apiVersion` every `--format json` report carries.
@@ -142,6 +146,24 @@ enum Command {
         /// Optional operator revision recorded in the package envelope.
         #[arg(long)]
         revision: Option<String>,
+    },
+    /// Fetch and verify one dataset from a public DSP 2025-1 connector.
+    DspDataset {
+        /// Connector origin root URL (for example `https://connector.example`).
+        #[arg(long, value_name = "URL")]
+        root: String,
+        /// Protocol base path announced by /.well-known/dspace-version (for example /protocol).
+        #[arg(long = "dsp-path", value_name = "PATH")]
+        dsp_path: String,
+        /// Optional DSP serviceId to disambiguate multiple 2025-1 entries sharing the same path.
+        #[arg(long = "service-id", value_name = "ID")]
+        service_id: Option<String>,
+        /// Exact dataset @id to retrieve.
+        #[arg(long = "dataset-id", value_name = "ID")]
+        dataset_id: String,
+        /// Declared posture: development or production. Unset means production.
+        #[arg(long = "posture", value_name = "POSTURE")]
+        posture: Option<String>,
     },
     /// Removed. Use `discoveryctl package`.
     #[command(hide = true, trailing_var_arg = true)]
@@ -255,7 +277,9 @@ where
                 posture_environment,
             ))
         }
-        Command::Package { posture, .. } | Command::Serve(ServeArgs { posture, .. }) => {
+        Command::Package { posture, .. }
+        | Command::DspDataset { posture, .. }
+        | Command::Serve(ServeArgs { posture, .. }) => {
             Some(declared_from(posture.as_deref(), posture_environment))
         }
         _ => None,
@@ -459,13 +483,17 @@ fn check(
             body["mappings"] = json!(mappings);
         }
         if let Some(index) = &index {
-            body["index"] = json!({
+            let mut summary = json!({
                 "origins": index.origins.len(),
                 "services": index.services.len() + index.data_services.len(),
                 "mappings": index.mappings.len(),
                 "catalogRevision": index.catalog_revision,
                 "mappingRevision": index.mapping_revision,
             });
+            if !index.dsp_datasets.is_empty() {
+                summary["dspDatasets"] = json!(index.dsp_datasets.len());
+            }
+            body["index"] = summary;
         }
         let _ = report::write(
             &envelope("check", exit, body),
@@ -567,6 +595,35 @@ fn run(
                         (line, package.posture_diagnostics)
                     })
                     .map_err(|error| error.to_string())
+            }),
+        Command::DspDataset {
+            root,
+            dsp_path,
+            service_id,
+            dataset_id,
+            ..
+        } => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "the Discovery dataset runtime could not start".to_owned())
+            .and_then(|runtime| {
+                let dsp = DspOriginConfig {
+                    path: dsp_path,
+                    service_id,
+                };
+                runtime
+                    .block_on(fetch_dsp_dataset(
+                        &root,
+                        &dsp,
+                        &dataset_id,
+                        declared.expect("dsp-dataset resolves posture"),
+                    ))
+                    .map_err(|error| error.to_string())
+                    .and_then(|dataset| {
+                        serde_json::to_string_pretty(&dataset)
+                            .map(|rendered| (rendered, vec![]))
+                            .map_err(|_| "the fetched dataset could not be rendered".to_owned())
+                    })
             }),
         Command::Build { .. } => Err(RETIRED_BUILD_ERROR.to_owned()),
     }
@@ -1312,6 +1369,17 @@ mod tests {
             "project",
             "--output",
             "package",
+        ])
+        .is_ok());
+        assert!(Arguments::try_parse_from([
+            "discoveryctl",
+            "dsp-dataset",
+            "--root",
+            "https://connector.example",
+            "--dsp-path",
+            "/protocol",
+            "--dataset-id",
+            "urn:example:ds:1",
         ])
         .is_ok());
     }

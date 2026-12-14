@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Portable metadata model and pure renderers for registry catalogs.
 
+pub mod dcat_reader;
 pub mod odrl;
-mod operations;
-
-pub use operations::{
-    render_catalog_with_operations, OpenApiSelection, OperationError, MAX_OPENAPI_BYTES,
-};
+pub mod openapi;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1684,7 +1681,8 @@ pub struct CompiledDataset {
     pub spatial_coverage: Option<String>,
     pub adms_status: AdmsStatus,
     pub public_services: Vec<CompiledPublicService>,
-    pub policy: CompiledDatasetPolicy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<CompiledDatasetPolicy>,
     pub evidence_offerings: BTreeMap<String, CompiledEvidenceOffering>,
     pub entities: BTreeMap<String, CompiledEntity>,
 }
@@ -3403,8 +3401,13 @@ fn with_schema_version(mut value: Value, schema_version: &str) -> Value {
 }
 
 pub fn render_base_dcat(compiled: &CompiledMetadata) -> Value {
+    let context = if has_authored_dataset_policies(compiled) {
+        standards_jsonld_context(jsonld_context_with_policy_terms())
+    } else {
+        standards_jsonld_context(jsonld_context())
+    };
     let mut catalog = json!({
-        "@context": standards_jsonld_context(jsonld_context_with_policy_terms()),
+        "@context": context,
         "@id": format!("{}/metadata/dcat.jsonld", compiled.catalog().base_url),
         "@type": "dcat:Catalog",
         "dcterms:identifier": compiled.catalog().id,
@@ -3461,7 +3464,9 @@ pub fn render_breg_dcat_ap(compiled: &CompiledMetadata) -> Value {
     included.extend(public_services);
     included.extend(dcat_range_reference_nodes(&catalog));
     if has_public_service_terms || compiled.evidence_offerings().next().is_some() {
-        catalog["@context"] = standards_jsonld_context(jsonld_context_with_evidence_terms());
+        catalog["@context"] = standards_jsonld_context(jsonld_context_with_evidence_terms(
+            has_authored_dataset_policies(compiled),
+        ));
     }
     append_included_nodes(&mut catalog, included);
     append_graph_nodes(&mut catalog, evidence_jsonld_nodes(compiled));
@@ -3495,7 +3500,9 @@ pub fn render_cpsv_ap(compiled: &CompiledMetadata) -> Value {
         .map(|service| iri_object(&service.iri))
         .collect::<Vec<_>>();
     let mut catalog = json!({
-        "@context": standards_jsonld_context(jsonld_context_with_service_catalogue_terms()),
+        "@context": standards_jsonld_context(jsonld_context_with_service_catalogue_terms(
+            has_authored_dataset_policies(compiled),
+        )),
         "@id": format!("{}/metadata/cpsv-ap", compiled.catalog().base_url),
         "@type": "dcat:Catalog",
         "dcterms:identifier": compiled.catalog().id,
@@ -3573,7 +3580,7 @@ pub fn render_policy_collection(compiled: &CompiledMetadata) -> Value {
         "dcterms:isPartOf": format!("{}/metadata/dcat.jsonld", compiled.catalog().base_url),
         "@graph": compiled
             .datasets()
-            .map(render_dataset_policy)
+            .filter_map(|dataset| dataset.policy.as_ref().map(render_dataset_policy))
             .collect::<Vec<_>>(),
     })
 }
@@ -3582,10 +3589,11 @@ pub fn render_dataset_policy_document(
     compiled: &CompiledMetadata,
     dataset_id: &str,
 ) -> Option<Value> {
-    let mut policy = render_dataset_policy(compiled.dataset(dataset_id)?);
-    policy["@context"] = json!(jsonld_context_with_policy_terms());
-    policy["schema_version"] = json!(POLICY_SCHEMA_VERSION);
-    Some(policy)
+    let policy = compiled.dataset(dataset_id)?.policy.as_ref()?;
+    let mut document = render_dataset_policy(policy);
+    document["@context"] = json!(jsonld_context_with_policy_terms());
+    document["schema_version"] = json!(POLICY_SCHEMA_VERSION);
+    Some(document)
 }
 
 fn dcat_range_reference_nodes(document: &Value) -> Vec<Value> {
@@ -5881,7 +5889,8 @@ fn compile_dataset_policy(
     manifest: &MetadataManifest,
     base_url: &str,
     dataset: &DatasetManifest,
-) -> CompiledDatasetPolicy {
+) -> Option<CompiledDatasetPolicy> {
+    let policy = dataset.policy.as_ref()?;
     let dataset_target = dataset
         .iri
         .as_deref()
@@ -5895,21 +5904,6 @@ fn compile_dataset_policy(
         .or(manifest.catalog.publisher.iri.as_deref())
         .and_then(|iri| expand_policy_uri(iri, &manifest.vocabularies))
         .unwrap_or_else(|| base_url.to_string());
-    let Some(policy) = dataset.policy.as_ref() else {
-        return CompiledDatasetPolicy {
-            uid: default_uid,
-            assigner: default_assigner.clone(),
-            profile: Vec::new(),
-            permissions: vec![CompiledPolicyRule {
-                action: "odrl:use".to_string(),
-                target: dataset_target,
-                assignee: None,
-                constraints: Vec::new(),
-                duties: Vec::new(),
-            }],
-            prohibitions: Vec::new(),
-        };
-    };
     let assigner = policy
         .assigner
         .as_deref()
@@ -5920,9 +5914,9 @@ fn compile_dataset_policy(
         .as_deref()
         .and_then(|iri| expand_policy_uri(iri, &manifest.vocabularies))
         .unwrap_or(default_uid);
-    CompiledDatasetPolicy {
+    Some(CompiledDatasetPolicy {
         uid,
-        assigner: assigner.clone(),
+        assigner,
         profile: policy
             .profile
             .iter()
@@ -5938,7 +5932,7 @@ fn compile_dataset_policy(
             .iter()
             .map(|rule| compile_policy_rule(rule, &dataset_target, &manifest.vocabularies))
             .collect(),
-    }
+    })
 }
 
 fn compile_policy_rule(
@@ -6187,7 +6181,9 @@ fn base_dcat_dataset(compiled: &CompiledMetadata, dataset: &CompiledDataset) -> 
     if !distributions.is_empty() {
         obj["dcat:distribution"] = Value::Array(distributions);
     }
-    obj["odrl:hasPolicy"] = render_dataset_policy(dataset);
+    if let Some(policy) = dataset.policy.as_ref() {
+        obj["odrl:hasPolicy"] = render_dataset_policy(policy);
+    }
     obj
 }
 
@@ -6269,24 +6265,25 @@ fn dataset_codelist_references(
         .collect()
 }
 
-fn render_dataset_policy(dataset: &CompiledDataset) -> Value {
-    let policy = &dataset.policy;
+fn render_dataset_policy(policy: &CompiledDatasetPolicy) -> Value {
     let mut offer = json!({
         "@id": policy.uid,
         "@type": "odrl:Offer",
         "odrl:uid": policy.uid,
         "odrl:assigner": iri_object(&policy.assigner),
-        "odrl:permission": policy
-            .permissions
-            .iter()
-            .map(|rule| render_policy_rule(rule, policy))
-            .collect::<Vec<_>>(),
     });
     if !policy.profile.is_empty() {
         offer["odrl:profile"] = json!(policy
             .profile
             .iter()
             .map(|iri| iri_object(iri))
+            .collect::<Vec<_>>());
+    }
+    if !policy.permissions.is_empty() {
+        offer["odrl:permission"] = json!(policy
+            .permissions
+            .iter()
+            .map(|rule| render_policy_rule(rule, policy))
             .collect::<Vec<_>>());
     }
     if !policy.prohibitions.is_empty() {
@@ -8089,8 +8086,17 @@ fn standards_jsonld_context(mut context: Value) -> Value {
     context
 }
 
+fn has_authored_dataset_policies(compiled: &CompiledMetadata) -> bool {
+    compiled.datasets().any(|dataset| dataset.policy.is_some())
+}
+
 fn jsonld_context_with_policy_terms() -> Value {
     let mut context = jsonld_context();
+    add_policy_terms(&mut context);
+    context
+}
+
+fn add_policy_terms(context: &mut Value) {
     if let Some(object) = context.as_object_mut() {
         for term in [
             "odrl:action",
@@ -8107,11 +8113,14 @@ fn jsonld_context_with_policy_terms() -> Value {
             object.insert(term.to_string(), json!({ "@type": "@id" }));
         }
     }
-    context
 }
 
-fn jsonld_context_with_public_service_terms() -> Value {
-    let mut context = jsonld_context_with_policy_terms();
+fn jsonld_context_with_public_service_terms(include_policy_terms: bool) -> Value {
+    let mut context = if include_policy_terms {
+        jsonld_context_with_policy_terms()
+    } else {
+        jsonld_context()
+    };
     if let Some(object) = context.as_object_mut() {
         object.insert("cpsv".to_string(), json!("http://purl.org/vocab/cpsv#"));
         object.insert("cv".to_string(), json!("http://data.europa.eu/m8g/"));
@@ -8139,8 +8148,8 @@ fn jsonld_context_with_public_service_terms() -> Value {
     context
 }
 
-fn jsonld_context_with_evidence_terms() -> Value {
-    let mut context = jsonld_context_with_public_service_terms();
+fn jsonld_context_with_evidence_terms(include_policy_terms: bool) -> Value {
+    let mut context = jsonld_context_with_public_service_terms(include_policy_terms);
     if let Some(object) = context.as_object_mut() {
         object.insert("cccev".to_string(), json!("http://data.europa.eu/m8g/"));
         object.insert(
@@ -8166,8 +8175,8 @@ fn jsonld_context_with_evidence_terms() -> Value {
     context
 }
 
-fn jsonld_context_with_service_catalogue_terms() -> Value {
-    let mut context = jsonld_context_with_evidence_terms();
+fn jsonld_context_with_service_catalogue_terms(include_policy_terms: bool) -> Value {
+    let mut context = jsonld_context_with_evidence_terms(include_policy_terms);
     if let Some(object) = context.as_object_mut() {
         for term in [
             "dcat:service",

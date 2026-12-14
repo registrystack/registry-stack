@@ -5278,6 +5278,8 @@ outOfScope:
     reason: rstack error report printed on stdout with --json, a command output governed by https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/ rather than a configuration format.
   - files: products/discovery/profile/schema/*.schema.json
     reason: Discovery provider description, a published wire resource.
+  - files: products/discovery/dsp/2025-1-err2/**/*.json
+    reason: Pinned Eclipse Dataspace Protocol 2025-1-err2 wire schemas, owned by the external specification.
   - files: products/identifiers/contracts/*.schema.json
     reason: Identifier catalog, repository tooling metadata.
   - files: '**/*.jsonl'

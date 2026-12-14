@@ -17,6 +17,8 @@ pub const INDEX_API_VERSION: &str = "id.registrystack.org/formats/discovery/inde
 const RETIRED_INDEX_API_VERSION: &str = "id.registrystack.org/formats/discovery/index/v1alpha1";
 /// The `kind` every index carries.
 pub const INDEX_KIND: &str = "DiscoveryIndex";
+/// Conformance identifier for Eclipse Dataspace Protocol 2025-1 connectors.
+pub const DSP_CONFORMS_TO: &str = "https://w3id.org/dspace/2025/1";
 /// The member an index built before it carried `apiVersion` and `kind`
 /// opened with. It is read only to name the rebuild.
 pub const RETIRED_INDEX_HEADER: &str = "schemaVersion";
@@ -30,6 +32,7 @@ pub const MAXIMUM_EVIDENCE_TYPES_PER_ALTERNATIVE: usize = 128;
 pub const MAXIMUM_VALUES_PER_FIELD: usize = 256;
 pub const MAXIMUM_IDENTIFIER_CHARACTERS: usize = 4_096;
 pub const MAXIMUM_TEXT_CHARACTERS: usize = 16 * 1024;
+pub const MAXIMUM_LANGUAGE_TAG_CHARACTERS: usize = 64;
 pub const MAXIMUM_FILTER_VALUES: usize = 100;
 pub const MAXIMUM_QUERY_BYTES: usize = 64 * 1024;
 const MAXIMUM_QUERY_PARAMETERS: usize = (5 * MAXIMUM_FILTER_VALUES) + 1;
@@ -69,15 +72,50 @@ pub struct DiscoveryIndex {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data_services: Vec<DataServiceRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dsp_datasets: Vec<DspDatasetRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operation_sets: Vec<OperationSet>,
     pub mappings: Vec<CompiledEvidenceMapping>,
 }
 
-/// An ordinary API has no Evidence binding or implied access rights.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+/// Source kind of an approved origin collected into a Discovery index.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum OriginKind {
+    Evidence,
+    Dcat,
+    Dsp,
+}
+
+/// Optional publisher claim published by a DCAT or DSP origin.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PublisherClaim {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_language: Option<String>,
+}
+
+/// Non-Evidence service kind indexed from public DCAT 3 or DSP 2025-1 origins.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub enum DataServiceKind {
     DataService,
+    DspConnector,
+}
+
+/// Dataset reference served by an ordinary DCAT data service.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CatalogDatasetRef {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_language: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -87,14 +125,61 @@ pub struct DataServiceRecord {
     pub service_id: String,
     pub service_kind: DataServiceKind,
     pub title: String,
-    pub description: String,
-    pub publisher: String,
-    pub participant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_description: Option<String>,
     pub conforms_to: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serves_datasets: Vec<CatalogDatasetRef>,
+    pub origin_id: String,
+    pub origin_url: String,
+    pub origin_content_digest: String,
+    pub origin_fetched_at: String,
+}
+
+/// Distribution entry advertised by a DSP 2025-1 dataset, bound to a connector record
+/// from the same origin.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DspDistributionRecord {
+    pub format: String,
+    pub access_service_id: String,
+    pub access_service_record_id: String,
+}
+
+/// Public dataset metadata collected from a DSP 2025-1 connector. Offers and
+/// policy terms remain with the provider and are never stored in the index.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DspDatasetRecord {
+    pub record_id: String,
+    pub dataset_id: String,
+    pub dataset_iri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_language: Option<String>,
+    pub participant_id: String,
+    pub distributions: Vec<DspDistributionRecord>,
     pub origin_id: String,
     pub origin_url: String,
     pub origin_content_digest: String,
@@ -109,20 +194,26 @@ pub struct OriginSummary {
     pub content_digest: String,
     pub fetched_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manifest: Option<ManifestParticipant>,
+    pub source_kind: Option<OriginKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<PublisherClaim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ManifestParticipant {
-    pub participant_id: String,
-    pub publisher: String,
+impl OriginSummary {
+    /// Source kind of this origin; omitted `source_kind` denotes an Evidence origin.
+    #[must_use]
+    pub fn effective_kind(&self) -> OriginKind {
+        self.source_kind.unwrap_or(OriginKind::Evidence)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct OperationSet {
     pub record_id: String,
+    pub contract_url: String,
     pub openapi_digest: String,
     pub operations: Vec<PublicOperation>,
 }
@@ -130,7 +221,8 @@ pub struct OperationSet {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PublicOperation {
-    pub operation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     pub method: String,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -355,6 +447,13 @@ pub fn record_index_posture(
         if let Some(url) = &service.endpoint_description {
             record(url, format!("/dataServices/{i}/endpointDescription"));
         }
+        record(&service.origin_url, format!("/dataServices/{i}/originUrl"));
+    }
+    for (i, dataset) in index.dsp_datasets.iter().enumerate() {
+        record(&dataset.origin_url, format!("/dspDatasets/{i}/originUrl"));
+    }
+    for (i, set) in index.operation_sets.iter().enumerate() {
+        record(&set.contract_url, format!("/operationSets/{i}/contractUrl"));
     }
 }
 
@@ -423,60 +522,104 @@ pub fn catalog_revision(services: &[ServiceRecord]) -> Result<String, IndexError
     semantic_revision(&semantic)
 }
 
-/// Preserve the revision of Evidence-only indexes. The mixed revision binds
-/// both projections, independently of fetch timestamps and source byte digests.
-pub fn full_catalog_revision(
-    services: &[ServiceRecord],
-    data_services: &[DataServiceRecord],
-) -> Result<String, IndexError> {
-    let evidence = catalog_revision(services)?;
-    if data_services.is_empty() {
-        return Ok(evidence);
-    }
-    let descriptions = data_services
-        .iter()
-        .map(|service| {
-            (
-                &service.record_id,
-                &service.service_id,
-                service.service_kind,
-                &service.title,
-                &service.description,
-                &service.publisher,
-                &service.participant_id,
-                &service.endpoint_url,
-                &service.endpoint_description,
-                &service.conforms_to,
-                &service.origin_id,
-                &service.origin_url,
-            )
-        })
-        .collect::<Vec<_>>();
-    semantic_revision(&(evidence, descriptions))
-}
-
-/// Keep the original v1 digest when a package carries no directory extensions.
+/// Keep the original v1 digest when a package carries only Evidence origins.
 /// Fetch times and publication byte digests describe provenance, not semantics.
 pub fn index_catalog_revision(
     services: &[ServiceRecord],
     data_services: &[DataServiceRecord],
+    dsp_datasets: &[DspDatasetRecord],
     origins: &[OriginSummary],
     operation_sets: &[OperationSet],
 ) -> Result<String, IndexError> {
-    let base = full_catalog_revision(services, data_services)?;
-    let participants: Vec<_> = origins
+    let evidence = catalog_revision(services)?;
+    let origin_claims: Vec<_> = origins
         .iter()
-        .filter_map(|origin| {
-            origin
-                .manifest
-                .as_ref()
-                .map(|claim| (&origin.origin_id, &origin.catalog_url, claim))
+        .filter(|origin| origin.effective_kind() != OriginKind::Evidence)
+        .map(|origin| {
+            (
+                &origin.origin_id,
+                &origin.catalog_url,
+                origin.effective_kind(),
+                &origin.publisher,
+                &origin.participant_id,
+            )
         })
         .collect();
-    if participants.is_empty() && operation_sets.is_empty() {
-        return Ok(base);
+    if data_services.is_empty()
+        && dsp_datasets.is_empty()
+        && origin_claims.is_empty()
+        && operation_sets.is_empty()
+    {
+        return Ok(evidence);
     }
-    semantic_revision(&(base, participants, operation_sets))
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SemanticDataService<'a> {
+        record_id: &'a str,
+        service_id: &'a str,
+        service_kind: DataServiceKind,
+        title: &'a str,
+        title_language: &'a Option<String>,
+        description: &'a Option<String>,
+        description_language: &'a Option<String>,
+        publisher: &'a Option<String>,
+        publisher_id: &'a Option<String>,
+        publisher_language: &'a Option<String>,
+        participant_id: &'a Option<String>,
+        endpoint_url: &'a Option<String>,
+        endpoint_description: &'a Option<String>,
+        conforms_to: &'a [String],
+        serves_datasets: &'a [CatalogDatasetRef],
+        origin_id: &'a str,
+        origin_url: &'a str,
+    }
+    let semantic_services: Vec<_> = data_services
+        .iter()
+        .map(|service| SemanticDataService {
+            record_id: &service.record_id,
+            service_id: &service.service_id,
+            service_kind: service.service_kind,
+            title: &service.title,
+            title_language: &service.title_language,
+            description: &service.description,
+            description_language: &service.description_language,
+            publisher: &service.publisher,
+            publisher_id: &service.publisher_id,
+            publisher_language: &service.publisher_language,
+            participant_id: &service.participant_id,
+            endpoint_url: &service.endpoint_url,
+            endpoint_description: &service.endpoint_description,
+            conforms_to: &service.conforms_to,
+            serves_datasets: &service.serves_datasets,
+            origin_id: &service.origin_id,
+            origin_url: &service.origin_url,
+        })
+        .collect();
+    let semantic_datasets: Vec<_> = dsp_datasets
+        .iter()
+        .map(|dataset| {
+            (
+                &dataset.record_id,
+                &dataset.dataset_id,
+                &dataset.dataset_iri,
+                &dataset.title,
+                &dataset.title_language,
+                &dataset.description,
+                &dataset.description_language,
+                &dataset.participant_id,
+                &dataset.distributions,
+                &dataset.origin_id,
+                &dataset.origin_url,
+            )
+        })
+        .collect();
+    semantic_revision(&(
+        evidence,
+        semantic_services,
+        semantic_datasets,
+        origin_claims,
+        operation_sets,
+    ))
 }
 
 fn unreserved(byte: u8) -> bool {
@@ -509,28 +652,32 @@ pub fn validate_operation_set(set: &OperationSet) -> Result<(), IndexError> {
         return Err(IndexError::BoundExceeded);
     }
     if !valid_identifier(&set.record_id)
+        || !valid_public_url(&set.contract_url)
         || !valid_digest(&set.openapi_digest)
         || set.operations.is_empty()
         || !set
             .operations
             .windows(2)
-            .all(|pair| pair[0].operation_id < pair[1].operation_id)
+            .all(|pair| (&pair[0].method, &pair[0].path) < (&pair[1].method, &pair[1].path))
     {
         return Err(IndexError::Invalid);
     }
     let mut routes = BTreeSet::new();
+    let mut operation_ids = BTreeSet::new();
     let mut templates = BTreeMap::new();
     for operation in &set.operations {
-        if !(1..=128).contains(&operation.operation_id.len())
-            || !operation
-                .operation_id
-                .bytes()
-                .all(|b| unreserved(b) && b != b'~')
-            || !matches!(
-                operation.method.as_str(),
-                "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "TRACE"
-            )
-            || !valid_operation_path(&operation.path)
+        if let Some(operation_id) = &operation.operation_id {
+            if !(1..=128).contains(&operation_id.len())
+                || !operation_id.bytes().all(|b| unreserved(b) && b != b'~')
+                || !operation_ids.insert(operation_id.as_str())
+            {
+                return Err(IndexError::Invalid);
+            }
+        }
+        if !matches!(
+            operation.method.as_str(),
+            "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "TRACE"
+        ) || !valid_operation_path(&operation.path)
             || !routes.insert((&operation.method, &operation.path))
             || operation.summary.as_deref().is_some_and(|s| {
                 s.trim().is_empty()
@@ -572,7 +719,8 @@ fn validate_operation_sets(index: &DiscoveryIndex) -> Result<(), IndexError> {
             .data_services
             .binary_search_by(|s| s.record_id.cmp(&set.record_id))
             .map_err(|_| IndexError::Invalid)?;
-        if index.data_services[pos].endpoint_url.is_none() {
+        let service = &index.data_services[pos];
+        if service.service_kind != DataServiceKind::DataService || service.endpoint_url.is_none() {
             return Err(IndexError::Invalid);
         }
     }
@@ -589,7 +737,7 @@ fn semantic_revision<T: Serialize + ?Sized>(value: &T) -> Result<String, IndexEr
     Ok(format!("sha256:{}", hex_digest(&bytes)))
 }
 
-fn hex_digest(bytes: &[u8]) -> String {
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut encoded = String::with_capacity(64);
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -614,6 +762,7 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
             .services
             .len()
             .saturating_add(index.data_services.len())
+            .saturating_add(index.dsp_datasets.len())
             > MAXIMUM_SERVICES
         || index.mappings.len() > MAXIMUM_MAPPINGS
     {
@@ -638,7 +787,7 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
         return Err(IndexError::Invalid);
     }
 
-    let validate_source = |id: &str, url: &str, digest: &str, fetched: &str| {
+    let lookup_source = |id: &str, url: &str, digest: &str, fetched: &str| {
         let position = index
             .origins
             .binary_search_by(|origin| origin.origin_id.as_str().cmp(id))
@@ -650,38 +799,40 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
         {
             return Err(IndexError::Invalid);
         }
-        Ok(origin.manifest.as_ref())
+        Ok(origin)
     };
     let mut record_ids = BTreeSet::new();
     for service in &index.services {
         validate_service(service)?;
-        if validate_source(
-            &service.origin_id,
-            &service.origin_url,
-            &service.origin_content_digest,
-            &service.origin_fetched_at,
-        )?
-        .is_some()
-        {
-            return Err(IndexError::Invalid);
-        }
-        record_ids.insert(&service.record_id);
-    }
-    let mut claims = BTreeMap::new();
-    for service in &index.data_services {
-        validate_data_service(service)?;
-        let claim = validate_source(
+        let origin = lookup_source(
             &service.origin_id,
             &service.origin_url,
             &service.origin_content_digest,
             &service.origin_fetched_at,
         )?;
-        let identity = (&service.participant_id, &service.publisher);
-        if claim.is_some_and(|c| (&c.participant_id, &c.publisher) != identity)
-            || claims
-                .insert(&service.origin_id, identity)
-                .is_some_and(|other| other != identity)
-            || !record_ids.insert(&service.record_id)
+        if origin.effective_kind() != OriginKind::Evidence || !record_ids.insert(&service.record_id)
+        {
+            return Err(IndexError::Invalid);
+        }
+    }
+    for service in &index.data_services {
+        validate_data_service(service)?;
+        let origin = lookup_source(
+            &service.origin_id,
+            &service.origin_url,
+            &service.origin_content_digest,
+            &service.origin_fetched_at,
+        )?;
+        let expected_origin_kind = match service.service_kind {
+            DataServiceKind::DataService => OriginKind::Dcat,
+            DataServiceKind::DspConnector => OriginKind::Dsp,
+        };
+        if origin.effective_kind() != expected_origin_kind || !record_ids.insert(&service.record_id)
+        {
+            return Err(IndexError::Invalid);
+        }
+        if service.service_kind == DataServiceKind::DspConnector
+            && origin.participant_id != service.participant_id
         {
             return Err(IndexError::Invalid);
         }
@@ -694,6 +845,41 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
             .data_services
             .windows(2)
             .all(|pair| pair[0].record_id < pair[1].record_id)
+    {
+        return Err(IndexError::Invalid);
+    }
+    for dataset in &index.dsp_datasets {
+        validate_dsp_dataset(dataset)?;
+        let origin = lookup_source(
+            &dataset.origin_id,
+            &dataset.origin_url,
+            &dataset.origin_content_digest,
+            &dataset.origin_fetched_at,
+        )?;
+        if origin.effective_kind() != OriginKind::Dsp
+            || origin.participant_id.as_deref() != Some(dataset.participant_id.as_str())
+            || !record_ids.insert(&dataset.record_id)
+        {
+            return Err(IndexError::Invalid);
+        }
+        for dist in &dataset.distributions {
+            let pos = index
+                .data_services
+                .binary_search_by(|s| s.record_id.cmp(&dist.access_service_record_id))
+                .map_err(|_| IndexError::Invalid)?;
+            let connector = &index.data_services[pos];
+            if connector.service_kind != DataServiceKind::DspConnector
+                || connector.origin_id != dataset.origin_id
+                || connector.service_id != dist.access_service_id
+            {
+                return Err(IndexError::Invalid);
+            }
+        }
+    }
+    if !index
+        .dsp_datasets
+        .windows(2)
+        .all(|pair| pair[0].record_id < pair[1].record_id)
     {
         return Err(IndexError::Invalid);
     }
@@ -722,6 +908,7 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
     if index_catalog_revision(
         &index.services,
         &index.data_services,
+        &index.dsp_datasets,
         &index.origins,
         &index.operation_sets,
     )? != index.catalog_revision
@@ -732,16 +919,55 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
     Ok(())
 }
 
+fn validate_publisher_claim(claim: &PublisherClaim) -> bool {
+    (claim.id.is_some() || claim.name.is_some())
+        && claim.id.as_deref().is_none_or(valid_uri_identifier)
+        && claim.name.as_deref().is_none_or(valid_text)
+        && (claim.name_language.is_none()
+            || (claim.name.is_some()
+                && claim
+                    .name_language
+                    .as_deref()
+                    .is_some_and(valid_language_tag)))
+}
+
 fn validate_origin(origin: &OriginSummary) -> Result<(), IndexError> {
     if !valid_identifier(&origin.origin_id)
         || !valid_public_url(&origin.catalog_url)
         || !valid_digest(&origin.content_digest)
         || !valid_timestamp(&origin.fetched_at)
-        || origin.manifest.as_ref().is_some_and(|claim| {
-            !valid_identifier(&claim.participant_id) || !valid_text(&claim.publisher)
-        })
     {
         return Err(IndexError::Invalid);
+    }
+    match origin.effective_kind() {
+        OriginKind::Evidence => {
+            if origin.publisher.is_some() || origin.participant_id.is_some() {
+                return Err(IndexError::Invalid);
+            }
+        }
+        OriginKind::Dcat => {
+            if origin.participant_id.is_some()
+                || origin
+                    .publisher
+                    .as_ref()
+                    .is_some_and(|claim| !validate_publisher_claim(claim))
+            {
+                return Err(IndexError::Invalid);
+            }
+        }
+        OriginKind::Dsp => {
+            if !origin
+                .participant_id
+                .as_deref()
+                .is_some_and(valid_identifier)
+                || origin
+                    .publisher
+                    .as_ref()
+                    .is_some_and(|claim| !validate_publisher_claim(claim))
+            {
+                return Err(IndexError::Invalid);
+            }
+        }
     }
     Ok(())
 }
@@ -784,19 +1010,124 @@ pub fn validate_data_service(service: &DataServiceRecord) -> Result<(), IndexErr
     if !valid_identifier(&service.record_id)
         || !valid_uri_identifier(&service.service_id)
         || !valid_text(&service.title)
-        || !(service.description.is_empty() || valid_text(&service.description))
-        || !valid_text(&service.publisher)
-        || !valid_identifier(&service.participant_id)
+        || !service
+            .title_language
+            .as_deref()
+            .is_none_or(valid_language_tag)
+        || !service.description.as_deref().is_none_or(valid_text)
+        || (service.description_language.is_some()
+            && (service.description.is_none()
+                || !service
+                    .description_language
+                    .as_deref()
+                    .is_some_and(valid_language_tag)))
+        || !service.publisher.as_deref().is_none_or(valid_text)
+        || !service
+            .publisher_id
+            .as_deref()
+            .is_none_or(valid_uri_identifier)
+        || (service.publisher_language.is_some()
+            && (service.publisher.is_none()
+                || !service
+                    .publisher_language
+                    .as_deref()
+                    .is_some_and(valid_language_tag)))
         || !service.endpoint_url.as_deref().is_none_or(valid_public_url)
         || !service
             .endpoint_description
             .as_deref()
             .is_none_or(valid_public_url)
         || !valid_sorted_identifiers(&service.conforms_to, true)
+        || !valid_serves_datasets(&service.serves_datasets)
         || !valid_identifier(&service.origin_id)
         || !valid_public_url(&service.origin_url)
         || !valid_digest(&service.origin_content_digest)
         || !valid_timestamp(&service.origin_fetched_at)
+    {
+        return Err(IndexError::Invalid);
+    }
+    match service.service_kind {
+        DataServiceKind::DataService => {
+            if service.participant_id.is_some() {
+                return Err(IndexError::Invalid);
+            }
+        }
+        DataServiceKind::DspConnector => {
+            if !service
+                .participant_id
+                .as_deref()
+                .is_some_and(valid_identifier)
+                || service.endpoint_url.is_none()
+                || !service
+                    .conforms_to
+                    .iter()
+                    .any(|profile| profile == DSP_CONFORMS_TO)
+            {
+                return Err(IndexError::Invalid);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn valid_serves_datasets(datasets: &[CatalogDatasetRef]) -> bool {
+    datasets.len() <= MAXIMUM_VALUES_PER_FIELD
+        && datasets.iter().all(|dataset| {
+            valid_uri_identifier(&dataset.id)
+                && dataset.title.as_deref().is_none_or(valid_text)
+                && (dataset.title_language.is_none()
+                    || (dataset.title.is_some()
+                        && dataset
+                            .title_language
+                            .as_deref()
+                            .is_some_and(valid_language_tag)))
+        })
+        && datasets.windows(2).all(|pair| pair[0].id < pair[1].id)
+}
+
+pub fn validate_dsp_dataset(dataset: &DspDatasetRecord) -> Result<(), IndexError> {
+    if dataset.distributions.len() > MAXIMUM_VALUES_PER_FIELD {
+        return Err(IndexError::BoundExceeded);
+    }
+    if !valid_identifier(&dataset.record_id)
+        || !valid_identifier(&dataset.dataset_id)
+        || !valid_uri_identifier(&dataset.dataset_iri)
+        || !dataset.title.as_deref().is_none_or(valid_text)
+        || (dataset.title_language.is_some()
+            && (dataset.title.is_none()
+                || !dataset
+                    .title_language
+                    .as_deref()
+                    .is_some_and(valid_language_tag)))
+        || !dataset.description.as_deref().is_none_or(valid_text)
+        || (dataset.description_language.is_some()
+            && (dataset.description.is_none()
+                || !dataset
+                    .description_language
+                    .as_deref()
+                    .is_some_and(valid_language_tag)))
+        || !valid_identifier(&dataset.participant_id)
+        || dataset.distributions.is_empty()
+        || !dataset.distributions.iter().all(|dist| {
+            valid_identifier(&dist.format)
+                && valid_uri_identifier(&dist.access_service_id)
+                && valid_identifier(&dist.access_service_record_id)
+        })
+        || !dataset.distributions.windows(2).all(|pair| {
+            (
+                &pair[0].format,
+                &pair[0].access_service_id,
+                &pair[0].access_service_record_id,
+            ) < (
+                &pair[1].format,
+                &pair[1].access_service_id,
+                &pair[1].access_service_record_id,
+            )
+        })
+        || !valid_identifier(&dataset.origin_id)
+        || !valid_public_url(&dataset.origin_url)
+        || !valid_digest(&dataset.origin_content_digest)
+        || !valid_timestamp(&dataset.origin_fetched_at)
     {
         return Err(IndexError::Invalid);
     }
@@ -862,10 +1193,25 @@ fn valid_optional_uri_identifier(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(valid_uri_identifier)
 }
 
-fn valid_text(value: &str) -> bool {
+pub fn valid_text(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= MAXIMUM_TEXT_CHARACTERS
         && !value.chars().any(|character| character.is_control())
+}
+
+pub fn valid_language_tag(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAXIMUM_LANGUAGE_TAG_CHARACTERS {
+        return false;
+    }
+    let mut parts = value.split('-');
+    let Some(primary) = parts.next() else {
+        return false;
+    };
+    (1..=8).contains(&primary.len())
+        && primary.bytes().all(|b| b.is_ascii_alphabetic())
+        && parts.all(|subtag| {
+            (1..=8).contains(&subtag.len()) && subtag.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
 }
 
 fn valid_sorted_identifiers(values: &[String], allow_empty: bool) -> bool {
@@ -902,7 +1248,9 @@ pub(crate) mod tests {
             catalog_url: "https://provider.example/catalog.jsonld".into(),
             content_digest: format!("sha256:{}", "1".repeat(64)),
             fetched_at: "2026-08-14T00:00:00Z".into(),
-            manifest: None,
+            source_kind: None,
+            publisher: None,
+            participant_id: None,
         };
         let services = vec![ServiceRecord {
             record_id: "record-a".into(),
@@ -946,6 +1294,7 @@ pub(crate) mod tests {
             origins: vec![origin],
             services,
             data_services: Vec::new(),
+            dsp_datasets: Vec::new(),
             operation_sets: Vec::new(),
             mappings,
         }

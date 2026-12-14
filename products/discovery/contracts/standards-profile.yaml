@@ -13,16 +13,23 @@
   "catalogExport": {
     "path": "/v1/catalog.jsonld",
     "mediaType": "application/ld+json",
-    "serviceKinds": ["evidence", "data-service"],
-    "scope": "Public service metadata only. The export is separate from the Evidence publication profile and implements no Dataspace Protocol operations.",
+    "serviceKinds": ["evidence", "data-service", "dsp-connector"],
+    "scope": "Public DCAT 3 Catalogue Records and JSON-LD 1.1 named graphs covering Evidence services, DCAT 3 data services, DSP 2025-1 connectors, and DSP 2025-1 datasets without ODRL offers or access grants. Each record lives in its own named graph so distinct origins sharing a service or dataset IRI stay isolated.",
     "selectedTerms": {
-      "dcat": ["dcat:Catalog", "dcat:CatalogRecord", "dcat:DataService", "dcat:endpointDescription", "dcat:endpointURL", "dcat:record", "dcat:service", "dcat:version"],
-      "dct": ["dct:conformsTo", "dct:description", "dct:identifier", "dct:publisher", "dct:relation", "dct:source", "dct:spatial", "dct:subject", "dct:title"],
-      "foaf": ["foaf:name", "foaf:primaryTopic"],
+      "dcat": ["dcat:Catalog", "dcat:CatalogRecord", "dcat:DataService", "dcat:Dataset", "dcat:Distribution", "dcat:accessService", "dcat:distribution", "dcat:endpointDescription", "dcat:endpointURL", "dcat:record", "dcat:servesDataset", "dcat:version"],
+      "dct": ["dct:conformsTo", "dct:description", "dct:format", "dct:identifier", "dct:publisher", "dct:relation", "dct:source", "dct:spatial", "dct:subject", "dct:title"],
+      "foaf": ["foaf:Agent", "foaf:name", "foaf:primaryTopic"],
       "prov": ["prov:generatedAtTime", "prov:wasAttributedTo"],
       "spdx": ["spdx:Checksum", "spdx:algorithm", "spdx:checksum", "spdx:checksumAlgorithm_sha256", "spdx:checksumValue"],
       "xsd": ["xsd:dateTime", "xsd:hexBinary"]
     }
+  },
+  "dspConsumer": {
+    "profile": "dsp-2025-1",
+    "wireVersion": "2025-1",
+    "conformsTo": "https://w3id.org/dspace/2025/1",
+    "pinnedArtifacts": "products/discovery/dsp/2025-1-err2/",
+    "scope": "Unauthenticated public catalog and dataset consumer only: resolves /.well-known/dspace-version, requests paginated catalogs via POST <base>/catalog/request, and fetches individual datasets via GET <base>/catalog/datasets/{id}. Never persists ODRL offers, policies, or continuation URLs and implements no contract negotiation or transfer."
   },
   "standards": [
     {"name": "DCAT", "version": "3", "status": "W3C Recommendation 2024-08-22", "url": "https://www.w3.org/TR/2024/REC-vocab-dcat-3-20240822/"},

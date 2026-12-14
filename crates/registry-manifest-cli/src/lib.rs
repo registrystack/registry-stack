@@ -94,9 +94,55 @@ pub fn command() -> Command {
                 .default_value("profiles"),
         ))
         .subcommand(
+            Command::new("validate-dcat")
+                .about("Validate one standalone DCAT 3 JSON-LD catalog document offline")
+                .arg(
+                    Arg::new("catalog")
+                        .value_name("FILE")
+                        .help("DCAT 3 JSON-LD catalog document to validate")
+                        .required(true),
+                )
+                .arg(
+                    Arg::new("document-url")
+                        .long("document-url")
+                        .value_name("URL")
+                        .help("Document URL used as the base IRI when expanding the DCAT catalog")
+                        .required(true),
+                )
+                .arg(report_format()),
+        )
+        .subcommand(
+            Command::new("select-openapi")
+                .about("Project selected public operations into a self-contained OpenAPI JSON document")
+                .long_about(
+                    "Project selected public operations from a local OpenAPI 3.0 or 3.1 JSON \
+                     document into a self-contained public OpenAPI JSON document on standard \
+                     output; report --format does not apply.",
+                )
+                .arg(
+                    Arg::new("openapi")
+                        .value_name("FILE")
+                        .help("Local OpenAPI 3.0 or 3.1 JSON document to project")
+                        .required(true),
+                )
+                .arg(
+                    Arg::new("operation")
+                        .long("operation")
+                        .value_name("OPERATION_ID")
+                        .action(ArgAction::Append)
+                        .help("Public operationId to include in the projected OpenAPI document. Repeat for each selected operation")
+                        .required(true),
+                )
+                .arg(
+                    Arg::new("server")
+                        .long("server")
+                        .value_name("URL")
+                        .help("Override the projected OpenAPI servers list with one public endpoint URL"),
+                ),
+        )
+        .subcommand(
             Command::new("render")
                 .about("Render one artifact from a Registry Manifest document")
-                .args(operation_arguments())
                 .long_about(
                     "Render one artifact from a Registry Manifest document. The exact artifact \
                      JSON bytes are written to standard output; report --format does not apply.",
@@ -149,7 +195,6 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("publish")
                 .about("Publish a static Registry Manifest metadata bundle")
-                .args(operation_arguments())
                 .long_about(
                     "Publish a static Registry Manifest metadata bundle beneath --output. The \
                      command emits a separate human or JSON report and never writes artifact \
@@ -176,21 +221,6 @@ pub fn command() -> Command {
                 )
                 .arg(report_format()),
         )
-}
-
-fn operation_arguments() -> [Arg; 2] {
-    [
-        Arg::new("openapi")
-            .long("openapi")
-            .value_name("SERVICE=FILE")
-            .action(ArgAction::Append)
-            .help("Read local OpenAPI 3.0 or 3.1 JSON for a data service (catalog only, 4 MiB per file, 16 MiB total). Repeat once per selected service"),
-        Arg::new("operation")
-            .long("operation")
-            .value_name("SERVICE=OPERATION_ID")
-            .action(ArgAction::Append)
-            .help("Include one public operation and its summary from --openapi in the catalog. Repeat for each selected operation"),
-    ]
 }
 
 fn check_command(name: &'static str, about: &'static str, path: Arg) -> Command {
