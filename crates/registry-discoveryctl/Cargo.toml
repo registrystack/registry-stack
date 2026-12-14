@@ -29,8 +29,14 @@ registry-cli-report.workspace = true
 clap.workspace = true
 registry-cli-api.workspace = true
 hex.workspace = true
+jsonschema.workspace = true
+oxiri = { version = "0.3.1" }
+oxjsonld = { version = "0.2.5" }
+oxrdf = { version = "0.3" }
+percent-encoding = "2"
 registry-discovery = { workspace = true, features = ["runtime-config"] }
 registry-discovery-profile.workspace = true
+registry-manifest-core.workspace = true
 registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
 registry-platform-httputil.workspace = true
@@ -43,13 +49,12 @@ sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
+url.workspace = true
 
 [build-dependencies]
 registry-platform-buildinfo.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-jsonschema.workspace = true
 registry-discovery = { workspace = true, features = ["server"] }
-registry-manifest-core.workspace = true
 tempfile.workspace = true

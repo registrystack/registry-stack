@@ -1,5 +1,51 @@
 {
   "$defs": {
+    "ApprovedContract": {
+      "additionalProperties": false,
+      "description": "One operator-approved OpenAPI contract for a `dcat-jsonld` origin.\n\nDiscovery reads an OpenAPI document only when its URL matches a service's\n`dcat:endpointDescription` and appears in this list.",
+      "properties": {
+        "contractFile": {
+          "description": "Optional project-relative regular file holding the approved OpenAPI JSON\ndocument, read instead of fetching `url`.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?(?:/|$))[^\\\\\\u0000-\\u001F\\u007F-\\u009F]+$",
+          "type": "string"
+        },
+        "url": {
+          "$ref": "#/$defs/Url",
+          "description": "Exact contract URL matching a service's `dcat:endpointDescription`.",
+          "pattern": "^https://[^\\s\\u0000-\\u001F\\u007F-\\u009F/?#@]+(?!.*//)(?:/[^\\s\\u0000-\\u001F\\u007F-\\u009F?#]*)?$"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "DspOriginConfig": {
+      "additionalProperties": false,
+      "description": "Eclipse Dataspace Protocol 2025-1 endpoint selection for a `dsp-2025-1` origin.",
+      "properties": {
+        "path": {
+          "description": "Protocol base path announced by `/.well-known/dspace-version`, starting with `/`.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^/(?!.*(?://|(?:/|^)\\.\\.?(?:/|$)))[^\\s?#\\u0000-\\u001F\\u007F-\\u009F]*$",
+          "type": "string"
+        },
+        "serviceId": {
+          "description": "Optional DSP `serviceId` to disambiguate multiple `2025-1` HTTPS entries sharing `path`.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -9,7 +55,8 @@
       "description": "The publication profile an approved origin implements.",
       "enum": [
         "registry-discovery-v1",
-        "registry-manifest-catalog/v1"
+        "dcat-jsonld",
+        "dsp-2025-1"
       ],
       "type": "string"
     },
@@ -39,12 +86,96 @@
     "origins": {
       "additionalProperties": {
         "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "profile": {
+                  "const": "dsp-2025-1"
+                }
+              },
+              "required": [
+                "profile"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "contracts"
+                ]
+              },
+              "required": [
+                "dsp"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "profile": {
+                  "const": "dcat-jsonld"
+                }
+              },
+              "required": [
+                "profile"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "dsp"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "profile": {
+                  "const": "registry-discovery-v1"
+                }
+              },
+              "required": [
+                "profile"
+              ]
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "contracts"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "dsp"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
         "description": "One approved origin: a provider whose public description the index\ncollects.",
         "properties": {
           "catalogUrl": {
             "$ref": "#/$defs/Url",
             "description": "Exact production HTTPS URL without credentials, query, or fragment.\nLoopback HTTP is a development exception `discoveryctl` accepts only\nin the development posture. The schema describes production.",
             "pattern": "^https://[^\\s\\u0000-\\u001F\\u007F-\\u009F/?#@]+(?!.*//)(?:/[^\\s\\u0000-\\u001F\\u007F-\\u009F?#]*)?$"
+          },
+          "contracts": {
+            "description": "Operator-approved OpenAPI contracts for a `dcat-jsonld` origin.\nOmit when no contract is approved for this origin.",
+            "items": {
+              "$ref": "#/$defs/ApprovedContract"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
+          "dsp": {
+            "$ref": "#/$defs/DspOriginConfig",
+            "description": "Protocol endpoint selection required for a `dsp-2025-1` origin."
           },
           "enabled": {
             "default": true,

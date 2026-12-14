@@ -16873,6 +16873,72 @@
           ],
           "constraints": [],
           "subcommands": []
+        },
+        {
+          "name": "dsp-dataset",
+          "invocation": "discoveryctl dsp-dataset",
+          "about": "Fetch and verify one dataset from a public DSP 2025-1 connector",
+          "long_about": null,
+          "usage": "discoveryctl dsp-dataset [OPTIONS] --root <URL> --dsp-path <PATH> --dataset-id <ID>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--root <URL>",
+              "description": "Connector origin root URL (for example `https://connector.example`)",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--dsp-path <PATH>",
+              "description": "Protocol base path announced by /.well-known/dspace-version (for example /protocol)",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--service-id <ID>",
+              "description": "Optional DSP serviceId to disambiguate multiple 2025-1 entries sharing the same path",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--dataset-id <ID>",
+              "description": "Exact dataset @id to retrieve",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
         }
       ]
     },
@@ -25467,6 +25533,109 @@
           "subcommands": []
         },
         {
+          "name": "validate-dcat",
+          "invocation": "manifest validate-dcat",
+          "about": "Validate one standalone DCAT 3 JSON-LD catalog document offline",
+          "long_about": null,
+          "usage": "manifest validate-dcat [OPTIONS] --document-url <URL> <FILE>",
+          "arguments": [
+            {
+              "display": "<FILE>",
+              "description": "DCAT 3 JSON-LD catalog document to validate",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--document-url <URL>",
+              "description": "Document URL used as the base IRI when expanding the DCAT catalog",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Report format",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "select-openapi",
+          "invocation": "manifest select-openapi",
+          "about": "Project selected public operations into a self-contained OpenAPI JSON document",
+          "long_about": "Project selected public operations from a local OpenAPI 3.0 or 3.1 JSON document into a self-contained public OpenAPI JSON document on standard output; report --format does not apply.",
+          "usage": "manifest select-openapi [OPTIONS] --operation <OPERATION_ID> <FILE>",
+          "arguments": [
+            {
+              "display": "<FILE>",
+              "description": "Local OpenAPI 3.0 or 3.1 JSON document to project",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--operation <OPERATION_ID>",
+              "description": "Public operationId to include in the projected OpenAPI document. Repeat for each selected operation",
+              "always_required": true,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--server <URL>",
+              "description": "Override the projected OpenAPI servers list with one public endpoint URL",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help (see a summary with '-h')",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
           "name": "render",
           "invocation": "manifest render",
           "about": "Render one artifact from a Registry Manifest document",
@@ -25484,24 +25653,6 @@
             }
           ],
           "options": [
-            {
-              "display": "--openapi <SERVICE=FILE>",
-              "description": "Read local OpenAPI 3.0 or 3.1 JSON for a data service (catalog only, 4 MiB per file, 16 MiB total). Repeat once per selected service",
-              "always_required": false,
-              "repeatable": true,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--operation <SERVICE=OPERATION_ID>",
-              "description": "Include one public operation and its summary from --openapi in the catalog. Repeat for each selected operation",
-              "always_required": false,
-              "repeatable": true,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
             {
               "display": "--artifact-format <ARTIFACT>",
               "description": "Artifact to render to standard output",
@@ -25600,24 +25751,6 @@
             }
           ],
           "options": [
-            {
-              "display": "--openapi <SERVICE=FILE>",
-              "description": "Read local OpenAPI 3.0 or 3.1 JSON for a data service (catalog only, 4 MiB per file, 16 MiB total). Repeat once per selected service",
-              "always_required": false,
-              "repeatable": true,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--operation <SERVICE=OPERATION_ID>",
-              "description": "Include one public operation and its summary from --openapi in the catalog. Repeat for each selected operation",
-              "always_required": false,
-              "repeatable": true,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
             {
               "display": "--output <DIRECTORY>",
               "description": "Directory that receives the metadata bundle",

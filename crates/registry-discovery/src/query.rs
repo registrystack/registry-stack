@@ -9,14 +9,12 @@ use thiserror::Error;
 mod directory;
 pub use directory::{OperationsResponse, ParticipantRecord, ParticipantsResponse};
 
-use crate::model::DataServiceRecord;
-
 use crate::model::{
     valid_identifier, valid_uri_identifier, validate_index, CompiledEvidenceMapping,
-    DiscoveryIndex, EvidenceTypeResolveRequest, EvidenceTypeResolveResponse, ResolvedAlternative,
-    ServiceFilters, ServiceKind, ServiceRecord, ServiceSearchResponse, MAXIMUM_FILTER_VALUES,
-    MAXIMUM_QUERY_BYTES, MAXIMUM_QUERY_VALUE_CHARACTERS, MAXIMUM_RESULT_ALTERNATIVES,
-    MAXIMUM_RESULT_RECORDS,
+    DataServiceKind, DataServiceRecord, DiscoveryIndex, DspDatasetRecord,
+    EvidenceTypeResolveRequest, EvidenceTypeResolveResponse, ResolvedAlternative, ServiceFilters,
+    ServiceKind, ServiceRecord, ServiceSearchResponse, MAXIMUM_FILTER_VALUES, MAXIMUM_QUERY_BYTES,
+    MAXIMUM_QUERY_VALUE_CHARACTERS, MAXIMUM_RESULT_ALTERNATIVES, MAXIMUM_RESULT_RECORDS,
 };
 
 const FILTER_NAMES: [&str; 6] = [
@@ -59,12 +57,17 @@ pub struct CatalogResponse<'a> {
     pub catalog_revision: &'a str,
     pub built_at: &'a str,
     pub items: Vec<CatalogItem<'a>>,
+    #[serde(skip)]
+    pub dsp_datasets: Vec<&'a DspDatasetRecord>,
+    #[serde(skip)]
+    pub(crate) index: Option<&'a DiscoveryIndex>,
 }
 
 #[derive(Default)]
 struct CatalogFilters {
     evidence: bool,
     data_service: bool,
+    dsp_connector: bool,
     origin_id: Vec<String>,
     participant_id: Vec<String>,
 }
@@ -124,12 +127,13 @@ impl Directory {
         })
     }
 
-    /// Search both projections without changing Evidence selection semantics.
+    /// Search public catalogue projections without changing Evidence selection semantics.
     pub fn search_catalog(&self, raw_query: &str) -> Result<CatalogResponse<'_>, QueryError> {
         let mut kinds = CatalogFilters::default();
         let filters = parse_filters(raw_query, Some(&mut kinds))?;
-        let all = !kinds.evidence && !kinds.data_service;
+        let all = !kinds.evidence && !kinds.data_service && !kinds.dsp_connector;
         let mut items = Vec::new();
+        let mut dsp_datasets = Vec::new();
         if (all || kinds.evidence) && kinds.participant_id.is_empty() {
             for service in &self.index.services {
                 if any_exact(&kinds.origin_id, &service.origin_id)
@@ -142,10 +146,15 @@ impl Directory {
                 }
             }
         }
-        if all || kinds.data_service {
+        if all || kinds.data_service || kinds.dsp_connector {
             for service in &self.index.data_services {
-                if any_exact(&kinds.origin_id, &service.origin_id)
-                    && any_exact(&kinds.participant_id, &service.participant_id)
+                let kind_matches = match service.service_kind {
+                    DataServiceKind::DataService => all || kinds.data_service,
+                    DataServiceKind::DspConnector => all || kinds.dsp_connector,
+                };
+                if kind_matches
+                    && any_exact(&kinds.origin_id, &service.origin_id)
+                    && any_exact_opt(&kinds.participant_id, service.participant_id.as_deref())
                     && any_exact(&filters.record_id, &service.record_id)
                     && any_exact(&filters.service_id, &service.service_id)
                     && any_member(&filters.conforms_to, &service.conforms_to)
@@ -157,11 +166,49 @@ impl Directory {
                 }
             }
         }
+        if all || kinds.dsp_connector {
+            for dataset in &self.index.dsp_datasets {
+                let service_id_matches = filters.service_id.is_empty()
+                    || filters.service_id.iter().any(|expected| {
+                        expected == &dataset.dataset_iri
+                            || dataset
+                                .distributions
+                                .iter()
+                                .any(|dist| &dist.access_service_id == expected)
+                    });
+                let conforms_matches = filters.conforms_to.is_empty()
+                    || dataset.distributions.iter().any(|dist| {
+                        self.index
+                            .data_services
+                            .binary_search_by(|s| s.record_id.cmp(&dist.access_service_record_id))
+                            .ok()
+                            .is_some_and(|pos| {
+                                any_member(
+                                    &filters.conforms_to,
+                                    &self.index.data_services[pos].conforms_to,
+                                )
+                            })
+                    });
+                if any_exact(&kinds.origin_id, &dataset.origin_id)
+                    && any_exact(&kinds.participant_id, &dataset.participant_id)
+                    && any_exact(&filters.record_id, &dataset.record_id)
+                    && service_id_matches
+                    && conforms_matches
+                {
+                    if items.len() + dsp_datasets.len() >= self.maximum_result_records {
+                        return Err(QueryError::ResultBoundExceeded);
+                    }
+                    dsp_datasets.push(dataset);
+                }
+            }
+        }
         items.sort_unstable_by(|a, b| a.record_id().cmp(b.record_id()));
         Ok(CatalogResponse {
             built_at: &self.index.built_at,
             catalog_revision: &self.index.catalog_revision,
             items,
+            dsp_datasets,
+            index: Some(&self.index),
         })
     }
 
@@ -248,6 +295,7 @@ fn parse_filters(
                 match value.as_ref() {
                     "evidence" if !kinds.evidence => kinds.evidence = true,
                     "data-service" if !kinds.data_service => kinds.data_service = true,
+                    "dsp-connector" if !kinds.dsp_connector => kinds.dsp_connector = true,
                     _ => return Err(QueryError::InvalidRequest),
                 }
             }
@@ -360,6 +408,10 @@ pub fn service_matches_filters(service: &ServiceRecord, filters: &ServiceFilters
 
 fn any_exact(expected: &[String], actual: &str) -> bool {
     expected.is_empty() || expected.iter().any(|value| value == actual)
+}
+
+fn any_exact_opt(expected: &[String], actual: Option<&str>) -> bool {
+    expected.is_empty() || actual.is_some_and(|actual| expected.iter().any(|value| value == actual))
 }
 
 fn any_member(expected: &[String], actual: &[String]) -> bool {

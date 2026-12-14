@@ -1,0 +1,18 @@
+# Pinned Eclipse Dataspace Protocol 2025-1-err2 artifacts (wire version 2025-1).
+repository: https://github.com/eclipse-dataspace-protocol-base/DataspaceProtocol
+tag: 2025-1-err2
+commit: d7d810b276f5f5710ff7a53bff630e2845cc0105
+date: 2026-09-11
+license: Apache-2.0
+wireVersion: "2025-1"
+files:
+  catalog/catalog-error-schema.json: sha256:9bdc6052beb804c5c50d3695eaa8cfff3033f882ac886af093efdba3ff9105d6
+  catalog/catalog-request-message-schema.json: sha256:9756cb409e94b98d0a36188fcdd27f73043ee2c9014b7021848c70d3518e6264
+  catalog/catalog-schema.json: sha256:153c3a6868b93078b140a0a56df7b788dd4f03b665c63de5485fed8acb9a944c
+  catalog/dataset-request-message-schema.json: sha256:1772ccefe327176c7360b7942b0605ad8e513393d0504b86c18d66e8d25b6506
+  catalog/dataset-schema.json: sha256:bdb9e0bb915eda867c2c477c78b2bf215bc53b95e715725cb330dbd280dcd4e3
+  common/context-schema.json: sha256:e28b6f2a2b2b8461bfd429b1be2fd18d11b81f4343a0c88211a79767a773e367
+  common/protocol-version-schema.json: sha256:6ce68dafe5e5d99884f296b9c037ce7495ba59da10d29ae559b0ee1b1e1e2ef3
+  context/dspace.jsonld: sha256:4c09141559c51331c8cb6946c93040d799c39f269afde5d76d79076b9645e1ea
+  context/odrl.jsonld: sha256:65b96c89a93830c6d8c1b7bba93f4ce64411fe9bb942b445a6d27862511bbb9d
+  negotiation/contract-schema.json: sha256:2eef5cef3f1a9ae600ddff622d59191224307a8f175abca6bc9ce581538481cb

@@ -284,6 +284,29 @@ fn read_runtime(
                     registry_platform_loopback::loopback_host(host).is_some()
                 });
                 diagnostics.extend(loaded.posture.diagnostics(&root.join(crate::INDEX_FILE)));
+                let limits_resolved = !check.defers("/limits/maximumResultRecords")
+                    && !check.defers("/limits/maximumResultAlternatives")
+                    && !check.defers("/limits/maximumResponseBytes");
+                if limits_resolved {
+                    if let Ok(directory) = crate::Directory::new(
+                        index,
+                        loaded.config.limits.result_records(),
+                        loaded.config.limits.result_alternatives(),
+                    ) {
+                        if let Err(error) = crate::verify_full_directory_export_bounds(
+                            &directory,
+                            loaded.config.limits.response_bytes(),
+                        ) {
+                            diagnostics.push(check.error_at(
+                                RUNTIME_KIND,
+                                error.code(),
+                                error.pointer(),
+                                error.to_string(),
+                                error.suggested_action(),
+                            ));
+                        }
+                    }
+                }
             }
             Ok(None) => {}
             Err((message, unreadable)) => {

@@ -1,8 +1,8 @@
 # Validate and render a manifest
 
-Check a `metadata.yaml` file for errors, render single artifacts, or publish a complete static bundle for hosting.
+Check a `metadata.yaml` file for errors, render single artifacts, project a public OpenAPI contract, check DCAT 3 JSON-LD offline, or publish a static bundle.
 
-The rendered artifacts are service catalogues, catalog metadata, validation shapes, JSON Schemas, form schemas, and policies.
+The rendered artifacts are service catalogues, catalogue metadata, validation shapes, JSON Schemas, form schemas, and authored policies.
 
 The validator reports every problem at each stage together: first every problem with the
 document's shape, then, once the document reads, every manifest rule it breaks.
@@ -77,7 +77,7 @@ Validation checks include:
 - Public service, authority, channel, form, and data-service references resolve.
 - Every distribution names one existing dataset, names a serving data service
   when `accessService` is present, and declares at least one access mechanism.
-- ODRL policy terms use recognized action and operator values.
+- ODRL policy terms use recognised action and operator values when declared.
 - Evidence offering references are internally consistent.
 - Runtime-only keys such as table names, source paths, scopes, and backend bindings are absent.
 
@@ -102,6 +102,9 @@ cargo run --bin registry-manifest -- render \
   products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
   --artifact-format dcat
 ```
+
+`dcat`, `bregdcat-ap`, and `cpsv-ap` emit `odrl:hasPolicy` only for datasets that declare a
+`policy` block. Omitting `datasets[].policy` never generates a default `odrl:Offer`.
 
 Render a Core Public Service Vocabulary Application Profile (CPSV-AP) service catalogue:
 
@@ -171,14 +174,22 @@ cargo run --bin registry-manifest -- render \
   --artifact-format policies
 ```
 
-Render a per-dataset ODRL policy document (substitute your dataset ID for `vital-events`):
+Registry Manifest never fabricates default `odrl:Offer` or `odrl:use` terms when
+`datasets[].policy` is omitted. When no dataset declares `policy` (including
+`example-civil-registration`), `--artifact-format policies` renders an empty `@graph` list.
+
+Render a per-dataset ODRL policy document only for a dataset that declares a `policy` block.
+None of the checked-in example fixtures author dataset policies. Substitute your own manifest
+path and dataset ID:
 
 ```sh
 cargo run --bin registry-manifest -- render \
-  products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
+  path/to/metadata.yaml \
   --artifact-format policy \
-  --dataset vital-events
+  --dataset my-dataset
 ```
+
+Running `--artifact-format policy` against a dataset with no authored `policy` exits 1.
 
 Render evidence offerings (the civil-registration fixture declares none, so this uses the
 CPSV-AP fixture):
@@ -220,15 +231,24 @@ cargo run --bin registry-manifest -- publish \
   --output target/metadata/public
 ```
 
-The output directory will contain `catalog.json`, `dcat.jsonld`, `cpsv-ap.jsonld` when the
-manifest declares the profile, `shacl.jsonld`, per-entity JSON Schema files, form JSON Schema
-files, `ogc-records/items.json`, evidence-offering files, and per-dataset policy documents.
+The output directory contains `catalog.json`, `dcat.jsonld`, `shacl.jsonld`, per-entity JSON
+Schema files, form JSON Schema files, `ogc-records/items.json`, and evidence-offering files.
+`publish` writes `cpsv-ap.jsonld` or `dcat.<profile>.jsonld` only when the manifest declares that
+application profile.
+It writes `policies.jsonld` and `policies/<dataset-id>.jsonld` only when at least one dataset
+declares `policy`. When present, `index.json` adds `policies` and `policy_documents`, and
+`.well-known/api-catalog` adds a `policies` link.
+On re-publish into an existing directory, `publish` removes stale `policies.jsonld` and
+`policies/*.jsonld` files when no dataset declares a policy.
 `publish` always writes two well-known documents under `.well-known/` too:
 `api-catalog` (a linkset of the published artifact URLs) and `registry-manifest.json` (schema
 `registry-manifest-discovery/v1`, which points to `/metadata/index.json` and the main artifacts).
 Linked-data outputs include embedded SKOS-shaped codelist nodes when the manifest declares
 codelists.
 See [Registry Manifest reference](./reference.md) for the full artifact list.
+
+`render` and `publish` do not accept `--openapi` or `--operation`. Use `select-openapi` to
+project a standalone public OpenAPI document instead.
 
 By default, `.well-known/*` writes under `--output` alongside every other artifact. Pass
 `--site-root <dir>` to write the two well-known documents under a separate directory instead,
@@ -257,9 +277,65 @@ Readers should ignore artifact paths, top-level index links, and artifact metada
 they do not understand, while continuing to validate known required fields and digests. Adding
 an artifact changes the `package_digest` because the digest covers the full artifact inventory.
 
+### 4. Project a public OpenAPI contract
+
+Use `select-openapi` to project selected public operations from a local OpenAPI 3.0.x or 3.1.x
+JSON file to stdout. The command keeps only the chosen `operationId` entries, their transitive
+local `#/components/...` definitions, and referenced `securitySchemes`. It strips `example` and
+`examples` fields recursively.
+
+```sh
+cargo run --bin registry-manifest -- select-openapi \
+  products/adapter/examples/openspp-consultation/generated/openapi.json \
+  --operation lookupIndividuals > /tmp/status.openapi.json
+```
+
+Repeat `--operation` for each operation to publish. Pass `--server <url>` to replace the
+projected document's `servers` list with an explicit public endpoint URL:
+
+```sh
+cargo run --bin registry-manifest -- select-openapi \
+  products/adapter/examples/openspp-consultation/generated/openapi.json \
+  --operation lookupIndividuals \
+  --server https://adapter.example.org/govstack/registries > /tmp/status.openapi.json
+```
+
+Point a `dcat:DataService` entry's `dcat:endpointDescription` at the hosted OpenAPI file.
+`select-openapi` enforces these bounds:
+
+- Local JSON file up to 4 MiB with no duplicate keys and no external or unresolved `$ref` pointers.
+- Inline path items and operations, distinct paths, and unique `operationId` values across the file.
+- Between 1 and 256 distinct `operationId` selections, each 1 to 128 ASCII letters, digits, dots,
+  underscores, or hyphens.
+- Paths starting with `/` within 2,048 characters, with unreserved segments or distinct whole
+  `{name}` parameters.
+- Optional single-line summaries of 1 to 512 characters with no control characters.
+- Unambiguous `servers` without server variables, using HTTPS (or HTTP on `localhost`,
+  `127.0.0.1`, or `[::1]` for local tests).
+
+### 5. Validate a DCAT 3 JSON-LD catalogue
+
+Use `validate-dcat` to check a W3C DCAT 3 JSON-LD catalogue offline before publishing or
+submitting it to Registry Discovery. Pass `--document-url` as the base IRI for JSON-LD expansion:
+
+```sh
+cargo run --bin registry-manifest -- validate-dcat \
+  target/metadata/public/dcat.jsonld \
+  --document-url https://civil.example.org/metadata/dcat.jsonld
+```
+
+`validate-dcat` checks that all `@context` definitions are inline, refusing remote context URLs
+and `@import`. It validates `@base` and enforces 1 MiB input size and 64 JSON nesting levels.
+Expansion is capped at 100,000 quads, 1,024 services, and 4,096 datasets.
+
+On success, human output prints the validated path, `services`, `datasets`, `publisher_claim`,
+and `has_policy_claims`. Pass `--format json` for a `ManifestCtlReport` carrying `serviceCount`,
+`datasetCount`, `publisherClaim`, and `hasPolicyClaims`. Exit codes match `validate`: 0 means
+valid, 1 refused, and 3 unreadable file. Usage errors, including a URL or non-local path, exit 2.
+
 ## Verification
 
-After `validate`, confirm the exit code is zero (1 means the manifest was refused,
+After `validate` or `validate-dcat`, confirm the exit code is zero (1 means refused,
 2 that the arguments were not understood, and 3 that the file could not be read):
 
 ```sh
@@ -281,7 +357,9 @@ ls target/metadata/public/catalog.json \
 ```
 
 Profile-specific artifacts such as `cpsv-ap.jsonld` or `dcat.<profile-id>.jsonld` are only
-written when the manifest declares the corresponding application profile.
+written when the manifest declares the corresponding application profile. Policy artifacts
+(`policies.jsonld` and `policies/<dataset-id>.jsonld`) appear only when at least one dataset
+declares `policy`.
 
 ## Troubleshooting
 
@@ -310,10 +388,24 @@ are a different check, run by `validate-profiles`. See
 The `json-schema` artifact format requires both `--dataset <id>` and `--entity <name>`.
 Confirm both flags are present and match IDs defined in your manifest.
 
-### `--artifact-format policy` errors on dataset not found
+### `--artifact-format policy` errors on missing dataset or missing policy
 
 The `policy` artifact format requires `--dataset <id>`.
-The ID must match a `DatasetManifest` entry in your manifest.
+The ID must match a `DatasetManifest` entry in your manifest, and that dataset must declare a
+`policy` block. Registry Manifest exits 1 rather than fabricating default `odrl:Offer` terms for
+a dataset with no authored policy.
+
+### `validate-dcat` refuses a remote context or URL input
+
+`validate-dcat` reads a local file path and performs no network fetches. Passing an HTTP URL as
+the file argument exits 2. Inline every `@context` definition in the JSON-LD document and remove
+`@import` entries so `manifest.dcat.remote-context-not-allowed` does not trigger.
+
+### `select-openapi` refuses an OpenAPI document
+
+Confirm the file is local OpenAPI 3.0.x or 3.1.x JSON up to 4 MiB. Remove duplicate keys and any
+external or unresolved `$ref` pointers. Check that each selected `--operation` matches a unique
+`operationId` and that `servers` resolves unambiguously without server variables.
 
 ### `publish` writes an empty or partial directory
 

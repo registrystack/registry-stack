@@ -6907,6 +6907,10 @@ dependencies = [
  "clap",
  "hex",
  "jsonschema",
+ "oxiri 0.3.1",
+ "oxjsonld",
+ "oxrdf",
+ "percent-encoding",
  "registry-cli-api",
  "registry-cli-report",
  "registry-discovery",
@@ -6927,6 +6931,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -7461,6 +7466,7 @@ version = "0.60.0"
 dependencies = [
  "oxiri 0.3.1",
  "oxjsonld",
+ "oxrdf",
  "registry-platform-canonical-json",
  "registry-platform-yaml",
  "schemars",

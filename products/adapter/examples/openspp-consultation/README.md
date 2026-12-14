@@ -67,18 +67,25 @@ check the application credentials. Only a successful Boolean `false` means inact
 
 ## Publish one operation for discovery
 
-Use a Manifest build with operation selection. The released Adapter checks above
-can run independently. Replace the example publisher and public HTTPS endpoint in
+Project the public OpenAPI contract for Lookup alone and render the standard
+DCAT 3 catalog. The released Adapter checks above can run independently.
+Replace the example publisher and public HTTPS endpoint in
 [manifest.json](manifest.json) before publication. From the same root run
 
 ```sh
-registry-manifest render "$example/manifest.json" --artifact-format catalog \
-  --openapi "openspp=$example/generated/openapi.json" \
-  --operation openspp=lookupIndividuals > catalog.json
+registry-manifest select-openapi "$example/generated/openapi.json" \
+  --operation lookupIndividuals > status.openapi.json
+registry-manifest render "$example/manifest.json" --artifact-format dcat > dcat.jsonld
+registry-manifest validate-dcat dcat.jsonld \
+  --document-url https://social.example.org/metadata/dcat.jsonld
 ```
 
-Publish the reviewed catalog at an operator-approved origin with the
-`registry-manifest-catalog/v1` profile and rebuild Discovery. The catalog advertises
-Lookup alone. Retrieve remains available under the local Adapter policy.
-The directory contains no individual, token or access decision. Review the local
-contract and confirm the provider endpoint independently before using it.
+The checked-in [public status contract](generated/status.openapi.json) matches
+the `select-openapi` output for `lookupIndividuals` and omits Retrieve,
+caller capabilities, and unrelated schemas. Publish both the reviewed DCAT
+catalog and the projected OpenAPI document at operator-approved origins and
+rebuild Discovery. Because [manifest.json](manifest.json) authors no dataset
+policy, the rendered DCAT catalog omits `odrl:hasPolicy`. Retrieve remains
+available under the local Adapter policy. The directory contains no individual,
+token, or access decision. Review the local contract and confirm the provider
+endpoint independently before using it.

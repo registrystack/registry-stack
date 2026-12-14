@@ -34,6 +34,7 @@ pub mod server;
 #[cfg(feature = "server")]
 pub mod startup;
 
+pub use dcat::{verify_full_directory_export_bounds, ExportBoundError};
 pub use model::*;
 #[cfg(feature = "runtime-config")]
 pub use package::{load_index, load_verified_index, package_limits, StartupError};

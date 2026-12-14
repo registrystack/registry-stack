@@ -9,12 +9,11 @@
       "testId": "discovery_publication::private_projection_refused",
       "tests": [
         {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_excludes_private_configuration_fields"},
-        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "dcat_keeps_source_identity_and_does_not_offer_access"},
-        {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "manifest_operations_require_an_endpoint_digest_and_closed_public_projection"},
-        {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "additive_operation_metadata_never_enters_the_index"},
-        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "operation_descriptors_are_bounded_and_unambiguous"},
-        {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "manifest_keeps_only_declared_services_and_never_fabricates_an_endpoint"},
-        {"path": "crates/registry-discoveryctl/tests/manifest_catalog.rs", "name": "mixed_catalog_keeps_manifest_records_origin_scoped_and_out_of_evidence"},
+        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "dcat_export_uses_named_graphs_isolates_duplicate_iris_and_omits_offers"},
+        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "operation_descriptors_are_bounded_unambiguous_and_allow_absent_operation_id"},
+        {"path": "crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "name": "dcat_approved_https_and_local_file_contracts_and_unapproved_not_fetched"},
+        {"path": "crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "name": "dsp_catalog_empty_inline_referenced_access_service_and_dataset_fetch"},
+        {"path": "crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "name": "dsp_refuses_schema_and_normative_violations"},
         {"path": "crates/registry-evidence/src/discovery.rs", "name": "provider_discovery_description_preserves_evidence_type_profile_correlation"},
         {"path": "crates/registry-evidence/src/runtime_tests.rs", "name": "provider_discovery_description_serves_exact_bytes_without_authentication_or_side_effects"}
       ]
@@ -26,6 +25,9 @@
       "tests": [
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "production_policy_refuses_loopback_before_connecting"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "package_requires_declared_development_for_a_loopback_catalog"},
+        {"path": "crates/registry-discoveryctl/src/project.rs", "name": "dcat_origin_approves_contracts_and_confines_local_contract_files"},
+        {"path": "crates/registry-discoveryctl/src/build/dsp.rs", "name": "next_url_validation_confines_pagination_to_origin_and_catalog_paths"},
+        {"path": "crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "name": "dsp_pagination_two_pages_and_negative_link_cases"},
         {"path": "crates/registry-platform-httputil/src/lib.rs", "name": "outbound_client_does_not_follow_redirects"},
         {"path": "crates/registry-platform-httputil/src/lib.rs", "name": "outbound_clients_ignore_ambient_proxy_variables_in_an_isolated_process"},
         {"path": "crates/registry-platform-httputil/src/lib.rs", "name": "immediate_get_does_not_follow_redirect_to_unvalidated_destination"},
@@ -40,7 +42,9 @@
       "testId": "discovery_profile::remote_context_and_duplicate_members_refused",
       "tests": [
         {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "unknown_or_remote_context_is_refused_without_resolution"},
-        {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "manifest_rejects_duplicate_json_members_and_ambiguous_services"},
+        {"path": "crates/registry-discoveryctl/src/build/dsp_schemas.rs", "name": "dsp_context_verifier_and_loader_allow_only_pinned_contexts"},
+        {"path": "crates/registry-discoveryctl/src/build/dsp_schemas.rs", "name": "pinned_dsp_schemas_compile_offline_and_enforce_normative_shapes"},
+        {"path": "crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "name": "dcat_rejects_remote_context_redirect_oversized_and_supports_withdraw_rollback"},
         {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "duplicate_members_are_refused_before_deserialization"},
         {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "retired_context_and_profile_are_refused_individually"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "retired_profile_media_type_requires_republishing_before_rebuilding"},
@@ -58,8 +62,8 @@
       "testId": "discovery_build::resource_bounds",
       "tests": [
         {"path": "crates/registry-discovery-profile/src/lib.rs", "name": "maximum_description_bytes_are_refused_before_parsing"},
-        {"path": "crates/registry-discoveryctl/src/build/manifest.rs", "name": "manifest_refuses_invalid_profiles_records_and_excessive_collections"},
         {"path": "crates/registry-discoveryctl/src/build.rs", "name": "record_budget_counts_records_and_projected_bytes_across_origins"},
+        {"path": "crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "name": "dcat_rejects_remote_context_redirect_oversized_and_supports_withdraw_rollback"},
         {"path": "crates/registry-discoveryctl/tests/schema_contract.rs", "name": "shared_negative_corpus_is_refused_by_both_schema_and_rust"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "oversized_origin_body_leaves_the_previous_output_untouched"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "encoded_origin_body_is_refused_without_replacing_the_output"},
@@ -75,9 +79,10 @@
       "testId": "discovery_index::origin_records_isolated",
       "tests": [
         {"path": "crates/registry-discovery/src/model.rs", "name": "records_from_distinct_origins_never_merge"},
-        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "participants_preserve_empty_origins_and_distinct_claims"},
-        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "directory_revision_binds_claims_and_operation_bytes"},
-        {"path": "crates/registry-discoveryctl/tests/manifest_catalog.rs", "name": "mixed_catalog_keeps_manifest_records_origin_scoped_and_out_of_evidence"},
+        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "participants_preserve_empty_origins_distinct_claims_and_absent_participant_id"},
+        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "directory_revision_binds_claims_datasets_and_operation_contract_url"},
+        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "dcat_export_uses_named_graphs_isolates_duplicate_iris_and_omits_offers"},
+        {"path": "products/discovery/scripts/test_standards_v1.py", "name": "test_named_graph_dcat_export_isolates_origins_and_recovers_dsp_datasets"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "identical_claimed_service_ids_from_distinct_origins_remain_separate"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "duplicate_binding_within_one_origin_is_refused_without_replacing_the_output"}
       ]
@@ -88,7 +93,7 @@
       "testId": "discoveryctl::atomic_index_package",
       "tests": [
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "failed_origin_fetch_leaves_the_previous_output_untouched"},
-        {"path": "crates/registry-discoveryctl/tests/manifest_catalog.rs", "name": "manifest_operations_are_bound_to_the_selected_record_and_empty_origins_survive"},
+        {"path": "crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "name": "dcat_rejects_remote_context_redirect_oversized_and_supports_withdraw_rollback"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "wrong_profile_media_type_is_refused_without_replacing_the_output"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "duplicate_profile_media_type_is_refused_without_replacing_the_output"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "duplicate_binding_within_one_origin_is_refused_without_replacing_the_output"},
@@ -108,6 +113,7 @@
         {"path": "crates/registry-discovery/src/startup.rs", "name": "startup_refuses_changed_missing_and_extra_package_files_by_name"},
         {"path": "crates/registry-discovery/src/startup.rs", "name": "startup_refuses_a_hash_covered_non_index_file_by_name"},
         {"path": "crates/registry-discovery/src/startup.rs", "name": "exact_consumed_index_bytes_remain_bound_to_the_verified_package"},
+        {"path": "crates/registry-discovery/tests/catalog.rs", "name": "pre_activation_checks_refuse_packages_exceeding_full_export_record_or_byte_bounds"},
         {"path": "crates/registry-discovery/tests/http_journey.rs", "name": "verified_package_startup_serves_the_packaged_index_through_the_real_router"},
         {"path": "crates/registry-discovery/tests/http_journey.rs", "name": "production_refuses_loopback_package_urls"},
         {"path": "crates/registry-discovery/tests/http_journey.rs", "name": "production_refuses_manifest_loopback_endpoints_even_for_a_public_origin"}
@@ -151,6 +157,7 @@
       "tests": [
         {"path": "crates/registry-discovery/src/server.rs", "name": "real_trace_and_problem_output_exclude_request_canaries"},
         {"path": "crates/registry-discoveryctl/tests/build.rs", "name": "package_errors_identify_only_the_configured_origin"},
+        {"path": "crates/registry-discoveryctl/tests/dcat_and_dsp.rs", "name": "dsp_pagination_two_pages_and_negative_link_cases"},
         {"path": "crates/registry-discovery-client/src/client.rs", "name": "client_diagnostics_never_log_request_values"}
       ]
     }

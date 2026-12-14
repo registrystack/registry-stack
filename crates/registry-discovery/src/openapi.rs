@@ -6,12 +6,12 @@ use std::marker::PhantomData;
 use serde_json::{json, Map, Value};
 
 use crate::model::{
-    DataServiceRecord, EvidenceTypeResolveRequest, EvidenceTypeResolveResponse, PublicOperation,
-    ResolvedAlternative, ServiceRecord, ServiceSearchResponse,
+    CatalogDatasetRef, DataServiceRecord, EvidenceTypeResolveRequest, EvidenceTypeResolveResponse,
+    PublicOperation, ResolvedAlternative, ServiceRecord, ServiceSearchResponse,
     MAXIMUM_EVIDENCE_TYPES_PER_ALTERNATIVE, MAXIMUM_FILTER_VALUES, MAXIMUM_IDENTIFIER_CHARACTERS,
-    MAXIMUM_OPERATIONS_PER_SERVICE, MAXIMUM_ORIGINS, MAXIMUM_QUERY_BYTES,
-    MAXIMUM_QUERY_VALUE_CHARACTERS, MAXIMUM_RESULT_ALTERNATIVES, MAXIMUM_RESULT_RECORDS,
-    MAXIMUM_SERVICES, MAXIMUM_TEXT_CHARACTERS, MAXIMUM_VALUES_PER_FIELD,
+    MAXIMUM_LANGUAGE_TAG_CHARACTERS, MAXIMUM_OPERATIONS_PER_SERVICE, MAXIMUM_ORIGINS,
+    MAXIMUM_QUERY_BYTES, MAXIMUM_QUERY_VALUE_CHARACTERS, MAXIMUM_RESULT_ALTERNATIVES,
+    MAXIMUM_RESULT_RECORDS, MAXIMUM_SERVICES, MAXIMUM_TEXT_CHARACTERS, MAXIMUM_VALUES_PER_FIELD,
     MINIMUM_HTTP_RESPONSE_BYTES,
 };
 use crate::query::{CatalogResponse, OperationsResponse, ParticipantRecord, ParticipantsResponse};
@@ -39,6 +39,7 @@ const IDENTIFIER_PATTERN: &str =
 const PUBLIC_URL_PATTERN: &str =
     "^(?:https://[^\\s\\u0000-\\u001f\\u007f-\\u009f/?#@]+|http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?)(?!.*//)(?:/[^\\s\\u0000-\\u001f\\u007f-\\u009f?#]*)?$";
 const TEXT_PATTERN: &str = "^[^\\u0000-\\u001f\\u007f-\\u009f]+$";
+const LANGUAGE_TAG_PATTERN: &str = "^[A-Za-z0-9-]+$";
 const URI_IDENTIFIER_PATTERN: &str = "^[A-Za-z][A-Za-z0-9+.-]*:";
 pub(crate) const PROBLEM_CONTRACTS: [(&str, &str, u16, &str, &str); 4] = [
     (
@@ -211,6 +212,21 @@ impl WireSchema for ServiceRecord {
     }
 }
 
+impl WireSchema for CatalogDatasetRef {
+    const NAME: &'static str = "CatalogDatasetRef";
+
+    fn schema() -> Value {
+        object_schema(
+            &["id"],
+            &[
+                ("id", uri_identifier_schema()),
+                ("title", text_schema()),
+                ("titleLanguage", language_tag_schema()),
+            ],
+        )
+    }
+}
+
 impl WireSchema for DataServiceRecord {
     const NAME: &'static str = "DataServiceRecord";
 
@@ -221,9 +237,6 @@ impl WireSchema for DataServiceRecord {
                 "serviceId",
                 "serviceKind",
                 "title",
-                "description",
-                "publisher",
-                "participantId",
                 "conformsTo",
                 "originId",
                 "originUrl",
@@ -235,18 +248,28 @@ impl WireSchema for DataServiceRecord {
                 ("serviceId", uri_identifier_schema()),
                 (
                     "serviceKind",
-                    json!({"type": "string", "const": "data-service"}),
+                    json!({"type": "string", "enum": ["data-service", "dsp-connector"]}),
                 ),
                 ("title", text_schema()),
-                (
-                    "description",
-                    json!({"anyOf": [text_schema(), {"const": ""}]}),
-                ),
+                ("titleLanguage", language_tag_schema()),
+                ("description", text_schema()),
+                ("descriptionLanguage", language_tag_schema()),
                 ("publisher", text_schema()),
+                ("publisherId", uri_identifier_schema()),
+                ("publisherLanguage", language_tag_schema()),
                 ("participantId", identifier_schema()),
                 ("endpointUrl", public_url_schema()),
                 ("endpointDescription", public_url_schema()),
                 ("conformsTo", service_identifier_list_schema(0)),
+                (
+                    "servesDatasets",
+                    bounded_array_schema(
+                        SchemaRef::<CatalogDatasetRef>::value(),
+                        1,
+                        MAXIMUM_VALUES_PER_FIELD,
+                        true,
+                    ),
+                ),
                 ("originId", identifier_schema()),
                 ("originUrl", public_url_schema()),
                 ("originContentDigest", digest_schema()),
@@ -284,23 +307,33 @@ impl WireSchema for ParticipantRecord<'_> {
     fn schema() -> Value {
         object_schema(
             &[
-                "participantId",
-                "publisher",
                 "originId",
                 "originUrl",
                 "originContentDigest",
                 "originFetchedAt",
+                "sourceKind",
                 "serviceCount",
+                "datasetCount",
             ],
             &[
-                ("participantId", identifier_schema()),
-                ("publisher", text_schema()),
                 ("originId", identifier_schema()),
                 ("originUrl", public_url_schema()),
                 ("originContentDigest", digest_schema()),
                 ("originFetchedAt", timestamp_schema()),
                 (
+                    "sourceKind",
+                    json!({"type": "string", "enum": ["dcat", "dsp"]}),
+                ),
+                ("publisher", text_schema()),
+                ("publisherId", uri_identifier_schema()),
+                ("publisherLanguage", language_tag_schema()),
+                ("participantId", identifier_schema()),
+                (
                     "serviceCount",
+                    json!({"type": "integer", "minimum": 0, "maximum": MAXIMUM_SERVICES}),
+                ),
+                (
+                    "datasetCount",
                     json!({"type": "integer", "minimum": 0, "maximum": MAXIMUM_SERVICES}),
                 ),
             ],
@@ -324,7 +357,7 @@ impl WireSchema for PublicOperation {
 
     fn schema() -> Value {
         object_schema(
-            &["operationId", "method", "path"],
+            &["method", "path"],
             &[
                 (
                     "operationId",
@@ -379,6 +412,7 @@ impl WireSchema for OperationsResponse<'_> {
                 ("recordId", identifier_schema()),
                 ("serviceId", uri_identifier_schema()),
                 ("originContentDigest", digest_schema()),
+                ("contractUrl", public_url_schema()),
                 ("openapiDigest", digest_schema()),
                 (
                     "items",
@@ -392,8 +426,14 @@ impl WireSchema for OperationsResponse<'_> {
             ],
         );
         schema["if"] = json!({"required": ["openapiDigest"]});
-        schema["then"] = json!({"properties": {"items": {"minItems": 1}}});
-        schema["else"] = json!({"properties": {"items": {"maxItems": 0}}});
+        schema["then"] = json!({
+            "required": ["contractUrl"],
+            "properties": {"items": {"minItems": 1}}
+        });
+        schema["else"] = json!({
+            "not": {"required": ["contractUrl"]},
+            "properties": {"items": {"maxItems": 0}}
+        });
         schema
     }
 }
@@ -495,7 +535,7 @@ fn document() -> Value {
     paths.insert(
         CATALOG_ROUTE.into(),
         search_path(
-            "Search public Evidence and Manifest data service descriptions",
+            "Search public Evidence, DCAT 3 data service, and DSP 2025-1 connector descriptions",
             catalog_parameters(),
             JSON,
             SchemaRef::<CatalogResponse>::value(),
@@ -504,18 +544,20 @@ fn document() -> Value {
     paths.insert(
         DCAT_ROUTE.into(),
         search_path(
-            "Export matching public service descriptions as a DCAT catalog",
+            "Export matching public catalogue records as a DCAT 3 JSON-LD 1.1 named-graph dataset",
             catalog_parameters(),
             JSON_LD,
             json!({
                 "type": "object",
-                "required": ["@context", "@type", "dcat:version", "dcat:service", "dcat:record"],
+                "required": ["@context", "@graph"],
                 "properties": {
                     "@context": {"type": "object"},
-                    "@type": {"const": "dcat:Catalog"},
-                    "dcat:version": digest_schema(),
-                    "dcat:service": bounded_array_schema(json!({"type": "object"}), 0, MAXIMUM_RESULT_RECORDS, false),
-                    "dcat:record": bounded_array_schema(json!({"type": "object"}), 0, MAXIMUM_RESULT_RECORDS, false)
+                    "@graph": bounded_array_schema(
+                        json!({"type": "object"}),
+                        1,
+                        MAXIMUM_RESULT_RECORDS + 1,
+                        false
+                    )
                 }
             }),
         ),
@@ -524,14 +566,14 @@ fn document() -> Value {
     paths.insert(
         PARTICIPANTS_ROUTE.into(),
         search_path(
-            "List participant claims by Manifest origin, including origins without data services",
+            "List publisher and DSP participant claims by DCAT and DSP origin, including empty origins",
             query_parameters(participant_filters()),
             JSON,
             SchemaRef::<ParticipantsResponse>::value(),
         ),
     );
     let mut operations = search_path(
-        "List public operations selected by the publisher for one service record",
+        "List public operations from an operator-approved OpenAPI contract for one data service record",
         json!([{
             "in": "query",
             "name": "recordId",
@@ -542,7 +584,7 @@ fn document() -> Value {
         JSON,
         SchemaRef::<OperationsResponse>::value(),
     );
-    operations["get"]["responses"]["200"]["description"] = json!("Public metadata only. Services without published operations return an empty list and omit openapiDigest. Listing an operation grants no access.");
+    operations["get"]["responses"]["200"]["description"] = json!("Public metadata only. Services without an approved OpenAPI contract return an empty list and omit contractUrl and openapiDigest. Listing an operation grants no access.");
     operations["get"]["responses"]["404"] = response_ref("NotFound");
     paths.insert(OPERATIONS_ROUTE.into(), operations);
 
@@ -552,6 +594,7 @@ fn document() -> Value {
     insert_schema::<ResolvedAlternative>(&mut schemas);
     insert_schema::<ServiceRecord>(&mut schemas);
     insert_schema::<ServiceSearchResponse>(&mut schemas);
+    insert_schema::<CatalogDatasetRef>(&mut schemas);
     insert_schema::<DataServiceRecord>(&mut schemas);
     insert_schema::<CatalogResponse>(&mut schemas);
     insert_schema::<ParticipantRecord>(&mut schemas);
@@ -669,8 +712,8 @@ fn catalog_parameters() -> Value {
             ("serviceId", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
             (
                 "serviceKind",
-                json!({"type": "string", "enum": ["evidence", "data-service"]}),
-                2,
+                json!({"type": "string", "enum": ["evidence", "data-service", "dsp-connector"]}),
+                3,
             ),
             ("conformsTo", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
         ]
@@ -777,6 +820,15 @@ fn text_schema() -> Value {
     })
 }
 
+fn language_tag_schema() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAXIMUM_LANGUAGE_TAG_CHARACTERS,
+        "pattern": LANGUAGE_TAG_PATTERN
+    })
+}
+
 fn digest_schema() -> Value {
     json!({
         "type": "string",
@@ -880,8 +932,11 @@ mod tests {
             ]
         );
         let kinds = &parameters[2]["schema"];
-        assert_eq!(kinds["items"]["enum"], json!(["evidence", "data-service"]));
-        assert_eq!(kinds["maxItems"], 2);
+        assert_eq!(
+            kinds["items"]["enum"],
+            json!(["evidence", "data-service", "dsp-connector"])
+        );
+        assert_eq!(kinds["maxItems"], 3);
         assert_eq!(kinds["uniqueItems"], true);
         assert_eq!(
             catalog["responses"]["200"]["content"][JSON]["schema"]["$ref"],
@@ -1047,19 +1102,30 @@ mod tests {
             catalog_revision: "sha256:revision".into(),
             items: Vec::new(),
         });
+        let dataset_ref = CatalogDatasetRef {
+            id: "https://example.org/datasets/1".into(),
+            title: Some("Dataset".into()),
+            title_language: Some("en".into()),
+        };
+        assert_wire_properties(&dataset_ref);
         assert_wire_properties(&DataServiceRecord {
             record_id: "record".into(),
             service_id: "urn:example:service".into(),
             service_kind: crate::model::DataServiceKind::DataService,
             title: "Data service".into(),
-            description: String::new(),
-            publisher: "Publisher".into(),
-            participant_id: "participant".into(),
+            title_language: Some("en".into()),
+            description: Some("Public data service".into()),
+            description_language: Some("en".into()),
+            publisher: Some("Publisher".into()),
+            publisher_id: Some("https://example.org/publisher".into()),
+            publisher_language: Some("en".into()),
+            participant_id: Some("participant".into()),
             endpoint_url: Some("https://service.example.invalid".into()),
             endpoint_description: Some("https://service.example.invalid/openapi.json".into()),
             conforms_to: Vec::new(),
+            serves_datasets: vec![dataset_ref],
             origin_id: "origin".into(),
-            origin_url: "https://origin.example.invalid/catalog.json".into(),
+            origin_url: "https://origin.example.invalid/catalog.jsonld".into(),
             origin_content_digest: "sha256:digest".into(),
             origin_fetched_at: "2026-08-14T00:00:00Z".into(),
         });
@@ -1067,15 +1133,21 @@ mod tests {
             catalog_revision: "sha256:revision",
             built_at: "2026-08-14T00:00:00Z",
             items: Vec::new(),
+            dsp_datasets: Vec::new(),
+            index: None,
         });
         assert_wire_properties(&ParticipantRecord {
-            participant_id: "participant",
-            publisher: "Publisher",
             origin_id: "origin",
-            origin_url: "https://origin.example.invalid/catalog.json",
+            origin_url: "https://origin.example.invalid/catalog.jsonld",
             origin_content_digest: "sha256:digest",
             origin_fetched_at: "2026-08-14T00:00:00Z",
+            source_kind: crate::model::OriginKind::Dsp,
+            publisher: Some("Publisher"),
+            publisher_id: Some("https://example.org/publisher"),
+            publisher_language: Some("en"),
+            participant_id: Some("participant"),
             service_count: 0,
+            dataset_count: 0,
         });
         assert_wire_properties(&ParticipantsResponse {
             catalog_revision: "sha256:revision",
@@ -1083,7 +1155,7 @@ mod tests {
             items: Vec::new(),
         });
         let operation = PublicOperation {
-            operation_id: "lookup".into(),
+            operation_id: Some("lookup".into()),
             method: "GET".into(),
             path: "/items/{id}".into(),
             summary: Some("Look up an item".into()),
@@ -1095,6 +1167,7 @@ mod tests {
             record_id: "record",
             service_id: "urn:example:service",
             origin_content_digest: "sha256:digest",
+            contract_url: Some("https://service.example.invalid/openapi.json"),
             openapi_digest: Some("sha256:openapi"),
             items: &[operation],
         });

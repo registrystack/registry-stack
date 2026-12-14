@@ -45,8 +45,7 @@ const DRAFT: &str = "https://json-schema.org/draft/2020-12/schema";
 /// Every generated schema, by file name, as the bytes to commit.
 pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> {
     let mut origins = serde_json::to_value(schemars::schema_for!(OriginsFile))?;
-    set_const(&mut origins, "apiVersion", ORIGINS_API_VERSION);
-    set_const(&mut origins, "kind", ORIGINS_KIND);
+    install_origins_constraints(&mut origins);
     let mut mapping = serde_json::to_value(schemars::schema_for!(AuthoredEvidenceMapping))?;
     set_const(&mut mapping, "apiVersion", MAPPING_API_VERSION);
     set_const(&mut mapping, "kind", MAPPING_KIND);
@@ -163,6 +162,60 @@ const SOCKET_DEFINITIONS: &str = r#"{
 
 fn socket_definitions() -> Map<String, Value> {
     serde_json::from_str(SOCKET_DEFINITIONS).expect("the socket definitions are a JSON object")
+}
+
+fn install_origins_constraints(schema: &mut Value) {
+    set_const(schema, "apiVersion", ORIGINS_API_VERSION);
+    set_const(schema, "kind", ORIGINS_KIND);
+    if let Some(contracts) = schema
+        .pointer_mut("/properties/origins/additionalProperties/properties/contracts")
+        .and_then(Value::as_object_mut)
+    {
+        contracts.remove("default");
+    }
+    if let Some(origin) = schema
+        .pointer_mut("/properties/origins/additionalProperties")
+        .and_then(Value::as_object_mut)
+    {
+        origin.insert(
+            "allOf".to_owned(),
+            json!([
+                {
+                    "if": {
+                        "properties": { "profile": { "const": "dsp-2025-1" } },
+                        "required": ["profile"]
+                    },
+                    "then": {
+                        "required": ["dsp"],
+                        "not": { "required": ["contracts"] }
+                    }
+                },
+                {
+                    "if": {
+                        "properties": { "profile": { "const": "dcat-jsonld" } },
+                        "required": ["profile"]
+                    },
+                    "then": {
+                        "not": { "required": ["dsp"] }
+                    }
+                },
+                {
+                    "if": {
+                        "properties": { "profile": { "const": "registry-discovery-v1" } },
+                        "required": ["profile"]
+                    },
+                    "then": {
+                        "not": {
+                            "anyOf": [
+                                { "required": ["contracts"] },
+                                { "required": ["dsp"] }
+                            ]
+                        }
+                    }
+                }
+            ]),
+        );
+    }
 }
 
 fn set_const(schema: &mut Value, property: &str, value: &str) {

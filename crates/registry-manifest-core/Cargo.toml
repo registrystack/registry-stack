@@ -18,6 +18,8 @@ schema = ["dep:schemars", "registry-platform-yaml/schema"]
 
 [dependencies]
 oxiri = { version = "0.3.1" }
+oxjsonld = { version = "0.2.5" }
+oxrdf = { version = "0.3" }
 registry-platform-canonical-json.workspace = true
 registry-platform-yaml.workspace = true
 schemars = { workspace = true, optional = true }
@@ -26,6 +28,3 @@ serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { version = "2" }
-
-[dev-dependencies]
-oxjsonld = { version = "0.2.5" }

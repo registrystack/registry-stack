@@ -7,15 +7,47 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-- Report the selected operation count for every data service on publication,
-  including services with no selection. Check the digest beside each count
-  against the OpenAPI file you reviewed.
+- BREAKING: datasets that omit `policy` no longer receive a fabricated default
+  `odrl:Offer` granting unconstrained `odrl:use` (which v0.59.0 synthesized as
+  `#policy-<id>-offer`). `CompiledDataset.policy` is now
+  `Option<CompiledDatasetPolicy>`, `render_base_dcat`, `render_breg_dcat_ap`,
+  `render_cpsv_ap`, and BReg's projected `dcat.jsonld` emit `odrl:hasPolicy`
+  only for datasets with an authored `policy`, `render_policy_collection`
+  includes only authored policies (`@graph: []` when none are authored), and
+  `render_dataset_policy_document` returns `None` when a dataset declares no
+  policy. `registry-manifest render --artifact-format policy --dataset <id>`
+  refuses a dataset without an authored policy, and `registry-manifest publish`
+  omits `policies.jsonld`, `policies/`, the `policies` and `policy_documents`
+  keys in `index.json`, and the `policies` item in `.well-known/api-catalog`
+  when no dataset declares a policy (cleaning stale policy files on
+  re-publication). Migration from v0.59.0: author an explicit `policy` block
+  with real permissions, prohibitions, or constraints on any dataset that
+  intends to publish ODRL terms; update downstream readers of `index.json` and
+  `.well-known/api-catalog` to treat `policies` and `policy_documents` as
+  optional; and regenerate and republish rendered DCAT, BRegDCAT-AP, CPSV-AP,
+  and BReg packages so fabricated `odrl:use` offers are removed.
 
-- Select public operations from local OpenAPI JSON with paired `--openapi`
-  and `--operation` flags on `rstack manifest render --artifact-format catalog`
-  and `rstack manifest publish`. The catalogue carries each selected service's
-  operation descriptions and the digest of its whole OpenAPI file. Omit both
-  flags to keep the previous output. No metadata file changes are required.
+- BREAKING: removed the unreleased pilot's embedded catalog operation list
+  (`render_catalog_with_operations`, `--openapi` and `--operation` flags on
+  `render` and `publish`, and `dataServices` operation counts in publish
+  reports). Publish standard DCAT 3 JSON-LD linking `dcat:endpointDescription`
+  to a self-contained public OpenAPI JSON document projected with
+  `select-openapi` instead.
+
+- Added an offline, bounded DCAT 3 JSON-LD catalog reader
+  (`registry_manifest_core::dcat_reader::parse_dcat_catalog`) and
+  `registry-manifest validate-dcat <FILE> --document-url <URL> [--format human|json]`
+  that expands inline contexts with `oxjsonld`, refuses remote `@context` URLs
+  and `@import`, validates `@base`, and normalizes catalogs, publishers,
+  datasets, and data services deterministically.
+
+- Added offline OpenAPI 3.0 and 3.1 contract extraction and projection
+  (`registry_manifest_core::openapi::extract_public_openapi` and
+  `select_public_openapi`) and
+  `registry-manifest select-openapi <FILE> --operation <OPERATION_ID>... [--server <URL>]`
+  to project selected operations, transitive local `#/components/...`
+  dependencies, and referenced security schemes with `example` and `examples`
+  stripped.
 
 ## [0.59.0]
 

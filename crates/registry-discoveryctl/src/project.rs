@@ -39,14 +39,23 @@ pub const MAPPING_KIND: &str = "DiscoveryEvidenceMapping";
 pub const ORIGINS_FILE: &str = "origins.yaml";
 pub const MAPPINGS_DIRECTORY: &str = "mappings";
 pub const MAX_ORIGINS: usize = 128;
+pub const MAX_CONTRACTS_PER_ORIGIN: usize = 64;
 pub const MAX_MAPPINGS: usize = 2_048;
 pub const MAX_ALTERNATIVES: usize = 32;
 pub const MAX_EVIDENCE_TYPES_PER_ALTERNATIVE: usize = 32;
 const MAX_IDENTIFIER_CHARACTERS: usize = 4_096;
+const MAX_CONTRACT_FILE_CHARACTERS: usize = 1_024;
+const MAX_DSP_PATH_CHARACTERS: usize = 1_024;
 #[cfg(feature = "schema")]
 const IDENTIFIER_PATTERN: &str = "^[^\\s\\u0000-\\u001F\\u007F-\\u009F]+$";
 #[cfg(feature = "schema")]
 const CATALOG_URL_PATTERN: &str = "^https://[^\\s\\u0000-\\u001F\\u007F-\\u009F/?#@]+(?!.*//)(?:/[^\\s\\u0000-\\u001F\\u007F-\\u009F?#]*)?$";
+#[cfg(feature = "schema")]
+const CONTRACT_FILE_PATTERN: &str =
+    "^(?!/)(?!.*(?:^|/)\\.\\.?(?:/|$))[^\\\\\\u0000-\\u001F\\u007F-\\u009F]+$";
+#[cfg(feature = "schema")]
+const DSP_PATH_PATTERN: &str =
+    "^/(?!.*(?://|(?:/|^)\\.\\.?(?:/|$)))[^\\s?#\\u0000-\\u001F\\u007F-\\u009F]*$";
 
 const ORIGINS_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: ORIGINS_KIND,
@@ -96,8 +105,62 @@ const MAPPING_FORMAT: FormatSpec<'static> = FormatSpec {
 pub enum OriginProfile {
     #[serde(rename = "registry-discovery-v1")]
     RegistryDiscoveryV1,
-    #[serde(rename = "registry-manifest-catalog/v1")]
-    RegistryManifestCatalogV1,
+    #[serde(rename = "dcat-jsonld")]
+    DcatJsonLd,
+    #[serde(rename = "dsp-2025-1")]
+    Dsp2025_1,
+}
+
+/// One operator-approved OpenAPI contract for a `dcat-jsonld` origin.
+///
+/// Discovery reads an OpenAPI document only when its URL matches a service's
+/// `dcat:endpointDescription` and appears in this list.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ApprovedContract {
+    /// Exact contract URL matching a service's `dcat:endpointDescription`.
+    #[cfg_attr(feature = "schema", schemars(extend("pattern" = CATALOG_URL_PATTERN)))]
+    pub url: Url,
+    /// Optional project-relative regular file holding the approved OpenAPI JSON
+    /// document, read instead of fetching `url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "String",
+            length(min = 1, max = MAX_CONTRACT_FILE_CHARACTERS),
+            regex(pattern = CONTRACT_FILE_PATTERN)
+        )
+    )]
+    pub contract_file: Option<String>,
+}
+
+/// Eclipse Dataspace Protocol 2025-1 endpoint selection for a `dsp-2025-1` origin.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DspOriginConfig {
+    /// Protocol base path announced by `/.well-known/dspace-version`, starting with `/`.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            length(min = 1, max = MAX_DSP_PATH_CHARACTERS),
+            regex(pattern = DSP_PATH_PATTERN)
+        )
+    )]
+    pub path: String,
+    /// Optional DSP `serviceId` to disambiguate multiple `2025-1` HTTPS entries sharing `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "String",
+            length(min = 1, max = MAX_IDENTIFIER_CHARACTERS),
+            regex(pattern = IDENTIFIER_PATTERN)
+        )
+    )]
+    pub service_id: Option<String>,
 }
 
 /// The origins the operator approves for one index.
@@ -140,6 +203,18 @@ pub struct ApprovedOrigin {
     /// Whether `discoveryctl package` collects this origin. Absent, it does.
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+    /// Operator-approved OpenAPI contracts for a `dcat-jsonld` origin.
+    /// Omit when no contract is approved for this origin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(length(min = 1, max = MAX_CONTRACTS_PER_ORIGIN))
+    )]
+    pub contracts: Vec<ApprovedContract>,
+    /// Protocol endpoint selection required for a `dsp-2025-1` origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "DspOriginConfig"))]
+    pub dsp: Option<DspOriginConfig>,
 }
 
 impl Identified for ApprovedOrigin {
@@ -393,7 +468,7 @@ fn read_authored(
     let origins = read_document::<OriginsFile>(&origins_path, &ORIGINS_FORMAT, findings).and_then(
         |(document, origins)| {
             let before = findings.diagnostics.len();
-            check_origins(&document, &origins, &origins_path, declared, findings);
+            check_origins(root, &document, &origins, &origins_path, declared, findings);
             (!findings.diagnostics[before..]
                 .iter()
                 .any(|d| d.severity == Severity::Error))
@@ -515,6 +590,7 @@ fn related_at(file: &str, position: Option<Position>, pointer: &str, message: &s
 }
 
 fn check_origins(
+    project_root: &Path,
     document: &Document,
     file: &OriginsFile,
     path: &Path,
@@ -533,10 +609,10 @@ fn check_origins(
     let mut posture = PostureReport::new(declared);
     let mut urls: BTreeMap<&str, String> = BTreeMap::new();
     for origin in &file.origins {
-        let url_pointer = format!("/origins/{}/catalogUrl", origin.id.as_str());
-        if origin
-            .catalog_url
-            .to_url()
+        let origin_pointer = format!("/origins/{}", origin.id.as_str());
+        let url_pointer = format!("{origin_pointer}/catalogUrl");
+        let parsed_url = origin.catalog_url.to_url();
+        if parsed_url
             .host()
             .is_some_and(|host| is_loopback_host(&host))
             && valid_catalog_url(origin.catalog_url.as_str())
@@ -557,6 +633,14 @@ fn check_origins(
                  whitespace, or control character",
                 "Write an https catalog URL with no query or fragment, or, for an HTTP loopback origin, declare development with REGISTRY_STACK_POSTURE=development or --posture development.",
             ));
+        } else if origin.profile == OriginProfile::Dsp2025_1 && parsed_url.path() != "/" {
+            findings.push(error_at(
+                document,
+                "discovery.origins.dsp-root-has-path",
+                &url_pointer,
+                "a dsp-2025-1 catalogUrl must be the connector origin root without a path",
+                "Put only the origin (scheme, host, and optional port) in catalogUrl, and put the protocol path in dsp.path.",
+            ));
         } else if let Some(first) = urls.get(origin.catalog_url.as_str()) {
             let mut diagnostic = error_at(
                 document,
@@ -574,8 +658,235 @@ fn check_origins(
         } else {
             urls.insert(origin.catalog_url.as_str(), url_pointer);
         }
+
+        let contracts_pointer = format!("{origin_pointer}/contracts");
+        let contracts_written = document.span_of(&contracts_pointer).is_some();
+        if origin.profile != OriginProfile::DcatJsonLd
+            && (contracts_written || !origin.contracts.is_empty())
+        {
+            findings.push(error_at(
+                document,
+                "discovery.origins.contracts-not-allowed",
+                &contracts_pointer,
+                "contracts are only accepted for dcat-jsonld origins",
+                "Remove contracts from this origin, or change its profile to dcat-jsonld.",
+            ));
+        } else if contracts_written && origin.contracts.is_empty() {
+            findings.push(error_at(
+                document,
+                "discovery.origins.empty-contracts",
+                &contracts_pointer,
+                "contracts must list at least one approved OpenAPI contract when present",
+                "Remove the empty contracts list, or add an approved contract entry.",
+            ));
+        } else if origin.contracts.len() > MAX_CONTRACTS_PER_ORIGIN {
+            findings.push(error_at(
+                document,
+                "discovery.origins.contract-count",
+                &contracts_pointer,
+                "an origin approves at most 64 OpenAPI contracts",
+                "Reduce contracts to at most 64 entries.",
+            ));
+        } else if origin.profile == OriginProfile::DcatJsonLd {
+            let mut contract_urls: BTreeMap<&str, String> = BTreeMap::new();
+            for (index, contract) in origin.contracts.iter().enumerate() {
+                let contract_url_pointer = format!("{contracts_pointer}/{index}/url");
+                if contract
+                    .url
+                    .to_url()
+                    .host()
+                    .is_some_and(|host| is_loopback_host(&host))
+                    && valid_catalog_url(contract.url.as_str())
+                {
+                    posture.record(FoundSetting {
+                        setting: &LOOPBACK_CATALOG_URL,
+                        position: document
+                            .span_of(&contract_url_pointer)
+                            .map(|span| span.start),
+                        pointer: Some(contract_url_pointer.clone()),
+                        origin: SettingOrigin::Package,
+                    });
+                }
+                if !valid_catalog_url(contract.url.as_str()) {
+                    findings.push(error_at(
+                        document,
+                        "discovery.origins.contract-url-not-allowed",
+                        &contract_url_pointer,
+                        "a contract url is an https URL with no query, fragment, empty path \
+                         segment, whitespace, or control character",
+                        "Write an https OpenAPI contract URL with no query or fragment, or, for an HTTP loopback contract, declare development with REGISTRY_STACK_POSTURE=development or --posture development.",
+                    ));
+                } else if let Some(first) = contract_urls.get(contract.url.as_str()) {
+                    let mut diagnostic = error_at(
+                        document,
+                        "discovery.origins.duplicate-contract-url",
+                        &contract_url_pointer,
+                        "an earlier contract for this origin already approves this url",
+                        "Approve each contract URL once per origin; remove the duplicate entry.",
+                    );
+                    diagnostic.related.push(related(
+                        document,
+                        first,
+                        "the first contract entry with this url",
+                    ));
+                    findings.push(diagnostic);
+                } else {
+                    contract_urls.insert(contract.url.as_str(), contract_url_pointer);
+                }
+                if let Some(relative) = &contract.contract_file {
+                    let file_pointer = format!("{contracts_pointer}/{index}/contractFile");
+                    match resolve_contract_file(project_root, relative) {
+                        Ok(_) => {}
+                        Err(ContractFileError::InvalidPath) => {
+                            findings.push(error_at(
+                                document,
+                                "discovery.origins.invalid-contract-file",
+                                &file_pointer,
+                                "contractFile must be a relative regular file inside the project \
+                                 directory with no `.`, `..`, symlink, or control character",
+                                "Write a relative path to a regular file inside the project directory.",
+                            ));
+                        }
+                        Err(ContractFileError::MissingOrNotRegular) => {
+                            findings.push(error_at(
+                                document,
+                                "discovery.origins.missing-contract-file",
+                                &file_pointer,
+                                "contractFile does not name an existing regular file inside the \
+                                 project directory",
+                                "Create the contract file inside the project directory or update contractFile.",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let dsp_pointer = format!("{origin_pointer}/dsp");
+        match (origin.profile, &origin.dsp) {
+            (OriginProfile::Dsp2025_1, None) => {
+                findings.push(error_at(
+                    document,
+                    "discovery.origins.missing-dsp-config",
+                    &origin_pointer,
+                    "a dsp-2025-1 origin requires a dsp block naming its protocol path",
+                    "Add `dsp: { path: /protocol }` matching the connector's /.well-known/dspace-version entry.",
+                ));
+            }
+            (OriginProfile::Dsp2025_1, Some(dsp)) => {
+                if !valid_dsp_path(&dsp.path) {
+                    findings.push(error_at(
+                        document,
+                        "discovery.origins.invalid-dsp-path",
+                        &format!("{dsp_pointer}/path"),
+                        "dsp.path must start with `/`, stay within 1024 characters, and contain \
+                         no `.` or `..` segments, `//`, `?`, `#`, whitespace, or control characters",
+                        "Write the connector's protocol base path starting with `/`, such as `/protocol`.",
+                    ));
+                }
+                if let Some(service_id) = &dsp.service_id {
+                    if !registry_discovery::valid_identifier(service_id) {
+                        findings.push(error_at(
+                            document,
+                            "discovery.origins.invalid-dsp-service-id",
+                            &format!("{dsp_pointer}/serviceId"),
+                            "dsp.serviceId must be a non-empty identifier of at most 4096 \
+                             characters with no leading/trailing whitespace or control characters",
+                            "Write the exact serviceId announced by /.well-known/dspace-version, or omit serviceId.",
+                        ));
+                    }
+                }
+            }
+            (_, Some(_)) => {
+                findings.push(error_at(
+                    document,
+                    "discovery.origins.dsp-not-allowed",
+                    &dsp_pointer,
+                    "dsp configuration is only accepted for dsp-2025-1 origins",
+                    "Remove dsp from this origin, or change its profile to dsp-2025-1.",
+                ));
+            }
+            (_, None) => {}
+        }
     }
     findings.extend(posture.diagnostics(path));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContractFileError {
+    InvalidPath,
+    MissingOrNotRegular,
+}
+
+/// Resolve a project-relative OpenAPI contract file confined inside `project_root` (CFG-VAL-8).
+/// Refuses absolute paths, `.` or `..` segments, backslashes, symlinks, and escapes.
+pub(crate) fn resolve_contract_file(
+    project_root: &Path,
+    relative: &str,
+) -> Result<PathBuf, ContractFileError> {
+    if relative.is_empty()
+        || relative.chars().count() > MAX_CONTRACT_FILE_CHARACTERS
+        || relative.starts_with('/')
+        || relative.contains('\\')
+        || relative.trim() != relative
+        || relative.chars().any(char::is_control)
+    {
+        return Err(ContractFileError::InvalidPath);
+    }
+    let rel_path = Path::new(relative);
+    let mut components = Vec::new();
+    for component in rel_path.components() {
+        match component {
+            Component::Normal(part) => components.push(part),
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => {
+                return Err(ContractFileError::InvalidPath);
+            }
+        }
+    }
+    if components.is_empty() {
+        return Err(ContractFileError::InvalidPath);
+    }
+    let canonical_root =
+        fs::canonicalize(project_root).map_err(|_| ContractFileError::MissingOrNotRegular)?;
+    let mut current = project_root.to_path_buf();
+    for (idx, part) in components.iter().enumerate() {
+        current.push(part);
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(_) => return Err(ContractFileError::MissingOrNotRegular),
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(ContractFileError::InvalidPath);
+        }
+        if idx + 1 < components.len() {
+            if !metadata.file_type().is_dir() {
+                return Err(ContractFileError::MissingOrNotRegular);
+            }
+        } else if !metadata.file_type().is_file() {
+            return Err(ContractFileError::MissingOrNotRegular);
+        }
+    }
+    let canonical_target =
+        fs::canonicalize(&current).map_err(|_| ContractFileError::MissingOrNotRegular)?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err(ContractFileError::InvalidPath);
+    }
+    Ok(current)
+}
+
+/// Validate a DSP 2025-1 protocol base path.
+#[must_use]
+pub fn valid_dsp_path(path: &str) -> bool {
+    path.starts_with('/')
+        && path.chars().count() <= MAX_DSP_PATH_CHARACTERS
+        && !path.contains("//")
+        && !path
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '?' || ch == '#')
+        && !path.split('/').any(|seg| seg == "." || seg == "..")
 }
 
 /// Where a mapping's identity was first written, for duplicate notes.
@@ -1743,5 +2054,168 @@ alternatives:
             );
             assert_eq!(!inspected.report.has_errors(), accepted, "{kind} {version}");
         }
+    }
+
+    #[test]
+    fn dcat_origin_approves_contracts_and_confines_local_contract_files() {
+        let dcat_origins = "\
+apiVersion: id.registrystack.org/formats/discovery/origins/v1
+kind: DiscoveryOrigins
+origins:
+  civil-dcat:
+    catalogUrl: https://civil.example/catalog.jsonld
+    profile: dcat-jsonld
+    contracts:
+      - url: https://civil.example/openapi.json
+        contractFile: contracts/civil.openapi.json
+";
+        let root = project(dcat_origins, &[]);
+        fs::create_dir(root.path().join("contracts")).unwrap();
+        fs::write(root.path().join("contracts/civil.openapi.json"), b"{}").unwrap();
+        let checked = check_project(root.path(), PRODUCTION).expect("valid dcat origin");
+        assert_eq!(checked.origins[0].profile, OriginProfile::DcatJsonLd);
+        assert_eq!(checked.origins[0].contracts.len(), 1);
+        assert_eq!(
+            checked.origins[0].contracts[0].contract_file.as_deref(),
+            Some("contracts/civil.openapi.json")
+        );
+
+        // Escaping path, absolute path, and missing file are refused.
+        for (bad_file, expected_code) in [
+            ("../escape.json", "discovery.origins.invalid-contract-file"),
+            ("/etc/hosts", "discovery.origins.invalid-contract-file"),
+            (
+                "contracts/missing.json",
+                "discovery.origins.missing-contract-file",
+            ),
+        ] {
+            let root = project(
+                &dcat_origins.replace("contracts/civil.openapi.json", bad_file),
+                &[],
+            );
+            let diagnostics = refusal(root.path());
+            assert_eq!(codes(&diagnostics), [expected_code], "{bad_file}");
+        }
+
+        #[cfg(unix)]
+        {
+            let outside = temporary();
+            let secret = outside.path().join("outside.json");
+            fs::write(&secret, b"{}").unwrap();
+            let root = project(dcat_origins, &[]);
+            fs::create_dir(root.path().join("contracts")).unwrap();
+            std::os::unix::fs::symlink(&secret, root.path().join("contracts/civil.openapi.json"))
+                .unwrap();
+            let diagnostics = refusal(root.path());
+            assert_eq!(
+                codes(&diagnostics),
+                ["discovery.origins.invalid-contract-file"]
+            );
+        }
+
+        // Empty contracts list and duplicate contract URLs are refused.
+        let empty = "\
+apiVersion: id.registrystack.org/formats/discovery/origins/v1
+kind: DiscoveryOrigins
+origins:
+  civil-dcat:
+    catalogUrl: https://civil.example/catalog.jsonld
+    profile: dcat-jsonld
+    contracts: []
+";
+        assert_eq!(
+            codes(&refusal(project(empty, &[]).path())),
+            ["discovery.origins.empty-contracts"]
+        );
+
+        let dup = "\
+apiVersion: id.registrystack.org/formats/discovery/origins/v1
+kind: DiscoveryOrigins
+origins:
+  civil-dcat:
+    catalogUrl: https://civil.example/catalog.jsonld
+    profile: dcat-jsonld
+    contracts:
+      - url: https://civil.example/openapi.json
+      - url: https://civil.example/openapi.json
+";
+        assert_eq!(
+            codes(&refusal(project(dup, &[]).path())),
+            ["discovery.origins.duplicate-contract-url"]
+        );
+
+        // Contracts are refused on Evidence origins.
+        let on_evidence = "\
+apiVersion: id.registrystack.org/formats/discovery/origins/v1
+kind: DiscoveryOrigins
+origins:
+  evidence-one:
+    catalogUrl: https://evidence.example/catalog.jsonld
+    profile: registry-discovery-v1
+    contracts:
+      - url: https://evidence.example/openapi.json
+";
+        assert_eq!(
+            codes(&refusal(project(on_evidence, &[]).path())),
+            ["discovery.origins.contracts-not-allowed"]
+        );
+    }
+
+    #[test]
+    fn dsp_origin_requires_dsp_config_valid_path_and_root_catalog_url() {
+        let valid = "\
+apiVersion: id.registrystack.org/formats/discovery/origins/v1
+kind: DiscoveryOrigins
+origins:
+  partner-dsp:
+    catalogUrl: https://connector.example
+    profile: dsp-2025-1
+    dsp:
+      path: /protocol/v1
+      serviceId: urn:example:dsp:service
+";
+        let checked = check_project(project(valid, &[]).path(), PRODUCTION).expect("valid dsp");
+        assert_eq!(checked.origins[0].profile, OriginProfile::Dsp2025_1);
+        assert_eq!(
+            checked.origins[0].dsp.as_ref().unwrap().path,
+            "/protocol/v1"
+        );
+
+        let missing_dsp = "\
+apiVersion: id.registrystack.org/formats/discovery/origins/v1
+kind: DiscoveryOrigins
+origins:
+  partner-dsp:
+    catalogUrl: https://connector.example
+    profile: dsp-2025-1
+";
+        assert_eq!(
+            codes(&refusal(project(missing_dsp, &[]).path())),
+            ["discovery.origins.missing-dsp-config"]
+        );
+
+        let with_path = valid.replace(
+            "https://connector.example",
+            "https://connector.example/protocol",
+        );
+        assert_eq!(
+            codes(&refusal(project(&with_path, &[]).path())),
+            ["discovery.origins.dsp-root-has-path"]
+        );
+
+        for bad_path in ["protocol", "/a//b", "/a/../b", "/a?x=1", "/a#b"] {
+            let bad = valid.replace("/protocol/v1", bad_path);
+            assert_eq!(
+                codes(&refusal(project(&bad, &[]).path())),
+                ["discovery.origins.invalid-dsp-path"],
+                "{bad_path}"
+            );
+        }
+
+        let on_dcat = valid.replace("profile: dsp-2025-1", "profile: dcat-jsonld");
+        assert_eq!(
+            codes(&refusal(project(&on_dcat, &[]).path())),
+            ["discovery.origins.dsp-not-allowed"]
+        );
     }
 }

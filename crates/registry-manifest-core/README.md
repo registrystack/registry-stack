@@ -17,8 +17,11 @@ metadata model.
 - Strict validation with unknown-field rejection through Serde.
 - Manifest compilation into lookup-friendly metadata models.
 - Pure renderers for catalog JSON, DCAT JSON-LD, BRegDCAT-AP JSON-LD, CPSV-AP JSON-LD, SHACL,
-  JSON Schema Draft 2020-12, OGC API Records items, policies, and evidence
-  offerings.
+  JSON Schema Draft 2020-12, OGC API Records items, authored policies, and evidence
+  offerings. Datasets without an authored `policy` never receive fabricated default ODRL terms.
+- An offline, bounded DCAT 3 JSON-LD catalog reader (`dcat_reader`) that expands inline
+  contexts with `oxjsonld` and refuses remote contexts and `@import`.
+- Offline OpenAPI 3.0 and 3.1 public contract extraction and operation projection (`openapi`).
 - A pure ODRL 2.2 policy-collection renderer with explicit profiles, projected
   targets and constraints. Consumers own translation and profile semantics;
   rendering a policy does not enforce it or establish interoperability.

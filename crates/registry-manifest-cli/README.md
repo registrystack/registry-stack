@@ -59,6 +59,18 @@ the versioned JSON report; artifact files still go only to `--output` and never
 to standard output. The retired `--out` option is refused with `--output` named
 as its replacement.
 
+Validate one standalone DCAT 3 JSON-LD catalog document offline:
+
+```sh
+cargo run -p registry-manifest-cli -- validate-dcat path/to/dcat.jsonld --document-url https://social.example.org/metadata/dcat.jsonld
+```
+
+Project selected public operations from a local OpenAPI 3.0 or 3.1 JSON document:
+
+```sh
+cargo run -p registry-manifest-cli -- select-openapi products/adapter/examples/openspp-consultation/generated/openapi.json --operation lookupIndividuals
+```
+
 Validate all checked-in profile descriptors and fixtures:
 
 ```sh
@@ -85,7 +97,7 @@ cargo run -p registry-manifest-cli --features schema --example manifest-schema -
 - `evidence-offerings`
 - `evidence-offering` with `--offering <id>`
 - `policies`
-- `policy` with `--dataset <id>`
+- `policy` with `--dataset <id>` (for datasets that author an explicit `policy`)
 - `dcat`
 - `bregdcat-ap`
 - `cpsv-ap`

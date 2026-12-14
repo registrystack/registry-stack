@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::{
-    any_exact, parse_filters, parse_service_filters, CatalogFilters, Directory, QueryError,
+    any_exact, any_exact_opt, parse_filters, parse_service_filters, CatalogFilters, Directory,
+    QueryError,
 };
-use crate::model::{DiscoveryIndex, PublicOperation, ServiceFilters};
+use crate::model::{DiscoveryIndex, OriginKind, PublicOperation, ServiceFilters};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,9 +26,17 @@ pub struct ParticipantRecord<'a> {
     pub origin_url: &'a str,
     pub origin_content_digest: &'a str,
     pub origin_fetched_at: &'a str,
-    pub participant_id: &'a str,
-    pub publisher: &'a str,
+    pub source_kind: OriginKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher_language: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub participant_id: Option<&'a str>,
     pub service_count: usize,
+    pub dataset_count: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,6 +48,8 @@ pub struct OperationsResponse<'a> {
     pub service_id: &'a str,
     pub origin_content_digest: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub contract_url: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub openapi_digest: Option<&'a str>,
     pub items: &'a [PublicOperation],
 }
@@ -46,27 +57,38 @@ pub struct OperationsResponse<'a> {
 /// Index positions only. Preserve origin order and avoid copying publisher strings.
 pub(super) struct Participant {
     origin: usize,
-    first_service: Option<usize>,
     service_count: usize,
+    dataset_count: usize,
 }
 
 pub(super) fn group_participants(index: &DiscoveryIndex) -> Vec<Participant> {
-    let mut groups = BTreeMap::new();
-    for (pos, service) in index.data_services.iter().enumerate() {
-        let (_, count) = groups.entry(&service.origin_id).or_insert((pos, 0));
-        *count += 1;
+    let mut service_counts = BTreeMap::new();
+    for service in &index.data_services {
+        *service_counts
+            .entry(service.origin_id.as_str())
+            .or_insert(0) += 1;
+    }
+    let mut dataset_counts = BTreeMap::new();
+    for dataset in &index.dsp_datasets {
+        *dataset_counts
+            .entry(dataset.origin_id.as_str())
+            .or_insert(0) += 1;
     }
     index
         .origins
         .iter()
         .enumerate()
-        .filter_map(|(origin, source)| {
-            let group = groups.get(&source.origin_id);
-            (source.manifest.is_some() || group.is_some()).then(|| Participant {
-                origin,
-                first_service: group.map(|g| g.0),
-                service_count: group.map_or(0, |g| g.1),
-            })
+        .filter(|(_, source)| matches!(source.effective_kind(), OriginKind::Dcat | OriginKind::Dsp))
+        .map(|(origin, source)| Participant {
+            origin,
+            service_count: service_counts
+                .get(source.origin_id.as_str())
+                .copied()
+                .unwrap_or(0),
+            dataset_count: dataset_counts
+                .get(source.origin_id.as_str())
+                .copied()
+                .unwrap_or(0),
         })
         .collect()
 }
@@ -75,34 +97,36 @@ impl Directory {
     pub fn participants(&self, raw_query: &str) -> Result<ParticipantsResponse<'_>, QueryError> {
         let mut filters = CatalogFilters::default();
         let common = parse_filters(raw_query, Some(&mut filters))?;
-        if filters.evidence || filters.data_service || common != ServiceFilters::default() {
+        if filters.evidence
+            || filters.data_service
+            || filters.dsp_connector
+            || common != ServiceFilters::default()
+        {
             return Err(QueryError::InvalidRequest);
         }
         let mut items = Vec::new();
         for group in self.participant_groups.iter() {
             let origin = &self.index.origins[group.origin];
-            let (participant_id, publisher) = if let Some(claim) = &origin.manifest {
-                (&claim.participant_id, &claim.publisher)
-            } else {
-                // Packages built before origin claims carry identity on each service.
-                let pos = group.first_service.ok_or(QueryError::InvalidRequest)?;
-                let service = &self.index.data_services[pos];
-                (&service.participant_id, &service.publisher)
-            };
+            let participant_id = origin.participant_id.as_deref();
             if any_exact(&filters.origin_id, &origin.origin_id)
-                && any_exact(&filters.participant_id, participant_id)
+                && any_exact_opt(&filters.participant_id, participant_id)
             {
                 if items.len() == self.maximum_result_records {
                     return Err(QueryError::ResultBoundExceeded);
                 }
+                let publisher = origin.publisher.as_ref();
                 items.push(ParticipantRecord {
                     origin_id: &origin.origin_id,
                     origin_url: &origin.catalog_url,
                     origin_content_digest: &origin.content_digest,
                     origin_fetched_at: &origin.fetched_at,
+                    source_kind: origin.effective_kind(),
+                    publisher: publisher.and_then(|claim| claim.name.as_deref()),
+                    publisher_id: publisher.and_then(|claim| claim.id.as_deref()),
+                    publisher_language: publisher.and_then(|claim| claim.name_language.as_deref()),
                     participant_id,
-                    publisher,
                     service_count: group.service_count,
+                    dataset_count: group.dataset_count,
                 });
             }
         }
@@ -158,6 +182,7 @@ impl Directory {
             record_id,
             service_id,
             origin_content_digest,
+            contract_url: set.map(|set| set.contract_url.as_str()),
             openapi_digest: set.map(|set| set.openapi_digest.as_str()),
             items,
         }))

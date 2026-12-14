@@ -622,7 +622,7 @@ fn projection_public_services_keep_single_entry_manifest_and_sql_bytes() {
         ),
         (
             "generated/manifest/dcat.jsonld",
-            "sha256:654174273bbeaf1bcd9ca84627fd4176d3fab3a3b6af180f45c6ee97eacd0486",
+            "sha256:84d95a6dd59076d8f744966d823d3099d4158c248c12a7a7c67276478c9cd4f5",
         ),
         (
             "generated/postgres/schema.sql",
@@ -631,6 +631,17 @@ fn projection_public_services_keep_single_entry_manifest_and_sql_bytes() {
     ] {
         let artifact = compiled.artifacts().get(path).expect("artifact exists");
         assert_eq!(artifact.sha256, before, "{path}");
+    }
+    let dcat = compiled
+        .artifacts()
+        .get("generated/manifest/dcat.jsonld")
+        .expect("dcat artifact exists");
+    let dcat_text = std::str::from_utf8(&dcat.bytes).expect("dcat artifact is UTF-8");
+    for forbidden in ["odrl:hasPolicy", "odrl:Offer", "odrl:use"] {
+        assert!(
+            !dcat_text.contains(forbidden),
+            "generated/manifest/dcat.jsonld must not fabricate {forbidden} when no policy is authored"
+        );
     }
 }
 

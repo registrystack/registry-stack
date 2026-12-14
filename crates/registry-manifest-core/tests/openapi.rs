@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use registry_manifest_core::openapi::{
+    extract_public_openapi, select_public_openapi, ExtractedOperation, OpenApiError,
+    MAX_OPENAPI_BYTES,
+};
+use registry_manifest_core::sha256_uri;
+use serde_json::{json, Value};
+
+const CONTRACT_URL: &str = "https://adapter.example.org/status.openapi.json";
+
+#[test]
+fn extracts_operations_including_absent_operation_id_and_resolves_servers() {
+    let source = br#"{
+        "openapi": "3.1.0",
+        "info": { "title": "Status API", "version": "1.0.0" },
+        "servers": [{ "url": "/govstack/registries" }],
+        "paths": {
+            "/v1/collections/individuals/lookup": {
+                "post": {
+                    "operationId": "lookupIndividuals",
+                    "summary": "Check individual status"
+                }
+            },
+            "/health": {
+                "get": {
+                    "summary": "Liveness check"
+                }
+            }
+        }
+    }"#;
+
+    let extracted = extract_public_openapi(
+        source,
+        CONTRACT_URL,
+        Some("https://adapter.example.org/govstack/registries"),
+    )
+    .expect("valid OpenAPI extracts");
+
+    assert_eq!(extracted.openapi_digest, sha256_uri(source));
+    assert_eq!(
+        extracted.resolved_server_url,
+        "https://adapter.example.org/govstack/registries"
+    );
+    assert_eq!(
+        extracted.operations,
+        vec![
+            ExtractedOperation {
+                operation_id: None,
+                method: "GET".to_owned(),
+                path: "/health".to_owned(),
+                summary: Some("Liveness check".to_owned()),
+            },
+            ExtractedOperation {
+                operation_id: Some("lookupIndividuals".to_owned()),
+                method: "POST".to_owned(),
+                path: "/v1/collections/individuals/lookup".to_owned(),
+                summary: Some("Check individual status".to_owned()),
+            },
+        ]
+    );
+
+    // Trailing slash differences match cleanly; mismatched host/path is rejected.
+    assert!(extract_public_openapi(
+        source,
+        CONTRACT_URL,
+        Some("https://adapter.example.org/govstack/registries/")
+    )
+    .is_ok());
+    assert_eq!(
+        extract_public_openapi(
+            source,
+            CONTRACT_URL,
+            Some("https://other.example.org/govstack/registries")
+        ),
+        Err(OpenApiError::ServerMismatch)
+    );
+}
+
+#[test]
+fn defaults_omitted_servers_to_contract_origin_and_validates_absolute_servers() {
+    let omitted = br#"{
+        "openapi": "3.0.3",
+        "paths": {
+            "/v1/check": { "head": {} }
+        }
+    }"#;
+    let extracted = extract_public_openapi(
+        omitted,
+        "https://adapter.example.org/docs/openapi.json",
+        Some("https://adapter.example.org"),
+    )
+    .expect("omitted servers defaults to /");
+    assert_eq!(
+        extracted.resolved_server_url,
+        "https://adapter.example.org/"
+    );
+
+    let absolute = br#"{
+        "openapi": "3.1.0",
+        "servers": [{ "url": "https://api.example.org/v2" }],
+        "paths": {
+            "/status": { "get": { "operationId": "status" } }
+        }
+    }"#;
+    let extracted_abs = extract_public_openapi(
+        absolute,
+        "https://docs.example.org/openapi.json",
+        Some("https://api.example.org/v2"),
+    )
+    .expect("absolute server resolves");
+    assert_eq!(
+        extracted_abs.resolved_server_url,
+        "https://api.example.org/v2"
+    );
+
+    let loopback = br#"{
+        "openapi": "3.1.0",
+        "servers": [{ "url": "/api" }],
+        "paths": {
+            "/status": { "get": { "operationId": "status" } }
+        }
+    }"#;
+    assert_eq!(
+        extract_public_openapi(
+            loopback,
+            "http://127.0.0.1:8080/openapi.json",
+            Some("http://127.0.0.1:8080/api")
+        )
+        .expect("loopback http allowed")
+        .resolved_server_url,
+        "http://127.0.0.1:8080/api"
+    );
+
+    let cleartext = br#"{
+        "openapi": "3.1.0",
+        "servers": [{ "url": "http://api.example.org/v2" }],
+        "paths": { "/status": { "get": {} } }
+    }"#;
+    assert_eq!(
+        extract_public_openapi(cleartext, CONTRACT_URL, None),
+        Err(OpenApiError::InvalidServer)
+    );
+
+    let multiple_conflicting = br#"{
+        "openapi": "3.1.0",
+        "servers": [
+            { "url": "https://a.example.org/v1" },
+            { "url": "https://b.example.org/v1" }
+        ],
+        "paths": { "/status": { "get": {} } }
+    }"#;
+    assert_eq!(
+        extract_public_openapi(multiple_conflicting, CONTRACT_URL, None),
+        Err(OpenApiError::InvalidServer)
+    );
+
+    let with_variables = br#"{
+        "openapi": "3.1.0",
+        "servers": [{
+            "url": "https://{env}.example.org/v1",
+            "variables": { "env": { "default": "prod" } }
+        }],
+        "paths": { "/status": { "get": {} } }
+    }"#;
+    assert_eq!(
+        extract_public_openapi(with_variables, CONTRACT_URL, None),
+        Err(OpenApiError::InvalidServer)
+    );
+
+    let operation_override = br#"{
+        "openapi": "3.1.0",
+        "servers": [{ "url": "https://adapter.example.org/v1" }],
+        "paths": {
+            "/status": {
+                "get": {
+                    "servers": [{ "url": "https://other.example.org/v1" }]
+                }
+            }
+        }
+    }"#;
+    assert_eq!(
+        extract_public_openapi(operation_override, CONTRACT_URL, None),
+        Err(OpenApiError::InvalidServer)
+    );
+}
+
+#[test]
+fn rejects_external_unresolved_cyclic_and_path_item_refs() {
+    let external = br#"{
+        "openapi": "3.1.0",
+        "paths": {
+            "/records": {
+                "get": {
+                    "parameters": [{ "$ref": "./other.json#/components/parameters/id" }]
+                }
+            }
+        }
+    }"#;
+    assert_eq!(
+        extract_public_openapi(external, CONTRACT_URL, None),
+        Err(OpenApiError::ExternalReference)
+    );
+
+    let unresolved = br##"{
+        "openapi": "3.1.0",
+        "paths": {
+            "/records": {
+                "get": {
+                    "responses": {
+                        "200": {
+                            "description": "ok",
+                            "content": {
+                                "application/json": {
+                                    "schema": { "$ref": "#/components/schemas/Missing" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }"##;
+    assert_eq!(
+        extract_public_openapi(unresolved, CONTRACT_URL, None),
+        Err(OpenApiError::UnresolvedReference)
+    );
+
+    let cyclic = br##"{
+        "openapi": "3.1.0",
+        "components": {
+            "schemas": {
+                "A": { "$ref": "#/components/schemas/B" },
+                "B": { "$ref": "#/components/schemas/A" }
+            }
+        },
+        "paths": {
+            "/records": {
+                "get": {
+                    "responses": {
+                        "200": {
+                            "description": "ok",
+                            "content": {
+                                "application/json": {
+                                    "schema": { "$ref": "#/components/schemas/A" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }"##;
+    assert_eq!(
+        extract_public_openapi(cyclic, CONTRACT_URL, None),
+        Err(OpenApiError::UnresolvedReference)
+    );
+
+    let path_item_ref = br##"{
+        "openapi": "3.1.0",
+        "components": {
+            "pathItems": {
+                "other": { "get": { "operationId": "other" } }
+            }
+        },
+        "paths": {
+            "/other": { "$ref": "#/components/pathItems/other" }
+        }
+    }"##;
+    assert_eq!(
+        extract_public_openapi(path_item_ref, CONTRACT_URL, None),
+        Err(OpenApiError::UnresolvedReference)
+    );
+}
+
+#[test]
+fn selects_openspp_lookup_with_transitive_components_and_strips_examples() {
+    let raw = include_bytes!(
+        "../../../products/adapter/examples/openspp-consultation/generated/openapi.json"
+    );
+    let mut with_examples: Value = serde_json::from_slice(raw).expect("openspp openapi parses");
+    with_examples["components"]["schemas"]["external-id"]["example"] =
+        json!({ "recordId": "PRIVATE-001" });
+    with_examples["paths"]["/v1/collections/individuals/lookup"]["post"]["requestBody"]
+        ["content"]["application/json"]["examples"] = json!({
+        "private": { "value": { "selector": "by-external-id", "values": { "recordId": "SECRET" } } }
+    });
+    let bytes = serde_json::to_vec(&with_examples).expect("serialize");
+
+    let projected = select_public_openapi(&bytes, &["lookupIndividuals"], None)
+        .expect("select lookupIndividuals");
+
+    assert_eq!(projected["openapi"], "3.1.0");
+    assert_eq!(
+        projected["servers"],
+        json!([{ "url": "/govstack/registries" }])
+    );
+    let paths = projected["paths"].as_object().expect("paths");
+    assert_eq!(paths.len(), 1);
+    assert!(paths.contains_key("/v1/collections/individuals/lookup"));
+    assert!(!paths.contains_key("/v1/capabilities"));
+    assert!(!paths.contains_key("/v1/collections/individuals/records/{recordId}"));
+
+    let schemas = projected["components"]["schemas"]
+        .as_object()
+        .expect("schemas");
+    for required in [
+        "Problem",
+        "ValidationProblem",
+        "external-id",
+        "individual-status",
+    ] {
+        assert!(schemas.contains_key(required), "missing schema {required}");
+    }
+    assert!(
+        !schemas.contains_key("UnprocessableContentProblem"),
+        "unused schema must be omitted"
+    );
+    assert!(projected["components"]["securitySchemes"]
+        .as_object()
+        .expect("securitySchemes")
+        .contains_key("bearerAuth"));
+
+    let serialized = serde_json::to_string(&projected).expect("serialize projected");
+    assert!(!serialized.contains("PRIVATE-001"));
+    assert!(!serialized.contains("SECRET"));
+    assert!(!serialized.contains("retrieveIndividuals"));
+    assert!(!serialized.contains("getCallerCapabilities"));
+    assert!(!serialized.contains("UnprocessableContentProblem"));
+
+    // Verify exact byte-for-byte match against the checked-in OpenSPP status.openapi.json fixture.
+    let projected_clean =
+        select_public_openapi(raw, &["lookupIndividuals"], None).expect("clean projection");
+    let checked_in: Value = serde_json::from_slice(include_bytes!(
+        "../../../products/adapter/examples/openspp-consultation/generated/status.openapi.json"
+    ))
+    .expect("checked-in status.openapi.json parses");
+    assert_eq!(projected_clean, checked_in);
+}
+
+#[test]
+fn select_public_openapi_supports_server_override_and_bounds() {
+    let source = br#"{
+        "openapi": "3.1.0",
+        "info": { "title": "Demo", "version": "1.0.0" },
+        "security": [{ "topAuth": [] }],
+        "components": {
+            "securitySchemes": {
+                "topAuth": { "type": "http", "scheme": "bearer" },
+                "unusedAuth": { "type": "apiKey", "in": "header", "name": "X-Unused" }
+            }
+        },
+        "paths": {
+            "/a": {
+                "parameters": [{ "name": "traceparent", "in": "header", "schema": { "type": "string" } }],
+                "get": { "operationId": "readA", "summary": "Read A" }
+            },
+            "/b": {
+                "post": { "operationId": "writeB" }
+            }
+        }
+    }"#;
+    let projected =
+        select_public_openapi(source, &["readA"], Some("https://public.example.org/api"))
+            .expect("select with override");
+    assert_eq!(
+        projected["servers"],
+        json!([{ "url": "https://public.example.org/api" }])
+    );
+    assert_eq!(projected["security"], json!([{ "topAuth": [] }]));
+    let schemes = projected["components"]["securitySchemes"]
+        .as_object()
+        .expect("schemes");
+    assert!(schemes.contains_key("topAuth"));
+    assert!(!schemes.contains_key("unusedAuth"));
+    assert!(projected["paths"]["/a"]["parameters"].is_array());
+
+    assert_eq!(
+        select_public_openapi(source, &[], None),
+        Err(OpenApiError::InvalidSelection)
+    );
+    assert_eq!(
+        select_public_openapi(source, &["readA", "readA"], None),
+        Err(OpenApiError::InvalidSelection)
+    );
+    assert_eq!(
+        select_public_openapi(source, &["missing"], None),
+        Err(OpenApiError::UnknownId)
+    );
+    assert_eq!(
+        select_public_openapi(source, &["readA"], Some("http://public.example.org/api")),
+        Err(OpenApiError::InvalidServer)
+    );
+
+    let oversized = vec![b' '; MAX_OPENAPI_BYTES + 1];
+    assert_eq!(
+        extract_public_openapi(&oversized, CONTRACT_URL, None),
+        Err(OpenApiError::TooLarge)
+    );
+}

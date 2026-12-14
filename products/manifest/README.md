@@ -107,93 +107,65 @@ ITB_SEMIC_REMOTE=1 scripts/itb-semic-smoke.sh
 See [ITB/SEMIC validation smoke checks](docs/itb-semic-validation.md) for the
 claim boundary and known BRegDCAT-AP warning behavior.
 
-## Publish selected operations
+## Project a public OpenAPI contract and validate DCAT 3
 
-You can show a benefits team which lookups two Registry Adapter services
-describe without sending a birth registration or a health record.
-The [OpenCRVS](../adapter/examples/opencrvs-consultation/generated/openapi.json)
+You can show a partner which operations a Registry Adapter service exposes
+without publishing internal operations, unreferenced schemas, or private
+examples. The
+[OpenSPP](../adapter/examples/openspp-consultation/generated/openapi.json),
+[OpenCRVS](../adapter/examples/opencrvs-consultation/generated/openapi.json),
 and [DHIS2](../adapter/examples/dhis2-consultation/generated/openapi.json)
 examples describe Adapter's consultation API. They make no claims about the
 native systems' APIs or a caller's permissions.
 
-From `products/manifest`, save this example as `metadata.yaml`.
-
-```yaml
-apiVersion: id.registrystack.org/formats/manifest/metadata/v1
-kind: ManifestMetadata
-catalog:
-  id: directory
-  baseUrl: https://metadata.example.test
-  title: Public services
-  publisher:
-    name: Registry Directory
-dataServices:
-  - id: civil
-    title: Civil registry
-    endpointUrl: https://civil.example.test/govstack/registries
-    servesDatasets: [births]
-  - id: health
-    title: Health registry
-    endpointUrl: https://health.example.test/govstack/registries
-    servesDatasets: [people]
-datasets:
-  - id: births
-    title: Birth registrations
-  - id: people
-    title: People
-```
-
-Use each local `dataServices` ID to pair one file with the operations you
-intend to make public. Repeat `--operation` to select more than one.
-Preview the catalogue before you publish it.
+Project a self-contained public OpenAPI document containing only the operations
+you intend to advertise, along with their transitive local `#/components/...`
+references and referenced security schemes:
 
 ```sh
-cargo run --locked -p registry-manifest-cli -- render metadata.yaml --artifact-format catalog \
-  --openapi civil=../adapter/examples/opencrvs-consultation/generated/openapi.json \
-  --operation civil=lookupBirthRegistrations \
-  --openapi health=../adapter/examples/dhis2-consultation/generated/openapi.json \
-  --operation health=searchPeople
+cargo run --locked -p registry-manifest-cli -- select-openapi \
+  ../adapter/examples/openspp-consultation/generated/openapi.json \
+  --operation lookupIndividuals > status.openapi.json
 ```
 
-Review each service's `operations` in `data_services`. Both examples use
-`POST`. Check that each path starts where the service's `endpointUrl` ends.
-Check any summary for private details. Manifest reads no remote references
-and takes no endpoint from OpenAPI's `servers`.
+Pass `--server https://adapter.example.org/govstack/registries` when you want
+to override the projected document's `servers` list with an explicit public
+endpoint URL. `select-openapi` strips `example` and `examples` recursively and
+refuses external or unresolved `$ref` pointers.
 
-Use the same files and selection to write the static bundle.
+Point each `dcat:DataService` in your DCAT 3 catalog (whether rendered from a
+Manifest via `render --artifact-format dcat` or authored directly as standalone
+DCAT 3 JSON-LD) at that projected OpenAPI document via
+`dcat:endpointDescription`, then validate the DCAT catalog offline before
+publishing:
 
 ```sh
-cargo run --locked -p registry-manifest-cli -- publish metadata.yaml --output target/metadata/consultation \
-  --openapi civil=../adapter/examples/opencrvs-consultation/generated/openapi.json \
-  --operation civil=lookupBirthRegistrations \
-  --openapi health=../adapter/examples/dhis2-consultation/generated/openapi.json \
-  --operation health=searchPeople
+cargo run --locked -p registry-manifest-cli -- render \
+  ../adapter/examples/openspp-consultation/manifest.json \
+  --artifact-format dcat > dcat.jsonld
+cargo run --locked -p registry-manifest-cli -- validate-dcat dcat.jsonld \
+  --document-url https://social.example.org/metadata/dcat.jsonld
 ```
 
 With the installed launcher, replace `cargo run --locked -p registry-manifest-cli --`
-with `rstack manifest`. Check the complete `catalog.json` before making it public.
-Each `openapi_digest` covers the exact local file, including unselected operations.
-Omit both flags to publish the original catalogue without operation metadata.
-Check the operation count for each service after every publication. If you omit
-the flags, the count drops to zero and the next Discovery rebuild removes
-those operations. Save the reviewed arguments with your publication command.
-The JSON report lists `id`, `operationCount` and, when present, `openapiDigest`
-under `dataServices`.
+with `rstack manifest`. `validate-dcat` checks that JSON-LD contexts are
+embedded inline (refusing remote `@context` URLs and `@import`), validates
+`@base`, enforces size and quad bounds, and reports the service count, dataset
+count, publisher claim, and whether any ODRL policy claims appear.
 
-If Manifest refuses the selection, check these limits.
+If `select-openapi` refuses a document, check these limits:
 
-- Give each selected service an HTTPS endpoint without credentials, query
-  or fragment. For local tests, HTTP works on `localhost`, `127.0.0.1` or `[::1]`.
-- Use local OpenAPI 3.0.x or 3.1.x JSON files up to 4 MiB each and 16 MiB in total.
-  Inline path items and operations. Use distinct paths and unique operation IDs.
-- Select up to 256 operations per service. Each ID allows 1 to 128 ASCII letters,
-  digits, dots, underscores or hyphens.
-- Start each path with `/` and keep it within 2,048 characters. Use unreserved
-  characters or a whole segment such as `{recordId}` for each distinct parameter.
-- Omit the summary or use up to 512 characters of public text on one line.
-
-[Registry Discovery](../discovery/README.md) accepts a public `catalog.json`
-up to 1 MiB. Its DCAT export describes the services without these operations.
+- Use local OpenAPI 3.0.x or 3.1.x JSON files up to 4 MiB with no duplicate
+  keys and no external or unresolved `$ref` pointers.
+- Inline path items and operations, use distinct paths, and keep `operationId`
+  values unique across the document.
+- Select 1 to 256 distinct `operationId` values; each ID allows 1 to 128 ASCII
+  letters, digits, dots, underscores, or hyphens.
+- Start each selected path with `/` within 2,048 characters, using unreserved
+  characters or distinct whole `{name}` parameter segments.
+- Omit the summary or use 1 to 512 characters of public text on one line.
+- Keep `servers` unambiguous without server variables, using HTTPS (or HTTP on
+  `localhost`, `127.0.0.1`, or `[::1]` for local tests).
 
 ## Evidence Offering Metadata
 

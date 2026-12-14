@@ -3801,28 +3801,188 @@ fn policy_manifest_validates_and_renders_odrl_offer() {
 }
 
 #[test]
-fn default_policy_is_minimal_and_deterministic() {
+fn absent_policy_never_fabricates_odrl_terms_across_renderers() {
     let compiled = compile_manifest(&fixture("example-civil-registration")).expect("compile");
-    let dcat = render_base_dcat(&compiled);
-    let policy = &dcat["dcat:dataset"][0]["odrl:hasPolicy"];
+    assert!(compiled.dataset("vital-events").unwrap().policy.is_none());
 
-    assert_eq!(policy["@id"], json!("#policy-vital-events-offer"));
-    assert_eq!(policy["odrl:permission"].as_array().unwrap().len(), 1);
-    let permission = &policy["odrl:permission"][0];
-    assert_eq!(permission["odrl:action"]["@id"], json!("odrl:use"));
+    for (label, document) in [
+        ("base DCAT", render_base_dcat(&compiled)),
+        ("BRegDCAT-AP", render_breg_dcat_ap(&compiled)),
+    ] {
+        let dataset = &document["dcat:dataset"][0];
+        assert!(
+            dataset.get("odrl:hasPolicy").is_none(),
+            "{label} must omit odrl:hasPolicy when no policy is authored"
+        );
+        let serialized = serde_json::to_string(&document).expect("serialize");
+        for forbidden in ["odrl:Offer", "odrl:use", "#policy-vital-events-offer"] {
+            assert!(
+                !serialized.contains(forbidden),
+                "{label} must not fabricate {forbidden}"
+            );
+        }
+    }
+
+    let cpsv_compiled = compile_manifest(&service_first_fixture()).expect("compile service-first");
+    let cpsv = render_cpsv_ap(&cpsv_compiled);
+    let cpsv_serialized = serde_json::to_string(&cpsv).expect("serialize cpsv");
+    for forbidden in ["odrl:Offer", "odrl:use", "#policy-"] {
+        assert!(
+            !cpsv_serialized.contains(forbidden),
+            "CPSV-AP must not fabricate {forbidden}"
+        );
+    }
+    for node in cpsv["@graph"].as_array().expect("@graph") {
+        assert!(
+            node.get("odrl:hasPolicy").is_none(),
+            "CPSV-AP dataset nodes must omit odrl:hasPolicy when no policy is authored"
+        );
+    }
+
+    let collection = render_policy_collection(&compiled);
+    assert_eq!(collection["@graph"], json!([]));
+    assert!(render_dataset_policy_document(&compiled, "vital-events").is_none());
+    assert!(render_dataset_policy_document(&compiled, "missing").is_none());
+}
+
+#[test]
+fn restricted_authored_policy_survives_across_all_renderers() {
+    let mut manifest = service_first_fixture();
+    manifest.datasets[0].policy = Some(registry_manifest_core::DatasetPolicyManifest {
+        uid: Some("https://child-support.example.gov/policies/cases#offer".to_string()),
+        assigner: Some(
+            "https://child-support.example.gov/authorities/child-support-authority".to_string(),
+        ),
+        profile: vec!["https://child-support.example.gov/profiles/access/v1".to_string()],
+        permissions: vec![registry_manifest_core::PolicyRuleManifest {
+            action: "odrl:read".to_string(),
+            target: None,
+            assignee: None,
+            constraints: vec![registry_manifest_core::PolicyConstraintManifest {
+                left_operand: "odrl:purpose".to_string(),
+                operator: "odrl:eq".to_string(),
+                right_operand: registry_manifest_core::PolicyOperandValue {
+                    iri: Some("https://child-support.example.gov/purposes/eligibility".to_string()),
+                    value: None,
+                },
+                unit: None,
+                datatype: None,
+            }],
+            duties: Vec::new(),
+        }],
+        prohibitions: vec![registry_manifest_core::PolicyRuleManifest {
+            action: "odrl:distribute".to_string(),
+            target: None,
+            assignee: None,
+            constraints: Vec::new(),
+            duties: Vec::new(),
+        }],
+        obligations: Vec::new(),
+    });
+    validate_manifest(&manifest).expect("restricted policy validates");
+    let compiled = compile_manifest(&manifest).expect("compile");
+
+    let base_dcat = render_base_dcat(&compiled);
+    let breg_dcat = render_breg_dcat_ap(&compiled);
+    let cpsv = render_cpsv_ap(&compiled);
+    let collection = render_policy_collection(&compiled);
+    let policy_doc = render_dataset_policy_document(&compiled, "child-support-cases")
+        .expect("authored dataset policy renders");
+    assert!(render_dataset_policy_document(&compiled, "health-coverage").is_none());
+
+    let cpsv_cases = cpsv["@graph"]
+        .as_array()
+        .expect("@graph")
+        .iter()
+        .find(|node| node["dcterms:identifier"] == "child-support-cases")
+        .expect("child-support-cases node");
+    let cpsv_health = cpsv["@graph"]
+        .as_array()
+        .expect("@graph")
+        .iter()
+        .find(|node| node["dcterms:identifier"] == "health-coverage")
+        .expect("health-coverage node");
+    assert!(cpsv_health.get("odrl:hasPolicy").is_none());
+
+    assert_eq!(collection["@graph"].as_array().expect("graph").len(), 1);
+    for (label, policy) in [
+        ("base DCAT", &base_dcat["dcat:dataset"][0]["odrl:hasPolicy"]),
+        (
+            "BRegDCAT-AP",
+            &breg_dcat["dcat:dataset"][0]["odrl:hasPolicy"],
+        ),
+        ("CPSV-AP", &cpsv_cases["odrl:hasPolicy"]),
+        ("policy collection", &collection["@graph"][0]),
+        ("policy document", &policy_doc),
+    ] {
+        assert_eq!(
+            policy["@id"],
+            json!("https://child-support.example.gov/policies/cases#offer"),
+            "{label}"
+        );
+        assert_eq!(policy["@type"], json!("odrl:Offer"), "{label}");
+        assert_eq!(
+            policy["odrl:permission"][0]["odrl:action"]["@id"],
+            json!("odrl:read"),
+            "{label}"
+        );
+        assert_eq!(
+            policy["odrl:permission"][0]["odrl:constraint"][0]["odrl:rightOperand"]["@id"],
+            json!("https://child-support.example.gov/purposes/eligibility"),
+            "{label}"
+        );
+        assert_eq!(
+            policy["odrl:prohibition"][0]["odrl:action"]["@id"],
+            json!("odrl:distribute"),
+            "{label}"
+        );
+    }
+
+    // A prohibition-only authored policy must not emit an empty odrl:permission array.
+    let mut prohibition_only = fixture("example-civil-registration");
+    prohibition_only.datasets[0].policy = Some(registry_manifest_core::DatasetPolicyManifest {
+        uid: Some("https://civil-registration.example.gov/policies/no-resale".to_string()),
+        assigner: None,
+        profile: Vec::new(),
+        permissions: Vec::new(),
+        prohibitions: vec![registry_manifest_core::PolicyRuleManifest {
+            action: "odrl:sell".to_string(),
+            target: None,
+            assignee: None,
+            constraints: Vec::new(),
+            duties: Vec::new(),
+        }],
+        obligations: Vec::new(),
+    });
+    validate_manifest(&prohibition_only).expect("prohibition-only policy validates");
+    let compiled_prohibition = compile_manifest(&prohibition_only).expect("compile");
+    let rendered = render_dataset_policy_document(&compiled_prohibition, "vital-events")
+        .expect("prohibition-only policy renders");
+    assert!(rendered.get("odrl:permission").is_none());
     assert_eq!(
-        permission["odrl:target"]["@id"],
-        json!("#dataset-vital-events")
+        rendered["odrl:prohibition"][0]["odrl:action"]["@id"],
+        json!("odrl:sell")
     );
-    assert!(permission.get("odrl:assignee").is_none());
-    assert!(permission.get("odrl:constraint").is_none());
-    assert!(permission.get("odrl:duty").is_none());
-    assert!(policy.get("odrl:prohibition").is_none());
 }
 
 #[test]
 fn policy_documents_are_dataset_scoped_json_ld() {
-    let compiled = compile_manifest(&fixture("example-civil-registration")).expect("compile");
+    let mut manifest = fixture("example-civil-registration");
+    manifest.datasets[0].policy = Some(registry_manifest_core::DatasetPolicyManifest {
+        uid: None,
+        assigner: None,
+        profile: Vec::new(),
+        permissions: vec![registry_manifest_core::PolicyRuleManifest {
+            action: "odrl:read".to_string(),
+            target: None,
+            assignee: None,
+            constraints: Vec::new(),
+            duties: Vec::new(),
+        }],
+        prohibitions: Vec::new(),
+        obligations: Vec::new(),
+    });
+    let compiled = compile_manifest(&manifest).expect("compile");
 
     let collection = render_policy_collection(&compiled);
     assert_eq!(
@@ -3848,7 +4008,22 @@ fn policy_documents_are_dataset_scoped_json_ld() {
 
 #[test]
 fn generated_manifest_owned_formats_carry_schema_versions() {
-    let compiled = compile_manifest(&service_first_fixture()).expect("compile");
+    let mut manifest = service_first_fixture();
+    manifest.datasets[0].policy = Some(registry_manifest_core::DatasetPolicyManifest {
+        uid: None,
+        assigner: None,
+        profile: Vec::new(),
+        permissions: vec![registry_manifest_core::PolicyRuleManifest {
+            action: "odrl:read".to_string(),
+            target: None,
+            assignee: None,
+            constraints: Vec::new(),
+            duties: Vec::new(),
+        }],
+        prohibitions: Vec::new(),
+        obligations: Vec::new(),
+    });
+    let compiled = compile_manifest(&manifest).expect("compile");
 
     assert_eq!(
         render_catalog(&compiled)["schema_version"],
@@ -3935,7 +4110,22 @@ fn standards_profile_outputs_do_not_carry_manifest_schema_versions() {
 
 #[test]
 fn jsonld_context_maps_manifest_version_terms() {
-    let compiled = compile_manifest(&fixture("example-civil-registration")).expect("compile");
+    let mut manifest = fixture("example-civil-registration");
+    manifest.datasets[0].policy = Some(registry_manifest_core::DatasetPolicyManifest {
+        uid: None,
+        assigner: None,
+        profile: Vec::new(),
+        permissions: vec![registry_manifest_core::PolicyRuleManifest {
+            action: "odrl:read".to_string(),
+            target: None,
+            assignee: None,
+            constraints: Vec::new(),
+            duties: Vec::new(),
+        }],
+        prohibitions: Vec::new(),
+        obligations: Vec::new(),
+    });
+    let compiled = compile_manifest(&manifest).expect("compile");
 
     for context in [
         render_shacl(&compiled)["@context"].clone(),

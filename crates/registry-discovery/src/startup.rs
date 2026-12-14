@@ -67,6 +67,8 @@ pub fn prepare(
         runtime.limits.result_alternatives(),
     )
     .map_err(|_| StartupError::RuntimeInvalid)?;
+    crate::verify_full_directory_export_bounds(&directory, runtime.limits.response_bytes())
+        .map_err(|error| StartupError::RuntimeRefused(error.to_string()))?;
     let service = Arc::new(
         DiscoveryService::new_with_posture(
             directory,

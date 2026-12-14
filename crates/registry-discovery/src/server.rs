@@ -388,38 +388,10 @@ fn bounded_json_bytes<T: Serialize>(
     maximum_response_bytes: usize,
     value: &T,
 ) -> Result<Vec<u8>, ProblemCode> {
-    struct BoundedBody {
-        bytes: Vec<u8>,
-        remaining: usize,
-    }
-
-    impl std::io::Write for BoundedBody {
-        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-            self.remaining = self
-                .remaining
-                .checked_sub(data.len())
-                .ok_or(std::io::ErrorKind::WriteZero)?;
-            self.bytes.extend_from_slice(data);
-            Ok(data.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut body = BoundedBody {
-        bytes: Vec::new(),
-        remaining: maximum_response_bytes,
-    };
-    serde_json::to_writer(&mut body, value).map_err(|error| {
-        if error.io_error_kind() == Some(std::io::ErrorKind::WriteZero) {
-            ProblemCode::ResultBoundExceeded
-        } else {
-            ProblemCode::Unavailable
-        }
-    })?;
-    Ok(body.bytes)
+    crate::dcat::write_bounded_json(maximum_response_bytes, value).map_err(|error| match error {
+        crate::dcat::BoundedJsonError::ExceedsLimit => ProblemCode::ResultBoundExceeded,
+        crate::dcat::BoundedJsonError::Serialize => ProblemCode::Unavailable,
+    })
 }
 
 fn static_json(bytes: &[u8], content_type: &'static str) -> Response<Body> {
@@ -588,9 +560,11 @@ mod tests {
             if media == JSON {
                 assert_eq!(value["items"][0]["recordId"], "record-a");
             } else {
-                assert_eq!(value["@type"], "dcat:Catalog");
-                assert_eq!(value["dcat:service"].as_array().unwrap().len(), 1);
-                assert_eq!(value["dcat:record"][0]["dct:identifier"], "record-a");
+                let graph = value["@graph"].as_array().unwrap();
+                assert_eq!(graph.len(), 2);
+                assert_eq!(graph[0]["@type"], "dcat:Catalog");
+                assert_eq!(graph[0]["dcat:record"][0]["dct:identifier"], "record-a");
+                assert_eq!(graph[1]["@graph"][0]["@type"], "dcat:DataService");
             }
         }
     }
@@ -642,42 +616,50 @@ mod tests {
     #[tokio::test]
     async fn public_directory_refuses_oversized_responses_without_sending_partial_results() {
         use crate::model::{
-            index_catalog_revision, DataServiceKind, DataServiceRecord, ManifestParticipant,
-            OperationSet, PublicOperation, MAXIMUM_TEXT_CHARACTERS,
+            index_catalog_revision, DataServiceKind, DataServiceRecord, OperationSet, OriginKind,
+            PublicOperation, PublisherClaim, MAXIMUM_TEXT_CHARACTERS,
         };
 
         let mut index = example_index();
         index.services.clear();
         let origin = &mut index.origins[0];
-        let participant = ManifestParticipant {
-            participant_id: "urn:example:participant".into(),
-            publisher: "\u{1f4c4}".repeat(MAXIMUM_TEXT_CHARACTERS),
-        };
+        let publisher = "\u{1f4c4}".repeat(MAXIMUM_TEXT_CHARACTERS);
+        origin.source_kind = Some(OriginKind::Dcat);
+        origin.publisher = Some(PublisherClaim {
+            id: None,
+            name: Some(publisher.clone()),
+            name_language: None,
+        });
         index.data_services.push(DataServiceRecord {
             record_id: "record-b".into(),
             service_id: "urn:example:service:b".into(),
             service_kind: DataServiceKind::DataService,
             title: "Public directory".into(),
-            description: String::new(),
-            publisher: participant.publisher.clone(),
-            participant_id: participant.participant_id.clone(),
+            title_language: None,
+            description: None,
+            description_language: None,
+            publisher: Some(publisher),
+            publisher_id: None,
+            publisher_language: None,
+            participant_id: None,
             endpoint_url: Some("https://provider.example/api".into()),
-            endpoint_description: None,
+            endpoint_description: Some("https://provider.example/openapi.json".into()),
             conforms_to: Vec::new(),
+            serves_datasets: Vec::new(),
             origin_id: origin.origin_id.clone(),
             origin_url: origin.catalog_url.clone(),
             origin_content_digest: origin.content_digest.clone(),
             origin_fetched_at: origin.fetched_at.clone(),
         });
-        origin.manifest = Some(participant);
         index.operation_sets.push(OperationSet {
             record_id: "record-b".into(),
+            contract_url: "https://provider.example/openapi.json".into(),
             openapi_digest: format!("sha256:{}", "2".repeat(64)),
             operations: (0..128)
                 .map(|i| PublicOperation {
-                    operation_id: format!("get{i:03}"),
+                    operation_id: Some(format!("get{i:03}")),
                     method: "GET".into(),
-                    path: format!("/items/{i}"),
+                    path: format!("/items/{i:03}"),
                     summary: Some("x".repeat(512)),
                 })
                 .collect(),
@@ -685,6 +667,7 @@ mod tests {
         index.catalog_revision = index_catalog_revision(
             &index.services,
             &index.data_services,
+            &index.dsp_datasets,
             &index.origins,
             &index.operation_sets,
         )
