@@ -226,6 +226,20 @@ fn accepted_by_rust(contract: &str, document: &Value) -> bool {
 }
 
 #[test]
+fn stored_operations_use_the_same_field_constraints_as_the_public_api() {
+    let schema = load_json("schemas/index.schema.json");
+    let openapi: Value =
+        serde_json::from_str(include_str!("../../registry-discovery/openapi.json")).unwrap();
+    let properties = &schema["$defs"]["operation"]["properties"];
+    let contract = &openapi["components"]["schemas"]["PublicOperation"]["properties"];
+    for field in ["operationId", "path", "method", "summary"] {
+        let mut public = contract[field].clone();
+        public.as_object_mut().unwrap().remove("description");
+        assert_eq!(properties[field], public, "{field}");
+    }
+}
+
+#[test]
 fn current_fixtures_match_rust_while_historical_profile_fixtures_remain_schema_valid() {
     let validators = validators();
 

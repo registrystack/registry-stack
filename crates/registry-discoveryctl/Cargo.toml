@@ -51,4 +51,5 @@ registry-platform-buildinfo.workspace = true
 axum.workspace = true
 jsonschema.workspace = true
 registry-discovery = { workspace = true, features = ["server"] }
+registry-manifest-core.workspace = true
 tempfile.workspace = true

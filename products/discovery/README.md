@@ -12,15 +12,29 @@ Definition of Done contract are in `contracts/`.
 
 You can also approve a public Registry Manifest `catalog.json` in
 `origins.yaml` with `profile: registry-manifest-catalog/v1`. Discovery indexes
-its `data_services` entries. [Add a Manifest catalogue](../../docs/site/src/content/docs/configure/discovery.mdx#add-a-manifest-catalogue)
-describes the publication and the package update. Upgrade the runtime and
-`discoveryctl` together before adding a Manifest origin. Earlier runtimes
-reject indexes containing `dataServices`.
+the publisher's participant claim even if it lists no data services.
+[Add a Manifest catalogue](../../docs/site/src/content/docs/configure/discovery.mdx#add-a-manifest-catalogue)
+describes the publication and the package update.
 
-Use HTTP to browse both kinds of service at `GET /v1/catalog`. A partner
-connector can read the same selection as DCAT 3 JSON-LD at
+Upgrade every runtime and index reader before you deploy a package with
+Manifest origin claims or operations. Older readers can refuse the added fields.
+Keep the previous whole package and digest pin for rollback.
+
+Use `GET /v1/participants` to find one row per Manifest origin. Filter
+participants and both catalogue routes by `originId` or `participantId`.
+The publisher's participant ID may default to its catalogue base URL.
+Identical claims stay separate. Evidence contributes no participant rows.
+
+Choose a service from `GET /v1/catalog`, then pass its `recordId` to
+`GET /v1/operations`. [Publish selected operations](../manifest/README.md#publish-selected-operations)
+shows how to advertise two Adapter lookups. Discovery neither contacts the
+provider nor checks the caller's access. Review the publication and the
+advertised operation against your own approved connection before use.
+
+An external connector can read the service descriptions as DCAT 3 JSON-LD at
 `GET /v1/catalog.jsonld`. This export implements no Dataspace Protocol
-operations and includes no offers or grants. Its use of DCAT terms makes
+operations and includes no offers or grants. It omits operation descriptions
+and participants without services. Its use of DCAT terms makes
 no claim of DCAT-AP conformance. Use each catalogue record's
 `dct:identifier` to correlate records across exports. The blank node
 references in `foaf:primaryTopic` apply only within one export.
@@ -28,8 +42,9 @@ references in `foaf:primaryTopic` apply only within one export.
 The existing `GET /v1/services`
 and `POST /v1/evidence-types/resolve` operations remain specific to Evidence.
 
-`catalogRevision` covers the normalized semantic service projection and
-excludes `originContentDigest`, `originFetchedAt`, and `builtAt`. Rebuilding
+`catalogRevision` covers service descriptions, participant claims and
+selected operations including their OpenAPI file digests. It excludes
+`originContentDigest`, `originFetchedAt` and `builtAt`. Rebuilding
 identical semantic inputs keeps record identities, semantic fields, and
 revisions; fetch and build timestamps may change, and index bytes are not
 promised identical across builds.

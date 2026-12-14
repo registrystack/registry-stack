@@ -23,6 +23,28 @@
           }
         }
       },
+      "NotFound": {
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "description": "No catalogue record has the requested recordId",
+        "headers": {
+          "traceparent": {
+            "description": "Canonical W3C Trace Context version 0; the trace identifier equals the problem traceId.",
+            "required": true,
+            "schema": {
+              "maxLength": 55,
+              "minLength": 55,
+              "pattern": "^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$",
+              "type": "string"
+            }
+          }
+        }
+      },
       "ResultBoundExceeded": {
         "content": {
           "application/problem+json": {
@@ -72,6 +94,11 @@
       "CatalogResponse": {
         "additionalProperties": false,
         "properties": {
+          "builtAt": {
+            "format": "date-time",
+            "maxLength": 64,
+            "type": "string"
+          },
           "catalogRevision": {
             "maxLength": 71,
             "minLength": 71,
@@ -97,6 +124,7 @@
         },
         "required": [
           "catalogRevision",
+          "builtAt",
           "items"
         ],
         "type": "object"
@@ -280,6 +308,171 @@
           "requirementId",
           "mappingRevision",
           "alternatives"
+        ],
+        "type": "object"
+      },
+      "OperationsResponse": {
+        "additionalProperties": false,
+        "else": {
+          "properties": {
+            "items": {
+              "maxItems": 0
+            }
+          }
+        },
+        "if": {
+          "required": [
+            "openapiDigest"
+          ]
+        },
+        "properties": {
+          "builtAt": {
+            "format": "date-time",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "catalogRevision": {
+            "maxLength": 71,
+            "minLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PublicOperation"
+            },
+            "maxItems": 256,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "openapiDigest": {
+            "maxLength": 71,
+            "minLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "originContentDigest": {
+            "maxLength": 71,
+            "minLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "recordId": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+            "type": "string"
+          },
+          "serviceId": {
+            "format": "uri",
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+            "type": "string"
+          }
+        },
+        "required": [
+          "catalogRevision",
+          "builtAt",
+          "recordId",
+          "serviceId",
+          "originContentDigest",
+          "items"
+        ],
+        "then": {
+          "properties": {
+            "items": {
+              "minItems": 1
+            }
+          }
+        },
+        "type": "object"
+      },
+      "ParticipantRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "originContentDigest": {
+            "maxLength": 71,
+            "minLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "originFetchedAt": {
+            "format": "date-time",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "originId": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+            "type": "string"
+          },
+          "originUrl": {
+            "format": "uri",
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^(?:https://[^\\s\\u0000-\\u001f\\u007f-\\u009f/?#@]+|http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?)(?!.*//)(?:/[^\\s\\u0000-\\u001f\\u007f-\\u009f?#]*)?$",
+            "type": "string"
+          },
+          "participantId": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+            "type": "string"
+          },
+          "publisher": {
+            "maxLength": 16384,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+            "type": "string"
+          },
+          "serviceCount": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "participantId",
+          "publisher",
+          "originId",
+          "originUrl",
+          "originContentDigest",
+          "originFetchedAt",
+          "serviceCount"
+        ],
+        "type": "object"
+      },
+      "ParticipantsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "builtAt": {
+            "format": "date-time",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "catalogRevision": {
+            "maxLength": 71,
+            "minLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ParticipantRecord"
+            },
+            "maxItems": 1024,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": false
+          }
+        },
+        "required": [
+          "catalogRevision",
+          "builtAt",
+          "items"
         ],
         "type": "object"
       },
@@ -474,6 +667,49 @@
             "type": "object"
           }
         ]
+      },
+      "PublicOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "method": {
+            "enum": [
+              "GET",
+              "HEAD",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE",
+              "OPTIONS",
+              "TRACE"
+            ],
+            "type": "string"
+          },
+          "operationId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9._-]+$",
+            "type": "string"
+          },
+          "path": {
+            "description": "Relative to the service endpoint. Each segment contains ASCII unreserved characters or a whole {name} template. Template names must be unique. Treat the path as metadata only.",
+            "maxLength": 2048,
+            "minLength": 1,
+            "pattern": "^(?:/|(?:/(?!\\.{1,2}(?:/|$))(?:[A-Za-z0-9._~-]+|\\{(?!\\.{1,2}\\})[A-Za-z0-9._~-]{1,128}\\}))+)$",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 512,
+            "minLength": 1,
+            "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "method",
+          "path"
+        ],
+        "type": "object"
       },
       "ResolvedAlternative": {
         "additionalProperties": false,
@@ -955,6 +1191,44 @@
               "uniqueItems": false
             },
             "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "originId",
+            "schema": {
+              "items": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "participantId",
+            "schema": {
+              "items": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
           }
         ],
         "responses": {
@@ -1065,6 +1339,44 @@
               "uniqueItems": false
             },
             "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "originId",
+            "schema": {
+              "items": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "participantId",
+            "schema": {
+              "items": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
           }
         ],
         "responses": {
@@ -1166,6 +1478,121 @@
           }
         },
         "summary": "Resolve evidence types for a requirement"
+      }
+    },
+    "/v1/operations": {
+      "get": {
+        "description": "Exact unranked search. The encoded query is limited to 65536 bytes and all decoded values share one aggregate limit of 4876 Unicode scalar values. Individual field maxima do not imply that their aggregate is accepted.",
+        "parameters": [
+          {
+            "description": "Supply exactly one recordId from the public catalogue.",
+            "in": "query",
+            "name": "recordId",
+            "required": true,
+            "schema": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationsResponse"
+                }
+              }
+            },
+            "description": "Public metadata only. Services without published operations return an empty list and omit openapiDigest. Listing an operation grants no access."
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ResultBoundExceeded"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "summary": "List public operations selected by the publisher for one service record",
+        "x-registry-maximum-decoded-query-value-characters": 4876,
+        "x-registry-maximum-query-bytes": 65536
+      }
+    },
+    "/v1/participants": {
+      "get": {
+        "description": "Exact unranked search. The encoded query is limited to 65536 bytes and all decoded values share one aggregate limit of 4876 Unicode scalar values. Individual field maxima do not imply that their aggregate is accepted.",
+        "parameters": [
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "originId",
+            "schema": {
+              "items": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "participantId",
+            "schema": {
+              "items": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParticipantsResponse"
+                }
+              }
+            },
+            "description": "Complete exact search result"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "422": {
+            "$ref": "#/components/responses/ResultBoundExceeded"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "summary": "List participant claims by Manifest origin, including origins without data services",
+        "x-registry-maximum-decoded-query-value-characters": 4876,
+        "x-registry-maximum-query-bytes": 65536
       }
     },
     "/v1/services": {

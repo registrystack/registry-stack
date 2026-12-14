@@ -6,6 +6,9 @@ use std::sync::Arc;
 use serde::Serialize;
 use thiserror::Error;
 
+mod directory;
+pub use directory::{OperationsResponse, ParticipantRecord, ParticipantsResponse};
+
 use crate::model::DataServiceRecord;
 
 use crate::model::{
@@ -54,18 +57,22 @@ impl CatalogItem<'_> {
 #[serde(rename_all = "camelCase")]
 pub struct CatalogResponse<'a> {
     pub catalog_revision: &'a str,
+    pub built_at: &'a str,
     pub items: Vec<CatalogItem<'a>>,
 }
 
 #[derive(Default)]
-struct CatalogKinds {
+struct CatalogFilters {
     evidence: bool,
     data_service: bool,
+    origin_id: Vec<String>,
+    participant_id: Vec<String>,
 }
 
 #[derive(Clone)]
 pub struct Directory {
     index: Arc<DiscoveryIndex>,
+    participant_groups: Arc<[directory::Participant]>,
     maximum_result_records: usize,
     maximum_result_alternatives: usize,
 }
@@ -85,6 +92,7 @@ impl Directory {
             return Err(QueryError::InvalidRequest);
         }
         Ok(Self {
+            participant_groups: directory::group_participants(&index).into(),
             index: Arc::new(index),
             maximum_result_records,
             maximum_result_alternatives,
@@ -118,13 +126,15 @@ impl Directory {
 
     /// Search both projections without changing Evidence selection semantics.
     pub fn search_catalog(&self, raw_query: &str) -> Result<CatalogResponse<'_>, QueryError> {
-        let mut kinds = CatalogKinds::default();
+        let mut kinds = CatalogFilters::default();
         let filters = parse_filters(raw_query, Some(&mut kinds))?;
         let all = !kinds.evidence && !kinds.data_service;
         let mut items = Vec::new();
-        if all || kinds.evidence {
+        if (all || kinds.evidence) && kinds.participant_id.is_empty() {
             for service in &self.index.services {
-                if service_matches_filters(service, &filters) {
+                if any_exact(&kinds.origin_id, &service.origin_id)
+                    && service_matches_filters(service, &filters)
+                {
                     if items.len() >= self.maximum_result_records {
                         return Err(QueryError::ResultBoundExceeded);
                     }
@@ -134,7 +144,9 @@ impl Directory {
         }
         if all || kinds.data_service {
             for service in &self.index.data_services {
-                if any_exact(&filters.record_id, &service.record_id)
+                if any_exact(&kinds.origin_id, &service.origin_id)
+                    && any_exact(&kinds.participant_id, &service.participant_id)
+                    && any_exact(&filters.record_id, &service.record_id)
                     && any_exact(&filters.service_id, &service.service_id)
                     && any_member(&filters.conforms_to, &service.conforms_to)
                 {
@@ -147,6 +159,7 @@ impl Directory {
         }
         items.sort_unstable_by(|a, b| a.record_id().cmp(b.record_id()));
         Ok(CatalogResponse {
+            built_at: &self.index.built_at,
             catalog_revision: &self.index.catalog_revision,
             items,
         })
@@ -193,7 +206,7 @@ pub fn parse_service_filters(raw_query: &str) -> Result<ServiceFilters, QueryErr
 
 fn parse_filters(
     raw_query: &str,
-    mut catalog: Option<&mut CatalogKinds>,
+    mut catalog: Option<&mut CatalogFilters>,
 ) -> Result<ServiceFilters, QueryError> {
     if raw_query.len() > MAXIMUM_QUERY_BYTES || !strict_form_encoding(raw_query) {
         return Err(QueryError::InvalidRequest);
@@ -218,6 +231,18 @@ fn parse_filters(
         match name.as_ref() {
             "recordId" => filters.record_id.push(value.into_owned()),
             "serviceId" => filters.service_id.push(value.into_owned()),
+            "originId" | "participantId" => {
+                let filters = catalog.as_deref_mut().ok_or(QueryError::InvalidRequest)?;
+                let values = if name == "originId" {
+                    &mut filters.origin_id
+                } else {
+                    &mut filters.participant_id
+                };
+                if values.len() >= MAXIMUM_FILTER_VALUES {
+                    return Err(QueryError::InvalidRequest);
+                }
+                values.push(value.into_owned());
+            }
             "serviceKind" if catalog.is_some() => {
                 let kinds = catalog.as_deref_mut().ok_or(QueryError::InvalidRequest)?;
                 match value.as_ref() {

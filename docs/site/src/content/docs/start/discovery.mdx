@@ -24,7 +24,9 @@ You can then find [Registry Evidence](../../reference/glossary/#evidence-gateway
 
 To find a data service, [browse the catalogue](../../configure/discovery/#add-a-manifest-catalogue).
 It lists services from [Registry Manifest](../../products/registry-manifest/) alongside Evidence
-services. You can share these descriptions with a partner as DCAT 3 JSON-LD.
+services. You can [inspect a published operation](../../configure/discovery/#inspect-a-published-operation)
+without submitting a record. Only the provider can authorise a call.
+You can share service descriptions with a partner as DCAT 3 JSON-LD.
 
 To match a requirement to an Evidence provider, use the
 [Registry Stack client](../../reference/client-api/#registry-discovery).
@@ -134,9 +136,11 @@ received, and the time of the fetch. The digest lets anyone compare what the ind
 with what the provider publishes now. It is not a signature: it records which bytes were fetched,
 not who wrote them.
 
-A republish that changes only formatting moves `originContentDigest` but leaves `catalogRevision`
-and every record identity alone. A change to an endpoint or a type changes the binding, and any
-change to what a record says changes `catalogRevision`. A saved selection can be renewed from a fresh
+Reformatting the published catalogue changes `originContentDigest` but leaves `catalogRevision` unchanged.
+Reformatting a selected OpenAPI file changes both digests when you republish and rebuild.
+For data services, [review changes to either pinned file](../../configure/discovery/#inspect-a-published-operation) before you use the connection.
+A change to an Evidence endpoint or type changes its binding.
+A saved Evidence selection can be renewed from a fresh
 search only when everything that bears on trust is unchanged. The
 [operator guide](../../configure/discovery/#maintain-the-index) lists what counts.
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Identify a failed fetch or invalid publication by its configured origin ID
+  in `discoveryctl package`. The diagnostic omits the URL and response body.
+- Browse the catalogue, DCAT export, participants and operations through the
+  generated TypeScript Discovery client.
+
+- List Manifest publishers at `GET /v1/participants` and inspect a selected
+  record at `GET /v1/operations?recordId=…`. Both catalogue routes accept
+  `originId` and `participantId`. Evidence search and resolution stay unchanged.
+  Upgrade all readers before you deploy packages with Manifest origin claims
+  or operations. To roll back, restore the previous complete package and pin.
 - Add public Registry Manifest `catalog.json` origins with the
   `registry-manifest-catalog/v1` profile. Browse data services alongside
   Evidence services at `GET /v1/catalog` or export their descriptions as

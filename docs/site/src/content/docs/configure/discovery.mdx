@@ -171,8 +171,8 @@ Pin the package you reviewed, so that Discovery refuses any other. Add the pin t
 +  expectedDigest: ${DISCOVERY_PACKAGE_DIGEST}
 ```
 
-Set both values. In production, copy the digest from the `packaged` line; here, compute it from the
-same file (`shasum -a 256` on macOS, `sha256sum` on Linux):
+Set both values. In production, copy the digest from the `packaged` line.
+For this example, compute it from the same file with `shasum -a 256` on macOS or `sha256sum` on Linux.
 
 ```sh
 export DISCOVERY_PACKAGE_ROOT="$PWD/discovery-project/package-2"
@@ -231,7 +231,7 @@ curl -s http://127.0.0.1:38080/ready
 ```
 
 Before it listens, Discovery recomputes every `SHA256SUMS` entry and refuses a changed, missing, or
-extra file by name. It serves that index until it stops; a new revision always means a new package
+extra file by name. It serves that index until it stops. A new revision always means a new package
 and a restart.
 
 Discovery defaults to production and refuses loopback catalog, endpoint and origin URLs in a production package.
@@ -254,10 +254,13 @@ symbolic links.
 
 Ask the provider for the public `catalog.json` from its
 [Registry Manifest bundle](../../products/registry-manifest/validate-and-render/).
-Check that the file contains `data_services` entries.
-If the list is missing, ask the provider to publish its `dataServices` definitions.
-For a Manifest origin, Discovery indexes only these services and their public metadata.
-Anyone who can reach Discovery can read the descriptions and the origin URL.
+Discovery lists the participant even when the provider publishes no `data_services`.
+Anyone who can reach Discovery can read the origin URL and the selected operation descriptions.
+Review the public file with the provider before you approve its URL.
+If you also publish the file, [select the operations](#publish-selected-operations) before you package the index.
+
+Upgrade every Discovery replica and other index reader before you deploy a package with participant claims or operations.
+Older readers can refuse the extra fields. Keep the previous complete package and its digest pin for rollback.
 
 Check that the publication fits Discovery's limits before you add it.
 
@@ -283,19 +286,66 @@ If you kept the tutorial origin, restart its publication server first.
 Use `package-3` in place of `package-2` when you package and pin the index.
 For each enabled origin, `discoveryctl package` sends one GET request and follows no redirects.
 If the fetch fails, check that the URL returns `200` and serves the file as `application/json` without credentials.
-The file must fit within 1 MiB.
+Each origin file must fit within 1 MiB. The complete index must fit within 64 MiB.
+
+### Publish selected operations
+
+If you publish a catalogue, choose which operations callers can see.
+The [OpenCRVS and DHIS2 example](https://github.com/registrystack/registry-stack/blob/main/products/manifest/README.md#publish-selected-operations)
+uses two [Registry Adapter consultation services](../adapter-consultation/).
+The civil registry describes a birth lookup. The health registry describes a search for people.
+
+For the civil service, save its reviewed OpenAPI JSON as `civil.json`.
+Use its local `dataServices` ID, `civil`, with the exact OpenAPI `operationId`.
+
+```sh test-skip="requires the provider's local Manifest and OpenAPI files"
+rstack manifest render metadata.yaml --artifact-format catalog \
+  --openapi civil=civil.json --operation civil=lookupBirthRegistrations
+```
+
+Set `endpointUrl` on each service you select. Check the path against that endpoint.
+Review any summary for information you cannot publish. Manifest copies it into `catalog.json`.
+Manifest reads local OpenAPI 3.0.x or 3.1.x JSON without following links.
+Limit files to 4 MiB each and 16 MiB in total.
+Repeat `--operation` for up to 256 distinct operations per service.
+
+Publish with the same files and selection.
+
+```sh test-skip="writes the provider's static publication from its local files"
+rstack manifest publish metadata.yaml --output public/metadata \
+  --openapi civil=civil.json --operation civil=lookupBirthRegistrations
+```
+
+Check `public/metadata/catalog.json` before you serve it.
+Each selected service carries `operations` and `openapi_digest`.
+This SHA-256 digest covers the entire input file, including operations you did not select.
+Omit both flags to keep the catalogue free of operation descriptions.
+
+{/* Evidence: crates/registry-manifest-cli/tests/cli.rs, catalog_operations_render_and_publish_only_selected_adapter_operations;
+    crates/registry-manifest-core/src/operations.rs; crates/registry-rstack/README.md. */}
 
 ### Find a data service
 
 [Pin the package](#pin-the-package) and [restart Discovery](#restart-on-the-new-package).
-List the data services on the local listener.
+Find the publication you approved on the local listener.
 
 ```sh test-skip="requires a package with the provider's public catalogue"
-curl --fail 'http://127.0.0.1:38080/v1/catalog?serviceKind=data-service'
+curl --fail 'http://127.0.0.1:38080/v1/participants?originId=civil'
 ```
 
 Check `catalogRevision` against the revision you packaged.
 In `items`, look for `originId` set to `civil`. Check the publication's `publisher` and `participantId`.
+Each Manifest origin has its own row, even when several publishers claim the same ID.
+Manifest uses the catalogue base URL if the publisher omits `participantId`.
+An ID alone cannot verify a publisher's identity. A `serviceCount` of zero means the publication lists no data services.
+Discovery derives no participants from Evidence.
+
+List the data services from that origin.
+
+```sh test-skip="requires a package with the provider's public catalogue"
+curl --fail 'http://127.0.0.1:38080/v1/catalog?originId=civil&serviceKind=data-service'
+```
+
 Discovery uses each service's `iri` as its `serviceId`.
 For data services, Discovery hashes `originId` and `serviceId` to produce `recordId`.
 Two origins can list the same service under different `recordId` values.
@@ -303,11 +353,50 @@ The same record can change publisher or endpoint. Check both before you call the
 The provider can omit `endpointUrl` or `endpointDescription`.
 Your application decides which endpoint to trust and contacts the provider directly.
 
-Omit `serviceKind` to browse both kinds of service. Use `serviceKind=evidence` for Evidence alone.
+Use `originId` or `participantId` on the participant list and both catalogue routes.
+Filtering by participant excludes Evidence. Omit all filters to browse both kinds of service on the catalogue routes.
+Use `serviceKind=evidence` for Evidence alone.
 Filter by `recordId` for one publication or `serviceId` across origins.
 Use `conformsTo` to find services that claim a particular profile.
 Discovery matches values exactly. Repeat a filter with different values to accept any of them.
 Each different filter must match. If you exceed the result limit, narrow the search.
+
+### Inspect a published operation
+
+Copy the chosen service's `recordId` from the catalogue into this request.
+
+```sh test-skip="requires the record ID from the selected publication"
+curl --fail --get 'http://127.0.0.1:38080/v1/operations' \
+  --data-urlencode 'recordId=<recordId>'
+```
+
+Compare `catalogRevision` and `originContentDigest` with the catalogue response.
+During a rollout, replicas can serve different packages.
+If either value differs, repeat both reads once. Stop if they still disagree.
+Check `builtAt` for the package age and `originFetchedAt` on the catalogue item for the publication's fetch time.
+Neither timestamp proves the service is still available.
+
+Discovery returns `404` for an unknown record. A known record without published operations returns `200` with empty `items` and no `openapiDigest`.
+If Discovery returns `422`, check that the complete list fits `limits.maximumResultRecords` and `limits.maximumResponseBytes`.
+You cannot infer access from either result or a missing route.
+
+Before you configure a connection, compare the following with the provider's approved description.
+
+- The origin, participant and service identifiers
+- The service endpoint
+- The SHA-256 digests of the publication and the local OpenAPI file
+- Each `operationId` with its HTTP method and path relative to the endpoint
+
+Pin these values in your application. Review any change before sending credentials.
+Even a single changed byte in the selected publication or its OpenAPI file changes a digest.
+If only an unrelated origin changes, read the catalogue again. You can keep your approval when every pinned value matches.
+Treat path templates as descriptions. Discovery neither runs the operation nor checks your access.
+The provider authorises each business request.
+
+{/* Evidence: crates/registry-discovery/src/query/directory.rs;
+    crates/registry-discovery/src/query.rs;
+    crates/registry-discovery/src/server.rs;
+    crates/registry-discoveryctl/tests/manifest_catalog.rs. */}
 
 ### Share descriptions with a partner
 
@@ -319,6 +408,7 @@ curl --fail 'http://127.0.0.1:38080/v1/catalog.jsonld?serviceKind=data-service'
 ```
 
 Each `dcat:service` describes an API. Match each `dcat:record` to its service using `foaf:primaryTopic`.
+The export omits operation descriptions and participants without services.
 Follow the record's `dct:source` to identify the original publication.
 For Manifest, the source identifies the publisher and participant.
 You cannot infer who operates the API from the participant ID.
@@ -340,21 +430,39 @@ only for Evidence services.
 
 ## Maintain the index
 
+Use a package from an operator you trust. A matching digest cannot establish who built it.
+If any enabled origin fails, the build stops. For a failed fetch or invalid publication,
+check the origin ID reported by `discoveryctl package` in `origins.yaml`.
+Your running index keeps serving its previous contents.
+This delays all updates, including withdrawals from other origins.
+
+To withdraw an origin, set `enabled: false` under its entry in `origins.yaml`.
+Fix any other failing origin or explicitly disable it too.
+Build and pin a fresh package. Restart every replica and check the catalogue again.
+The provider must revoke access separately.
+
+To roll back, restore the previous complete package and its matching pin before restarting every replica.
+Check for withdrawn listings that the old package would restore.
+
 | Who | Keeps | Acts when | By |
 | --- | --- | --- | --- |
 | Provider | Its public description | Its endpoint, profile, or Evidence types change | Publishing the new bytes at the approved URL |
 | Operator | `origins.yaml`, mappings, `runtime.yaml`, the deployed package | An origin or mapping changes, or a provider republishes | Check, package into a new directory, pin, restart |
-| Application | Its saved selections and its own Evidence trust | A saved selection's service, endpoint, roles, jurisdictions, capability, mapping, or origin changes; a new catalogue revision or `originContentDigest` alone does not | Re-deciding trust, then calling the provider directly |
+| Evidence application | Its saved selections and its own Evidence trust | A selection's service, endpoint, roles, jurisdictions, capability, mapping or origin changes | Reassessing trust before calling the provider directly |
+| Data service application | Its approved connection and [pinned values](#inspect-a-published-operation) | Any pinned value changes | Reviewing the changed publication or connection before use |
 
-A republish that changes only formatting moves `originContentDigest` but leaves `catalogRevision` and
-every record identity alone. A change to an Evidence endpoint or type changes its binding. `originContentDigest`
+For a native Evidence selection alone, a new `catalogRevision` or `originContentDigest` does not require fresh approval if all trust inputs still match.
+
+Reformatting `catalog.json` changes `originContentDigest` but leaves `catalogRevision` and
+every record identity alone. The revision covers participant claims and operation descriptions, including the OpenAPI file digest.
+A change to an Evidence endpoint or type changes its binding. `originContentDigest`
 is the SHA-256 of the exact bytes the package build fetched, so it lets anyone compare the index with
 what the provider publishes now. It is not a signature: it records which bytes were fetched, not who
 wrote them. An index that changed in place would be one nobody reviewed, so a revision always means a
 new package.
 
 {/* Evidence: crates/registry-discoveryctl/src/build.rs, fetch loop and sha256_digest();
-    crates/registry-discovery/src/model.rs, build_time_provenance_does_not_change_semantic_revisions;
+    crates/registry-discovery/src/model.rs, index_catalog_revision() and build_time_provenance_does_not_change_semantic_revisions;
     crates/registry-discovery-client/src/selection.rs, same_acceptance_subject(). */}
 
 Discovery never trusts a provider for the application. The [Registry Discovery

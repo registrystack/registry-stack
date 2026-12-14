@@ -6,14 +6,15 @@
 use std::collections::BTreeSet;
 
 use registry_discovery::{
-    valid_identifier, validate_data_service, DataServiceKind, DataServiceRecord, OriginSummary,
-    MAXIMUM_TEXT_CHARACTERS,
+    valid_identifier, validate_data_service, validate_operation_set, DataServiceKind,
+    DataServiceRecord, ManifestParticipant, OperationSet, OriginSummary, PublicOperation,
+    MAXIMUM_OPERATIONS_PER_SERVICE, MAXIMUM_TEXT_CHARACTERS,
 };
 use registry_platform_canonical_json::parse_json_strict;
 use reqwest::header::HeaderValue;
 use serde::Deserialize;
 
-use super::{record_id, BuildError, RecordBudget};
+use super::{record_id, BuildError, CollectedOrigins, RecordBudget};
 
 pub(super) const MEDIA_TYPE: &str = "application/json";
 
@@ -59,19 +60,70 @@ struct Service {
     title: String,
     description: String,
     serves_datasets: Vec<String>,
-    #[serde(default, deserialize_with = "present_string")]
+    #[serde(default, deserialize_with = "present")]
     endpoint_url: Option<String>,
-    #[serde(default, deserialize_with = "present_string")]
+    #[serde(default, deserialize_with = "present")]
     endpoint_description: Option<String>,
-    #[serde(default, deserialize_with = "present_string")]
+    #[serde(default, deserialize_with = "present")]
     conforms_to: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    openapi_digest: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    operations: Option<Vec<serde_json::Value>>,
 }
 
-// The renderer omits absent members. Explicit null is not a string.
-fn present_string<'de, D: serde::Deserializer<'de>>(
+// Like Service, accept additive fields but project only known public metadata.
+#[derive(Deserialize)]
+struct Operation {
+    operation_id: String,
+    method: String,
+    path: String,
+    #[serde(default, deserialize_with = "present")]
+    summary: Option<String>,
+}
+
+// A rendered optional member is either absent or a value of its declared type.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+fn operation_set(
+    record: &DataServiceRecord,
+    digest: Option<String>,
+    values: Option<Vec<serde_json::Value>>,
+) -> Result<Option<OperationSet>, BuildError> {
+    let (openapi_digest, values) = match (digest, values) {
+        (None, None) => return Ok(None),
+        (Some(digest), Some(values)) if record.endpoint_url.is_some() => (digest, values),
+        _ => return Err(BuildError::Description),
+    };
+    if values.len() > MAXIMUM_OPERATIONS_PER_SERVICE {
+        return Err(BuildError::Description);
+    }
+    let mut operations = Vec::with_capacity(values.len());
+    for value in values {
+        if !value.is_object() {
+            return Err(BuildError::Description);
+        }
+        let operation: Operation =
+            serde_json::from_value(value).map_err(|_| BuildError::Description)?;
+        operations.push(PublicOperation {
+            operation_id: operation.operation_id,
+            method: operation.method,
+            path: operation.path,
+            summary: operation.summary,
+        });
+    }
+    operations.sort_by(|left, right| left.operation_id.cmp(&right.operation_id));
+    let set = OperationSet {
+        record_id: record.record_id.clone(),
+        openapi_digest,
+        operations,
+    };
+    validate_operation_set(&set).map_err(|_| BuildError::Description)?;
+    Ok(Some(set))
 }
 
 // Manifest local IDs have no 64-character limit, unlike project origin IDs.
@@ -86,8 +138,8 @@ pub(super) fn collect(
     bytes: &[u8],
     origin: &OriginSummary,
     budget: &mut RecordBudget,
-    records: &mut Vec<DataServiceRecord>,
-) -> Result<(), BuildError> {
+    collected: &mut CollectedOrigins,
+) -> Result<ManifestParticipant, BuildError> {
     let value = parse_json_strict(bytes).map_err(|_| BuildError::Description)?;
     if value["schema_version"] != "registry-manifest-catalog/v1" {
         return Err(BuildError::Description);
@@ -139,9 +191,16 @@ pub(super) fn collect(
         };
         validate_data_service(&record).map_err(|_| BuildError::Description)?;
         budget.include(&record)?;
-        records.push(record);
+        if let Some(set) = operation_set(&record, service.openapi_digest, service.operations)? {
+            budget.include_bytes(&set)?;
+            collected.operation_sets.push(set);
+        }
+        collected.data_services.push(record);
     }
-    Ok(())
+    Ok(ManifestParticipant {
+        publisher: catalog.publisher,
+        participant_id: catalog.participant_id,
+    })
 }
 
 #[cfg(test)]
@@ -163,16 +222,25 @@ mod tests {
         })
     }
 
-    fn project(bytes: &[u8]) -> Result<Vec<DataServiceRecord>, BuildError> {
-        let origin = OriginSummary {
+    fn origin(bytes: &[u8]) -> OriginSummary {
+        OriginSummary {
             origin_id: "civil".into(),
             catalog_url: "https://civil.example/catalog.json".into(),
             content_digest: super::super::sha256_digest(bytes),
             fetched_at: "2026-08-14T00:00:00Z".into(),
-        };
-        let mut records = Vec::new();
-        collect(bytes, &origin, &mut RecordBudget::default(), &mut records)?;
-        Ok(records)
+            manifest: None,
+        }
+    }
+
+    fn project(bytes: &[u8]) -> Result<Vec<DataServiceRecord>, BuildError> {
+        let mut collected = CollectedOrigins::default();
+        collect(
+            bytes,
+            &origin(bytes),
+            &mut RecordBudget::default(),
+            &mut collected,
+        )?;
+        Ok(collected.data_services)
     }
 
     #[test]
@@ -221,6 +289,119 @@ mod tests {
                 Err(BuildError::Description)
             ));
         }
+    }
+
+    fn with_operations() -> Value {
+        let mut value = catalog();
+        let service = &mut value["data_services"][0];
+        service["endpoint_url"] = json!("https://api.example/events");
+        service["openapi_digest"] = json!(format!("sha256:{}", "a".repeat(64)));
+        service["operations"] = json!([{
+            "operation_id": "lookup", "method": "GET", "path": "/{id}"
+        }]);
+        value
+    }
+
+    #[test]
+    fn additive_operation_metadata_never_enters_the_index() {
+        let mut value = with_operations();
+        value["data_services"][0]["operations"][0]["parameters"] = json!(["unindexed-canary"]);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let mut collected = CollectedOrigins::default();
+        collect(
+            &bytes,
+            &origin(&bytes),
+            &mut RecordBudget::default(),
+            &mut collected,
+        )
+        .unwrap();
+        assert_eq!(
+            collected.operation_sets[0].operations[0].operation_id,
+            "lookup"
+        );
+        assert!(!serde_json::to_string(&collected.operation_sets)
+            .unwrap()
+            .contains("unindexed-canary"));
+    }
+
+    #[test]
+    fn manifest_operation_sets_use_index_bytes_without_counting_as_extra_services() {
+        let bytes = serde_json::to_vec(&with_operations()).unwrap();
+        let mut collected = CollectedOrigins::default();
+        let mut budget = RecordBudget {
+            records: 1,
+            ..RecordBudget::default()
+        };
+        assert_eq!(budget.bytes, 64 * 1024 * 1024);
+        collect(&bytes, &origin(&bytes), &mut budget, &mut collected).unwrap();
+        assert_eq!(budget.records, 0);
+        let record = serde_json::to_vec(&collected.data_services[0]).unwrap();
+        let operations = serde_json::to_vec(&collected.operation_sets[0]).unwrap();
+        let charged = u64::try_from(record.len() + operations.len()).unwrap();
+        assert_eq!(RecordBudget::default().bytes - budget.bytes, charged);
+        let mut short = RecordBudget {
+            records: 1,
+            bytes: charged - 1,
+        };
+        assert!(matches!(
+            collect(
+                &bytes,
+                &origin(&bytes),
+                &mut short,
+                &mut CollectedOrigins::default()
+            ),
+            Err(BuildError::Compile)
+        ));
+    }
+
+    #[test]
+    fn manifest_operations_require_an_endpoint_digest_and_closed_public_projection() {
+        let mut value = with_operations();
+        let refuses = |invalid: &Value, case: &str| {
+            assert!(
+                matches!(
+                    project(&serde_json::to_vec(invalid).unwrap()),
+                    Err(BuildError::Description)
+                ),
+                "{case}"
+            );
+        };
+        for key in ["endpoint_url", "openapi_digest", "operations"] {
+            let mut invalid = value.clone();
+            invalid["data_services"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            refuses(&invalid, key);
+            invalid["data_services"][0][key] = Value::Null;
+            refuses(&invalid, key);
+        }
+        for (key, invalid_field) in [
+            ("summary", Value::Null),
+            ("method", json!("get")),
+            ("operation_id", json!("not a valid ID")),
+            ("path", json!("https://other.example/")),
+        ] {
+            let mut invalid = value.clone();
+            invalid["data_services"][0]["operations"][0][key] = invalid_field;
+            refuses(&invalid, key);
+        }
+        let operation = value["data_services"][0]["operations"][0].clone();
+        for invalid_ops in [
+            json!([]),
+            json!([operation, operation]),
+            json!([["lookup", "GET", "/{id}", "Summary"]]),
+            json!([operation, {"operation_id": "other", "method": "GET", "path": "/{id}"}]),
+            (0..257).map(|i| {
+                json!({"operation_id": format!("o{i}"), "method": "GET", "path": format!("/{i}")})
+            }).collect(),
+        ] {
+            let mut invalid = value.clone();
+            invalid["data_services"][0]["operations"] = invalid_ops;
+            refuses(&invalid, "operations");
+        }
+        value["data_services"][0]["openapi_digest"] = json!("bad");
+        refuses(&value, "openapi_digest");
     }
 
     #[test]

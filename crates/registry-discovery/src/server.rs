@@ -25,7 +25,7 @@ use crate::model::{
 };
 pub use crate::openapi::{
     CATALOG_ROUTE, DCAT_ROUTE, EVIDENCE_TYPES_ROUTE, HEALTH_ROUTE, OPENAPI_BYTES, OPENAPI_ROUTE,
-    READY_ROUTE, SERVICES_ROUTE,
+    OPERATIONS_ROUTE, PARTICIPANTS_ROUTE, READY_ROUTE, SERVICES_ROUTE,
 };
 use crate::problem::ProblemCode;
 use crate::query::{parse_service_filters, Directory};
@@ -167,11 +167,19 @@ pub fn router(
         .route(SERVICES_ROUTE, get(search_services).head(not_found))
         .route(
             CATALOG_ROUTE,
-            get(|state, query| search_catalog(state, query, CatalogFormat::Json)).head(not_found),
+            get(|state, query| read_directory(state, query, DirectoryRead::Catalog)).head(not_found),
         )
         .route(
             DCAT_ROUTE,
-            get(|state, query| search_catalog(state, query, CatalogFormat::Dcat)).head(not_found),
+            get(|state, query| read_directory(state, query, DirectoryRead::Dcat)).head(not_found),
+        )
+        .route(
+            PARTICIPANTS_ROUTE,
+            get(|state, query| read_directory(state, query, DirectoryRead::Participants)).head(not_found),
+        )
+        .route(
+            OPERATIONS_ROUTE,
+            get(|state, query| read_directory(state, query, DirectoryRead::Operations)).head(not_found),
         )
         .route(EVIDENCE_TYPES_ROUTE, post(resolve_evidence_types))
         .fallback(not_found)
@@ -271,31 +279,42 @@ async fn search_services(
     }
 }
 
-enum CatalogFormat {
-    Json,
+enum DirectoryRead {
+    Catalog,
     Dcat,
+    Participants,
+    Operations,
 }
 
-async fn search_catalog(
+async fn read_directory(
     State(service): State<Arc<DiscoveryService>>,
     RawQuery(query): RawQuery,
-    format: CatalogFormat,
+    read: DirectoryRead,
 ) -> Response<Body> {
     let directory = service.directory.clone();
     let maximum_response_bytes = service.maximum_response_bytes;
     let operation = move || {
-        let response = directory
-            .search_catalog(query.as_deref().unwrap_or(""))
-            .map_err(ProblemCode::from)?;
-        match format {
-            CatalogFormat::Json => {
-                Ok((bounded_json_bytes(maximum_response_bytes, &response)?, JSON))
+        let query = query.as_deref().unwrap_or("");
+        let bytes = match read {
+            DirectoryRead::Catalog => {
+                bounded_json_bytes(maximum_response_bytes, &directory.search_catalog(query)?)?
             }
-            CatalogFormat::Dcat => Ok((
-                bounded_json_bytes(maximum_response_bytes, &response.to_dcat())?,
-                crate::openapi::JSON_LD,
-            )),
-        }
+            DirectoryRead::Dcat => {
+                let catalog = directory.search_catalog(query)?;
+                return Ok((
+                    bounded_json_bytes(maximum_response_bytes, &catalog.to_dcat())?,
+                    crate::openapi::JSON_LD,
+                ));
+            }
+            DirectoryRead::Participants => {
+                bounded_json_bytes(maximum_response_bytes, &directory.participants(query)?)?
+            }
+            DirectoryRead::Operations => {
+                let response = directory.operations(query)?.ok_or(ProblemCode::NotFound)?;
+                bounded_json_bytes(maximum_response_bytes, &response)?
+            }
+        };
+        Ok((bytes, JSON))
     };
     match service.blocking_queries.run(operation).await {
         Ok((bytes, media)) => static_json(&bytes, media),
@@ -441,6 +460,8 @@ fn operational_route(path: &str) -> &'static str {
         SERVICES_ROUTE => SERVICES_ROUTE,
         CATALOG_ROUTE => CATALOG_ROUTE,
         DCAT_ROUTE => DCAT_ROUTE,
+        PARTICIPANTS_ROUTE => PARTICIPANTS_ROUTE,
+        OPERATIONS_ROUTE => OPERATIONS_ROUTE,
         EVIDENCE_TYPES_ROUTE => EVIDENCE_TYPES_ROUTE,
         _ => "unmatched",
     }
@@ -459,13 +480,15 @@ mod tests {
     use super::*;
     use crate::model::tests::example_index;
 
-    const GET_ROUTES: [&str; 6] = [
+    const GET_ROUTES: [&str; 8] = [
         HEALTH_ROUTE,
         READY_ROUTE,
         OPENAPI_ROUTE,
         SERVICES_ROUTE,
         CATALOG_ROUTE,
         DCAT_ROUTE,
+        PARTICIPANTS_ROUTE,
+        "/v1/operations?recordId=record-a",
     ];
 
     #[derive(Clone, Default)]
@@ -598,6 +621,131 @@ mod tests {
         }
     }
 
+    async fn directory_json(app: &Router, uri: &str, status: StatusCode) -> serde_json::Value {
+        let response = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{uri}");
+        assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+        let media = if status.is_success() {
+            JSON
+        } else {
+            "application/problem+json"
+        };
+        assert_eq!(response.headers()[CONTENT_TYPE], media);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn public_directory_refuses_oversized_responses_without_sending_partial_results() {
+        use crate::model::{
+            index_catalog_revision, DataServiceKind, DataServiceRecord, ManifestParticipant,
+            OperationSet, PublicOperation, MAXIMUM_TEXT_CHARACTERS,
+        };
+
+        let mut index = example_index();
+        index.services.clear();
+        let origin = &mut index.origins[0];
+        let participant = ManifestParticipant {
+            participant_id: "urn:example:participant".into(),
+            publisher: "\u{1f4c4}".repeat(MAXIMUM_TEXT_CHARACTERS),
+        };
+        index.data_services.push(DataServiceRecord {
+            record_id: "record-b".into(),
+            service_id: "urn:example:service:b".into(),
+            service_kind: DataServiceKind::DataService,
+            title: "Public directory".into(),
+            description: String::new(),
+            publisher: participant.publisher.clone(),
+            participant_id: participant.participant_id.clone(),
+            endpoint_url: Some("https://provider.example/api".into()),
+            endpoint_description: None,
+            conforms_to: Vec::new(),
+            origin_id: origin.origin_id.clone(),
+            origin_url: origin.catalog_url.clone(),
+            origin_content_digest: origin.content_digest.clone(),
+            origin_fetched_at: origin.fetched_at.clone(),
+        });
+        origin.manifest = Some(participant);
+        index.operation_sets.push(OperationSet {
+            record_id: "record-b".into(),
+            openapi_digest: format!("sha256:{}", "2".repeat(64)),
+            operations: (0..128)
+                .map(|i| PublicOperation {
+                    operation_id: format!("get{i:03}"),
+                    method: "GET".into(),
+                    path: format!("/items/{i}"),
+                    summary: Some("x".repeat(512)),
+                })
+                .collect(),
+        });
+        index.catalog_revision = index_catalog_revision(
+            &index.services,
+            &index.data_services,
+            &index.origins,
+            &index.operation_sets,
+        )
+        .unwrap();
+        let directory = Directory::new(index, 128, 10).unwrap();
+        let service =
+            Arc::new(DiscoveryService::new(directory, MINIMUM_HTTP_RESPONSE_BYTES).unwrap());
+        let app = router(service, 64 * 1024, Duration::from_secs(5)).unwrap();
+        for uri in [PARTICIPANTS_ROUTE, "/v1/operations?recordId=record-b"] {
+            let problem = directory_json(&app, uri, StatusCode::UNPROCESSABLE_ENTITY).await;
+            assert_eq!(problem["code"], "request.result-bound-exceeded");
+            assert!(problem.get("items").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn public_directory_distinguishes_empty_metadata_missing_records_and_invalid_queries() {
+        let app = app(10);
+        let index = example_index();
+        let record = &index.services[0];
+        for (uri, expected) in [
+            (
+                "/v1/participants?originId=origin-a&participantId=urn:example:publisher",
+                serde_json::json!({"catalogRevision": index.catalog_revision, "builtAt": index.built_at, "items": []}),
+            ),
+            (
+                "/v1/operations?recordId=record-a",
+                serde_json::json!({
+                    "catalogRevision": index.catalog_revision,
+                    "builtAt": index.built_at,
+                    "originContentDigest": record.origin_content_digest,
+                    "recordId": record.record_id,
+                    "serviceId": record.service_id,
+                    "items": []
+                }),
+            ),
+        ] {
+            assert_eq!(directory_json(&app, uri, StatusCode::OK).await, expected);
+        }
+
+        for (uri, problem) in [
+            (
+                "/v1/participants?recordId=record-a",
+                ProblemCode::InvalidRequest,
+            ),
+            (OPERATIONS_ROUTE, ProblemCode::InvalidRequest),
+            (
+                "/v1/operations?recordId=record-a&recordId=record-a",
+                ProblemCode::InvalidRequest,
+            ),
+            (
+                "/v1/operations?recordId=missing-canary",
+                ProblemCode::NotFound,
+            ),
+        ] {
+            let body = directory_json(&app, uri, problem.status()).await;
+            assert!(!body.to_string().contains("missing-canary"));
+            assert_eq!(body["code"], problem.code());
+        }
+    }
+
     #[tokio::test]
     async fn real_router_exposes_only_the_fixed_read_only_surface() {
         let app = app(10);
@@ -629,6 +777,8 @@ mod tests {
             ("POST", "/v1/services"),
             ("POST", CATALOG_ROUTE),
             ("POST", DCAT_ROUTE),
+            ("POST", PARTICIPANTS_ROUTE),
+            ("POST", OPERATIONS_ROUTE),
             ("POST", "/v1/evidence-providers/resolve"),
             ("POST", "/reload"),
             ("GET", "/metrics"),
@@ -843,6 +993,8 @@ mod tests {
                 CATALOG_ROUTE,
                 DCAT_ROUTE,
                 EVIDENCE_TYPES_ROUTE,
+                OPERATIONS_ROUTE,
+                PARTICIPANTS_ROUTE,
                 SERVICES_ROUTE,
             ]
         );
@@ -853,6 +1005,8 @@ mod tests {
             (CATALOG_ROUTE, "get"),
             (DCAT_ROUTE, "get"),
             (EVIDENCE_TYPES_ROUTE, "post"),
+            (OPERATIONS_ROUTE, "get"),
+            (PARTICIPANTS_ROUTE, "get"),
             (SERVICES_ROUTE, "get"),
         ] {
             let operations = paths[path].as_object().unwrap();
@@ -1022,7 +1176,13 @@ mod tests {
         tracing::subscriber::set_global_default(subscriber)
             .expect("the Discovery unit-test process installs one tracing subscriber");
 
-        for route in [SERVICES_ROUTE, CATALOG_ROUTE, DCAT_ROUTE] {
+        for route in [
+            SERVICES_ROUTE,
+            CATALOG_ROUTE,
+            DCAT_ROUTE,
+            PARTICIPANTS_ROUTE,
+            OPERATIONS_ROUTE,
+        ] {
             let response = app(10)
                 .oneshot(
                     Request::get(format!("{route}?unknown={query_canary}"))
@@ -1055,6 +1215,8 @@ mod tests {
         assert!(rendered.contains(SERVICES_ROUTE), "{rendered}");
         assert!(rendered.contains(CATALOG_ROUTE), "{rendered}");
         assert!(rendered.contains(DCAT_ROUTE), "{rendered}");
+        assert!(rendered.contains(PARTICIPANTS_ROUTE), "{rendered}");
+        assert!(rendered.contains(OPERATIONS_ROUTE), "{rendered}");
         assert!(rendered.contains(EVIDENCE_TYPES_ROUTE), "{rendered}");
         assert!(rendered.contains("request completed"), "{rendered}");
         assert!(rendered.contains("latency_milliseconds"), "{rendered}");

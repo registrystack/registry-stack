@@ -6911,6 +6911,7 @@ dependencies = [
  "registry-cli-report",
  "registry-discovery",
  "registry-discovery-profile",
+ "registry-manifest-core",
  "registry-platform-buildinfo",
  "registry-platform-canonical-json",
  "registry-platform-config",

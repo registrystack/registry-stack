@@ -6,14 +6,15 @@ use std::marker::PhantomData;
 use serde_json::{json, Map, Value};
 
 use crate::model::{
-    DataServiceRecord, EvidenceTypeResolveRequest, EvidenceTypeResolveResponse,
+    DataServiceRecord, EvidenceTypeResolveRequest, EvidenceTypeResolveResponse, PublicOperation,
     ResolvedAlternative, ServiceRecord, ServiceSearchResponse,
     MAXIMUM_EVIDENCE_TYPES_PER_ALTERNATIVE, MAXIMUM_FILTER_VALUES, MAXIMUM_IDENTIFIER_CHARACTERS,
-    MAXIMUM_QUERY_BYTES, MAXIMUM_QUERY_VALUE_CHARACTERS, MAXIMUM_RESULT_ALTERNATIVES,
-    MAXIMUM_RESULT_RECORDS, MAXIMUM_TEXT_CHARACTERS, MAXIMUM_VALUES_PER_FIELD,
+    MAXIMUM_OPERATIONS_PER_SERVICE, MAXIMUM_ORIGINS, MAXIMUM_QUERY_BYTES,
+    MAXIMUM_QUERY_VALUE_CHARACTERS, MAXIMUM_RESULT_ALTERNATIVES, MAXIMUM_RESULT_RECORDS,
+    MAXIMUM_SERVICES, MAXIMUM_TEXT_CHARACTERS, MAXIMUM_VALUES_PER_FIELD,
     MINIMUM_HTTP_RESPONSE_BYTES,
 };
-use crate::query::CatalogResponse;
+use crate::query::{CatalogResponse, OperationsResponse, ParticipantRecord, ParticipantsResponse};
 
 pub const HEALTH_ROUTE: &str = "/health";
 pub const READY_ROUTE: &str = "/ready";
@@ -21,6 +22,8 @@ pub const OPENAPI_ROUTE: &str = "/openapi.json";
 pub const SERVICES_ROUTE: &str = "/v1/services";
 pub const CATALOG_ROUTE: &str = "/v1/catalog";
 pub const DCAT_ROUTE: &str = "/v1/catalog.jsonld";
+pub const PARTICIPANTS_ROUTE: &str = "/v1/participants";
+pub const OPERATIONS_ROUTE: &str = "/v1/operations";
 pub const EVIDENCE_TYPES_ROUTE: &str = "/v1/evidence-types/resolve";
 pub const OPENAPI_BYTES: &[u8] = include_bytes!("../openapi.json");
 const _: () = assert!(OPENAPI_BYTES.len() <= MINIMUM_HTTP_RESPONSE_BYTES);
@@ -257,7 +260,141 @@ impl WireSchema for ServiceSearchResponse {
     const NAME: &'static str = "ServiceSearchResponse";
 
     fn schema() -> Value {
-        search_response_schema(SchemaRef::<ServiceRecord>::value())
+        object_schema(
+            &["catalogRevision", "items"],
+            &[
+                ("catalogRevision", digest_schema()),
+                (
+                    "items",
+                    bounded_array_schema(
+                        SchemaRef::<ServiceRecord>::value(),
+                        0,
+                        MAXIMUM_RESULT_RECORDS,
+                        false,
+                    ),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for ParticipantRecord<'_> {
+    const NAME: &'static str = "ParticipantRecord";
+
+    fn schema() -> Value {
+        object_schema(
+            &[
+                "participantId",
+                "publisher",
+                "originId",
+                "originUrl",
+                "originContentDigest",
+                "originFetchedAt",
+                "serviceCount",
+            ],
+            &[
+                ("participantId", identifier_schema()),
+                ("publisher", text_schema()),
+                ("originId", identifier_schema()),
+                ("originUrl", public_url_schema()),
+                ("originContentDigest", digest_schema()),
+                ("originFetchedAt", timestamp_schema()),
+                (
+                    "serviceCount",
+                    json!({"type": "integer", "minimum": 0, "maximum": MAXIMUM_SERVICES}),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for ParticipantsResponse<'_> {
+    const NAME: &'static str = "ParticipantsResponse";
+
+    fn schema() -> Value {
+        directory_response_schema(
+            SchemaRef::<ParticipantRecord>::value(),
+            MAXIMUM_ORIGINS.min(MAXIMUM_RESULT_RECORDS),
+        )
+    }
+}
+
+impl WireSchema for PublicOperation {
+    const NAME: &'static str = "PublicOperation";
+
+    fn schema() -> Value {
+        object_schema(
+            &["operationId", "method", "path"],
+            &[
+                (
+                    "operationId",
+                    json!({
+                        "type": "string", "minLength": 1, "maxLength": 128,
+                        "pattern": "^[A-Za-z0-9._-]+$"
+                    }),
+                ),
+                (
+                    "method",
+                    json!({
+                        "type": "string",
+                        "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"]
+                    }),
+                ),
+                (
+                    "path",
+                    json!({
+                        "type": "string", "minLength": 1, "maxLength": 2048,
+                        "description": "Relative to the service endpoint. Each segment contains ASCII unreserved characters or a whole {name} template. Template names must be unique. Treat the path as metadata only.",
+                        "pattern": r"^(?:/|(?:/(?!\.{1,2}(?:/|$))(?:[A-Za-z0-9._~-]+|\{(?!\.{1,2}\})[A-Za-z0-9._~-]{1,128}\}))+)$"
+                    }),
+                ),
+                (
+                    "summary",
+                    json!({
+                        "type": "string", "minLength": 1, "maxLength": 512,
+                        "pattern": r"^(?=.*\S)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$"
+                    }),
+                ),
+            ],
+        )
+    }
+}
+
+impl WireSchema for OperationsResponse<'_> {
+    const NAME: &'static str = "OperationsResponse";
+
+    fn schema() -> Value {
+        let mut schema = object_schema(
+            &[
+                "catalogRevision",
+                "builtAt",
+                "recordId",
+                "serviceId",
+                "originContentDigest",
+                "items",
+            ],
+            &[
+                ("catalogRevision", digest_schema()),
+                ("builtAt", timestamp_schema()),
+                ("recordId", identifier_schema()),
+                ("serviceId", uri_identifier_schema()),
+                ("originContentDigest", digest_schema()),
+                ("openapiDigest", digest_schema()),
+                (
+                    "items",
+                    bounded_array_schema(
+                        SchemaRef::<PublicOperation>::value(),
+                        0,
+                        MAXIMUM_OPERATIONS_PER_SERVICE,
+                        true,
+                    ),
+                ),
+            ],
+        );
+        schema["if"] = json!({"required": ["openapiDigest"]});
+        schema["then"] = json!({"properties": {"items": {"minItems": 1}}});
+        schema["else"] = json!({"properties": {"items": {"maxItems": 0}}});
+        schema
     }
 }
 
@@ -265,22 +402,23 @@ impl WireSchema for CatalogResponse<'_> {
     const NAME: &'static str = "CatalogResponse";
 
     fn schema() -> Value {
-        search_response_schema(json!({"oneOf": [
-            SchemaRef::<ServiceRecord>::value(),
-            SchemaRef::<DataServiceRecord>::value(),
-        ]}))
+        directory_response_schema(
+            json!({"oneOf": [
+                SchemaRef::<ServiceRecord>::value(),
+                SchemaRef::<DataServiceRecord>::value(),
+            ]}),
+            MAXIMUM_RESULT_RECORDS,
+        )
     }
 }
 
-fn search_response_schema(item: Value) -> Value {
+fn directory_response_schema(item: Value, maximum_items: usize) -> Value {
     object_schema(
-        &["catalogRevision", "items"],
+        &["catalogRevision", "builtAt", "items"],
         &[
             ("catalogRevision", digest_schema()),
-            (
-                "items",
-                bounded_array_schema(item, 0, MAXIMUM_RESULT_RECORDS, false),
-            ),
+            ("builtAt", timestamp_schema()),
+            ("items", bounded_array_schema(item, 0, maximum_items, false)),
         ],
     )
 }
@@ -383,6 +521,31 @@ fn document() -> Value {
         ),
     );
 
+    paths.insert(
+        PARTICIPANTS_ROUTE.into(),
+        search_path(
+            "List participant claims by Manifest origin, including origins without data services",
+            query_parameters(participant_filters()),
+            JSON,
+            SchemaRef::<ParticipantsResponse>::value(),
+        ),
+    );
+    let mut operations = search_path(
+        "List public operations selected by the publisher for one service record",
+        json!([{
+            "in": "query",
+            "name": "recordId",
+            "required": true,
+            "description": "Supply exactly one recordId from the public catalogue.",
+            "schema": identifier_schema()
+        }]),
+        JSON,
+        SchemaRef::<OperationsResponse>::value(),
+    );
+    operations["get"]["responses"]["200"]["description"] = json!("Public metadata only. Services without published operations return an empty list and omit openapiDigest. Listing an operation grants no access.");
+    operations["get"]["responses"]["404"] = response_ref("NotFound");
+    paths.insert(OPERATIONS_ROUTE.into(), operations);
+
     let mut schemas = Map::new();
     insert_schema::<EvidenceTypeResolveRequest>(&mut schemas);
     insert_schema::<EvidenceTypeResolveResponse>(&mut schemas);
@@ -391,6 +554,10 @@ fn document() -> Value {
     insert_schema::<ServiceSearchResponse>(&mut schemas);
     insert_schema::<DataServiceRecord>(&mut schemas);
     insert_schema::<CatalogResponse>(&mut schemas);
+    insert_schema::<ParticipantRecord>(&mut schemas);
+    insert_schema::<ParticipantsResponse>(&mut schemas);
+    insert_schema::<PublicOperation>(&mut schemas);
+    insert_schema::<OperationsResponse>(&mut schemas);
     schemas.insert("Problem".into(), problem_schema());
 
     json!({
@@ -457,6 +624,7 @@ fn problem_responses() -> Value {
         "InvalidRequest": problem_response(
             "Invalid request or request body exceeds the configured bound",
         ),
+        "NotFound": problem_response("No catalogue record has the requested recordId"),
         "ResultBoundExceeded": problem_response(
             "Complete result exceeds the configured bound",
         ),
@@ -487,17 +655,28 @@ fn problem_response(description: &str) -> Value {
     })
 }
 
+fn participant_filters() -> [(&'static str, Value, usize); 2] {
+    [
+        ("originId", identifier_schema(), MAXIMUM_FILTER_VALUES),
+        ("participantId", identifier_schema(), MAXIMUM_FILTER_VALUES),
+    ]
+}
+
 fn catalog_parameters() -> Value {
-    query_parameters([
-        ("recordId", identifier_schema(), MAXIMUM_FILTER_VALUES),
-        ("serviceId", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
-        (
-            "serviceKind",
-            json!({"type": "string", "enum": ["evidence", "data-service"]}),
-            2,
-        ),
-        ("conformsTo", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
-    ])
+    query_parameters(
+        [
+            ("recordId", identifier_schema(), MAXIMUM_FILTER_VALUES),
+            ("serviceId", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
+            (
+                "serviceKind",
+                json!({"type": "string", "enum": ["evidence", "data-service"]}),
+                2,
+            ),
+            ("conformsTo", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
+        ]
+        .into_iter()
+        .chain(participant_filters()),
+    )
 }
 
 fn service_parameters() -> Value {
@@ -691,7 +870,14 @@ mod tests {
                 .iter()
                 .map(|item| item["name"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["recordId", "serviceId", "serviceKind", "conformsTo"]
+            [
+                "recordId",
+                "serviceId",
+                "serviceKind",
+                "conformsTo",
+                "originId",
+                "participantId"
+            ]
         );
         let kinds = &parameters[2]["schema"];
         assert_eq!(kinds["items"]["enum"], json!(["evidence", "data-service"]));
@@ -714,6 +900,71 @@ mod tests {
                 {"$ref": "#/components/schemas/ServiceRecord"},
                 {"$ref": "#/components/schemas/DataServiceRecord"}
             ])
+        );
+    }
+
+    #[test]
+    fn public_directory_documents_repeated_filters_and_a_single_required_record() {
+        let document = document();
+        let paths = &document["paths"];
+        let participants = &paths["/v1/participants"]["get"];
+        let operations = &paths["/v1/operations"]["get"];
+        assert_eq!(
+            participants["parameters"].as_array().unwrap(),
+            &paths["/v1/catalog"]["get"]["parameters"]
+                .as_array()
+                .unwrap()[4..]
+        );
+        let query = operations["parameters"].as_array().unwrap();
+        assert_eq!(query.len(), 1);
+        assert_eq!(query[0]["name"], "recordId");
+        assert_eq!(query[0]["required"], true);
+        assert_eq!(query[0]["schema"], identifier_schema());
+        assert_eq!(operations["responses"]["404"], response_ref("NotFound"));
+        for operation in [participants, operations] {
+            assert_eq!(
+                operation["x-registry-maximum-query-bytes"],
+                MAXIMUM_QUERY_BYTES
+            );
+            assert_eq!(
+                operation["responses"]["422"],
+                response_ref("ResultBoundExceeded")
+            );
+        }
+        let schemas = &document["components"]["schemas"];
+        for name in [
+            "ParticipantsResponse",
+            "OperationsResponse",
+            "CatalogResponse",
+        ] {
+            assert!(schemas[name]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("builtAt")));
+            assert_eq!(schemas[name]["properties"]["builtAt"], timestamp_schema());
+        }
+        assert_eq!(
+            schemas["ParticipantRecord"]["properties"]["originFetchedAt"],
+            timestamp_schema()
+        );
+        assert!(schemas["ServiceSearchResponse"]["properties"]
+            .get("builtAt")
+            .is_none());
+        assert_eq!(
+            schemas["OperationsResponse"]["properties"]["items"]["maxItems"],
+            256
+        );
+        assert_eq!(
+            schemas["OperationsResponse"]["properties"]["openapiDigest"],
+            digest_schema()
+        );
+        let properties = &schemas["PublicOperation"]["properties"];
+        assert_eq!(properties["operationId"]["maxLength"], 128);
+        assert_eq!(properties["path"]["maxLength"], 2048);
+        assert_eq!(properties["summary"]["maxLength"], 512);
+        assert_eq!(
+            properties["method"]["enum"],
+            json!(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"])
         );
     }
 
@@ -814,7 +1065,38 @@ mod tests {
         });
         assert_wire_properties(&CatalogResponse {
             catalog_revision: "sha256:revision",
+            built_at: "2026-08-14T00:00:00Z",
             items: Vec::new(),
+        });
+        assert_wire_properties(&ParticipantRecord {
+            participant_id: "participant",
+            publisher: "Publisher",
+            origin_id: "origin",
+            origin_url: "https://origin.example.invalid/catalog.json",
+            origin_content_digest: "sha256:digest",
+            origin_fetched_at: "2026-08-14T00:00:00Z",
+            service_count: 0,
+        });
+        assert_wire_properties(&ParticipantsResponse {
+            catalog_revision: "sha256:revision",
+            built_at: "2026-08-14T00:00:00Z",
+            items: Vec::new(),
+        });
+        let operation = PublicOperation {
+            operation_id: "lookup".into(),
+            method: "GET".into(),
+            path: "/items/{id}".into(),
+            summary: Some("Look up an item".into()),
+        };
+        assert_wire_properties(&operation);
+        assert_wire_properties(&OperationsResponse {
+            catalog_revision: "sha256:revision",
+            built_at: "2026-08-14T00:00:00Z",
+            record_id: "record",
+            service_id: "urn:example:service",
+            origin_content_digest: "sha256:digest",
+            openapi_digest: Some("sha256:openapi"),
+            items: &[operation],
         });
     }
 

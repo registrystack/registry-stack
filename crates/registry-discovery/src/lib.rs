@@ -37,7 +37,10 @@ pub mod startup;
 pub use model::*;
 #[cfg(feature = "runtime-config")]
 pub use package::{load_index, load_verified_index, package_limits, StartupError};
-pub use query::{parse_service_filters, CatalogItem, CatalogResponse, Directory, QueryError};
+pub use query::{
+    parse_service_filters, CatalogItem, CatalogResponse, Directory, OperationsResponse,
+    ParticipantRecord, ParticipantsResponse, QueryError,
+};
 #[cfg(feature = "runtime-config")]
 pub use runtime_config::{
     check_runtime, check_runtime_with_package, LogLevel, RuntimeCheck, RuntimeConfig,

@@ -14,6 +14,7 @@
     "origins": {"type": "array", "maxItems": 1024, "items": {"$ref": "#/$defs/origin"}},
     "services": {"type": "array", "maxItems": 100000, "items": {"$ref": "#/$defs/service"}},
     "dataServices": {"type": "array", "minItems": 1, "maxItems": 100000, "items": {"$ref": "#/$defs/dataService"}},
+    "operationSets": {"type": "array", "minItems": 1, "maxItems": 100000, "items": {"$ref": "#/$defs/operationSet"}},
     "mappings": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/mapping"}}
   },
   "$defs": {
@@ -43,7 +44,37 @@
         "originId": {"$ref": "#/$defs/identifier"},
         "catalogUrl": {"$ref": "#/$defs/publicUrl"},
         "contentDigest": {"$ref": "#/$defs/Digest"},
-        "fetchedAt": {"type": "string", "format": "date-time", "maxLength": 64}
+        "fetchedAt": {"type": "string", "format": "date-time", "maxLength": 64},
+        "manifest": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["participantId", "publisher"],
+          "properties": {
+            "participantId": {"$ref": "#/$defs/identifier"},
+            "publisher": {"$ref": "#/$defs/text"}
+          }
+        }
+      }
+    },
+    "operationSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recordId", "openapiDigest", "operations"],
+      "properties": {
+        "recordId": {"$ref": "#/$defs/identifier"},
+        "openapiDigest": {"$ref": "#/$defs/Digest"},
+        "operations": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/operation"}}
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operationId", "method", "path"],
+      "properties": {
+        "operationId": {"maxLength": 128, "minLength": 1, "pattern": "^[A-Za-z0-9._-]+$", "type": "string"},
+        "method": {"enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"], "type": "string"},
+        "path": {"maxLength": 2048, "minLength": 1, "pattern": "^(?:/|(?:/(?!\\.{1,2}(?:/|$))(?:[A-Za-z0-9._~-]+|\\{(?!\\.{1,2}\\})[A-Za-z0-9._~-]{1,128}\\}))+)$", "type": "string"},
+        "summary": {"maxLength": 512, "minLength": 1, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$", "type": "string"}
       }
     },
     "service": {

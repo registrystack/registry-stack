@@ -96,6 +96,7 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("render")
                 .about("Render one artifact from a Registry Manifest document")
+                .args(operation_arguments())
                 .long_about(
                     "Render one artifact from a Registry Manifest document. The exact artifact \
                      JSON bytes are written to standard output; report --format does not apply.",
@@ -148,6 +149,7 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("publish")
                 .about("Publish a static Registry Manifest metadata bundle")
+                .args(operation_arguments())
                 .long_about(
                     "Publish a static Registry Manifest metadata bundle beneath --output. The \
                      command emits a separate human or JSON report and never writes artifact \
@@ -174,6 +176,21 @@ pub fn command() -> Command {
                 )
                 .arg(report_format()),
         )
+}
+
+fn operation_arguments() -> [Arg; 2] {
+    [
+        Arg::new("openapi")
+            .long("openapi")
+            .value_name("SERVICE=FILE")
+            .action(ArgAction::Append)
+            .help("Read local OpenAPI 3.0 or 3.1 JSON for a data service (catalog only, 4 MiB per file, 16 MiB total). Repeat once per selected service"),
+        Arg::new("operation")
+            .long("operation")
+            .value_name("SERVICE=OPERATION_ID")
+            .action(ArgAction::Append)
+            .help("Include one public operation and its summary from --openapi in the catalog. Repeat for each selected operation"),
+    ]
 }
 
 fn check_command(name: &'static str, about: &'static str, path: Arg) -> Command {

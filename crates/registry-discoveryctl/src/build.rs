@@ -5,10 +5,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use registry_discovery::{
-    canonical_index_bytes, full_catalog_revision, mapping_revision, record_index_posture,
+    canonical_index_bytes, index_catalog_revision, mapping_revision, record_index_posture,
     validate_index, CompiledEvidenceMapping, DataServiceRecord, DiscoveryIndex,
-    EvidenceTypeAlternative, OriginSummary, ServiceRecord, INDEX_API_VERSION, INDEX_FILE,
-    INDEX_KIND, MAXIMUM_INDEX_BYTES, MAXIMUM_PACKAGE_BYTES, MAXIMUM_PACKAGE_DEPTH,
+    EvidenceTypeAlternative, OperationSet, OriginSummary, ServiceRecord, INDEX_API_VERSION,
+    INDEX_FILE, INDEX_KIND, MAXIMUM_INDEX_BYTES, MAXIMUM_PACKAGE_BYTES, MAXIMUM_PACKAGE_DEPTH,
     MAXIMUM_PACKAGE_FILES, MAXIMUM_SERVICES, PACKAGE_COMMAND,
 };
 use registry_platform_config::{
@@ -75,12 +75,41 @@ pub struct PackagedDiscovery {
     pub posture_diagnostics: Vec<registry_platform_yaml::Diagnostic>,
 }
 
+/// Expose only the operator's local origin name in CLI diagnostics.
+/// Library callers continue to receive the original typed failure category.
+#[derive(Debug, Error)]
+pub(super) enum PackageFailure {
+    #[error(transparent)]
+    Build(#[from] BuildError),
+    #[error("Check origin '{id}' in origins.yaml. {source}")]
+    Origin { id: String, source: BuildError },
+}
+
+impl PackageFailure {
+    fn category(self) -> BuildError {
+        match self {
+            Self::Build(error) | Self::Origin { source: error, .. } => error,
+        }
+    }
+}
+
 pub async fn package_project(
     project_root: &Path,
     output: &Path,
     declared: DeclaredPosture,
     revision: Option<&str>,
 ) -> Result<PackagedDiscovery, BuildError> {
+    package_with_context(project_root, output, declared, revision)
+        .await
+        .map_err(PackageFailure::category)
+}
+
+pub(super) async fn package_with_context(
+    project_root: &Path,
+    output: &Path,
+    declared: DeclaredPosture,
+    revision: Option<&str>,
+) -> Result<PackagedDiscovery, PackageFailure> {
     package_project_with_timeouts(
         project_root,
         output,
@@ -110,6 +139,7 @@ pub async fn package_project_at(
         FETCH_TIMEOUT,
     )
     .await
+    .map_err(PackageFailure::category)
 }
 
 async fn package_project_with_timeouts(
@@ -120,17 +150,22 @@ async fn package_project_with_timeouts(
     fixed_built_at: Option<OffsetDateTime>,
     dns_timeout: Duration,
     fetch_timeout: Duration,
-) -> Result<PackagedDiscovery, BuildError> {
-    let checked = check_project(project_root, declared)?;
+) -> Result<PackagedDiscovery, PackageFailure> {
+    let checked = check_project(project_root, declared).map_err(BuildError::Project)?;
     let policy = match declared.posture {
         Posture::Production => FetchUrlPolicy::strict(),
         Posture::Development => FetchUrlPolicy::https_or_loopback(),
     };
-    let (mut origins, mut services, mut data_services) =
-        fetch_origins(&checked, declared, &policy, dns_timeout, fetch_timeout).await?;
+    let CollectedOrigins {
+        mut origins,
+        mut services,
+        mut data_services,
+        mut operation_sets,
+    } = fetch_origins(&checked, declared, &policy, dns_timeout, fetch_timeout).await?;
     origins.sort_by(|left, right| left.origin_id.cmp(&right.origin_id));
     services.sort_by(|left, right| left.record_id.cmp(&right.record_id));
     data_services.sort_by(|left, right| left.record_id.cmp(&right.record_id));
+    operation_sets.sort_by(|left, right| left.record_id.cmp(&right.record_id));
     let mut mappings = compile_mappings(checked.mappings);
     mappings.sort_by(|left, right| {
         left.requirement_id
@@ -139,7 +174,8 @@ async fn package_project_with_timeouts(
             .then(left.mapping_id.cmp(&right.mapping_id))
     });
     let catalog_revision =
-        full_catalog_revision(&services, &data_services).map_err(|_| BuildError::Compile)?;
+        index_catalog_revision(&services, &data_services, &origins, &operation_sets)
+            .map_err(|_| BuildError::Compile)?;
     let mapping_revision = mapping_revision(&mappings).map_err(|_| BuildError::Compile)?;
     let timestamp = fixed_built_at
         .unwrap_or_else(OffsetDateTime::now_utc)
@@ -155,6 +191,7 @@ async fn package_project_with_timeouts(
         origins,
         services,
         data_services,
+        operation_sets,
         mappings,
     };
     let mut posture = PostureReport::new(declared);
@@ -211,11 +248,26 @@ impl Default for RecordBudget {
 impl RecordBudget {
     fn include(&mut self, record: &(impl serde::Serialize + ?Sized)) -> Result<(), BuildError> {
         self.records = self.records.checked_sub(1).ok_or(BuildError::Compile)?;
+        self.include_bytes(record)
+    }
+
+    fn include_bytes(
+        &mut self,
+        record: &(impl serde::Serialize + ?Sized),
+    ) -> Result<(), BuildError> {
         let bytes = serde_json::to_vec(record).map_err(|_| BuildError::Compile)?;
         let len = u64::try_from(bytes.len()).map_err(|_| BuildError::Compile)?;
         self.bytes = self.bytes.checked_sub(len).ok_or(BuildError::Compile)?;
         Ok(())
     }
+}
+
+#[derive(Debug, Default)]
+struct CollectedOrigins {
+    origins: Vec<OriginSummary>,
+    services: Vec<ServiceRecord>,
+    data_services: Vec<DataServiceRecord>,
+    operation_sets: Vec<OperationSet>,
 }
 
 async fn fetch_origins(
@@ -224,34 +276,50 @@ async fn fetch_origins(
     policy: &FetchUrlPolicy,
     dns_timeout: Duration,
     fetch_timeout: Duration,
-) -> Result<
-    (
-        Vec<OriginSummary>,
-        Vec<ServiceRecord>,
-        Vec<DataServiceRecord>,
-    ),
-    BuildError,
-> {
+) -> Result<CollectedOrigins, PackageFailure> {
     let peer_policy = match declared.posture {
         Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
         Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
     };
-    let mut origins = Vec::new();
-    let mut services = Vec::new();
-    let mut data_services = Vec::new();
+    let mut collected = CollectedOrigins::default();
     let mut budget = RecordBudget::default();
     let mut record_ids = BTreeSet::new();
 
     for approved in project.origins.iter().filter(|origin| origin.enabled) {
-        let url = approved.catalog_url.to_url();
-        let accept = match approved.profile {
-            OriginProfile::RegistryDiscoveryV1 => registry_discovery_profile::MEDIA_TYPE,
-            OriginProfile::RegistryManifestCatalogV1 => manifest::MEDIA_TYPE,
+        let failure = |source| PackageFailure::Origin {
+            id: approved.id.to_string(),
+            source,
         };
-        // Named hosts and HTTPS keep their existing DNS admission policy.
-        let response = if url.scheme() == "http"
-            && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
-        {
+        let bytes = fetch_origin(approved, policy, peer_policy, dns_timeout, fetch_timeout)
+            .await
+            .map_err(failure)?;
+        collect_origin(
+            approved,
+            &bytes,
+            &mut collected,
+            &mut budget,
+            &mut record_ids,
+        )
+        .map_err(failure)?;
+    }
+    Ok(collected)
+}
+
+async fn fetch_origin(
+    approved: &crate::ApprovedOrigin,
+    policy: &FetchUrlPolicy,
+    peer_policy: PeerPolicy,
+    dns_timeout: Duration,
+    fetch_timeout: Duration,
+) -> Result<Vec<u8>, BuildError> {
+    let url = approved.catalog_url.to_url();
+    let accept = match approved.profile {
+        OriginProfile::RegistryDiscoveryV1 => registry_discovery_profile::MEDIA_TYPE,
+        OriginProfile::RegistryManifestCatalogV1 => manifest::MEDIA_TYPE,
+    };
+    // Named hosts and HTTPS keep their existing DNS admission policy.
+    let response =
+        if url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")) {
             let selected = select_destination(&url, None, &[]).map_err(|_| BuildError::Fetch)?;
             validate_selected_fetch(&selected)
                 .map_err(|_| BuildError::Fetch)?
@@ -270,81 +338,90 @@ async fn fetch_origins(
                 .await
                 .map_err(|_| BuildError::Fetch)?
         };
-        validate_response_headers(response.headers(), peer_policy).map_err(
-            |error| match error {
-                ResponseHeaderError::DevelopmentPeer => BuildError::DevelopmentPeer,
-                _ => BuildError::Fetch,
-            },
-        )?;
-        if response.status() != reqwest::StatusCode::OK
-            || response
-                .headers()
-                .get(CONTENT_ENCODING)
-                .is_some_and(|value| value.as_bytes() != b"identity")
-        {
-            return Err(BuildError::Fetch);
-        }
-        validate_profile_media_type(approved.profile, response.headers())?;
-        let bytes = read_bounded(
-            response,
-            u64::try_from(registry_discovery_profile::MAX_DESCRIPTION_BYTES)
-                .map_err(|_| BuildError::Compile)?,
-        )
-        .await
-        .map_err(|_| BuildError::Fetch)?;
-        // Bind provenance to this origin's completed fetch, not to the start
-        // of a potentially long sequential build.
-        let fetched_at = OffsetDateTime::now_utc()
-            .format(&Rfc3339)
-            .map_err(|_| BuildError::Compile)?;
-        let origin = OriginSummary {
-            origin_id: approved.id.to_string(),
-            catalog_url: approved.catalog_url.to_string(),
-            content_digest: sha256_digest(&bytes),
-            fetched_at,
-        };
-        if approved.profile == OriginProfile::RegistryManifestCatalogV1 {
-            manifest::collect(&bytes, &origin, &mut budget, &mut data_services)?;
-            origins.push(origin);
-            continue;
-        }
-        let description = registry_discovery_profile::parse_description(&bytes)
-            .map_err(|_| BuildError::Description)?;
-        for advertised in description.services() {
-            let record_id = record_id(&origin.origin_id, "bindingId", advertised.binding_id())?;
-            if !record_ids.insert(record_id.clone()) {
-                return Err(BuildError::Compile);
-            }
-            let roles = advertised.roles();
-            let record = ServiceRecord {
-                record_id,
-                binding_id: advertised.binding_id().to_owned(),
-                service_id: advertised.service_id().to_owned(),
-                service_kind: advertised.service_kind(),
-                title: advertised.title().to_owned(),
-                description: advertised.description().to_owned(),
-                endpoint_url: advertised.endpoint_url().to_owned(),
-                publisher_id: roles.publisher_id.clone(),
-                operator_id: roles.operator_id.clone(),
-                registry_authority_id: roles.registry_authority_id.clone(),
-                legal_issuer_id: roles.legal_issuer_id.clone(),
-                technical_provider_id: roles.technical_provider_id.clone(),
-                jurisdictions: advertised.jurisdictions().to_vec(),
-                conforms_to: advertised.conforms_to().to_vec(),
-                evidence_type_ids: advertised.evidence_type_ids().to_vec(),
-                semantic_class_ids: advertised.semantic_class_ids().to_vec(),
-                operation_family_ids: advertised.operation_family_ids().to_vec(),
-                origin_id: origin.origin_id.clone(),
-                origin_url: origin.catalog_url.clone(),
-                origin_content_digest: origin.content_digest.clone(),
-                origin_fetched_at: origin.fetched_at.clone(),
-            };
-            budget.include(&record)?;
-            services.push(record);
-        }
-        origins.push(origin);
+    validate_response_headers(response.headers(), peer_policy).map_err(|error| match error {
+        ResponseHeaderError::DevelopmentPeer => BuildError::DevelopmentPeer,
+        _ => BuildError::Fetch,
+    })?;
+    if response.status() != reqwest::StatusCode::OK
+        || response
+            .headers()
+            .get(CONTENT_ENCODING)
+            .is_some_and(|value| value.as_bytes() != b"identity")
+    {
+        return Err(BuildError::Fetch);
     }
-    Ok((origins, services, data_services))
+    validate_profile_media_type(approved.profile, response.headers())?;
+    read_bounded(
+        response,
+        u64::try_from(registry_discovery_profile::MAX_DESCRIPTION_BYTES)
+            .map_err(|_| BuildError::Compile)?,
+    )
+    .await
+    .map_err(|_| BuildError::Fetch)
+}
+
+fn collect_origin(
+    approved: &crate::ApprovedOrigin,
+    bytes: &[u8],
+    collected: &mut CollectedOrigins,
+    budget: &mut RecordBudget,
+    record_ids: &mut BTreeSet<String>,
+) -> Result<(), BuildError> {
+    // Bind provenance to this origin's completed fetch, not to the start
+    // of a potentially long sequential build.
+    let fetched_at = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .map_err(|_| BuildError::Compile)?;
+    let mut origin = OriginSummary {
+        origin_id: approved.id.to_string(),
+        catalog_url: approved.catalog_url.to_string(),
+        content_digest: sha256_digest(bytes),
+        fetched_at,
+        manifest: None,
+    };
+    if approved.profile == OriginProfile::RegistryManifestCatalogV1 {
+        origin.manifest = Some(manifest::collect(bytes, &origin, budget, collected)?);
+        budget.include_bytes(&origin)?;
+        collected.origins.push(origin);
+        return Ok(());
+    }
+    let description = registry_discovery_profile::parse_description(bytes)
+        .map_err(|_| BuildError::Description)?;
+    for advertised in description.services() {
+        let record_id = record_id(&origin.origin_id, "bindingId", advertised.binding_id())?;
+        if !record_ids.insert(record_id.clone()) {
+            return Err(BuildError::Compile);
+        }
+        let roles = advertised.roles();
+        let record = ServiceRecord {
+            record_id,
+            binding_id: advertised.binding_id().to_owned(),
+            service_id: advertised.service_id().to_owned(),
+            service_kind: advertised.service_kind(),
+            title: advertised.title().to_owned(),
+            description: advertised.description().to_owned(),
+            endpoint_url: advertised.endpoint_url().to_owned(),
+            publisher_id: roles.publisher_id.clone(),
+            operator_id: roles.operator_id.clone(),
+            registry_authority_id: roles.registry_authority_id.clone(),
+            legal_issuer_id: roles.legal_issuer_id.clone(),
+            technical_provider_id: roles.technical_provider_id.clone(),
+            jurisdictions: advertised.jurisdictions().to_vec(),
+            conforms_to: advertised.conforms_to().to_vec(),
+            evidence_type_ids: advertised.evidence_type_ids().to_vec(),
+            semantic_class_ids: advertised.semantic_class_ids().to_vec(),
+            operation_family_ids: advertised.operation_family_ids().to_vec(),
+            origin_id: origin.origin_id.clone(),
+            origin_url: origin.catalog_url.clone(),
+            origin_content_digest: origin.content_digest.clone(),
+            origin_fetched_at: origin.fetched_at.clone(),
+        };
+        budget.include(&record)?;
+        collected.services.push(record);
+    }
+    budget.include_bytes(&origin)?;
+    collected.origins.push(origin);
+    Ok(())
 }
 
 fn validate_profile_media_type(
@@ -467,6 +544,11 @@ mod tests {
         };
         budget.include("one").unwrap();
         assert!(matches!(budget.include("two"), Err(BuildError::Compile)));
+        budget.include_bytes("ops").unwrap();
+        assert!(matches!(
+            budget.include_bytes("ops"),
+            Err(BuildError::Compile)
+        ));
         let mut budget = RecordBudget {
             records: 2,
             bytes: 9,
@@ -488,6 +570,7 @@ mod tests {
             origins: Vec::new(),
             services,
             data_services: Vec::new(),
+            operation_sets: Vec::new(),
             mappings,
         };
         let directory = TempDir::new().expect("temporary directory");
@@ -517,6 +600,7 @@ mod tests {
             origins: Vec::new(),
             services,
             data_services: Vec::new(),
+            operation_sets: Vec::new(),
             mappings,
         };
         let directory = TempDir::new().expect("temporary directory");
@@ -611,7 +695,13 @@ mod tests {
         )
         .await;
         assert!(
-            matches!(result, Err(BuildError::DevelopmentPeer)),
+            matches!(
+                result,
+                Err(PackageFailure::Origin {
+                    source: BuildError::DevelopmentPeer,
+                    ..
+                })
+            ),
             "{result:?}"
         );
         // The provider answered, so the refusal came from its development
@@ -719,7 +809,13 @@ mod tests {
             .expect("fetch timeout elapsed")
             .expect("package task");
 
-        assert!(matches!(result, Err(BuildError::Fetch)));
+        assert!(matches!(
+            result,
+            Err(PackageFailure::Origin {
+                source: BuildError::Fetch,
+                ..
+            })
+        ));
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         assert_eq!(
             fs::read(&output).expect("previous output"),
