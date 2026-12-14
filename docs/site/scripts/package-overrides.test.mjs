@@ -8,6 +8,18 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const docsPackage = JSON.parse(readFileSync(resolve(here, '../package.json'), 'utf8'));
+const docsLock = JSON.parse(readFileSync(resolve(here, '../package-lock.json'), 'utf8'));
+
+test('docs dependency tree resolves a patched css-what', () => {
+  const installed = docsLock.packages['node_modules/css-what']?.version;
+  const selector = docsLock.packages['node_modules/css-select']?.version;
+  assert.ok(installed, 'css-what is present in the docs dependency tree');
+  assert.ok(Number(selector?.split('.')[0]) >= 7,
+    `css-select ${selector} is older than its css-what 8 compatible release`);
+  assert.ok(Number(installed.split('.')[0]) >= 8 &&
+    (Number(installed.split('.')[0]) > 8 || Number(installed.split('.')[1]) >= 1),
+  `css-what ${installed} is older than patched version 8.1.0`);
+});
 
 test('direct dependency updates remain installable with tar and yaml overrides', () => {
   const fixture = mkdtempSync(join(tmpdir(), 'registry-docs-overrides-'));
