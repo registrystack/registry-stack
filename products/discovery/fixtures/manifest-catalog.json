@@ -1,0 +1,71 @@
+{
+  "application_profiles": [],
+  "base_url": "https://data.example.test",
+  "conforms_to": [],
+  "data_services": [
+    {
+      "description": "API serving both master datasets.",
+      "endpoint_description": "https://api.example.test/openapi.json",
+      "endpoint_url": "https://api.example.test/v1",
+      "id": "registry-api",
+      "iri": "https://data.example.test/services/registry-api",
+      "serves_datasets": [
+        "legal-entities",
+        "beneficial-ownership"
+      ],
+      "title": "Registry API"
+    }
+  ],
+  "datasets": [
+    {
+      "access_rights": "restricted",
+      "conforms_to": [],
+      "dataset_id": "beneficial-ownership",
+      "description": "Authoritative beneficial-ownership master data.",
+      "entities": [],
+      "owner": "Example Registry Authority",
+      "sensitivity": "public",
+      "title": "Beneficial ownership",
+      "update_frequency": "unknown"
+    },
+    {
+      "access_rights": "restricted",
+      "conforms_to": [],
+      "dataset_id": "legal-entities",
+      "description": "Authoritative legal-entity master data.",
+      "entities": [],
+      "iri": "https://data.example.test/datasets/legal-entities",
+      "owner": "Example Registry Authority",
+      "sensitivity": "public",
+      "title": "Legal entities",
+      "update_frequency": "unknown",
+      "version": "2026.1"
+    }
+  ],
+  "description": "",
+  "distributions": [
+    {
+      "access_service": "https://data.example.test/services/registry-api",
+      "access_url": "https://api.example.test/v1/legal-entities",
+      "dataset": "legal-entities",
+      "description": "Deliberate release snapshot of the legal-entities dataset.",
+      "download_url": "https://downloads.example.test/legal-entities.ndjson",
+      "format": "http://publications.europa.eu/resource/authority/file-type/NDJSON",
+      "id": "legal-entities-snapshot",
+      "iri": "https://data.example.test/distributions/legal-entities-snapshot",
+      "media_type": "application/x-ndjson",
+      "title": "Legal entities snapshot"
+    }
+  ],
+  "id": "example-multi-dataset",
+  "participant_id": "https://data.example.test",
+  "profiles": [
+    {
+      "id": "example-multi-dataset",
+      "version": "1"
+    }
+  ],
+  "publisher": "Example Registry Authority",
+  "schema_version": "registry-manifest-catalog/v1",
+  "title": "Example multi-dataset Registry"
+}

@@ -75,6 +75,7 @@ fn index() -> DiscoveryIndex {
         built_at: "2026-08-14T00:00:01Z".into(),
         origins: vec![origin],
         services,
+        data_services: Vec::new(),
         mappings,
     }
 }
@@ -223,6 +224,44 @@ fn startup_reports_package_root_lookup_failure() {
     };
     assert_eq!(diagnostic.code, "discovery.runtime.package-refused");
     assert_eq!(diagnostic.path, "/package/root");
+}
+
+#[test]
+fn production_refuses_manifest_loopback_endpoints_even_for_a_public_origin() {
+    let mut index = index();
+    index.services.clear();
+    let origin = &index.origins[0];
+    index
+        .data_services
+        .push(registry_discovery::DataServiceRecord {
+            record_id: "coverage".into(),
+            service_id: "urn:example:coverage".into(),
+            service_kind: registry_discovery::DataServiceKind::DataService,
+            title: "Coverage".into(),
+            description: String::new(),
+            publisher: "Health office".into(),
+            participant_id: "health".into(),
+            endpoint_url: Some("http://127.0.0.1/coverage".into()),
+            endpoint_description: Some("http://localhost/openapi.json".into()),
+            conforms_to: vec![],
+            origin_id: origin.origin_id.clone(),
+            origin_url: origin.catalog_url.clone(),
+            origin_content_digest: origin.content_digest.clone(),
+            origin_fetched_at: origin.fetched_at.clone(),
+        });
+    index.catalog_revision =
+        registry_discovery::full_catalog_revision(&index.services, &index.data_services).unwrap();
+    let (_temporary, runtime) = packaged_runtime(&index);
+    let Err(error) = prepare(&runtime, PRODUCTION) else {
+        panic!("production admitted a loopback endpoint");
+    };
+    for pointer in [
+        "/dataServices/0/endpointUrl",
+        "/dataServices/0/endpointDescription",
+    ] {
+        assert!(error.to_string().contains(pointer), "{error}");
+    }
+    assert!(prepare(&runtime, DEVELOPMENT).is_ok());
 }
 
 #[tokio::test]

@@ -65,7 +65,37 @@ pub struct DiscoveryIndex {
     pub built_at: String,
     pub origins: Vec<OriginSummary>,
     pub services: Vec<ServiceRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_services: Vec<DataServiceRecord>,
     pub mappings: Vec<CompiledEvidenceMapping>,
+}
+
+/// An ordinary API has no Evidence binding or implied access rights.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DataServiceKind {
+    DataService,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DataServiceRecord {
+    pub record_id: String,
+    pub service_id: String,
+    pub service_kind: DataServiceKind,
+    pub title: String,
+    pub description: String,
+    pub publisher: String,
+    pub participant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_description: Option<String>,
+    pub conforms_to: Vec<String>,
+    pub origin_id: String,
+    pub origin_url: String,
+    pub origin_content_digest: String,
+    pub origin_fetched_at: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -288,6 +318,14 @@ pub fn record_index_posture(
         record(&service.endpoint_url, format!("/services/{i}/endpointUrl"));
         record(&service.origin_url, format!("/services/{i}/originUrl"));
     }
+    for (i, service) in index.data_services.iter().enumerate() {
+        if let Some(url) = &service.endpoint_url {
+            record(url, format!("/dataServices/{i}/endpointUrl"));
+        }
+        if let Some(url) = &service.endpoint_description {
+            record(url, format!("/dataServices/{i}/endpointDescription"));
+        }
+    }
 }
 
 pub fn canonical_index_bytes(index: &DiscoveryIndex) -> Result<Vec<u8>, IndexError> {
@@ -355,6 +393,38 @@ pub fn catalog_revision(services: &[ServiceRecord]) -> Result<String, IndexError
     semantic_revision(&semantic)
 }
 
+/// Preserve the revision of Evidence-only indexes. The mixed revision binds
+/// both projections, independently of fetch timestamps and source byte digests.
+pub fn full_catalog_revision(
+    services: &[ServiceRecord],
+    data_services: &[DataServiceRecord],
+) -> Result<String, IndexError> {
+    let evidence = catalog_revision(services)?;
+    if data_services.is_empty() {
+        return Ok(evidence);
+    }
+    let descriptions = data_services
+        .iter()
+        .map(|service| {
+            (
+                &service.record_id,
+                &service.service_id,
+                service.service_kind,
+                &service.title,
+                &service.description,
+                &service.publisher,
+                &service.participant_id,
+                &service.endpoint_url,
+                &service.endpoint_description,
+                &service.conforms_to,
+                &service.origin_id,
+                &service.origin_url,
+            )
+        })
+        .collect::<Vec<_>>();
+    semantic_revision(&(evidence, descriptions))
+}
+
 pub fn mapping_revision(mappings: &[CompiledEvidenceMapping]) -> Result<String, IndexError> {
     semantic_revision(mappings)
 }
@@ -386,7 +456,11 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
         return Err(IndexError::Invalid);
     }
     if index.origins.len() > MAXIMUM_ORIGINS
-        || index.services.len() > MAXIMUM_SERVICES
+        || index
+            .services
+            .len()
+            .saturating_add(index.data_services.len())
+            > MAXIMUM_SERVICES
         || index.mappings.len() > MAXIMUM_MAPPINGS
     {
         return Err(IndexError::BoundExceeded);
@@ -410,21 +484,40 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
         return Err(IndexError::Invalid);
     }
 
+    let validate_source = |id: &str, url: &str, digest: &str, fetched: &str| {
+        let position = index
+            .origins
+            .binary_search_by(|origin| origin.origin_id.as_str().cmp(id))
+            .map_err(|_| IndexError::Invalid)?;
+        let origin = &index.origins[position];
+        if origin.catalog_url != url
+            || origin.content_digest != digest
+            || origin.fetched_at != fetched
+        {
+            return Err(IndexError::Invalid);
+        }
+        Ok(())
+    };
     let mut record_ids = BTreeSet::new();
     for service in &index.services {
         validate_service(service)?;
-        if !record_ids.insert(service.record_id.as_str()) {
-            return Err(IndexError::Invalid);
-        }
-        let origin = index
-            .origins
-            .iter()
-            .find(|origin| origin.origin_id == service.origin_id)
-            .ok_or(IndexError::Invalid)?;
-        if origin.catalog_url != service.origin_url
-            || origin.content_digest != service.origin_content_digest
-            || origin.fetched_at != service.origin_fetched_at
-        {
+        validate_source(
+            &service.origin_id,
+            &service.origin_url,
+            &service.origin_content_digest,
+            &service.origin_fetched_at,
+        )?;
+        record_ids.insert(&service.record_id);
+    }
+    for service in &index.data_services {
+        validate_data_service(service)?;
+        validate_source(
+            &service.origin_id,
+            &service.origin_url,
+            &service.origin_content_digest,
+            &service.origin_fetched_at,
+        )?;
+        if !record_ids.insert(&service.record_id) {
             return Err(IndexError::Invalid);
         }
     }
@@ -432,6 +525,10 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
         .services
         .windows(2)
         .all(|pair| pair[0].record_id < pair[1].record_id)
+        || !index
+            .data_services
+            .windows(2)
+            .all(|pair| pair[0].record_id < pair[1].record_id)
     {
         return Err(IndexError::Invalid);
     }
@@ -456,7 +553,7 @@ pub fn validate_index(index: &DiscoveryIndex) -> Result<(), IndexError> {
     {
         return Err(IndexError::Invalid);
     }
-    if catalog_revision(&index.services)? != index.catalog_revision
+    if full_catalog_revision(&index.services, &index.data_services)? != index.catalog_revision
         || mapping_revision(&index.mappings)? != index.mapping_revision
     {
         return Err(IndexError::Invalid);
@@ -507,6 +604,29 @@ pub fn validate_service(service: &ServiceRecord) -> Result<(), IndexError> {
     } else {
         Ok(())
     }
+}
+
+pub fn validate_data_service(service: &DataServiceRecord) -> Result<(), IndexError> {
+    if !valid_identifier(&service.record_id)
+        || !valid_uri_identifier(&service.service_id)
+        || !valid_text(&service.title)
+        || !(service.description.is_empty() || valid_text(&service.description))
+        || !valid_text(&service.publisher)
+        || !valid_identifier(&service.participant_id)
+        || !service.endpoint_url.as_deref().is_none_or(valid_public_url)
+        || !service
+            .endpoint_description
+            .as_deref()
+            .is_none_or(valid_public_url)
+        || !valid_sorted_identifiers(&service.conforms_to, true)
+        || !valid_identifier(&service.origin_id)
+        || !valid_public_url(&service.origin_url)
+        || !valid_digest(&service.origin_content_digest)
+        || !valid_timestamp(&service.origin_fetched_at)
+    {
+        return Err(IndexError::Invalid);
+    }
+    Ok(())
 }
 
 fn validate_mapping(mapping: &CompiledEvidenceMapping) -> Result<(), IndexError> {
@@ -650,6 +770,7 @@ pub(crate) mod tests {
             built_at: "2026-08-14T00:00:01Z".into(),
             origins: vec![origin],
             services,
+            data_services: Vec::new(),
             mappings,
         }
     }

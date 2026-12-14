@@ -6,21 +6,27 @@ use std::marker::PhantomData;
 use serde_json::{json, Map, Value};
 
 use crate::model::{
-    EvidenceTypeResolveRequest, EvidenceTypeResolveResponse, ResolvedAlternative, ServiceRecord,
-    ServiceSearchResponse, MAXIMUM_EVIDENCE_TYPES_PER_ALTERNATIVE, MAXIMUM_FILTER_VALUES,
-    MAXIMUM_IDENTIFIER_CHARACTERS, MAXIMUM_QUERY_BYTES, MAXIMUM_QUERY_VALUE_CHARACTERS,
-    MAXIMUM_RESULT_ALTERNATIVES, MAXIMUM_RESULT_RECORDS, MAXIMUM_TEXT_CHARACTERS,
-    MAXIMUM_VALUES_PER_FIELD, MINIMUM_HTTP_RESPONSE_BYTES,
+    DataServiceRecord, EvidenceTypeResolveRequest, EvidenceTypeResolveResponse,
+    ResolvedAlternative, ServiceRecord, ServiceSearchResponse,
+    MAXIMUM_EVIDENCE_TYPES_PER_ALTERNATIVE, MAXIMUM_FILTER_VALUES, MAXIMUM_IDENTIFIER_CHARACTERS,
+    MAXIMUM_QUERY_BYTES, MAXIMUM_QUERY_VALUE_CHARACTERS, MAXIMUM_RESULT_ALTERNATIVES,
+    MAXIMUM_RESULT_RECORDS, MAXIMUM_TEXT_CHARACTERS, MAXIMUM_VALUES_PER_FIELD,
+    MINIMUM_HTTP_RESPONSE_BYTES,
 };
+use crate::query::CatalogResponse;
+
 pub const HEALTH_ROUTE: &str = "/health";
 pub const READY_ROUTE: &str = "/ready";
 pub const OPENAPI_ROUTE: &str = "/openapi.json";
 pub const SERVICES_ROUTE: &str = "/v1/services";
+pub const CATALOG_ROUTE: &str = "/v1/catalog";
+pub const DCAT_ROUTE: &str = "/v1/catalog.jsonld";
 pub const EVIDENCE_TYPES_ROUTE: &str = "/v1/evidence-types/resolve";
 pub const OPENAPI_BYTES: &[u8] = include_bytes!("../openapi.json");
 const _: () = assert!(OPENAPI_BYTES.len() <= MINIMUM_HTTP_RESPONSE_BYTES);
 
 const JSON: &str = "application/json";
+pub(crate) const JSON_LD: &str = "application/ld+json";
 pub(crate) const OPENAPI_JSON: &str = "application/vnd.oai.openapi+json;version=3.1";
 const PROBLEM_JSON: &str = "application/problem+json";
 const DIGEST_LENGTH: usize = 71;
@@ -202,26 +208,81 @@ impl WireSchema for ServiceRecord {
     }
 }
 
+impl WireSchema for DataServiceRecord {
+    const NAME: &'static str = "DataServiceRecord";
+
+    fn schema() -> Value {
+        object_schema(
+            &[
+                "recordId",
+                "serviceId",
+                "serviceKind",
+                "title",
+                "description",
+                "publisher",
+                "participantId",
+                "conformsTo",
+                "originId",
+                "originUrl",
+                "originContentDigest",
+                "originFetchedAt",
+            ],
+            &[
+                ("recordId", identifier_schema()),
+                ("serviceId", uri_identifier_schema()),
+                (
+                    "serviceKind",
+                    json!({"type": "string", "const": "data-service"}),
+                ),
+                ("title", text_schema()),
+                (
+                    "description",
+                    json!({"anyOf": [text_schema(), {"const": ""}]}),
+                ),
+                ("publisher", text_schema()),
+                ("participantId", identifier_schema()),
+                ("endpointUrl", public_url_schema()),
+                ("endpointDescription", public_url_schema()),
+                ("conformsTo", service_identifier_list_schema(0)),
+                ("originId", identifier_schema()),
+                ("originUrl", public_url_schema()),
+                ("originContentDigest", digest_schema()),
+                ("originFetchedAt", timestamp_schema()),
+            ],
+        )
+    }
+}
+
 impl WireSchema for ServiceSearchResponse {
     const NAME: &'static str = "ServiceSearchResponse";
 
     fn schema() -> Value {
-        object_schema(
-            &["catalogRevision", "items"],
-            &[
-                ("catalogRevision", digest_schema()),
-                (
-                    "items",
-                    bounded_array_schema(
-                        SchemaRef::<ServiceRecord>::value(),
-                        0,
-                        MAXIMUM_RESULT_RECORDS,
-                        false,
-                    ),
-                ),
-            ],
-        )
+        search_response_schema(SchemaRef::<ServiceRecord>::value())
     }
+}
+
+impl WireSchema for CatalogResponse<'_> {
+    const NAME: &'static str = "CatalogResponse";
+
+    fn schema() -> Value {
+        search_response_schema(json!({"oneOf": [
+            SchemaRef::<ServiceRecord>::value(),
+            SchemaRef::<DataServiceRecord>::value(),
+        ]}))
+    }
+}
+
+fn search_response_schema(item: Value) -> Value {
+    object_schema(
+        &["catalogRevision", "items"],
+        &[
+            ("catalogRevision", digest_schema()),
+            (
+                "items",
+                bounded_array_schema(item, 0, MAXIMUM_RESULT_RECORDS, false),
+            ),
+        ],
+    )
 }
 
 /// Generate the committed OpenAPI bytes. Object keys are serialized in stable
@@ -279,25 +340,47 @@ fn document() -> Value {
             },
             "responses": dynamic_responses(
                 "Complete exact mapping result",
+                JSON,
                 SchemaRef::<EvidenceTypeResolveResponse>::value(),
             )
         }}),
     );
     paths.insert(
         SERVICES_ROUTE.into(),
-        json!({"get": {
-            "summary": "Search service descriptions",
-            "description": format!(
-                "Exact unranked search. The encoded query is limited to {MAXIMUM_QUERY_BYTES} bytes and all decoded values share one aggregate limit of {MAXIMUM_QUERY_VALUE_CHARACTERS} Unicode scalar values. Individual field maxima do not imply that their aggregate is accepted."
-            ),
-            "x-registry-maximum-query-bytes": MAXIMUM_QUERY_BYTES,
-            "x-registry-maximum-decoded-query-value-characters": MAXIMUM_QUERY_VALUE_CHARACTERS,
-            "parameters": service_parameters(),
-            "responses": dynamic_responses(
-                "Complete exact search result",
-                SchemaRef::<ServiceSearchResponse>::value(),
-            )
-        }}),
+        search_path(
+            "Search service descriptions",
+            service_parameters(),
+            JSON,
+            SchemaRef::<ServiceSearchResponse>::value(),
+        ),
+    );
+    paths.insert(
+        CATALOG_ROUTE.into(),
+        search_path(
+            "Search public Evidence and Manifest data service descriptions",
+            catalog_parameters(),
+            JSON,
+            SchemaRef::<CatalogResponse>::value(),
+        ),
+    );
+    paths.insert(
+        DCAT_ROUTE.into(),
+        search_path(
+            "Export matching public service descriptions as a DCAT catalog",
+            catalog_parameters(),
+            JSON_LD,
+            json!({
+                "type": "object",
+                "required": ["@context", "@type", "dcat:version", "dcat:service", "dcat:record"],
+                "properties": {
+                    "@context": {"type": "object"},
+                    "@type": {"const": "dcat:Catalog"},
+                    "dcat:version": digest_schema(),
+                    "dcat:service": bounded_array_schema(json!({"type": "object"}), 0, MAXIMUM_RESULT_RECORDS, false),
+                    "dcat:record": bounded_array_schema(json!({"type": "object"}), 0, MAXIMUM_RESULT_RECORDS, false)
+                }
+            }),
+        ),
     );
 
     let mut schemas = Map::new();
@@ -306,6 +389,8 @@ fn document() -> Value {
     insert_schema::<ResolvedAlternative>(&mut schemas);
     insert_schema::<ServiceRecord>(&mut schemas);
     insert_schema::<ServiceSearchResponse>(&mut schemas);
+    insert_schema::<DataServiceRecord>(&mut schemas);
+    insert_schema::<CatalogResponse>(&mut schemas);
     schemas.insert("Problem".into(), problem_schema());
 
     json!({
@@ -338,11 +423,24 @@ fn probe_operation(summary: &str, description: &str) -> Value {
     })
 }
 
-fn dynamic_responses(description: &str, schema: Value) -> Value {
+fn search_path(summary: &str, parameters: Value, media: &str, schema: Value) -> Value {
+    json!({"get": {
+        "summary": summary,
+        "description": format!(
+            "Exact unranked search. The encoded query is limited to {MAXIMUM_QUERY_BYTES} bytes and all decoded values share one aggregate limit of {MAXIMUM_QUERY_VALUE_CHARACTERS} Unicode scalar values. Individual field maxima do not imply that their aggregate is accepted."
+        ),
+        "x-registry-maximum-query-bytes": MAXIMUM_QUERY_BYTES,
+        "x-registry-maximum-decoded-query-value-characters": MAXIMUM_QUERY_VALUE_CHARACTERS,
+        "parameters": parameters,
+        "responses": dynamic_responses("Complete exact search result", media, schema)
+    }})
+}
+
+fn dynamic_responses(description: &str, media: &str, schema: Value) -> Value {
     json!({
         "200": {
             "description": description,
-            "content": {(JSON): {"schema": schema}}
+            "content": {(media): {"schema": schema}}
         },
         "400": response_ref("InvalidRequest"),
         "422": response_ref("ResultBoundExceeded"),
@@ -389,28 +487,44 @@ fn problem_response(description: &str) -> Value {
     })
 }
 
+fn catalog_parameters() -> Value {
+    query_parameters([
+        ("recordId", identifier_schema(), MAXIMUM_FILTER_VALUES),
+        ("serviceId", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
+        (
+            "serviceKind",
+            json!({"type": "string", "enum": ["evidence", "data-service"]}),
+            2,
+        ),
+        ("conformsTo", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
+    ])
+}
+
 fn service_parameters() -> Value {
-    Value::Array(
-        [
-            ("recordId", identifier_schema(), MAXIMUM_FILTER_VALUES),
-            ("serviceId", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
-            (
-                "serviceKind",
-                json!({"type": "string", "enum": ["evidence"]}),
-                1,
-            ),
-            (
-                "jurisdiction",
-                uri_identifier_schema(),
-                MAXIMUM_FILTER_VALUES,
-            ),
-            ("conformsTo", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
-            (
-                "evidenceType",
-                uri_identifier_schema(),
-                MAXIMUM_FILTER_VALUES,
-            ),
-        ]
+    query_parameters([
+        ("recordId", identifier_schema(), MAXIMUM_FILTER_VALUES),
+        ("serviceId", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
+        (
+            "serviceKind",
+            json!({"type": "string", "enum": ["evidence"]}),
+            1,
+        ),
+        (
+            "jurisdiction",
+            uri_identifier_schema(),
+            MAXIMUM_FILTER_VALUES,
+        ),
+        ("conformsTo", uri_identifier_schema(), MAXIMUM_FILTER_VALUES),
+        (
+            "evidenceType",
+            uri_identifier_schema(),
+            MAXIMUM_FILTER_VALUES,
+        ),
+    ])
+}
+
+fn query_parameters(parameters: impl IntoIterator<Item = (&'static str, Value, usize)>) -> Value {
+    let parameters = parameters
         .into_iter()
         .map(|(name, items, maximum_items)| {
             json!({
@@ -429,8 +543,8 @@ fn service_parameters() -> Value {
                 )
             })
         })
-        .collect(),
-    )
+        .collect();
+    Value::Array(parameters)
 }
 
 fn object_schema(required: &[&str], properties: &[(&str, Value)]) -> Value {
@@ -565,6 +679,44 @@ mod tests {
         assert_eq!(document()["info"]["version"], env!("CARGO_PKG_VERSION"));
     }
 
+    #[test]
+    fn catalog_operations_advertise_the_same_filters_and_distinct_wire_formats() {
+        let document = document();
+        let catalog = &document["paths"]["/v1/catalog"]["get"];
+        let dcat = &document["paths"]["/v1/catalog.jsonld"]["get"];
+        assert_eq!(catalog["parameters"], dcat["parameters"]);
+        let parameters = catalog["parameters"].as_array().unwrap();
+        assert_eq!(
+            parameters
+                .iter()
+                .map(|item| item["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["recordId", "serviceId", "serviceKind", "conformsTo"]
+        );
+        let kinds = &parameters[2]["schema"];
+        assert_eq!(kinds["items"]["enum"], json!(["evidence", "data-service"]));
+        assert_eq!(kinds["maxItems"], 2);
+        assert_eq!(kinds["uniqueItems"], true);
+        assert_eq!(
+            catalog["responses"]["200"]["content"][JSON]["schema"]["$ref"],
+            "#/components/schemas/CatalogResponse"
+        );
+        assert_eq!(
+            dcat["responses"]["200"]["content"]["application/ld+json"]["schema"]["type"],
+            "object"
+        );
+        let schemas = &document["components"]["schemas"];
+        let items = &schemas["CatalogResponse"]["properties"]["items"];
+        assert_eq!(items["maxItems"], MAXIMUM_RESULT_RECORDS);
+        assert_eq!(
+            items["items"]["oneOf"],
+            json!([
+                {"$ref": "#/components/schemas/ServiceRecord"},
+                {"$ref": "#/components/schemas/DataServiceRecord"}
+            ])
+        );
+    }
+
     #[cfg(feature = "server")]
     #[test]
     fn problem_schema_pins_the_runtime_inventory_and_trace_header() {
@@ -642,6 +794,26 @@ mod tests {
         });
         assert_wire_properties(&ServiceSearchResponse {
             catalog_revision: "sha256:revision".into(),
+            items: Vec::new(),
+        });
+        assert_wire_properties(&DataServiceRecord {
+            record_id: "record".into(),
+            service_id: "urn:example:service".into(),
+            service_kind: crate::model::DataServiceKind::DataService,
+            title: "Data service".into(),
+            description: String::new(),
+            publisher: "Publisher".into(),
+            participant_id: "participant".into(),
+            endpoint_url: Some("https://service.example.invalid".into()),
+            endpoint_description: Some("https://service.example.invalid/openapi.json".into()),
+            conforms_to: Vec::new(),
+            origin_id: "origin".into(),
+            origin_url: "https://origin.example.invalid/catalog.json".into(),
+            origin_content_digest: "sha256:digest".into(),
+            origin_fetched_at: "2026-08-14T00:00:00Z".into(),
+        });
+        assert_wire_properties(&CatalogResponse {
+            catalog_revision: "sha256:revision",
             items: Vec::new(),
         });
     }

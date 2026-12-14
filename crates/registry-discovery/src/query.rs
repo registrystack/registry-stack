@@ -3,7 +3,10 @@
 
 use std::sync::Arc;
 
+use serde::Serialize;
 use thiserror::Error;
+
+use crate::model::DataServiceRecord;
 
 use crate::model::{
     valid_identifier, valid_uri_identifier, validate_index, CompiledEvidenceMapping,
@@ -29,6 +32,35 @@ pub enum QueryError {
     InvalidRequest,
     #[error("the complete Discovery result exceeds the configured bound")]
     ResultBoundExceeded,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum CatalogItem<'a> {
+    Evidence(&'a ServiceRecord),
+    DataService(&'a DataServiceRecord),
+}
+
+impl CatalogItem<'_> {
+    pub(crate) fn record_id(&self) -> &str {
+        match self {
+            Self::Evidence(record) => &record.record_id,
+            Self::DataService(record) => &record.record_id,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogResponse<'a> {
+    pub catalog_revision: &'a str,
+    pub items: Vec<CatalogItem<'a>>,
+}
+
+#[derive(Default)]
+struct CatalogKinds {
+    evidence: bool,
+    data_service: bool,
 }
 
 #[derive(Clone)]
@@ -84,6 +116,42 @@ impl Directory {
         })
     }
 
+    /// Search both projections without changing Evidence selection semantics.
+    pub fn search_catalog(&self, raw_query: &str) -> Result<CatalogResponse<'_>, QueryError> {
+        let mut kinds = CatalogKinds::default();
+        let filters = parse_filters(raw_query, Some(&mut kinds))?;
+        let all = !kinds.evidence && !kinds.data_service;
+        let mut items = Vec::new();
+        if all || kinds.evidence {
+            for service in &self.index.services {
+                if service_matches_filters(service, &filters) {
+                    if items.len() >= self.maximum_result_records {
+                        return Err(QueryError::ResultBoundExceeded);
+                    }
+                    items.push(CatalogItem::Evidence(service));
+                }
+            }
+        }
+        if all || kinds.data_service {
+            for service in &self.index.data_services {
+                if any_exact(&filters.record_id, &service.record_id)
+                    && any_exact(&filters.service_id, &service.service_id)
+                    && any_member(&filters.conforms_to, &service.conforms_to)
+                {
+                    if items.len() >= self.maximum_result_records {
+                        return Err(QueryError::ResultBoundExceeded);
+                    }
+                    items.push(CatalogItem::DataService(service));
+                }
+            }
+        }
+        items.sort_unstable_by(|a, b| a.record_id().cmp(b.record_id()));
+        Ok(CatalogResponse {
+            catalog_revision: &self.index.catalog_revision,
+            items,
+        })
+    }
+
     pub fn resolve_evidence_types(
         &self,
         request: &EvidenceTypeResolveRequest,
@@ -120,6 +188,13 @@ fn resolved_alternatives(mapping: &CompiledEvidenceMapping) -> Vec<ResolvedAlter
 }
 
 pub fn parse_service_filters(raw_query: &str) -> Result<ServiceFilters, QueryError> {
+    parse_filters(raw_query, None)
+}
+
+fn parse_filters(
+    raw_query: &str,
+    mut catalog: Option<&mut CatalogKinds>,
+) -> Result<ServiceFilters, QueryError> {
     if raw_query.len() > MAXIMUM_QUERY_BYTES || !strict_form_encoding(raw_query) {
         return Err(QueryError::InvalidRequest);
     }
@@ -143,13 +218,21 @@ pub fn parse_service_filters(raw_query: &str) -> Result<ServiceFilters, QueryErr
         match name.as_ref() {
             "recordId" => filters.record_id.push(value.into_owned()),
             "serviceId" => filters.service_id.push(value.into_owned()),
+            "serviceKind" if catalog.is_some() => {
+                let kinds = catalog.as_deref_mut().ok_or(QueryError::InvalidRequest)?;
+                match value.as_ref() {
+                    "evidence" if !kinds.evidence => kinds.evidence = true,
+                    "data-service" if !kinds.data_service => kinds.data_service = true,
+                    _ => return Err(QueryError::InvalidRequest),
+                }
+            }
             "serviceKind" => filters.service_kind.push(match value.as_ref() {
                 "evidence" => ServiceKind::Evidence,
                 _ => return Err(QueryError::InvalidRequest),
             }),
-            "jurisdiction" => filters.jurisdiction.push(value.into_owned()),
+            "jurisdiction" if catalog.is_none() => filters.jurisdiction.push(value.into_owned()),
             "conformsTo" => filters.conforms_to.push(value.into_owned()),
-            "evidenceType" => filters.evidence_type.push(value.into_owned()),
+            "evidenceType" if catalog.is_none() => filters.evidence_type.push(value.into_owned()),
             _ => return Err(QueryError::InvalidRequest),
         }
     }

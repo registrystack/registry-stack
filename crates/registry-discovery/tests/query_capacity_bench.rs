@@ -126,6 +126,7 @@ fn synthetic_index(service_count: usize, values_per_filtered_field: usize) -> Di
         built_at: "2026-10-24T00:00:01Z".into(),
         origins: vec![origin],
         services,
+        data_services: Vec::new(),
         mappings: Vec::new(),
     }
 }

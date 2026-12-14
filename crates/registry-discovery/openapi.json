@@ -69,6 +69,157 @@
       }
     },
     "schemas": {
+      "CatalogResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "catalogRevision": {
+            "maxLength": 71,
+            "minLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ServiceRecord"
+                },
+                {
+                  "$ref": "#/components/schemas/DataServiceRecord"
+                }
+              ]
+            },
+            "maxItems": 10000,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": false
+          }
+        },
+        "required": [
+          "catalogRevision",
+          "items"
+        ],
+        "type": "object"
+      },
+      "DataServiceRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "conformsTo": {
+            "items": {
+              "format": "uri",
+              "maxLength": 4096,
+              "minLength": 1,
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "minLength": 1,
+                "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+                "type": "string"
+              },
+              {
+                "const": ""
+              }
+            ]
+          },
+          "endpointDescription": {
+            "format": "uri",
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^(?:https://[^\\s\\u0000-\\u001f\\u007f-\\u009f/?#@]+|http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?)(?!.*//)(?:/[^\\s\\u0000-\\u001f\\u007f-\\u009f?#]*)?$",
+            "type": "string"
+          },
+          "endpointUrl": {
+            "format": "uri",
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^(?:https://[^\\s\\u0000-\\u001f\\u007f-\\u009f/?#@]+|http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?)(?!.*//)(?:/[^\\s\\u0000-\\u001f\\u007f-\\u009f?#]*)?$",
+            "type": "string"
+          },
+          "originContentDigest": {
+            "maxLength": 71,
+            "minLength": 71,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "originFetchedAt": {
+            "format": "date-time",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "originId": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+            "type": "string"
+          },
+          "originUrl": {
+            "format": "uri",
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^(?:https://[^\\s\\u0000-\\u001f\\u007f-\\u009f/?#@]+|http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?)(?!.*//)(?:/[^\\s\\u0000-\\u001f\\u007f-\\u009f?#]*)?$",
+            "type": "string"
+          },
+          "participantId": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+            "type": "string"
+          },
+          "publisher": {
+            "maxLength": 16384,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+            "type": "string"
+          },
+          "recordId": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+            "type": "string"
+          },
+          "serviceId": {
+            "format": "uri",
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+            "type": "string"
+          },
+          "serviceKind": {
+            "const": "data-service",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 16384,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recordId",
+          "serviceId",
+          "serviceKind",
+          "title",
+          "description",
+          "publisher",
+          "participantId",
+          "conformsTo",
+          "originId",
+          "originUrl",
+          "originContentDigest",
+          "originFetchedAt"
+        ],
+        "type": "object"
+      },
       "EvidenceTypeResolveRequest": {
         "additionalProperties": false,
         "properties": {
@@ -720,6 +871,265 @@
           }
         },
         "summary": "Check readiness"
+      }
+    },
+    "/v1/catalog": {
+      "get": {
+        "description": "Exact unranked search. The encoded query is limited to 65536 bytes and all decoded values share one aggregate limit of 4876 Unicode scalar values. Individual field maxima do not imply that their aggregate is accepted.",
+        "parameters": [
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "recordId",
+            "schema": {
+              "items": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "serviceId",
+            "schema": {
+              "items": {
+                "format": "uri",
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "serviceKind",
+            "schema": {
+              "items": {
+                "enum": [
+                  "evidence",
+                  "data-service"
+                ],
+                "type": "string"
+              },
+              "maxItems": 2,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "conformsTo",
+            "schema": {
+              "items": {
+                "format": "uri",
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogResponse"
+                }
+              }
+            },
+            "description": "Complete exact search result"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "422": {
+            "$ref": "#/components/responses/ResultBoundExceeded"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "summary": "Search public Evidence and Manifest data service descriptions",
+        "x-registry-maximum-decoded-query-value-characters": 4876,
+        "x-registry-maximum-query-bytes": 65536
+      }
+    },
+    "/v1/catalog.jsonld": {
+      "get": {
+        "description": "Exact unranked search. The encoded query is limited to 65536 bytes and all decoded values share one aggregate limit of 4876 Unicode scalar values. Individual field maxima do not imply that their aggregate is accepted.",
+        "parameters": [
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "recordId",
+            "schema": {
+              "items": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[^\\s\\u0000-\\u001f\\u007f](?:[^\\u0000-\\u001f\\u007f]*[^\\s\\u0000-\\u001f\\u007f])?$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "serviceId",
+            "schema": {
+              "items": {
+                "format": "uri",
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "serviceKind",
+            "schema": {
+              "items": {
+                "enum": [
+                  "evidence",
+                  "data-service"
+                ],
+                "type": "string"
+              },
+              "maxItems": 2,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "style": "form"
+          },
+          {
+            "description": "Repeated exact-match values sharing the operation-wide aggregate limit of 4876 decoded Unicode scalar values.",
+            "explode": true,
+            "in": "query",
+            "name": "conformsTo",
+            "schema": {
+              "items": {
+                "format": "uri",
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": false
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/ld+json": {
+                "schema": {
+                  "properties": {
+                    "@context": {
+                      "type": "object"
+                    },
+                    "@type": {
+                      "const": "dcat:Catalog"
+                    },
+                    "dcat:record": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "maxItems": 10000,
+                      "minItems": 0,
+                      "type": "array",
+                      "uniqueItems": false
+                    },
+                    "dcat:service": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "maxItems": 10000,
+                      "minItems": 0,
+                      "type": "array",
+                      "uniqueItems": false
+                    },
+                    "dcat:version": {
+                      "maxLength": 71,
+                      "minLength": 71,
+                      "pattern": "^sha256:[0-9a-f]{64}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "@context",
+                    "@type",
+                    "dcat:version",
+                    "dcat:service",
+                    "dcat:record"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Complete exact search result"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequest"
+          },
+          "422": {
+            "$ref": "#/components/responses/ResultBoundExceeded"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "summary": "Export matching public service descriptions as a DCAT catalog",
+        "x-registry-maximum-decoded-query-value-characters": 4876,
+        "x-registry-maximum-query-bytes": 65536
       }
     },
     "/v1/evidence-types/resolve": {

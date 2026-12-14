@@ -10,6 +10,20 @@
     "currentServiceKinds": ["evidence"],
     "publishedProfileHistory": "The immutable v1alpha1 context, schema, and SHACL resources cover Evidence and Relay for offline historical validation."
   },
+  "catalogExport": {
+    "path": "/v1/catalog.jsonld",
+    "mediaType": "application/ld+json",
+    "serviceKinds": ["evidence", "data-service"],
+    "scope": "Public service metadata only. The export is separate from the Evidence publication profile and implements no Dataspace Protocol operations.",
+    "selectedTerms": {
+      "dcat": ["dcat:Catalog", "dcat:CatalogRecord", "dcat:DataService", "dcat:endpointDescription", "dcat:endpointURL", "dcat:record", "dcat:service", "dcat:version"],
+      "dct": ["dct:conformsTo", "dct:description", "dct:identifier", "dct:publisher", "dct:relation", "dct:source", "dct:spatial", "dct:subject", "dct:title"],
+      "foaf": ["foaf:name", "foaf:primaryTopic"],
+      "prov": ["prov:generatedAtTime", "prov:wasAttributedTo"],
+      "spdx": ["spdx:Checksum", "spdx:algorithm", "spdx:checksum", "spdx:checksumAlgorithm_sha256", "spdx:checksumValue"],
+      "xsd": ["xsd:dateTime", "xsd:hexBinary"]
+    }
+  },
   "standards": [
     {"name": "DCAT", "version": "3", "status": "W3C Recommendation 2024-08-22", "url": "https://www.w3.org/TR/2024/REC-vocab-dcat-3-20240822/"},
     {"name": "DCAT-AP", "version": "3.0.1", "status": "Recommendation targeted for selected alignment", "url": "https://semiceu.github.io/DCAT-AP/releases/3.0.1/"},

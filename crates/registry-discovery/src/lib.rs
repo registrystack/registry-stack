@@ -19,6 +19,7 @@ pub mod build_info {
 
 #[cfg(feature = "server")]
 pub mod cli;
+mod dcat;
 pub mod model;
 pub mod openapi;
 #[cfg(feature = "runtime-config")]
@@ -36,7 +37,7 @@ pub mod startup;
 pub use model::*;
 #[cfg(feature = "runtime-config")]
 pub use package::{load_index, load_verified_index, package_limits, StartupError};
-pub use query::{parse_service_filters, Directory, QueryError};
+pub use query::{parse_service_filters, CatalogItem, CatalogResponse, Directory, QueryError};
 #[cfg(feature = "runtime-config")]
 pub use runtime_config::{
     check_runtime, check_runtime_with_package, LogLevel, RuntimeCheck, RuntimeConfig,

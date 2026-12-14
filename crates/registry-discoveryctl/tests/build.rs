@@ -722,7 +722,9 @@ async fn compiled_service_bound_leaves_the_previous_output_untouched() {
     let result = build_project_at(project.path(), &output, true, OffsetDateTime::UNIX_EPOCH).await;
 
     assert!(matches!(result, Err(BuildError::Compile)));
-    assert_eq!(counter.load(Ordering::SeqCst), origins_needed);
+    // The projected byte budget can stop collection before the record limit.
+    // Both limits span origins and must refuse the entire build.
+    assert!((2..=origins_needed).contains(&counter.load(Ordering::SeqCst)));
     assert_eq!(
         fs::read(&output).expect("previous output"),
         b"previous-index-canary"

@@ -62,7 +62,7 @@ directory read-only. Discovery writes nothing.
 ## Approve HTTPS origins
 
 A provider gives you the HTTPS URL of its public description out of band. Check the project the way
-production does, with `--production`:
+production does, with `--posture production`:
 
 ```sh test-exit="1"
 discoveryctl check --project discovery-project --posture production
@@ -76,14 +76,13 @@ error[discovery.posture.loopback-catalog-url] discovery-project/origins.yaml:5:1
 1 error, 0 warnings in 3 files
 ```
 
-In production, write the provider's URL as `catalogUrl`, one entry per provider, keyed by its own
-id. The steps below keep the local origin so that you can package again on your
-machine.
+In production, write one entry per approved URL with its own origin ID.
+Keep `profile: registry-discovery-v1` for Registry Evidence.
+You can [add a Manifest catalogue](#add-a-manifest-catalogue) after you restart the local example.
 
-Add a file under `discovery-project/mappings/` for each requirement applications resolve. A mapping
-may list several alternatives; the types inside one alternative are required together, and the
-application chooses one alternative. `jurisdiction` is optional, and a resolve request must match
-it exactly when it is set.
+Add a file under `discovery-project/mappings/` for each Evidence requirement applications resolve.
+A mapping may list several alternatives. The application chooses one and must satisfy every type in it.
+If you set `jurisdiction`, the resolve request must match it exactly.
 
 {/* Evidence: crates/registry-discoveryctl/src/project.rs, check_project() and
     loopback_http_requires_the_explicit_development_switch; crates/registry-discovery/src/query.rs,
@@ -251,6 +250,94 @@ symbolic links.
     exact_consumed_index_bytes_remain_bound_to_the_verified_package,
     startup_refuses_changed_missing_and_extra_package_files_by_name. */}
 
+## Add a Manifest catalogue
+
+Ask the provider for the public `catalog.json` from its
+[Registry Manifest bundle](../../products/registry-manifest/validate-and-render/).
+Check that the file contains `data_services` entries.
+If the list is missing, ask the provider to publish its `dataServices` definitions.
+For a Manifest origin, Discovery indexes only these services and their public metadata.
+Anyone who can reach Discovery can read the descriptions and the origin URL.
+
+Check that the publication fits Discovery's limits before you add it.
+
+- Each origin can list up to 1,024 data services. Give each service a unique IRI.
+- Keep the publisher name, titles and descriptions on one line each. Discovery allows up to 16,384 characters per field and refuses control characters.
+- Use a participant ID without whitespace.
+- Use HTTPS for endpoint and description URLs. Omit credentials, query strings and fragments. Discovery also accepts loopback HTTP in development.
+
+Add the following entry under `origins` in `discovery-project/origins.yaml`.
+Replace the example URL with the exact HTTPS address you approved.
+
+```yaml
+  civil:
+    catalogUrl: https://civil.example.org/metadata/catalog.json
+    profile: registry-manifest-catalog/v1
+```
+
+Keep the `mappings/` directory even if you leave it empty.
+Data services need no Evidence mappings.
+
+[Package the index](#package-a-revision) into a fresh directory.
+If you kept the tutorial origin, restart its publication server first.
+Use `package-3` in place of `package-2` when you package and pin the index.
+For each enabled origin, `discoveryctl package` sends one GET request and follows no redirects.
+If the fetch fails, check that the URL returns `200` and serves the file as `application/json` without credentials.
+The file must fit within 1 MiB.
+
+### Find a data service
+
+[Pin the package](#pin-the-package) and [restart Discovery](#restart-on-the-new-package).
+List the data services on the local listener.
+
+```sh test-skip="requires a package with the provider's public catalogue"
+curl --fail 'http://127.0.0.1:38080/v1/catalog?serviceKind=data-service'
+```
+
+Check `catalogRevision` against the revision you packaged.
+In `items`, look for `originId` set to `civil`. Check the publication's `publisher` and `participantId`.
+Discovery uses each service's `iri` as its `serviceId`.
+For data services, Discovery hashes `originId` and `serviceId` to produce `recordId`.
+Two origins can list the same service under different `recordId` values.
+The same record can change publisher or endpoint. Check both before you call the service.
+The provider can omit `endpointUrl` or `endpointDescription`.
+Your application decides which endpoint to trust and contacts the provider directly.
+
+Omit `serviceKind` to browse both kinds of service. Use `serviceKind=evidence` for Evidence alone.
+Filter by `recordId` for one publication or `serviceId` across origins.
+Use `conformsTo` to find services that claim a particular profile.
+Discovery matches values exactly. Repeat a filter with different values to accept any of them.
+Each different filter must match. If you exceed the result limit, narrow the search.
+
+### Share descriptions with a partner
+
+Use the same filters to export JSON-LD with
+[W3C's DCAT 3 vocabulary](https://www.w3.org/TR/vocab-dcat-3/).
+
+```sh test-skip="requires a package with the provider's public catalogue"
+curl --fail 'http://127.0.0.1:38080/v1/catalog.jsonld?serviceKind=data-service'
+```
+
+Each `dcat:service` describes an API. Match each `dcat:record` to its service using `foaf:primaryTopic`.
+Follow the record's `dct:source` to identify the original publication.
+For Manifest, the source identifies the publisher and participant.
+You cannot infer who operates the API from the participant ID.
+
+Discovery implements no Dataspace Protocol operations. It makes no offers and grants no access.
+Use the [Evidence search](../../tutorials/publish-and-consume-discovery-index/#resolve-a-requirement)
+only for Evidence services.
+
+{/* Evidence: crates/registry-manifest-core/src/lib.rs, render_catalog();
+    crates/registry-discoveryctl/src/project.rs, read_mappings();
+    crates/registry-discoveryctl/src/build.rs;
+    crates/registry-discoveryctl/src/build/manifest.rs;
+    crates/registry-discovery/src/model.rs, validate_data_service();
+    crates/registry-discovery-profile/src/lib.rs, MAX_DESCRIPTION_BYTES;
+    crates/registry-discoveryctl/tests/manifest_catalog.rs;
+    crates/registry-discovery/tests/catalog.rs;
+    crates/registry-discovery/src/dcat.rs;
+    crates/registry-discovery/openapi.json. */}
+
 ## Maintain the index
 
 | Who | Keeps | Acts when | By |
@@ -260,7 +347,7 @@ symbolic links.
 | Application | Its saved selections and its own Evidence trust | A saved selection's service, endpoint, roles, jurisdictions, capability, mapping, or origin changes; a new catalogue revision or `originContentDigest` alone does not | Re-deciding trust, then calling the provider directly |
 
 A republish that changes only formatting moves `originContentDigest` but leaves `catalogRevision` and
-every record identity alone. A change to an endpoint or a type changes the binding. `originContentDigest`
+every record identity alone. A change to an Evidence endpoint or type changes its binding. `originContentDigest`
 is the SHA-256 of the exact bytes the package build fetched, so it lets anyone compare the index with
 what the provider publishes now. It is not a signature: it records which bytes were fetched, not who
 wrote them. An index that changed in place would be one nobody reviewed, so a revision always means a

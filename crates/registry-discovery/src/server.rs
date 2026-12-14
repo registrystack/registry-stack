@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Fixed five-route read-only Registry Discovery HTTP service.
+//! Fixed read-only Registry Discovery HTTP service.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +24,8 @@ use crate::model::{
     EvidenceTypeResolveRequest, MAXIMUM_HTTP_BODY_BYTES, MINIMUM_HTTP_RESPONSE_BYTES,
 };
 pub use crate::openapi::{
-    EVIDENCE_TYPES_ROUTE, HEALTH_ROUTE, OPENAPI_BYTES, OPENAPI_ROUTE, READY_ROUTE, SERVICES_ROUTE,
+    CATALOG_ROUTE, DCAT_ROUTE, EVIDENCE_TYPES_ROUTE, HEALTH_ROUTE, OPENAPI_BYTES, OPENAPI_ROUTE,
+    READY_ROUTE, SERVICES_ROUTE,
 };
 use crate::problem::ProblemCode;
 use crate::query::{parse_service_filters, Directory};
@@ -164,6 +165,14 @@ pub fn router(
         .route(READY_ROUTE, get(ready).head(not_found))
         .route(OPENAPI_ROUTE, get(openapi).head(not_found))
         .route(SERVICES_ROUTE, get(search_services).head(not_found))
+        .route(
+            CATALOG_ROUTE,
+            get(|state, query| search_catalog(state, query, CatalogFormat::Json)).head(not_found),
+        )
+        .route(
+            DCAT_ROUTE,
+            get(|state, query| search_catalog(state, query, CatalogFormat::Dcat)).head(not_found),
+        )
         .route(EVIDENCE_TYPES_ROUTE, post(resolve_evidence_types))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
@@ -262,6 +271,38 @@ async fn search_services(
     }
 }
 
+enum CatalogFormat {
+    Json,
+    Dcat,
+}
+
+async fn search_catalog(
+    State(service): State<Arc<DiscoveryService>>,
+    RawQuery(query): RawQuery,
+    format: CatalogFormat,
+) -> Response<Body> {
+    let directory = service.directory.clone();
+    let maximum_response_bytes = service.maximum_response_bytes;
+    let operation = move || {
+        let response = directory
+            .search_catalog(query.as_deref().unwrap_or(""))
+            .map_err(ProblemCode::from)?;
+        match format {
+            CatalogFormat::Json => {
+                Ok((bounded_json_bytes(maximum_response_bytes, &response)?, JSON))
+            }
+            CatalogFormat::Dcat => Ok((
+                bounded_json_bytes(maximum_response_bytes, &response.to_dcat())?,
+                crate::openapi::JSON_LD,
+            )),
+        }
+    };
+    match service.blocking_queries.run(operation).await {
+        Ok((bytes, media)) => static_json(&bytes, media),
+        Err(error) => error.response(),
+    }
+}
+
 async fn resolve_evidence_types(
     State(service): State<Arc<DiscoveryService>>,
     headers: HeaderMap,
@@ -328,11 +369,38 @@ fn bounded_json_bytes<T: Serialize>(
     maximum_response_bytes: usize,
     value: &T,
 ) -> Result<Vec<u8>, ProblemCode> {
-    let bytes = serde_json::to_vec(value).map_err(|_| ProblemCode::Unavailable)?;
-    if bytes.len() > maximum_response_bytes {
-        return Err(ProblemCode::ResultBoundExceeded);
+    struct BoundedBody {
+        bytes: Vec<u8>,
+        remaining: usize,
     }
-    Ok(bytes)
+
+    impl std::io::Write for BoundedBody {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.remaining = self
+                .remaining
+                .checked_sub(data.len())
+                .ok_or(std::io::ErrorKind::WriteZero)?;
+            self.bytes.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut body = BoundedBody {
+        bytes: Vec::new(),
+        remaining: maximum_response_bytes,
+    };
+    serde_json::to_writer(&mut body, value).map_err(|error| {
+        if error.io_error_kind() == Some(std::io::ErrorKind::WriteZero) {
+            ProblemCode::ResultBoundExceeded
+        } else {
+            ProblemCode::Unavailable
+        }
+    })?;
+    Ok(body.bytes)
 }
 
 fn static_json(bytes: &[u8], content_type: &'static str) -> Response<Body> {
@@ -371,6 +439,8 @@ fn operational_route(path: &str) -> &'static str {
         READY_ROUTE => READY_ROUTE,
         OPENAPI_ROUTE => OPENAPI_ROUTE,
         SERVICES_ROUTE => SERVICES_ROUTE,
+        CATALOG_ROUTE => CATALOG_ROUTE,
+        DCAT_ROUTE => DCAT_ROUTE,
         EVIDENCE_TYPES_ROUTE => EVIDENCE_TYPES_ROUTE,
         _ => "unmatched",
     }
@@ -388,6 +458,15 @@ mod tests {
 
     use super::*;
     use crate::model::tests::example_index;
+
+    const GET_ROUTES: [&str; 6] = [
+        HEALTH_ROUTE,
+        READY_ROUTE,
+        OPENAPI_ROUTE,
+        SERVICES_ROUTE,
+        CATALOG_ROUTE,
+        DCAT_ROUTE,
+    ];
 
     #[derive(Clone, Default)]
     struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
@@ -426,10 +505,103 @@ mod tests {
         router(service, 64 * 1024, Duration::from_secs(5)).unwrap()
     }
 
+    #[test]
+    fn response_bound_stops_serialization_before_reading_later_records() {
+        struct Rows;
+        impl Serialize for Rows {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_seq((0..2).map(|index| {
+                    assert_eq!(index, 0, "the first record already exceeds the limit");
+                    "oversize"
+                }))
+            }
+        }
+        assert_eq!(
+            bounded_json_bytes(3, &Rows),
+            Err(ProblemCode::ResultBoundExceeded)
+        );
+        assert_eq!(bounded_json_bytes(3, &"x").unwrap(), br#""x""#);
+    }
+
+    #[tokio::test]
+    async fn catalog_and_dcat_export_share_exact_filters_and_response_limits() {
+        let mut index = example_index();
+        let mut second = index.services[0].clone();
+        second.record_id = "record-b".into();
+        index.services.push(second);
+        index.catalog_revision = crate::model::catalog_revision(&index.services).unwrap();
+        let directory = Directory::new(index, 1, 10).unwrap();
+        let service = Arc::new(DiscoveryService::new(directory, 1024 * 1024).unwrap());
+        let app = router(service, 64 * 1024, Duration::from_secs(5)).unwrap();
+
+        for (route, media) in [
+            ("/v1/catalog", "application/json"),
+            ("/v1/catalog.jsonld", "application/ld+json"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(route).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{route}"
+            );
+            assert_eq!(response.headers()[CONTENT_TYPE], "application/problem+json");
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("{route}?recordId=record-a&serviceKind=evidence"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{route}");
+            assert_eq!(response.headers()[CONTENT_TYPE], media);
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            if media == JSON {
+                assert_eq!(value["items"][0]["recordId"], "record-a");
+            } else {
+                assert_eq!(value["@type"], "dcat:Catalog");
+                assert_eq!(value["dcat:service"].as_array().unwrap().len(), 1);
+                assert_eq!(value["dcat:record"][0]["dct:identifier"], "record-a");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_refuses_oversized_serialized_results_in_both_formats() {
+        let mut index = example_index();
+        index.services[0].title = "\u{1f4c4}".repeat(crate::model::MAXIMUM_TEXT_CHARACTERS);
+        index.catalog_revision = crate::model::catalog_revision(&index.services).unwrap();
+        let directory = Directory::new(index, 1, 10).unwrap();
+        let service =
+            Arc::new(DiscoveryService::new(directory, MINIMUM_HTTP_RESPONSE_BYTES).unwrap());
+        let app = router(service, 64 * 1024, Duration::from_secs(5)).unwrap();
+        for route in [CATALOG_ROUTE, DCAT_ROUTE] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(route).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{route}"
+            );
+            let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+            let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem["code"], "request.result-bound-exceeded");
+        }
+    }
+
     #[tokio::test]
     async fn real_router_exposes_only_the_fixed_read_only_surface() {
         let app = app(10);
-        for route in [HEALTH_ROUTE, READY_ROUTE, OPENAPI_ROUTE, SERVICES_ROUTE] {
+        for route in GET_ROUTES {
             let response = app
                 .clone()
                 .oneshot(Request::get(route).body(Body::empty()).unwrap())
@@ -455,6 +627,8 @@ mod tests {
         for (method, route) in [
             ("GET", "/v1/services/record-a"),
             ("POST", "/v1/services"),
+            ("POST", CATALOG_ROUTE),
+            ("POST", DCAT_ROUTE),
             ("POST", "/v1/evidence-providers/resolve"),
             ("POST", "/reload"),
             ("GET", "/metrics"),
@@ -477,7 +651,7 @@ mod tests {
     #[tokio::test]
     async fn head_is_explicitly_concealed_on_every_get_route() {
         let app = app(10);
-        for route in [HEALTH_ROUTE, READY_ROUTE, OPENAPI_ROUTE, SERVICES_ROUTE] {
+        for route in GET_ROUTES {
             let response = app
                 .clone()
                 .oneshot(Request::head(route).body(Body::empty()).unwrap())
@@ -618,7 +792,13 @@ mod tests {
     async fn probes_and_dynamic_query_results_are_never_cacheable() {
         let app = app(10);
         let contract: serde_json::Value = serde_json::from_slice(OPENAPI_BYTES).unwrap();
-        for route in [HEALTH_ROUTE, READY_ROUTE, SERVICES_ROUTE] {
+        for route in [
+            HEALTH_ROUTE,
+            READY_ROUTE,
+            SERVICES_ROUTE,
+            CATALOG_ROUTE,
+            DCAT_ROUTE,
+        ] {
             let response = app
                 .clone()
                 .oneshot(Request::get(route).body(Body::empty()).unwrap())
@@ -660,6 +840,8 @@ mod tests {
                 HEALTH_ROUTE,
                 OPENAPI_ROUTE,
                 READY_ROUTE,
+                CATALOG_ROUTE,
+                DCAT_ROUTE,
                 EVIDENCE_TYPES_ROUTE,
                 SERVICES_ROUTE,
             ]
@@ -668,6 +850,8 @@ mod tests {
             (HEALTH_ROUTE, "get"),
             (OPENAPI_ROUTE, "get"),
             (READY_ROUTE, "get"),
+            (CATALOG_ROUTE, "get"),
+            (DCAT_ROUTE, "get"),
             (EVIDENCE_TYPES_ROUTE, "post"),
             (SERVICES_ROUTE, "get"),
         ] {
@@ -838,18 +1022,19 @@ mod tests {
         tracing::subscriber::set_global_default(subscriber)
             .expect("the Discovery unit-test process installs one tracing subscriber");
 
-        let response = app(10)
-            .clone()
-            .oneshot(
-                Request::get(format!("{SERVICES_ROUTE}?unknown={query_canary}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = to_bytes(response.into_body(), 4096).await.unwrap();
-        assert!(!String::from_utf8_lossy(&body).contains(query_canary));
+        for route in [SERVICES_ROUTE, CATALOG_ROUTE, DCAT_ROUTE] {
+            let response = app(10)
+                .oneshot(
+                    Request::get(format!("{route}?unknown={query_canary}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            assert!(!String::from_utf8_lossy(&body).contains(query_canary));
+        }
 
         let response = app(10)
             .oneshot(
@@ -868,6 +1053,8 @@ mod tests {
 
         let rendered = logs.text();
         assert!(rendered.contains(SERVICES_ROUTE), "{rendered}");
+        assert!(rendered.contains(CATALOG_ROUTE), "{rendered}");
+        assert!(rendered.contains(DCAT_ROUTE), "{rendered}");
         assert!(rendered.contains(EVIDENCE_TYPES_ROUTE), "{rendered}");
         assert!(rendered.contains("request completed"), "{rendered}");
         assert!(rendered.contains("latency_milliseconds"), "{rendered}");

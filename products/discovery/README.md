@@ -1,14 +1,32 @@
 # Registry Discovery
 
-Registry Discovery is a curated, read-only index of public Evidence service
-descriptions. It helps an application find advertisements. It does not
+Registry Discovery is a curated, read-only index of public service
+descriptions. It helps an application find providers. It does not
 establish provider trust, authorize a caller, proxy a native request, issue a
 credential, or carry credentials.
 
-The provider representation is the closed `registry-discovery-v1`
+The Evidence provider representation is the closed `registry-discovery-v1`
 JSON-LD profile. The public profile resources
 are in `profile/`; standards alignment, security traceability, and the
 Definition of Done contract are in `contracts/`.
+
+You can also approve a public Registry Manifest `catalog.json` in
+`origins.yaml` with `profile: registry-manifest-catalog/v1`. Discovery indexes
+its `data_services` entries. [Add a Manifest catalogue](../../docs/site/src/content/docs/configure/discovery.mdx#add-a-manifest-catalogue)
+describes the publication and the package update. Upgrade the runtime and
+`discoveryctl` together before adding a Manifest origin. Earlier runtimes
+reject indexes containing `dataServices`.
+
+Use HTTP to browse both kinds of service at `GET /v1/catalog`. A partner
+connector can read the same selection as DCAT 3 JSON-LD at
+`GET /v1/catalog.jsonld`. This export implements no Dataspace Protocol
+operations and includes no offers or grants. Its use of DCAT terms makes
+no claim of DCAT-AP conformance. Use each catalogue record's
+`dct:identifier` to correlate records across exports. The blank node
+references in `foaf:primaryTopic` apply only within one export.
+
+The existing `GET /v1/services`
+and `POST /v1/evidence-types/resolve` operations remain specific to Evidence.
 
 `catalogRevision` covers the normalized semantic service projection and
 excludes `originContentDigest`, `originFetchedAt`, and `builtAt`. Rebuilding
@@ -20,7 +38,7 @@ The profile uses a deliberately selected DCAT 3 / DCAT-AP 3.0.1 / BRegDCAT-AP
 alignment subset. It claims neither full DCAT-AP nor BRegDCAT-AP conformance.
 The pinned versions and terms are in `contracts/standards-profile.yaml`.
 
-The relying-party SDK is available in Rust as `registry-discovery-client`, and
+The Evidence selection SDK is available in Rust as `registry-discovery-client`, and
 in Node.js and Python as the `discovery` namespace of the maintained Registry
 Stack client packages. All three perform the same bounded, product-specific
 search and ambiguity-safe selection. Evidence selections retain the complete
