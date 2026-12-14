@@ -48,7 +48,7 @@
       "description": "JSON-LD namespace for Registry Manifest terms.",
       "source": {
         "path": "crates/registry-manifest-core/src/lib.rs",
-        "sha256": "d160f0348543a570ee8c4c54ecf5d53415a9afeb98851c5eab839e6129a75b8a"
+        "sha256": "d56b08dfa2ee1be7b00f11ffc55010b97b13e898f32e83856c9ab820ffa7ce21"
       }
     },
     {
@@ -6882,11 +6882,11 @@
       "description": "Registry Discovery index JSON Schema.",
       "source": {
         "path": "products/discovery/schemas/index.schema.json",
-        "sha256": "42733df39cbeadd022f5f8d2c8dfc61135aa914bcf5be2ae1d6896acab510996"
+        "sha256": "3655e5d96af4ffea3cbaa92bbcd13821e7aaebba6dc2cfe5806e49710fe549d1"
       },
       "artifact": {
         "path": "products/discovery/schemas/index.schema.json",
-        "sha256": "42733df39cbeadd022f5f8d2c8dfc61135aa914bcf5be2ae1d6896acab510996",
+        "sha256": "3655e5d96af4ffea3cbaa92bbcd13821e7aaebba6dc2cfe5806e49710fe549d1",
         "mediaType": "application/schema+json"
       }
     },
@@ -6900,11 +6900,11 @@
       "description": "Registry Discovery origins JSON Schema.",
       "source": {
         "path": "products/discovery/schemas/origins.schema.json",
-        "sha256": "583f56de6adced11b979fc1daa36ff4cba935358b9dbb50f0701d527d02f448e"
+        "sha256": "00bf4cb6115433a0fd09c5a56665b2bf199227673dca77277cefccc9e3894558"
       },
       "artifact": {
         "path": "products/discovery/schemas/origins.schema.json",
-        "sha256": "583f56de6adced11b979fc1daa36ff4cba935358b9dbb50f0701d527d02f448e",
+        "sha256": "00bf4cb6115433a0fd09c5a56665b2bf199227673dca77277cefccc9e3894558",
         "mediaType": "application/schema+json"
       }
     },
