@@ -84,9 +84,12 @@ keep their exact v1 `catalogRevision`.
    `discoveryctl package --project <project-dir> --output <new-package-dir>`.
    Any fetch, schema, contract, pagination, or bound failure leaves the previous
    package untouched.
-3. Update `package.root` and `package.expectedDigest` in `runtime.yaml`, verify
-   offline with `discoveryctl check --runtime-config <runtime.yaml>`, and
-   restart `discovery`. Startup verifies `SHA256SUMS`, the optional digest pin,
+3. Update `package.root` and `package.expectedDigest` in `runtime.yaml`. Confirm
+   the package is mounted and contains `SHA256SUMS`. Run
+   `discoveryctl check --runtime-config <runtime.yaml> --environment` with
+   the deployment's variables. The check skips package verification if the
+   directory is absent or the package settings are unresolved placeholders.
+   Restart `discovery`. Startup verifies `SHA256SUMS`, the optional digest pin,
    posture rules, and that the unfiltered full catalogue fits
    `limits.maximumResultRecords` and `limits.maximumResponseBytes` before
    binding the listener.

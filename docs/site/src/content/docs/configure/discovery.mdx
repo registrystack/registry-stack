@@ -335,9 +335,10 @@ rstack manifest select-openapi civil.openapi.json \
 `select-openapi` reads a local OpenAPI 3.0.x or 3.1.x JSON file up to 4 MiB. It refuses duplicate
 keys and external or unresolved `$ref` pointers. It keeps the selected `operationId` entries
 (1 to 256 distinct values), their transitive local `#/components/...` definitions, and referenced
-`securitySchemes`. It strips `example` and `examples` recursively. Omit `--server` when the
-source `servers` URL is already the public endpoint. Review every retained summary before
-publishing.
+`securitySchemes`. It removes example values and keeps names such as a property or
+security scheme called `example`. If you keep a relative server URL, host the contract
+on the API origin. If you host it elsewhere, use `--server` with the approved absolute
+API URL. Review every retained summary before publishing.
 
 Point your `dcat:DataService` entry's `dcat:endpointDescription` at the hosted
 `status.openapi.json` URL. When rendering from Registry Manifest, render `dcat.jsonld` and check
@@ -353,11 +354,19 @@ rstack manifest validate-dcat dcat.jsonld \
 count, publisher claim, and whether ODRL policy claims appear. Omitting `datasets[].policy` in
 Registry Manifest emits no ODRL offer or policy in `dcat.jsonld`.
 
+Check the public URL with an anonymous GET before packaging. Some static file servers
+return `application/octet-stream` for `.jsonld`, which Discovery rejects. Configure
+`application/ld+json` or serve the same JSON-LD at a `.json` URL with
+`application/json`. If the URL changes, validate against the final document URL so
+relative identifiers resolve correctly. Update the approved `catalogUrl` too.
+
 {/* Evidence: crates/registry-manifest-cli/tests/cli.rs,
     openspp_example_selects_lookup_and_renders_policy_free_dcat,
     select_openapi_projects_operations_and_refuses_invalid_inputs,
     validate_dcat_checks_standalone_catalogs_and_refuses_unsafe_inputs;
     crates/registry-manifest-core/src/openapi.rs;
+    crates/registry-discoveryctl/src/build/dcat.rs,
+    dcat_and_openapi_media_type_checks_allow_optional_utf8_only;
     crates/registry-manifest-core/src/dcat_reader.rs;
     crates/registry-rstack/README.md. */}
 
@@ -551,10 +560,20 @@ The provider must revoke access separately.
 
 For rollback, choose a package whose entire contents are still approved.
 Set `package.expectedDigest` from the current deployment approvals and point
-`package.root` at that package. Run `discoveryctl check --runtime-config runtime.yaml`
-before restarting every replica. A stale package fails the current pin check.
+`package.root` at that package. Mount the package and confirm that its `SHA256SUMS`
+file is present. Run
+`discoveryctl check --runtime-config discovery-project/runtime.yaml --environment`
+with the deployment's variables before restarting every replica. Without
+`--environment`, the check defers the placeholders in this guide. If the package
+directory is absent, the check skips package verification. Startup requires the
+package and rejects a digest mismatch.
 Never restore the pin from the archive. Discovery has no withdrawal history and would
 accept a withdrawn package if you also restored its old pin.
+
+{/* Evidence: crates/registry-discovery/src/runtime_config.rs, package_fields_resolved and
+    package_root_exists; crates/registry-discovery/src/startup.rs, prepare();
+    crates/registry-discoveryctl/tests/dcat_and_dsp.rs,
+    dcat_rejects_remote_context_redirect_oversized_and_supports_withdraw_rollback. */}
 
 | Who | Keeps | Acts when | By |
 | --- | --- | --- | --- |
