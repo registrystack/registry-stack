@@ -2976,6 +2976,105 @@ fn status_at(root: &Path, run_id: &str) -> Result<Value> {
     observed
 }
 
+/// One local test identity and the running product its bearer is for.
+/// Resolve before entering the caller's async runtime. Keep the token in memory.
+pub struct LocalIdentity {
+    pub origin: String,
+    pub runtime_config: PathBuf,
+    pub profile: String,
+    pub token: Zeroizing<String>,
+}
+
+impl LocalIdentity {
+    /// Select an exact BReg test person in the current development project.
+    pub fn breg(alias: &str) -> Result<Self> {
+        Self::at(Path::new("."), &state_dir()?, Product::Breg, alias)
+    }
+
+    /// Select an exact Evidence test person in the current development project.
+    pub fn evidence(alias: &str) -> Result<Self> {
+        Self::at(Path::new("."), &state_dir()?, Product::Evidence, alias)
+    }
+
+    fn at(project: &Path, state: &Path, product: Product, alias: &str) -> Result<Self> {
+        let run_id = project_run_id(project, state)?;
+        let root = state.join(&run_id);
+        let report = status_at(&root, &run_id)?;
+        ensure!(
+            report["status"] == "ready",
+            "The development run is not ready. Check rstack dev status ."
+        );
+        let expires = report["expires_at"]
+            .as_u64()
+            .context("run expiry is missing")?;
+        let input = captured_input(&root)?;
+        ensure!(
+            input.run_id == run_id && report["run_id"] == run_id,
+            "The development run does not match its report."
+        );
+        ensure!(!input.issuer_only, "An issuer-only run serves no products.");
+        check_person_issuance(&input, alias)?;
+
+        let name = product.name();
+        let mut entries = input
+            .plan
+            .products
+            .iter()
+            .filter(|entry| entry.product == product);
+        let entry = entries
+            .next()
+            .with_context(|| format!("This run has no {name} project."))?;
+        ensure!(
+            entries.next().is_none(),
+            "This run has multiple {name} projects. Use a project with just one."
+        );
+        let origin = report["products"][entry.key()]
+            .as_str()
+            .with_context(|| format!("{name} is not running in this project."))?;
+        ensure!(
+            products::is_loopback_run_issuer(origin),
+            "The {name} URL must be a loopback HTTP origin."
+        );
+        let runtime_config = report["runtimeConfigs"][entry.key()]
+            .as_str()
+            .context("The run has no runtime configuration for this project.")?;
+        let runtime_config = Path::new(runtime_config)
+            .canonicalize()
+            .context("The project's runtime configuration is unavailable.")?;
+        ensure!(
+            runtime_config.starts_with(root.canonicalize()?) && runtime_config.is_file(),
+            "The runtime configuration must be a file in this run."
+        );
+
+        let person = input.plan.people.get(alias).context(
+            "The test person is not in this run's plan. Choose a name from people in dev.yaml.",
+        )?;
+        let grant = person
+            .grant_for(entry)
+            .context("The test person has no grant for this project.")?;
+        ensure!(
+            grant.additional_profiles.is_empty(),
+            "The test person has multiple profiles. Choose someone with one profile for this project."
+        );
+        ensure!(
+            product != Product::Breg || input.breg_authority_for(entry).is_some(),
+            "The run is missing its BReg authority."
+        );
+        let token = Issuer::load(&root)?.token_for_project(
+            &input,
+            person,
+            entry,
+            issuer::token_expiry(expires, clock()?),
+        )?;
+        Ok(Self {
+            origin: origin.to_owned(),
+            runtime_config,
+            profile: grant.profile.clone(),
+            token,
+        })
+    }
+}
+
 /// The refusal for a test person the run's plan does not name.
 fn unknown_person<V>(person: &str, people: &BTreeMap<String, V>) -> anyhow::Error {
     let names: Vec<_> = people.keys().map(String::as_str).collect();
@@ -2997,12 +3096,7 @@ fn token(run_id: &str, person: &str) -> Result<Value> {
     token_from_report(&root, run_id, person, &report)
 }
 
-fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) -> Result<Value> {
-    ensure!(
-        report["status"] == "ready",
-        "development run {run_id} is not ready"
-    );
-    let input = read_run_input(root)?;
+fn check_person_issuance(input: &RunInput, person: &str) -> Result<()> {
     ensure!(
         input.plan.jwks_uri().is_none(),
         "This run uses an external issuer. Obtain tokens from that issuer."
@@ -3016,6 +3110,16 @@ fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) ->
             .is_none_or(|binding| binding.identity != person),
         "The Evidence source identity obtains its token through the run-local token endpoint."
     );
+    Ok(())
+}
+
+fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) -> Result<Value> {
+    ensure!(
+        report["status"] == "ready",
+        "development run {run_id} is not ready"
+    );
+    let input = read_run_input(root)?;
+    check_person_issuance(&input, person)?;
     let signer = Issuer::load(root)?;
     let run_expires = report["expires_at"]
         .as_u64()
@@ -4830,6 +4934,205 @@ mod tests {
         }
         File::create(state.join("5".repeat(32))).unwrap();
         (project, state, locks)
+    }
+
+    #[test]
+    fn local_identity_requires_one_live_run_and_explains_recovery() {
+        for (count, recovery) in [(0, "rstack dev start"), (2, "rstack dev stop RUN_ID")] {
+            let scratch = tempfile::tempdir().unwrap();
+            let (project, state, _locks) = project_runs(scratch.path(), count);
+            let error = LocalIdentity::at(&project, &state, Product::Breg, "editor")
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains(recovery), "{error}");
+        }
+    }
+
+    fn local_product_report(root: &Path, key: &str, runtime: &str) -> Value {
+        let path = root.join(runtime);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_private(&path, b"fixture: true").unwrap();
+        json!({
+            "run_id": "1".repeat(32), "status": "ready", "expires_at": clock().unwrap() + 300,
+            "products": {(key): "http://127.0.0.1:42000"},
+            "runtimeConfigs": {(key): path}
+        })
+    }
+
+    #[test]
+    fn local_identity_uses_the_captured_grant_and_run_expiry_without_header_files() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (project, state, _locks) = project_runs(scratch.path(), 1);
+        let root = state.join("1".repeat(32));
+        Issuer::create(&root).unwrap();
+        let mut input = read_run_input(&root).unwrap();
+        input.authored_digests = Some(serde_json::from_value(json!({"dev": "fixture"})).unwrap());
+        let editor = |zone: &str| {
+            json!({
+                "subject": zone, "client": "directory-editor",
+                "grants": {"breg": {"profile": "directory-editor", "scopes": ["read"],
+                    "claims": {"jurisdiction": zone}}}
+            })
+        };
+        input.plan.people = serde_json::from_value(json!({
+            "editor": editor("zone-a"), "foreign-editor": editor("zone-b")
+        }))
+        .unwrap();
+        let select = |input: &RunInput, alias: &str, runtime: &str| {
+            let entry = &input.plan.products[0];
+            let report = local_product_report(&root, entry.key(), runtime);
+            write_private(&root.join("input.json"), &capture_input(input).unwrap()).unwrap();
+            write_private(&root.join(REPORT), &capture_report(&report).unwrap()).unwrap();
+            let identity =
+                LocalIdentity::at(&project.join("../project"), &state, entry.product, alias)
+                    .unwrap();
+            assert_eq!(identity.origin, "http://127.0.0.1:42000");
+            assert_eq!(
+                identity.runtime_config,
+                root.join(runtime).canonicalize().unwrap()
+            );
+            assert_eq!(
+                identity.profile,
+                input.plan.people[alias].grant_for(entry).unwrap().profile
+            );
+            let payload = identity.token.split('.').nth(1).unwrap();
+            let claims: Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+            assert_eq!(claims["iss"], input.plan.issuer);
+            assert_eq!(claims["aud"], entry.audience);
+            assert_eq!(claims["exp"], report["expires_at"]);
+            assert_eq!(claims["sub"], input.plan.people[alias].subject);
+            claims
+        };
+        for (alias, zone) in [("editor", "zone-a"), ("foreign-editor", "zone-b")] {
+            let claims = select(&input, alias, "breg-runtime.yaml");
+            assert_eq!(claims["jurisdiction"], zone);
+            assert_eq!(claims["scope"], "read");
+        }
+
+        input.plan.issuer = "http://127.0.0.1:41000".to_owned();
+        input.plan.products = serde_json::from_value(json!([
+            {"product": "evidence", "project": ".", "audience": "urn:dev:evidence"}
+        ]))
+        .unwrap();
+        input.plan.people = serde_json::from_value(json!({"caller": {
+            "subject": "service", "client": "example-caller",
+            "grants": {"evidence": {"profile": "standalone-service", "scopes": [],
+                "claims": {"evidence_audience": "urn:dev:app", "evidence_tags": ["requester"]}}}
+        }}))
+        .unwrap();
+        let claims = select(&input, "caller", "evidence-candidate/runtime.yaml");
+        assert_eq!(claims["evidence_audience"], "urn:dev:app");
+        assert_eq!(claims["evidence_tags"], json!(["requester"]));
+        let id = registry_platform_yaml::LocalId::new("proof").unwrap();
+        input.plan.products[0].id = Some(id.clone());
+        let caller = input.plan.people.get_mut("caller").unwrap();
+        caller
+            .project_grants
+            .insert(id, caller.grants.remove(&Product::Evidence).unwrap());
+        select(
+            &input,
+            "caller",
+            "project-proof/evidence-candidate/runtime.yaml",
+        );
+        assert!(!fs::read_dir(&root).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("headers-")));
+    }
+
+    #[test]
+    fn local_identity_requires_a_ready_product_and_its_own_loopback_runtime() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (project, state, _locks) = project_runs(scratch.path(), 1);
+        let root = state.join("1".repeat(32));
+        let report = local_product_report(&root, "breg", "breg-runtime.yaml");
+        for (field, value, reason) in [
+            ("run_id", json!("2".repeat(32)), "does not match"),
+            ("status", json!("stopping"), "not ready"),
+            ("expires_at", json!(clock().unwrap()), "not ready"),
+            ("expires_at", Value::Null, "expiry"),
+            ("products", json!({}), "not running"),
+            (
+                "products",
+                json!({"breg": "https://remote.invalid"}),
+                "loopback",
+            ),
+            ("runtimeConfigs", json!({}), "runtime"),
+            (
+                "runtimeConfigs",
+                json!({"breg": root.join("absent")}),
+                "runtime",
+            ),
+            (
+                "runtimeConfigs",
+                json!({"breg": state.join("2".repeat(32)).join("input.json")}),
+                "runtime",
+            ),
+        ] {
+            let mut changed = report.clone();
+            changed[field] = value;
+            write_private(&root.join(REPORT), &capture_report(&changed).unwrap()).unwrap();
+            let error = LocalIdentity::at(&project, &state, Product::Breg, "operator")
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains(reason), "{field}: {error}");
+        }
+    }
+
+    #[test]
+    fn local_identity_refuses_substitution_and_ambiguous_authority_before_signing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (project, state, _locks) = project_runs(scratch.path(), 1);
+        let root = state.join("1".repeat(32));
+        let mut report = local_product_report(&root, "breg", "breg-runtime.yaml");
+        write_private(&root.join(REPORT), &capture_report(&report).unwrap()).unwrap();
+        let input: Value =
+            read_json(&root.join("input.json"), MAXIMUM_CAPTURED_INPUT_BYTES).unwrap();
+        let refuse = |input: &Value, product, alias, reason: &str| {
+            write_private(&root.join("input.json"), input.to_string().as_bytes()).unwrap();
+            let error = LocalIdentity::at(&project, &state, product, alias)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains(reason), "{reason}: {error}");
+        };
+        refuse(&input, Product::Evidence, "operator", "no evidence");
+        refuse(&input, Product::Breg, "operator-client", "not in");
+
+        let mut changed = input.clone();
+        changed["issuer_only"] = json!(true);
+        refuse(&changed, Product::Breg, "operator", "issuer-only");
+        changed = input.clone();
+        changed["breg_authority"] = Value::Null;
+        refuse(&changed, Product::Breg, "operator", "BReg authority");
+        changed = input.clone();
+        changed["plan"]["externalJwksUri"] = json!("http://127.0.0.1:41000/keys");
+        refuse(&changed, Product::Breg, "operator", "external issuer");
+        changed = input.clone();
+        changed["plan"]["bindings"]["evidenceSource"] = json!({
+            "connection": "registry", "identity": "operator"
+        });
+        refuse(&changed, Product::Breg, "operator", "source identity");
+
+        changed = input.clone();
+        changed["plan"]["people"]["operator"]["grants"]["breg"]["additional_profiles"] =
+            json!(["other"]);
+        refuse(&changed, Product::Breg, "operator", "multiple profiles");
+        changed["plan"]["people"]["operator"]["grants"] = json!({});
+        refuse(&changed, Product::Breg, "operator", "no grant");
+
+        report["products"]["second"] = json!("http://127.0.0.1:42001");
+        report["runtimeConfigs"]["second"] = report["runtimeConfigs"]["breg"].clone();
+        write_private(&root.join(REPORT), &capture_report(&report).unwrap()).unwrap();
+        changed = input;
+        changed["plan"]["products"] = json!([
+            {"id": "breg", "product": "breg", "project": ".", "audience": "registry"},
+            {"id": "second", "product": "breg", "project": "second", "audience": "other"}
+        ]);
+        refuse(&changed, Product::Breg, "operator", "multiple breg");
     }
 
     #[test]
