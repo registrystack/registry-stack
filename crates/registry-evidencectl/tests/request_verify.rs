@@ -7,7 +7,7 @@ use std::{
     process::{Command, Output},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
 };
@@ -16,7 +16,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -163,6 +163,119 @@ fn ask_without_a_local_run_reports_recovery_and_leaves_the_saved_connection_alon
             assert!(!lower.contains(forbidden));
         }
     }
+}
+
+#[test]
+fn ask_verifies_each_local_answer() {
+    let fixture = Fixture::new();
+    let _lock = fixture.local_run();
+    for (definition, subject, purpose, value) in [
+        ("adult-status", "adult", "age-check", "yes"),
+        ("adult-status", "minor", "age-check", "no"),
+        ("residence-region", "adult", "residence-check", "north"),
+    ] {
+        let output = fixture.ask(definition, subject, false);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let text = String::from_utf8(output.stdout).unwrap().to_lowercase();
+        for expected in [purpose, value, "verified", "signature", "request binding"] {
+            assert!(text.contains(expected), "missing {expected}");
+        }
+    }
+    let explicit = fixture.ask("adult-status", "person:person_id=minor", true);
+    assert!(explicit.status.success());
+    assert!(explicit.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&explicit.stdout).unwrap();
+    assert_eq!(report["command"], "ask");
+    assert_eq!(report["status"], "complete");
+    assert_eq!(report["outcome"], "verified");
+    assert_eq!(report["purpose"], "age-check");
+    assert_eq!(report["value"], false);
+    let args = fs::read_to_string(fixture.evidence.with_extension("prepare.args")).unwrap();
+    assert!(!args
+        .lines()
+        .any(|arg| arg.starts_with("eyJ") || arg == "minor"));
+    let args: Vec<_> = args.lines().collect();
+    assert!(Path::new(args[2]).starts_with(
+        fixture
+            ._temporary
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("state")
+    ));
+    assert!(!Path::new(args[4]).exists());
+    assert_eq!(&args[5..], ["--posture", "development"]);
+    assert!(!fixture.root.join(".evidence/requests").exists());
+}
+
+#[test]
+fn ask_keeps_refusals_distinct_and_withholds_unverified_answers() {
+    let fixture = Fixture::new();
+    let _lock = fixture.local_run();
+    let mut unavailable = None;
+    for (subject, cause, outcome) in [
+        ("missing", "unavailable", "not-available"),
+        ("ambiguous", "unavailable", "not-available"),
+        ("denied", "denied", "denied"),
+        ("tampered", "verification", "verification"),
+        ("replay", "verification", "verification"),
+        ("wrong-binding", "verification", "verification"),
+        ("wrong-audience", "verification", "verification"),
+    ] {
+        for json in [false, true] {
+            let output = fixture.ask("adult-status", subject, json);
+            assert_eq!(output.status.code(), Some(1));
+            let message = if json {
+                assert!(output.stderr.is_empty());
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["ok"], false);
+                assert_eq!(report["outcome"], outcome);
+                assert_eq!(report["purpose"], "age-check");
+                assert!(report.get("value").is_none() && report.get("answer").is_none());
+                report["diagnostics"].to_string()
+            } else {
+                assert!(output.stdout.is_empty());
+                String::from_utf8(output.stderr).unwrap()
+            };
+            assert!(message.contains(cause), "missing {cause}");
+            assert!(!message.contains("yes") && !message.contains("verified no"));
+            if cause == "unavailable" {
+                assert!(message.contains("nothing"));
+                if !json {
+                    assert!(message.contains("age-check"));
+                    assert_eq!(unavailable.get_or_insert(message.clone()), &message);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ask_refuses_to_guess_a_role_or_selector() {
+    let fixture = Fixture::new();
+    let _lock = fixture.local_run();
+    for definition in ["relationship-check", "age-bracket"] {
+        let ambiguous = fixture.ask(definition, "adult", false);
+        assert_eq!(ambiguous.status.code(), Some(1));
+        assert!(ambiguous.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("role:field=value"));
+    }
+}
+
+#[test]
+fn ask_does_not_quote_invalid_run_state() {
+    let fixture = Fixture::new();
+    let _lock = fixture.local_run();
+    let run = fixture._temporary.path().join("state").join("1".repeat(32));
+    private_file(
+        &run.join("input.json"),
+        format!(r#"{{"ttl_seconds":"{TOKEN}"}}"#).as_bytes(),
+        0o600,
+    );
+    let malformed = fixture.ask("adult-status", "adult", false);
+    assert_eq!(malformed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&malformed.stderr).contains("rstack dev status"));
 }
 
 #[test]
@@ -1159,10 +1272,13 @@ struct EvidenceServerState {
     refuse: Arc<AtomicBool>,
     development: Arc<AtomicBool>,
     requests: Arc<AtomicUsize>,
+    signing_key: SigningKey,
+    kid: String,
+    nonces: Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl EvidenceServer {
-    fn start() -> Self {
+    fn start(signing_key: SigningKey, kid: String) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("Evidence listener");
         listener
             .set_nonblocking(true)
@@ -1175,6 +1291,9 @@ impl EvidenceServer {
         let development = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(AtomicUsize::new(0));
         let state = EvidenceServerState {
+            signing_key,
+            kid,
+            nonces: Default::default(),
             refuse: Arc::clone(&refuse),
             development: Arc::clone(&development),
             requests: Arc::clone(&requests),
@@ -1190,6 +1309,7 @@ impl EvidenceServer {
                         .expect("async Evidence listener");
                     let app = Router::new()
                         .route("/v1/evidence-definitions", get(test_definitions))
+                        .route("/v1/evidence", post(test_assertion))
                         .with_state(state);
                     axum::serve(listener, app)
                         .with_graceful_shutdown(async {
@@ -1227,21 +1347,84 @@ async fn test_definitions(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let expected = format!("Bearer {TOKEN}");
-    if headers
+    let header = headers
         .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        != Some(expected.as_str())
-    {
+        .and_then(|value| value.to_str().ok());
+    let local = state.development.load(Ordering::Relaxed)
+        && header.is_some_and(|s| s.starts_with("Bearer eyJ"));
+    if header != Some(expected.as_str()) && !local {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let mut response =
-        ([("traceparent", TRACEPARENT)], Json(definitions_document())).into_response();
+    let mut definitions = definitions_document();
+    if local {
+        let entry = definitions["definitions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["handle"] == "age-bracket")
+            .unwrap();
+        entry["channel"] = json!("source");
+        let mut subjects = entry["subjects"].clone();
+        subjects[0]["selector"]["profile"] = json!("another-profile");
+        entry["alternatives"] = json!([{
+            "channel": "holder-presented", "subjects": subjects, "responseFormats": ["signed-jws"]
+        }]);
+    }
+    let mut response = ([("traceparent", TRACEPARENT)], Json(definitions)).into_response();
     if state.development.load(Ordering::Relaxed) {
         response
             .headers_mut()
             .insert("registry-posture", "development".parse().unwrap());
     }
     response
+}
+
+async fn test_assertion(
+    State(state): State<EvidenceServerState>,
+    headers: HeaderMap,
+    Json(mut request): Json<Value>,
+) -> impl IntoResponse {
+    assert!(headers["authorization"]
+        .to_str()
+        .unwrap()
+        .starts_with("Bearer eyJ"));
+    let nonce = request["requestNonce"].as_str().unwrap().to_owned();
+    assert!(state.nonces.lock().unwrap().insert(nonce));
+    let subject = request["subjects"][0]["selector"]["values"]["person_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let trace = ("traceparent", TRACEPARENT);
+    if matches!(subject.as_str(), "missing" | "ambiguous" | "denied") {
+        let (status, code) = if subject == "denied" {
+            (StatusCode::FORBIDDEN, "evidence.denied")
+        } else {
+            (StatusCode::UNPROCESSABLE_ENTITY, "evidence.unavailable")
+        };
+        let problem = json!({
+            "type": format!("https://id.registrystack.org/problems/registry-evidence/{}", code.replace('.', "/")),
+            "status": status.as_u16(), "code": code, "title": "private-detail",
+            "detail": "private-detail", "traceId": &TRACEPARENT[3..35],
+        });
+        return (
+            status,
+            [trace, ("content-type", "application/problem+json")],
+            Json(problem),
+        )
+            .into_response();
+    }
+    if subject == "replay" {
+        request["requestNonce"] = json!(URL_SAFE_NO_PAD.encode([1u8; 32]));
+    }
+    let mut signed = Fixture::signed_response(&request, &state.signing_key, &state.kid);
+    if subject == "tampered" {
+        signed["signature"] = json!(URL_SAFE_NO_PAD.encode([0u8; 64]));
+    }
+    (
+        [trace, ("content-type", "application/jose+json")],
+        Json(signed),
+    )
+        .into_response()
 }
 
 impl Drop for EvidenceServer {
@@ -1301,6 +1484,12 @@ fn definitions_document() -> Value {
                 ("is_adult", json!({"type": "boolean"})),
             ),
             definition(
+                "residence-region",
+                "residence-check",
+                vec![("person", "local-subject-residence-region-v1", "person_id")],
+                ("region", json!({"type": "string"})),
+            ),
+            definition(
                 "age-bracket",
                 "service-path-selection",
                 vec![("person", "local-subject-age-bracket-v1", "person_id")],
@@ -1344,7 +1533,6 @@ impl Fixture {
         );
         let runtime = temporary.path().join("evidence.yaml");
         private_file(&runtime, b"runtime", 0o400);
-        let server = EvidenceServer::start();
 
         let signing_key = SigningKey::from_slice(&[7_u8; 32]).expect("test signing key");
         let point = signing_key.verifying_key().to_sec1_point(false);
@@ -1358,6 +1546,10 @@ impl Fixture {
         let public = PublicJwk::parse(&serde_json::to_string(&signing_jwk).unwrap())
             .expect("test public JWK");
         signing_jwk["kid"] = Value::String(public.jkt().expect("test key thumbprint"));
+        let server = EvidenceServer::start(
+            signing_key.clone(),
+            signing_jwk["kid"].as_str().unwrap().to_owned(),
+        );
         let evidence = temporary.path().join("evidence-stub");
         executable(
             &evidence,
@@ -1376,6 +1568,80 @@ impl Fixture {
         }
     }
 
+    fn ask(&self, definition: &str, subject: &str, json: bool) -> Output {
+        self.write_procedure(&[definition]);
+        let mut ctl = command();
+        ctl.current_dir(&self.root)
+            .env("RSTACK_DEV_STATE_DIR", self._temporary.path().join("state"))
+            .env("EVIDENCE_BIN", &self.evidence)
+            .args(["ask", definition, "--subject", subject, "--as", "caller"]);
+        if json {
+            ctl.args(["--format", "json"]);
+        }
+        let output = ctl.output().unwrap();
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            for private in [
+                TOKEN,
+                "Bearer",
+                "eyJ",
+                "person_id",
+                BINDING,
+                "birth_date",
+                "private-detail",
+            ] {
+                assert!(!text.contains(private));
+            }
+        }
+        output
+    }
+
+    fn local_run(&self) -> fs::File {
+        self.server.development.store(true, Ordering::Relaxed);
+        let state = self._temporary.path().join("state");
+        let id = "1".repeat(32);
+        let run = state.join(&id);
+        private_directory(&state);
+        private_directory(&run);
+        let lock = fs::File::create(run.join("worker.lock")).unwrap();
+        lock.lock().unwrap();
+        let key = registry_platform_crypto::generate_private_jwk(
+            registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+        )
+        .unwrap();
+        let mut jwk = serde_json::to_value(key.public()).unwrap();
+        jwk["d"] = json!(key.d);
+        private_file(
+            &run.join("issuer-key"),
+            &serde_json::to_vec(&jwk).unwrap(),
+            0o600,
+        );
+        let runtime = run.join("runtime.yaml");
+        private_file(&runtime, b"runtime", 0o600);
+        let input = json!({
+            "run_id": id, "project": self.root.canonicalize().unwrap(), "ttl_seconds": 300,
+            "plan": {
+                "issuer": self.server.origin,
+                "products": [{"product":"evidence","project":".","audience":"urn:dev:evidence"}],
+                "people": {"caller": {
+                    "subject": "service", "client": "example-caller",
+                    "grants": {"evidence": {"profile": "standalone-service", "scopes": [],
+                        "claims": {"evidence_audience": "urn:registrystack:evidence:local:caller"}}}
+                }},
+                "journeyFile": "dev-journeys.yaml"
+            },
+            "schema_people": [], "casework_principals": {}, "binaries": {}
+        });
+        let report = json!({
+            "run_id": id, "status": "ready", "expires_at": Utc::now().timestamp() + 300,
+            "products": {"evidence": self.server.origin}, "runtimeConfigs": {"evidence": runtime}
+        });
+        for (name, value) in [("input.json", input), ("report.json", report)] {
+            private_file(&run.join(name), &serde_json::to_vec(&value).unwrap(), 0o600);
+        }
+        lock
+    }
+
     fn write_procedure(&self, inputs: &[&str]) {
         let question = inputs[0];
         let (requirement, purpose, evidence_type, outputs, roles) = match question {
@@ -1387,6 +1653,18 @@ impl Fixture {
                     "handle": "is_adult",
                     "concept": "urn:registrystack:evidence:local:concept:adult-status:is_adult",
                     "form": {"type": "boolean"},
+                    "required": true
+                }]),
+                vec!["person"],
+            ),
+            "residence-region" => (
+                "urn:registrystack:evidence:local:requirement:residence-region",
+                "residence-check",
+                "urn:registrystack:evidence:local:evidence-type:residence-region",
+                json!([{
+                    "handle": "region",
+                    "concept": "urn:registrystack:evidence:local:concept:residence-region:region",
+                    "form": {"type": "string"},
                     "required": true
                 }]),
                 vec!["person"],
@@ -1525,50 +1803,11 @@ impl Fixture {
             .unwrap(),
         )
         .unwrap();
-        let issued_at = Utc::now() - Duration::seconds(5);
-        let payload = json!({
-            "schema": "registry.assertion-evidence/v1",
-            "assuranceProfile": "local",
-            "subjectBinding": "audience-scoped",
-            "channel": "source",
-            "requestNonce": request["requestNonce"],
-            "id": "urn:registrystack:evidence:local:assertion:00000000-0000-4000-8000-000000000001",
-            "type": "Evidence",
-            "supportsRequirement": "urn:registrystack:evidence:local:requirement:adult-status",
-            "isConformantTo": "urn:registrystack:evidence:local:evidence-type:adult-status",
-            "issuedBy": "urn:registrystack:evidence:local:issuer",
-            "providedBy": "urn:registrystack:evidence:local:provider",
-            "issuedAt": issued_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-            "observedAt": issued_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-            "validUntil": (issued_at + Duration::seconds(300)).to_rfc3339_opts(SecondsFormat::Secs, true),
-            "purpose": "age-check",
-            "audience": "urn:registrystack:evidence:local:caller",
-            "configurationRevision": format!("sha256:{}", "0".repeat(64)),
-            "subjects": [{"role": "person", "binding": BINDING}],
-            "supportedValues": [{
-                "providesValueFor": "urn:registrystack:evidence:local:concept:adult-status:is_adult",
-                "value": true
-            }]
-        });
-        let kid = self.signing_jwk["kid"].as_str().unwrap();
-        let protected = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&json!({
-                "alg": "ES256",
-                "kid": kid,
-                "typ": "evidence+jws",
-                "cty": "application/evidence+json"
-            }))
-            .unwrap(),
+        let jws = Self::signed_response(
+            &request,
+            &self.signing_key,
+            self.signing_jwk["kid"].as_str().unwrap(),
         );
-        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
-        let signature: Signature = self
-            .signing_key
-            .sign(format!("{protected}.{payload}").as_bytes());
-        let jws = json!({
-            "protected": protected,
-            "payload": payload,
-            "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes())
-        });
         fs::write(
             self.root.join("assertion.jws.json"),
             serde_json::to_vec(&jws).unwrap(),
@@ -1579,6 +1818,68 @@ impl Fixture {
             fs::Permissions::from_mode(0o644),
         )
         .unwrap();
+    }
+
+    fn signed_response(request: &Value, signing_key: &SigningKey, kid: &str) -> Value {
+        let issued_at = Utc::now() - Duration::seconds(5);
+        let subject = &request["subjects"][0]["selector"]["values"]["person_id"];
+        let definitions = definitions_document();
+        let definition = definitions["definitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["requirement"] == request["requirement"])
+            .unwrap();
+        let binding = if subject == "wrong-binding" {
+            "urn:evidence:subject:v1_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
+        } else {
+            BINDING
+        };
+        let value = if definition["handle"] == "residence-region" {
+            json!("north")
+        } else {
+            json!(subject != "minor")
+        };
+        let payload = json!({
+            "schema": "registry.assertion-evidence/v1",
+            "assuranceProfile": "local",
+            "subjectBinding": "audience-scoped",
+            "channel": "source",
+            "requestNonce": request["requestNonce"],
+            "id": "urn:registrystack:evidence:local:assertion:00000000-0000-4000-8000-000000000001",
+            "type": "Evidence",
+            "supportsRequirement": definition["requirement"],
+            "isConformantTo": definition["evidenceType"],
+            "issuedBy": "urn:registrystack:evidence:local:issuer",
+            "providedBy": "urn:registrystack:evidence:local:provider",
+            "issuedAt": issued_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+            "observedAt": issued_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+            "validUntil": (issued_at + Duration::seconds(300)).to_rfc3339_opts(SecondsFormat::Secs, true),
+            "purpose": definition["purpose"],
+            "audience": if subject == "wrong-audience" { "urn:other" } else { "urn:registrystack:evidence:local:caller" },
+            "configurationRevision": format!("sha256:{}", "0".repeat(64)),
+            "subjects": [{"role": "person", "binding": binding}],
+            "supportedValues": [{
+                "providesValueFor": definition["concepts"][0]["concept"],
+                "value": value
+            }]
+        });
+        let protected = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&json!({
+                "alg": "ES256",
+                "kid": kid,
+                "typ": "evidence+jws",
+                "cty": "application/evidence+json"
+            }))
+            .unwrap(),
+        );
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
+        let signature: Signature = signing_key.sign(format!("{protected}.{payload}").as_bytes());
+        json!({
+            "protected": protected,
+            "payload": payload,
+            "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes())
+        })
     }
 
     fn verify(&self, output: &str) -> Output {

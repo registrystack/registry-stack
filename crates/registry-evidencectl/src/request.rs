@@ -3,7 +3,8 @@
 //! The Evidence runtime supplies trusted local relying-procedure metadata and
 //! exact pinned subject bindings without making an authorization decision. The
 //! relying-party client owns the request, nonce, and retained verification
-//! context. The caller supplies the Evidence URL and an owner-only header file
+//! context. `ask` uses the run's identity and verifies in memory. For
+//! `request prepare`, the caller supplies the Evidence URL and an owner-only header file
 //! holding the bearer, such as the one `rstack dev token` writes. The same
 //! bearer is read once to discover the requester's definitions and is retained
 //! for the tutorial's curl.
@@ -23,15 +24,16 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 use registry_evidence_client::{
     AssuranceProfile, AudienceScopedRequest, EvidenceClient, EvidenceClientConfig,
-    EvidenceDefinition, EvidenceRequestSpec, EvidenceResponseFormat, ExpectedOutputDocument,
-    ExpectedSubjectDocument, JwksDocument, NonVerifyingEvidenceClient, SelectorValue,
-    SelectorValueOrigin, StaticToken, SubjectExpectations, SubjectRequest,
+    EvidenceClientError, EvidenceDefinition, EvidenceDefinitionsDocument, EvidenceRequestSpec,
+    EvidenceResponseFormat, ExpectedOutputDocument, ExpectedSubjectDocument, JwksDocument,
+    NonVerifyingEvidenceClient, PreparedEvidenceRequest, SelectorValue, SelectorValueOrigin,
+    StaticToken, SubjectExpectations, SubjectRequest,
 };
 use registry_platform_crypto::canonicalize_json;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize as _, Zeroizing};
 
-use crate::evidence_binary;
+use crate::{evidence_binary, print_report_with_posture, report, OutputFormat};
 
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 const PRIVATE_FILE_MODE: u32 = 0o600;
@@ -49,6 +51,20 @@ const LOCAL_PROCEDURE_SCHEMA_V1: &str = "registry.evidence.local-relying-procedu
 pub enum RequestCommand {
     /// Prepare the request, authorization header, and verification context.
     Prepare(PrepareArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AskArgs {
+    /// AssertionDefinition ID in this development run.
+    definition: String,
+
+    /// Test subject for a single selector field. Otherwise repeat role:field=value.
+    #[arg(long, required = true)]
+    subject: Vec<String>,
+
+    /// Named local test identity from dev.yaml.
+    #[arg(long = "as", value_name = "PERSON")]
+    person: String,
 }
 
 #[derive(Debug, Args)]
@@ -616,6 +632,235 @@ fn progressive_curl_config(
     )))
 }
 
+struct LocalSession {
+    evidence_origin: url::Url,
+    token_provider: Arc<StaticToken>,
+    declared: registry_platform_config::DeclaredPosture,
+    runtime_threads: tokio::runtime::Runtime,
+    catalog: EvidenceDefinitionsDocument,
+}
+
+impl LocalSession {
+    fn discover(
+        evidence_origin: url::Url,
+        token: StaticToken,
+        declared: registry_platform_config::DeclaredPosture,
+    ) -> Result<Self> {
+        let token_provider = Arc::new(token);
+        let runtime_threads = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("failed to start the Evidence discovery runtime")?;
+        let peer_policy = crate::evidence_peer_policy(declared.posture);
+        let catalog = {
+            let discovery =
+                NonVerifyingEvidenceClient::new(EvidenceClientConfig::without_verification(
+                    evidence_origin.clone(),
+                    token_provider.clone(),
+                    peer_policy,
+                ))
+                .context("the Evidence discovery client is invalid")?;
+            runtime_threads
+                .block_on(discovery.discover())
+                .context("Evidence definition discovery failed")?
+        };
+        catalog
+            .validate_for_request()
+            .context("Evidence published an invalid definitions document")?;
+        Ok(Self {
+            evidence_origin,
+            token_provider,
+            declared,
+            runtime_threads,
+            catalog,
+        })
+    }
+
+    fn prepare(
+        &self,
+        definition: &DefinitionShape,
+        subjects: &[ValidatedSubject<'_>],
+        format: PreparedResponseFormat,
+        evidence: &Path,
+        runtime: &Path,
+        staging: &StagingDirectory,
+    ) -> Result<(EvidenceClient, PreparedEvidenceRequest)> {
+        let audience = self.catalog.audience.as_str();
+        let procedure_input = local_procedure_input(definition, subjects, audience, format);
+        let procedure_input_path = staging.path().join("procedure-input.json");
+        let procedure_input = canonicalize_json(&serde_json::to_value(procedure_input)?)
+            .context("failed to serialize the local relying procedure input")?;
+        write_private_bytes(&procedure_input_path, &procedure_input)?;
+        let procedure = prepare_local_relying_procedure(
+            evidence,
+            runtime,
+            &procedure_input_path,
+            self.declared,
+        )?;
+        fs::remove_file(&procedure_input_path)
+            .context("failed to remove the private relying procedure input")?;
+        validate_local_relying_procedure(&procedure, definition, audience, format)?;
+
+        let client_config = EvidenceClientConfig::new(
+            self.evidence_origin.clone(),
+            self.token_provider.clone(),
+            procedure.trusted_jwks.clone(),
+            procedure.revoked_key_ids.clone(),
+            crate::evidence_peer_policy(self.declared.posture),
+        );
+        let evidence_client =
+            EvidenceClient::new(client_config).context("the local Evidence client is invalid")?;
+        let spec = evidence_request_spec(procedure, subjects);
+        let prepared = evidence_client
+            .prepare(spec)
+            .context("Evidence request preparation failed")?;
+        Ok((evidence_client, prepared))
+    }
+}
+
+pub(crate) fn ask(
+    args: AskArgs,
+    format: OutputFormat,
+    declared: registry_platform_config::DeclaredPosture,
+) -> Result<ExitCode> {
+    let identity = registry_rstack_dev::LocalIdentity::evidence(&args.person).map_err(|error| {
+        // A decoding error can quote private values from the captured run.
+        if error.is::<serde_json::Error>() {
+            anyhow!("Cannot read this development run. Check rstack dev status .")
+        } else {
+            anyhow!("{error}")
+        }
+    })?;
+    let session = LocalSession::discover(
+        url::Url::parse(&identity.origin)?,
+        StaticToken::new(identity.token.as_str())?,
+        declared,
+    )?;
+    let published = session
+        .catalog
+        .definitions
+        .iter()
+        .find(|entry| entry.handle == args.definition)
+        .context(
+            "Check the definition and --as identity. This caller cannot see that definition.",
+        )?;
+    if !published.alternatives.is_empty() && args.subject.iter().any(|input| !input.contains('=')) {
+        bail!("Multiple selectors are available. Use --subject role:field=value for each field.");
+    }
+    let definition = DefinitionShape::from_discovery(published)?;
+    let inputs = ask_inputs(&definition, &args.subject)?;
+    let subjects = validate_subjects(&definition, inputs)?;
+    let evidence = evidence_binary::resolve(None)?;
+    let (client, prepared) = session.prepare(
+        &definition,
+        &subjects,
+        PreparedResponseFormat::SignedJws,
+        &evidence,
+        &identity.runtime_config,
+        &StagingDirectory::create(&std::env::temp_dir())?,
+    )?;
+    let purpose = &definition.purpose;
+    let verified = match session
+        .runtime_threads
+        .block_on(client.request_and_verify(&prepared))
+    {
+        Ok(verified) => verified,
+        Err(error) => return ask_refusal(error, purpose, format, declared),
+    };
+    let value = match verified.evidence().supported_values.as_slice() {
+        [answer] => serde_json::to_value(&answer.value)?,
+        answers => serde_json::to_value(answers)?,
+    };
+    match format {
+        OutputFormat::Human => {
+            let answer = match &value {
+                serde_json::Value::Bool(true) => "yes".to_owned(),
+                serde_json::Value::Bool(false) => "no".to_owned(),
+                _ => value.to_string(),
+            };
+            println!(
+                "Purpose: {purpose}\nSignature and request binding verified.\nAnswer: {answer}"
+            );
+        }
+        OutputFormat::Json => print_report_with_posture(
+            &report::success(
+                "ask",
+                "verified",
+                serde_json::json!({"purpose": purpose, "value": value}),
+            ),
+            Some(declared),
+        ),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn ask_refusal(
+    error: EvidenceClientError,
+    purpose: &str,
+    format: OutputFormat,
+    declared: registry_platform_config::DeclaredPosture,
+) -> Result<ExitCode> {
+    let (message, action) = match error {
+        EvidenceClientError::NotAvailable { .. }
+        | EvidenceClientError::NotAvailableStatus { .. } => (
+            "Evidence unavailable. This says nothing about the subject.",
+            "Check the test subject before asking again.",
+        ),
+        EvidenceClientError::Denied { .. } => (
+            "Evidence denied the request.",
+            "Check the selected test identity and its grants.",
+        ),
+        EvidenceClientError::Verification(_) => (
+            "Evidence response verification failed.",
+            "Check the development run and its signing configuration.",
+        ),
+        _ => return Err(error.into()),
+    };
+    match format {
+        OutputFormat::Human => eprintln!("Purpose: {purpose}\n{message} {action}"),
+        OutputFormat::Json => print_report_with_posture(
+            &report::refused(
+                "ask",
+                error.kind(),
+                serde_json::json!({
+                    "purpose": purpose,
+                    "diagnostics": [{
+                        "severity": "error", "code": "evidencectl.domain-refusal",
+                        "artifact": "ask", "path": "$", "message": message,
+                        "suggestedAction": action,
+                    }],
+                }),
+            ),
+            Some(declared),
+        ),
+    }
+    Ok(ExitCode::from(report::DOMAIN_REFUSAL_EXIT))
+}
+
+fn ask_inputs(definition: &DefinitionShape, arguments: &[String]) -> Result<Vec<SubjectInput>> {
+    if arguments.len() != 1 || arguments[0].contains('=') {
+        return arguments
+            .iter()
+            .map(|input| parse_subject_argument(input, definition))
+            .collect();
+    }
+    let [subject] = definition.subjects.as_slice() else {
+        bail!("Use --subject role:field=value for each subject field.");
+    };
+    let [selector] = subject.selectors.as_slice() else {
+        bail!("Use --subject role@profile:field=value to select a profile.");
+    };
+    let [field] = selector.fields.as_slice() else {
+        bail!("Use --subject role:field=value for each subject field.");
+    };
+    Ok(vec![SubjectInput {
+        role: subject.role.clone(),
+        profile: None,
+        field: field.clone(),
+        value: ProgressiveSelectorValue::String(arguments[0].clone()),
+    }])
+}
+
 fn prepare_local(
     args: PrepareArgs,
     declared: registry_platform_config::DeclaredPosture,
@@ -633,36 +878,15 @@ fn prepare_local(
     let evidence_origin =
         url::Url::parse(evidence_url).context("--evidence-url is not a valid URL")?;
     let token = read_bearer_header(header)?;
-    let token_provider = Arc::new(
-        StaticToken::new(token.as_str().to_owned())
-            .context("the header file holds an unusable token")?,
-    );
-    let runtime_threads = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("failed to start the Evidence discovery runtime")?;
-    let peer_policy = crate::evidence_peer_policy(declared.posture);
-    let catalog = {
-        let discovery =
-            NonVerifyingEvidenceClient::new(EvidenceClientConfig::without_verification(
-                evidence_origin.clone(),
-                token_provider.clone(),
-                peer_policy,
-            ))
-            .context("the Evidence discovery client is invalid")?;
-        runtime_threads
-            .block_on(discovery.discover())
-            .context("Evidence definition discovery failed")?
-    };
-    catalog
-        .validate_for_request()
-        .context("Evidence published an invalid definitions document")?;
-    let definitions = catalog
+    let provider =
+        StaticToken::new(token.as_str()).context("the header file holds an unusable token")?;
+    let session = LocalSession::discover(evidence_origin, provider, declared)?;
+    let definitions = session
+        .catalog
         .definitions
         .iter()
         .map(DefinitionShape::from_discovery)
         .collect::<Result<Vec<_>>>()?;
-    let audience = catalog.audience.as_str();
     let (definition, subjects) = validate_closed_inputs(&definitions, &args)?;
     let evidence = evidence_binary::resolve(args.evidence_bin.as_deref())?;
 
@@ -671,30 +895,14 @@ fn prepare_local(
     require_absent(&destination)?;
     let mut staging = StagingDirectory::create(&requests_root)?;
 
-    let procedure_input = local_procedure_input(definition, &subjects, audience, args.format);
-    let procedure_input_path = staging.path().join("procedure-input.json");
-    let procedure_input = canonicalize_json(&serde_json::to_value(procedure_input)?)
-        .context("failed to serialize the local relying procedure input")?;
-    write_private_bytes(&procedure_input_path, &procedure_input)?;
-    let procedure =
-        prepare_local_relying_procedure(&evidence, runtime, &procedure_input_path, declared)?;
-    fs::remove_file(&procedure_input_path)
-        .context("failed to remove the private relying procedure input")?;
-    validate_local_relying_procedure(&procedure, definition, audience, args.format)?;
-
-    let client_config = EvidenceClientConfig::new(
-        evidence_origin,
-        token_provider,
-        procedure.trusted_jwks.clone(),
-        procedure.revoked_key_ids.clone(),
-        peer_policy,
-    );
-    let evidence_client =
-        EvidenceClient::new(client_config).context("the local Evidence client is invalid")?;
-    let spec = evidence_request_spec(procedure, &subjects);
-    let prepared = evidence_client
-        .prepare(spec)
-        .context("Evidence request preparation failed")?;
+    let (evidence_client, prepared) = session.prepare(
+        definition,
+        &subjects,
+        args.format,
+        &evidence,
+        runtime,
+        &staging,
+    )?;
     let request = prepared
         .request_json()
         .context("Evidence request serialization failed")?;
@@ -792,6 +1000,13 @@ fn validate_closed_inputs<'a>(
         bail!("purpose does not match the published definition");
     }
     let inputs = load_subject_inputs(args, definition)?;
+    Ok((definition, validate_subjects(definition, inputs)?))
+}
+
+fn validate_subjects(
+    definition: &DefinitionShape,
+    inputs: Vec<SubjectInput>,
+) -> Result<Vec<ValidatedSubject<'_>>> {
     let mut grouped: BTreeMap<String, Vec<SubjectInput>> = BTreeMap::new();
     for input in inputs {
         grouped.entry(input.role.clone()).or_default().push(input);
@@ -837,7 +1052,7 @@ fn validate_closed_inputs<'a>(
         subjects.push(subject);
     }
 
-    Ok((definition, subjects))
+    Ok(subjects)
 }
 
 fn load_subject_inputs(
@@ -1360,6 +1575,24 @@ mod tests {
         args.profile = None;
         args.requirement = None;
         args
+    }
+
+    #[test]
+    fn ask_shorthand_requires_one_role_selector_and_field() {
+        let mut definitions = selector_definitions();
+        let definition = &mut definitions[0];
+        let short = ["00123".to_owned()];
+        assert!(ask_inputs(definition, &short).is_err());
+        let explicit = ["record@by-code:code=A".to_owned()];
+        assert!(ask_inputs(definition, &explicit).is_ok());
+        definition.subjects[0].selectors.remove(0);
+        definition.subjects[0].selectors.truncate(1);
+        assert!(ask_inputs(definition, &short).is_err());
+        definition.subjects[0].selectors[0].fields.truncate(1);
+        let inputs = ask_inputs(definition, &short).unwrap();
+        assert!(
+            matches!(&inputs[0].value, ProgressiveSelectorValue::String(value) if value == "00123")
+        );
     }
 
     #[test]

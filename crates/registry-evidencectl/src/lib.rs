@@ -139,6 +139,8 @@ enum Command {
     Artifact(ArtifactCommand),
     /// Operate the optional Evidence wallet-delivery service.
     Oid4vci(oid4vci::Oid4vciArgs),
+    /// Ask a running local Evidence project and verify its signed answer.
+    Ask(request::AskArgs),
     /// Prepare a closed request for the active local project.
     #[command(subcommand)]
     Request(request::RequestCommand),
@@ -644,6 +646,26 @@ fn run_entry() -> ExitCode {
         return ExitCode::from(report::USAGE_EXIT);
     } else {
         match declared_with_production_alias(posture_flag.flatten(), production) {
+            Ok(posture) if matches!(&cli.command, Command::Ask(_)) => {
+                if posture.posture == Posture::Production
+                    && posture.source != PostureSource::Default
+                {
+                    let report = registry_platform_yaml::Report::new(vec![
+                        registry_platform_yaml::Diagnostic::error(
+                            "platform.posture.conflict",
+                            "",
+                            "This command uses an rstack development run",
+                            "Remove the production declaration or declare development.",
+                        ),
+                    ]);
+                    write_report_failure(&command_path, report::USAGE_EXIT, &report, format, None);
+                    return ExitCode::from(report::USAGE_EXIT);
+                }
+                Some(DeclaredPosture {
+                    posture: Posture::Development,
+                    ..posture
+                })
+            }
             Ok(posture) => posture_flag.map(|_| posture),
             Err(error) => {
                 let report = registry_platform_yaml::Report::new(vec![
@@ -886,6 +908,7 @@ fn run_entry() -> ExitCode {
             "Evidence could not run the selected wallet-delivery command.",
             "Install or repair the Evidence wallet-delivery capability and retry.",
         ),
+        Command::Ask(args) => request::ask(args, format, posture),
         Command::Request(command) => request::run(command, declared),
         Command::Verify(args) => verify::run(args),
         Command::Tooling(command) => tooling::run(command, format),
@@ -1899,6 +1922,7 @@ mod tests {
 
     /// Commands that answer `--format json` with a JSON report.
     const JSON_REPORTING_COMMANDS: &[&str] = &[
+        "ask",
         "connection check",
         "init",
         "check",
