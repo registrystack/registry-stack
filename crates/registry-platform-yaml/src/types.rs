@@ -5,7 +5,7 @@
 //! Each type refuses a bad value through [`Invalid`], so the reader reports
 //! it at the node, in its own words, without repeating the value.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::Hash;
 use std::ops::Deref;
@@ -161,6 +161,126 @@ impl DisplayText {
 }
 
 text_newtype!(DisplayText);
+
+/// One untagged text or translations ordered by their original language tags.
+///
+/// Decoding checks the shape. Call [`Self::validate`] before use so the
+/// owning format can place its own diagnostics at the field, tag or text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalizedText {
+    Plain(String),
+    Localized(BTreeMap<String, String>),
+}
+
+/// Locations for a format's diagnostics. No variant carries a text value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalizedTextError<'a> {
+    /// The language count or a text's byte length is outside its bounds.
+    Bounds,
+    /// A malformed language key.
+    Locale(&'a str),
+    /// Both spellings in tag order. Use the later key span for the diagnostic.
+    DuplicateLocale(&'a str, &'a str),
+    /// A prohibited display character in the plain text or a translation.
+    DisplayText(Option<&'a str>),
+}
+
+const MAXIMUM_LOCALIZED_TEXT_BYTES: usize = 256;
+const MAXIMUM_LANGUAGES: usize = 32;
+const MAXIMUM_LANGUAGE_TAG_BYTES: usize = 35;
+
+/// A language subtag of 2 to 8 ASCII letters followed by zero or more
+/// hyphen-separated subtags of 1 to 8 ASCII letters or digits, at most 35 bytes.
+pub fn valid_language_tag(tag: &str) -> bool {
+    tag.len() <= MAXIMUM_LANGUAGE_TAG_BYTES
+        && tag.split('-').enumerate().all(|(index, part)| {
+            if index == 0 {
+                (2..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphabetic())
+            } else {
+                (1..=8).contains(&part.len())
+                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            }
+        })
+}
+
+impl LocalizedText {
+    /// Check 1 to 32 distinct languages and 1 to 256 bytes of display text
+    /// per entry. Language tags compare without case and retain their spelling.
+    pub fn validate(&self) -> Result<(), LocalizedTextError<'_>> {
+        fn check_text<'a>(tag: Option<&'a str>, text: &str) -> Result<(), LocalizedTextError<'a>> {
+            if !(1..=MAXIMUM_LOCALIZED_TEXT_BYTES).contains(&text.len()) {
+                return Err(LocalizedTextError::Bounds);
+            }
+            if text.chars().any(is_refused_display_character) {
+                return Err(LocalizedTextError::DisplayText(tag));
+            }
+            Ok(())
+        }
+
+        match self {
+            Self::Plain(text) => check_text(None, text),
+            Self::Localized(translations) => {
+                if !(1..=MAXIMUM_LANGUAGES).contains(&translations.len()) {
+                    return Err(LocalizedTextError::Bounds);
+                }
+                let mut seen = HashMap::new();
+                for (tag, text) in translations {
+                    if !valid_language_tag(tag) {
+                        return Err(LocalizedTextError::Locale(tag));
+                    }
+                    if let Some(first) = seen.insert(tag.to_ascii_lowercase(), tag.as_str()) {
+                        return Err(LocalizedTextError::DuplicateLocale(first, tag));
+                    }
+                    check_text(Some(tag), text)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Serialize for LocalizedText {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Plain(text) => text.serialize(serializer),
+            Self::Localized(translations) => translations.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LocalizedText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read entries directly. Buffering through a JSON value would silently
+        // replace a repeated key when deserializing outside the YAML reader.
+        struct LocalizedVisitor;
+        impl<'de> Visitor<'de> for LocalizedVisitor {
+            type Value = LocalizedText;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("text or a mapping from language tags to text")
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                Ok(LocalizedText::Plain(text.to_owned()))
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut translations = BTreeMap::new();
+                while let Some((tag, text)) = map.next_entry()? {
+                    if translations.insert(tag, text).is_some() {
+                        return Err(Invalid::expected(
+                            "distinct language tags",
+                            "Write each language once.",
+                        )
+                        .into_error());
+                    }
+                }
+                Ok(LocalizedText::Localized(translations))
+            }
+        }
+        deserializer.deserialize_any(LocalizedVisitor)
+    }
+}
 
 /// Deserialize [`DisplayText`] into a field that retains `String` storage.
 pub fn display_text<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -843,6 +963,35 @@ mod schema {
         }
     }
 
+    impl JsonSchema for LocalizedText {
+        fn schema_name() -> Cow<'static, str> {
+            Cow::Borrowed("LocalizedText")
+        }
+
+        fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+            // JSON Schema counts characters. Validation also checks UTF-8 bytes
+            // and case-insensitive uniqueness of the language tags.
+            let text = json_schema!({
+                "allOf": [generator.subschema_for::<DisplayText>()],
+                "minLength": 1,
+                "maxLength": MAXIMUM_LOCALIZED_TEXT_BYTES,
+                "description": "Display text of 1 to 256 UTF-8 bytes.",
+            });
+            json_schema!({
+                "oneOf": [text, {
+                    "type": "object",
+                    "minProperties": 1,
+                    "maxProperties": MAXIMUM_LANGUAGES,
+                    "propertyNames": {
+                        "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
+                        "maxLength": MAXIMUM_LANGUAGE_TAG_BYTES,
+                    },
+                    "additionalProperties": text,
+                }],
+            })
+        }
+    }
+
     impl JsonSchema for ExternalId {
         fn schema_name() -> Cow<'static, str> {
             Cow::Borrowed("ExternalId")
@@ -962,6 +1111,145 @@ mod schema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localized_text_keeps_untagged_text_and_sorts_original_language_tags() {
+        for (written, expected) in [
+            (r#""A""#, r#""A""#),
+            (
+                r#"{"pt-BR":"Olá","ar":"بالغ"}"#,
+                r#"{"ar":"بالغ","pt-BR":"Olá"}"#,
+            ),
+        ] {
+            let label: LocalizedText = serde_json::from_str(written).unwrap();
+            assert_eq!(label.validate(), Ok(()));
+            assert_eq!(serde_json::to_string(&label).unwrap(), expected);
+        }
+        let error = serde_json::from_str::<LocalizedText>(r#"{"en":"A","en":"B"}"#).unwrap_err();
+        assert!(error
+            .to_string()
+            .starts_with("expected distinct language tags"));
+    }
+
+    #[test]
+    fn localized_text_checks_bytes_and_language_count() {
+        let bounds = Err(LocalizedTextError::Bounds);
+        let maximum = "é".repeat(128);
+        for (text, expected) in [
+            ("", bounds),
+            ("A", Ok(())),
+            (maximum.as_str(), Ok(())),
+            (&format!("{maximum}x"), bounds),
+        ] {
+            for label in [
+                LocalizedText::Plain(text.to_owned()),
+                LocalizedText::Localized(BTreeMap::from([("fr".to_owned(), text.to_owned())])),
+            ] {
+                assert_eq!(label.validate(), expected);
+            }
+        }
+        for (count, expected) in [(0, bounds), (1, Ok(())), (32, Ok(())), (33, bounds)] {
+            let languages = (0..count)
+                .map(|i| (format!("en-{i}"), "A".to_owned()))
+                .collect();
+            let label = LocalizedText::Localized(languages);
+            assert_eq!(label.validate(), expected);
+        }
+    }
+
+    #[test]
+    fn localized_text_identifies_the_offending_language_or_display_value() {
+        use LocalizedTextError::{DisplayText, DuplicateLocale, Locale};
+
+        for tag in [
+            "en",
+            "pt-BR",
+            "zh-Hant-1",
+            "abcdefgh-abcdefgh-abcdefgh-abcdefgh",
+        ] {
+            assert!(valid_language_tag(tag), "{tag}");
+        }
+        for tag in [
+            "",
+            "e",
+            "éé",
+            "en-",
+            "en--GB",
+            "en_AB",
+            "e2",
+            "abcdefghi",
+            "en-123456789",
+            "abcdefgh-abcdefgh-abcdefgh-abcdefg-h",
+        ] {
+            let label =
+                LocalizedText::Localized(BTreeMap::from([(tag.to_owned(), "A".to_owned())]));
+            assert_eq!(label.validate(), Err(Locale(tag)));
+        }
+        let label: LocalizedText = serde_json::from_str(r#"{"pt-br":"A","pt-BR":"B"}"#).unwrap();
+        assert_eq!(label.validate(), Err(DuplicateLocale("pt-BR", "pt-br")));
+        let unsafe_text = "private\u{202e}marker".to_owned();
+        assert_eq!(
+            LocalizedText::Plain(unsafe_text.clone()).validate(),
+            Err(DisplayText(None))
+        );
+        let label = LocalizedText::Localized(BTreeMap::from([("fr".to_owned(), unsafe_text)]));
+        assert_eq!(label.validate(), Err(DisplayText(Some("fr"))));
+    }
+
+    #[test]
+    fn localized_text_preserves_the_reader_position_of_a_non_text_translation() {
+        use crate::{ApiVersion, EnvelopeRule, Expect, FormatSpec, Reader};
+
+        const FORMAT: FormatSpec = FormatSpec {
+            kind: "Example",
+            envelope: EnvelopeRule::ApiVersionKind {
+                api_versions: &[ApiVersion::current("example/v1")],
+                retired_api_versions: &[],
+            },
+            removed_keys: &[],
+        };
+        let bytes = b"apiVersion: example/v1\nkind: Example\nlabel:\n  en: private\n  fr: 123\n";
+        let document = Reader::new("example.yaml")
+            .read(bytes, &Expect::one(&FORMAT))
+            .unwrap();
+        let report = document.decode_at::<LocalizedText>("/label").unwrap_err();
+        let [diagnostic] = report.diagnostics() else {
+            panic!("{report}")
+        };
+        assert_eq!(diagnostic.code, "config.expected-string");
+        assert_eq!(diagnostic.path, "/label/fr");
+        let source = diagnostic.source.as_ref().unwrap();
+        assert_eq!((source.line, source.column), (Some(5), Some(7)));
+        assert!(!report.render_human().contains("123"));
+    }
+
+    #[cfg(feature = "schema")]
+    #[test]
+    fn localized_text_schema_covers_both_forms_and_display_text_rules() {
+        use serde_json::json;
+
+        let schema = serde_json::to_value(schemars::schema_for!(LocalizedText)).unwrap();
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .unwrap();
+        for good in [json!("A"), json!({"pt-BR": "Olá", "en": "A"})] {
+            assert!(validator.is_valid(&good));
+        }
+        for bad in [
+            json!(""),
+            json!({}),
+            json!({"en": ""}),
+            json!({"en": 1}),
+            json!({"pt_BR": "A"}),
+            json!({"abcdefgh-abcdefgh-abcdefgh-abcdefg-h": "A"}),
+            json!("x".repeat(257)),
+            json!({"en": "A\u{202e}"}),
+            json!("A\u{2066}"),
+        ] {
+            assert!(!validator.is_valid(&bad));
+        }
+    }
 
     #[test]
     fn cfg_id_1_local_id_grammar() {
