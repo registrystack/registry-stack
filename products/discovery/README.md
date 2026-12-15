@@ -100,7 +100,10 @@ keep their exact v1 `catalogRevision`.
    Restart `discovery`. Startup verifies `SHA256SUMS`, the optional digest pin,
    posture rules, and that the unfiltered full catalogue fits
    `limits.maximumResultRecords` and `limits.maximumResponseBytes` before
-   binding the listener.
+   binding the listener. From 0.60 this also applies to Evidence-only upgrades.
+   Keep the current deployment running until the candidate passes. The maximum
+   is 10,000 records and 16 MiB per response. Above either ceiling, reduce the
+   catalogue and rebuild. The JSON-LD export also counts DSP datasets.
 4. On withdrawal, retire every deployment and rollback pin containing the
    listing. Disable the origin with `enabled: false`, rebuild, pin and restart
    every replica immediately. Take affected replicas offline until a verified

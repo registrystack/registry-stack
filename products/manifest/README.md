@@ -133,7 +133,9 @@ to override the projected document's `servers` list with an explicit public
 endpoint URL. `select-openapi` removes example annotations and refuses external
 or unresolved reference pointers. It preserves literal JSON in schema
 `const`, `enum` and `default` values, including fields named `example`, `examples`
-or `$ref`. Review those values before publication.
+or `$ref`. Review the entire output before publication. Descriptions, path parameters,
+`x-` extensions and source server addresses can contain internal information.
+Remove private metadata at the source. Use `--server` to set a public base URL.
 
 Point each `dcat:DataService` in your DCAT 3 catalog (whether rendered from a
 Manifest via `render --artifact-format dcat` or authored directly as standalone

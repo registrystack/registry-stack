@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Only the operator-supplied admin origin may receive the API key.
 //! Ignore Location, upstream diagnostics and links in the response body.
-use super::{https, match_value, refuse, sha256_uri, Result};
+use super::{https, match_value, refuse, sha256_uri, write_failure, Result};
 use clap::ArgMatches;
 use registry_platform_canonical_json::parse_json_strict;
 use registry_platform_config::{validate_secret_root, SecretProvider, SecretResolver};
@@ -156,16 +156,16 @@ impl Admin {
 
     pub fn create(&self, change: &Value) -> Result<()> {
         let path = change["path"].as_str().ok_or(super::Failure::Internal)?;
-        let response = self.client.post(format!("{}{path}", self.origin))
+        let response = self
+            .client
+            .post(format!("{}{path}", self.origin))
             .header(AUTHORIZATION, self.authorization.clone())
             .json(&change["body"])
             .send()
-            .map_err(|_| {
-                refuse("Write outcome unknown. Inspect the Connector and run diff again before retrying.")
-            })?;
+            .map_err(|_| write_failure("Write outcome unknown."))?;
         if response.status() != StatusCode::CREATED {
-            return Err(refuse(&format!(
-                "Connector write returned HTTP {}. Inspect any partial result and run diff again.",
+            return Err(write_failure(&format!(
+                "Connector write returned HTTP {}.",
                 response.status().as_u16()
             )));
         }

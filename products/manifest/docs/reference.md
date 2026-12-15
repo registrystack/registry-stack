@@ -164,7 +164,7 @@ The CLI only extends an exact, disabled REST registration with backend TLS
 verification, the 60-second default timeout and no grants. The generated
 wildcard endpoint must exist. Keep it ungranted. Service-wide permission
 could expose operations beyond the selected endpoints. The CLI checks
-service-wide and individual endpoint grants and refuses extra endpoints,
+service-wide, wildcard and individual endpoint grants and refuses extra endpoints,
 an enabled service or a conflicting registration.
 
 #### Apply a reviewed diff
@@ -185,10 +185,11 @@ trust setting, relevant state and proposed additions. It is a comparison
 check. It does not replace the operator's rights or expire after one use.
 Restoring identical state can reproduce a digest.
 
-The CLI checks the resulting state after each addition. Expect `applied`
-to count the writes and the final diff to show `"changes": []`. The API
-does not provide an atomic transaction across these requests. If a write
-fails or its result is uncertain, stop. Check the service, disabled state
+The CLI checks the resulting state after each addition. Success reports
+`"applied": true` and a `changesApplied` count, including zero when the
+registration already matches. Expect the final diff to show `"changes": []`.
+The calls are not atomic. Exit 4 means a write failed or its result could
+not be verified. Stop and avoid automatic retries. Check the service, disabled state
 and permissions in the Connector. Run `diff` again, review what remains
 and approve that result separately. The CLI never deletes, updates, enables
 or grants access. The operator still configures backend trust, reviews each

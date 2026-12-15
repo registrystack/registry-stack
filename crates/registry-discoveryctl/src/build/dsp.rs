@@ -34,12 +34,12 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use url::Url;
 
 use super::dsp_schemas::{
-    load_pinned_dsp_context, validate_catalog_error, validate_catalog_response,
-    validate_dataset_response, validate_version_response, verify_dsp_contexts, DSP_CONTEXT,
+    load_pinned_dsp_context, validate_catalog_response, validate_dataset_response,
+    validate_version_response, verify_dsp_contexts, DSP_CONTEXT,
 };
 use super::{
     media_type_matches, record_id, send_get, send_post_json, sha256_digest, BuildError,
-    CollectedOrigins, FetchContext, RecordBudget, DNS_TIMEOUT, FETCH_TIMEOUT,
+    CollectedOrigins, FetchContext, RawHttpResponse, RecordBudget, DNS_TIMEOUT, FETCH_TIMEOUT,
 };
 use crate::project::{valid_dsp_path, ApprovedOrigin, DspOriginConfig};
 
@@ -149,16 +149,7 @@ async fn resolve_dsp_base(
     let well_known = append_dsp_path(root, "/.well-known/dspace-version");
 
     let response = send_get(&well_known, JSON_ACCEPT, fetch, MAX_DSP_RESPONSE_BYTES).await?;
-    if matches!(
-        response.status,
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ) {
-        return Err(BuildError::UnsupportedAuthentication);
-    }
-    if response.status != StatusCode::OK {
-        return Err(BuildError::Fetch);
-    }
-    validate_single_json_content_type(&response.headers)?;
+    validate_dsp_response(&response)?;
     let value = parse_json_strict(&response.body).map_err(|_| BuildError::DspVersionMismatch)?;
     if !validate_version_response(&value) {
         return Err(BuildError::DspVersionMismatch);
@@ -218,8 +209,18 @@ fn select_protocol_version(
     })
 }
 
-fn validate_single_json_content_type(headers: &HeaderMap) -> Result<(), BuildError> {
-    let mut values = headers.get_all(reqwest::header::CONTENT_TYPE).iter();
+fn validate_dsp_response(response: &RawHttpResponse) -> Result<(), BuildError> {
+    match response.status {
+        StatusCode::OK => {}
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            return Err(BuildError::UnsupportedAuthentication);
+        }
+        _ => return Err(BuildError::Fetch),
+    }
+    let mut values = response
+        .headers
+        .get_all(reqwest::header::CONTENT_TYPE)
+        .iter();
     match (values.next(), values.next()) {
         (Some(value), None) if accepts_json_media_type(value) => Ok(()),
         _ => Err(BuildError::Fetch),
@@ -773,19 +774,7 @@ pub(super) async fn collect(
             MAX_DSP_RESPONSE_BYTES,
         )
         .await?;
-        if matches!(
-            response.status,
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-        ) {
-            return Err(BuildError::UnsupportedAuthentication);
-        }
-        if response.status != StatusCode::OK {
-            if let Ok(err_val) = parse_json_strict(&response.body) {
-                let _ = validate_catalog_error(&err_val);
-            }
-            return Err(BuildError::Description);
-        }
-        validate_single_json_content_type(&response.headers)?;
+        validate_dsp_response(&response)?;
         page_digests.push(sha256_digest(&response.body));
         // Continuation URLs are transport state. A fragment-only @id would
         // otherwise inherit the opaque continuation query in the public graph.
@@ -906,19 +895,7 @@ pub async fn fetch_dsp_dataset(
     let dataset_url = append_dsp_path(&endpoints.base, &format!("/catalog/datasets/{encoded_id}"));
 
     let response = send_get(&dataset_url, JSON_ACCEPT, &fetch, MAX_DSP_RESPONSE_BYTES).await?;
-    if matches!(
-        response.status,
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ) {
-        return Err(BuildError::UnsupportedAuthentication);
-    }
-    if response.status != StatusCode::OK {
-        if let Ok(err_val) = parse_json_strict(&response.body) {
-            let _ = validate_catalog_error(&err_val);
-        }
-        return Err(BuildError::Description);
-    }
-    validate_single_json_content_type(&response.headers)?;
+    validate_dsp_response(&response)?;
     parse_verified_dataset(
         &dataset_url,
         &response.body,

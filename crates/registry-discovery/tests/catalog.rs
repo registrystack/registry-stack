@@ -603,6 +603,100 @@ fn dcat_export_uses_named_graphs_isolates_duplicate_iris_and_omits_offers() {
     assert!(!serialized.contains("odrl"));
 }
 
+#[tokio::test]
+async fn json_counts_only_services_while_the_export_includes_dsp_datasets() {
+    use axum::{body::Body, http::Request};
+    use registry_discovery::{router, DiscoveryService};
+    use std::{sync::Arc, time::Duration};
+    use tower::ServiceExt;
+
+    let directory = Directory::new(published(), 1, 10).unwrap();
+    let service = Arc::new(DiscoveryService::new(directory, 1024 * 1024).unwrap());
+    let app = router(service, 64 * 1024, Duration::from_secs(5)).unwrap();
+    for (path, status) in [("/v1/catalog", 200), ("/v1/catalog.jsonld", 422)] {
+        let uri = format!("{path}?serviceKind=dsp-connector");
+        let request = Request::get(uri).body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status, "{path}");
+    }
+}
+
+#[test]
+fn evidence_only_upgrade_checks_the_full_export_before_startup() {
+    let mut index = parse_index(include_bytes!(
+        "../../../products/discovery/fixtures/project/discovery-index.json"
+    ))
+    .unwrap();
+    let first = index.services[0].clone();
+    index.services = (0..101)
+        .map(|i| {
+            let mut service = first.clone();
+            service.record_id = format!("record-{i:03}");
+            service.binding_id = format!("urn:example:binding:{i}");
+            service.service_id = format!("urn:example:service:{i}");
+            service
+        })
+        .collect();
+    revise(&mut index);
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let root = tmp.path().join("package");
+    let files = BTreeMap::from([(
+        INDEX_FILE.to_owned(),
+        canonical_index_bytes(&index).unwrap(),
+    )]);
+    let package = write_package(
+        &root,
+        &files,
+        Some("evidence"),
+        &package_limits(),
+        PACKAGE_COMMAND,
+    )
+    .unwrap();
+    let runtime = tmp.path().join("runtime.yaml");
+    for limit in [100, 101] {
+        fs::write(
+            &runtime,
+            format!(
+                r#"apiVersion: id.registrystack.org/formats/discovery/runtime/v1
+kind: DiscoveryRuntimeConfig
+listener: {{ bind: 127.0.0.1:0, requestTimeoutMilliseconds: 10000 }}
+package:
+  root: {}
+  expectedDigest: {}
+limits:
+  maximumRequestBytes: 65536
+  maximumResponseBytes: 1048576
+  maximumResultRecords: {limit}
+  maximumResultAlternatives: 10
+  shutdownGraceMilliseconds: 10000
+logLevel: info
+"#,
+                root.display(),
+                package.digest()
+            ),
+        )
+        .unwrap();
+        let check = check_runtime_with_package(&runtime, true, PRODUCTION);
+        assert_eq!(
+            check
+                .diagnostics
+                .iter()
+                .any(|d| d.path == "/limits/maximumResultRecords"),
+            limit == 100
+        );
+        let result = prepare(&runtime, PRODUCTION);
+        if limit == 100 {
+            assert!(result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("limits.maximumResultRecords"));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
 #[test]
 fn pre_activation_checks_refuse_packages_exceeding_full_export_record_or_byte_bounds() {
     let index = published();

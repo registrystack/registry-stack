@@ -19,10 +19,18 @@
 - Add `discoveryctl dsp-dataset` to retrieve and verify a single public dataset
   from a DSP 2025-1 connector (`GET <base>/catalog/datasets/{id}`). Use the
   original dataset ID for retrieval. The command refuses `.` and `..` because
-  URL normalization changes the request path.
-- Verify before activating a package (in `discovery` startup and
-  `discoveryctl check --runtime-config`) that the unfiltered full catalogue
-  fits `limits.maximumResultRecords` and `limits.maximumResponseBytes`.
+  URL normalization changes the request path. Use `--format json` for the
+  versioned report with a `dataset` member. Treat both public origin profiles,
+  `contracts`, `dsp`, the four directory routes and `dsp-dataset` as experimental
+  in 0.60.
+- BREAKING: Startup now requires the full JSON catalogue and JSON-LD
+  export to fit the configured limits, including on Evidence-only deployments.
+  Before upgrading, mount the candidate package and run the new
+  `discoveryctl check --runtime-config runtime.yaml --environment` with the
+  deployment variables. Raise `limits.maximumResultRecords` (up to 10,000)
+  or `limits.maximumResponseBytes` (up to 16 MiB per response) as needed.
+  If either ceiling is too low, reduce the catalogue and build a smaller
+  package. Keep the previous deployment running until the check succeeds.
 - Identify a failed fetch or invalid publication by its configured origin ID
   in `discoveryctl package`. The diagnostic omits the URL and response body.
 - Browse the catalogue, DCAT export, participants and operations through the

@@ -553,7 +553,7 @@ fn validate_dcat_command(matches: &ArgMatches) -> Result<u8, Failure> {
         }
         Err(error) => {
             let mut diagnostic = Diagnostic::error(
-                dcat_error_code(&error),
+                error.code(),
                 "",
                 error.to_string(),
                 dcat_error_action(&error),
@@ -571,21 +571,6 @@ fn validate_dcat_command(matches: &ArgMatches) -> Result<u8, Failure> {
                 sentence: "registry-manifest validate-dcat refused the catalog.",
             })
         }
-    }
-}
-
-fn dcat_error_code(error: &DcatReadError) -> &'static str {
-    match error {
-        DcatReadError::TooLarge => "manifest.dcat.too-large",
-        DcatReadError::InvalidJson => "manifest.dcat.invalid-json",
-        DcatReadError::RemoteContextNotAllowed => "manifest.dcat.remote-context-not-allowed",
-        DcatReadError::UnsupportedBase => "manifest.dcat.unsupported-base",
-        DcatReadError::InvalidJsonLd => "manifest.dcat.invalid-jsonld",
-        DcatReadError::ExpansionBoundExceeded => "manifest.dcat.expansion-bound-exceeded",
-        DcatReadError::MissingOrAmbiguousCatalog => "manifest.dcat.missing-or-ambiguous-catalog",
-        DcatReadError::InvalidCatalogStructure => "manifest.dcat.invalid-catalog-structure",
-        DcatReadError::CollectionBoundExceeded => "manifest.dcat.collection-bound-exceeded",
-        _ => "manifest.dcat.invalid",
     }
 }
 

@@ -23,7 +23,8 @@ oidc:
       issuer: https://issuer.example.invalid
       audience: openspp-consultation
       allowedClients: [openspp-consultation-reader]
-# Replace this example host with the exact private range you approve.
+# 10.0.0.10/32 is an RFC 1918 placeholder. Replace it with the approved
+# private range for OpenSPP or omit this setting for a public endpoint.
 allowedPrivateCidrs: [10.0.0.10/32]
 audit:
   retentionDays: 90

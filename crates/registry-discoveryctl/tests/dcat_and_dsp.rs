@@ -586,6 +586,163 @@ origins:
 }
 
 #[tokio::test]
+async fn dcat_package_reports_the_local_origin_and_static_reason_only() {
+    for (catalog, reason) in [
+        (
+            json!({"@id": "urn:private-canary"}),
+            "manifest.dcat.missing-or-ambiguous-catalog",
+        ),
+        (
+            json!({"@context": "https://private-canary.example/context"}),
+            "manifest.dcat.remote-context-not-allowed",
+        ),
+        (
+            catalog_with_endpoint(
+                "dcat:endpointURL",
+                "https://example.org/api?q=private-canary",
+            ),
+            "dcat:endpointURL",
+        ),
+        (
+            catalog_with_endpoint(
+                "dcat:endpointDescription",
+                "https://example.org/api.json?q=private-canary",
+            ),
+            "dcat:endpointDescription",
+        ),
+    ] {
+        let (base, server) =
+            serve(Router::new().route("/catalog", get(|| async move { axum::Json(catalog) })))
+                .await;
+        let project = project_dir(&format!(
+            r#"apiVersion: id.registrystack.org/formats/discovery/origins/v1
+kind: DiscoveryOrigins
+origins:
+  local-registry:
+    catalogUrl: {base}/catalog
+    profile: dcat-jsonld
+"#
+        ));
+        let result = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(env!("CARGO_BIN_EXE_discoveryctl"))
+                .args(["package", "--project"])
+                .arg(project.path())
+                .arg("--output")
+                .arg(project.path().join("pkg"))
+                .args(["--posture", "development"])
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        server.abort();
+        assert!(!result.status.success());
+        let diagnostic = String::from_utf8(result.stderr).unwrap();
+        assert!(diagnostic.contains("local-registry"), "{diagnostic}");
+        assert!(diagnostic.contains(reason), "{diagnostic}");
+        if reason.starts_with("dcat:") {
+            assert!(diagnostic.contains("query"), "{diagnostic}");
+        } else {
+            assert!(diagnostic.contains("DCAT JSON-LD"), "{diagnostic}");
+        }
+        assert!(!diagnostic.contains(&base));
+        assert!(!diagnostic.contains("private-canary"));
+        assert!(!String::from_utf8_lossy(&result.stdout).contains("private-canary"));
+    }
+}
+
+fn catalog_with_endpoint(field: &str, endpoint: &str) -> Value {
+    let mut catalog = json!({
+        "@context": {"dcat": "http://www.w3.org/ns/dcat#", "dct": "http://purl.org/dc/terms/"},
+        "@id": "urn:catalog", "@type": "dcat:Catalog",
+        "dcat:service": [{
+            "@id": "urn:service", "@type": "dcat:DataService",
+            "dct:title": "Registry", "dcat:endpointURL": {"@id": "https://example.org/api"}
+        }]
+    });
+    catalog["dcat:service"][0][field] = json!({"@id": endpoint});
+    catalog
+}
+
+#[tokio::test]
+async fn approved_contract_get_and_dsp_catalog_post_never_follow_redirects() {
+    let (events, observed) = std::sync::mpsc::channel();
+    let target = events.clone();
+    let redirect = move |method: axum::http::Method| async move {
+        events.send(method.to_string()).unwrap();
+        (
+            StatusCode::TEMPORARY_REDIRECT,
+            [(LOCATION, "/never-follow")],
+            "private-canary",
+        )
+    };
+    let app = Router::new()
+        .route(
+            "/catalog",
+            get(|| async {
+                axum::Json(catalog_with_endpoint(
+                    "dcat:endpointDescription",
+                    "/protocol/catalog/request",
+                ))
+            }),
+        )
+        .route(
+            "/.well-known/dspace-version",
+            get(|| async { axum::Json(version_response("/protocol", "2025-1")) }),
+        )
+        .route(
+            "/protocol/catalog/request",
+            get(redirect.clone()).post(redirect),
+        )
+        .fallback(move || async move {
+            target.send("followed".to_owned()).unwrap();
+            StatusCode::NOT_FOUND
+        });
+    let (base, server) = serve(app).await;
+    let contract = format!(
+        r#"catalogUrl: {base}/catalog
+    profile: dcat-jsonld
+    contracts:
+      - url: {base}/protocol/catalog/request"#
+    );
+    let dsp = format!(
+        r#"catalogUrl: {base}
+    profile: dsp-2025-1
+    dsp:
+      path: /protocol"#
+    );
+    for (method, origin) in [("GET", contract), ("POST", dsp)] {
+        let project = project_dir(&format!(
+            r#"apiVersion: id.registrystack.org/formats/discovery/origins/v1
+kind: DiscoveryOrigins
+origins:
+  partner:
+    {origin}
+"#
+        ));
+        let output = project.path().join("package");
+        fs::write(&output, b"previous").unwrap();
+        let err = package_project_at(
+            project.path(),
+            &output,
+            DEVELOPMENT,
+            None,
+            datetime!(2026-08-14 00:00:00 UTC),
+        )
+        .await
+        .expect_err("redirect must fail");
+        assert_eq!(observed.try_iter().collect::<Vec<_>>(), [method]);
+        assert_eq!(fs::read(output).unwrap(), b"previous");
+        assert!(!err.to_string().contains("private-canary"));
+        match method {
+            "GET" => assert!(matches!(err, BuildError::Contract), "{err:?}"),
+            _ => assert!(matches!(err, BuildError::Fetch), "{err:?}"),
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn dcat_rejects_remote_context_redirect_oversized_and_supports_withdraw_rollback() {
     let remote_ctx = json!({
         "@context": "https://attacker.invalid/context.jsonld",
@@ -813,7 +970,7 @@ async fn dsp_dataset_rejects_dot_segments_before_discovery_and_preserves_other_i
         // The fixture returns 404 for dataset requests. Inspect the actual GET target.
         assert!(matches!(
             fetch_dsp_dataset(&base, &cfg, id, DEVELOPMENT).await,
-            Err(BuildError::Description)
+            Err(BuildError::Fetch)
         ));
         assert_eq!(
             received.try_iter().collect::<Vec<_>>(),
@@ -1050,21 +1207,23 @@ origins:
 
     // Verify CLI subcommand `discoveryctl dsp-dataset`.
     let base_cli = base.clone();
-    let cli_output = tokio::task::spawn_blocking(move || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_discoveryctl"))
-            .args([
-                "dsp-dataset",
-                "--root",
-                &base_cli,
-                "--dsp-path",
-                "/protocol",
-                "--dataset-id",
-                raw_ds_id,
-                "--posture",
-                "development",
-            ])
-            .output()
-            .unwrap()
+    let (cli_output, report_output) = tokio::task::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_discoveryctl"));
+        cmd.args([
+            "dsp-dataset",
+            "--root",
+            &base_cli,
+            "--dsp-path",
+            "/protocol",
+            "--dataset-id",
+            raw_ds_id,
+            "--posture",
+            "development",
+        ]);
+        (
+            cmd.output().unwrap(),
+            cmd.args(["--format", "json"]).output().unwrap(),
+        )
     })
     .await
     .unwrap();
@@ -1072,6 +1231,14 @@ origins:
     let cli_stdout = String::from_utf8(cli_output.stdout).unwrap();
     assert!(cli_stdout.contains(raw_ds_id));
     assert!(!cli_stdout.contains("secret-policy-canary"));
+    assert!(report_output.status.success(), "{report_output:?}");
+    let report: Value = serde_json::from_slice(&report_output.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["command"], "dsp-dataset");
+    assert_eq!(report["kind"], "DiscoveryCtlReport");
+    assert_eq!(report["dataset"]["datasetId"], raw_ds_id);
+    assert!(!report.to_string().contains("hasPolicy"));
+    assert!(!report.to_string().contains("secret-policy-canary"));
 
     // Wrong returned @id is refused.
     let mismatch = fetch_dsp_dataset(&base, &dsp_cfg, "wrong-id", DEVELOPMENT)
@@ -1469,7 +1636,14 @@ async fn dsp_refuses_schema_and_normative_violations() {
                 "@type": "CatalogError",
                 "code": "400"
             }),
-            "description",
+            "fetch",
+        ),
+        (
+            "server-error",
+            "2025-1",
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"reason": "private-error-canary"}),
+            "fetch",
         ),
         (
             "auth-401",
@@ -1557,6 +1731,10 @@ origins:
         .await
         .expect_err(&format!("case {name} must fail"));
         match expected {
+            "fetch" => {
+                assert!(matches!(err, BuildError::Fetch), "{name}: {err:?}");
+                assert!(!err.to_string().contains("private-error-canary"));
+            }
             "version" => assert!(
                 matches!(err, BuildError::DspVersionMismatch),
                 "{name}: {err:?}"

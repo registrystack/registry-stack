@@ -13,7 +13,7 @@ use registry_discovery::{
     OriginKind, OriginSummary, PublicOperation, PublisherClaim, MAXIMUM_VALUES_PER_FIELD,
 };
 use registry_manifest_core::dcat_reader::{
-    parse_dcat_catalog, DcatLocalizedText, DcatPublisher, DcatReadError, MAX_DCAT_INPUT_BYTES,
+    parse_dcat_catalog, DcatLocalizedText, DcatPublisher, MAX_DCAT_INPUT_BYTES,
 };
 use registry_manifest_core::openapi::{extract_public_openapi, MAX_OPENAPI_BYTES};
 use reqwest::header::HeaderValue;
@@ -55,7 +55,7 @@ pub(super) async fn collect(
     let fetched_at = OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .map_err(|_| BuildError::Compile)?;
-    let doc = parse_dcat_catalog(&bytes, approved.catalog_url.as_str()).map_err(map_dcat_error)?;
+    let doc = parse_dcat_catalog(&bytes, approved.catalog_url.as_str())?;
 
     let catalog_publisher = extract_publisher(doc.publisher.as_ref())?;
     let origin = OriginSummary {
@@ -96,7 +96,7 @@ pub(super) async fn collect(
         let endpoint_url = match &service.endpoint_url {
             Some(url) => {
                 if !valid_public_url(url) {
-                    return Err(BuildError::Description);
+                    return Err(BuildError::DcatEndpoint("dcat:endpointURL"));
                 }
                 Some(url.clone())
             }
@@ -105,7 +105,7 @@ pub(super) async fn collect(
         let endpoint_description = match &service.endpoint_description {
             Some(url) => {
                 if !valid_public_url(url) {
-                    return Err(BuildError::Description);
+                    return Err(BuildError::DcatEndpoint("dcat:endpointDescription"));
                 }
                 Some(url.clone())
             }
@@ -332,13 +332,6 @@ fn extract_publisher(
         name,
         name_language,
     }))
-}
-
-fn map_dcat_error(error: DcatReadError) -> BuildError {
-    match error {
-        DcatReadError::RemoteContextNotAllowed => BuildError::RemoteContext,
-        _ => BuildError::Description,
-    }
 }
 
 #[cfg(test)]

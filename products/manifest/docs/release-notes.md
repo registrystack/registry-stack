@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Datasets without an authored policy now omit the ODRL offer.
+  Upgrade readers first, republish from an empty staging directory, then
+  rebuild affected BReg packages and update revision and digest pins.
+  See the [migration steps](../CHANGELOG.md).
+
 - Preview X-Road 8 REST registration from local DCAT and OpenAPI with
   `registry-manifest xroad plan`. The experimental `diff` and `apply` commands
   require a separate HTTPS administration connection. They add only approved

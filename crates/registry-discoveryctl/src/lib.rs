@@ -161,6 +161,9 @@ enum Command {
         /// Exact dataset @id to retrieve.
         #[arg(long = "dataset-id", value_name = "ID")]
         dataset_id: String,
+        /// Write a human-readable summary or one JSON report.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
         /// Declared posture: development or production. Unset means production.
         #[arg(long = "posture", value_name = "POSTURE")]
         posture: Option<String>,
@@ -350,6 +353,28 @@ where
             stdout,
             stderr,
         ),
+        Command::DspDataset {
+            root,
+            dsp_path,
+            service_id,
+            dataset_id,
+            format,
+            ..
+        } => {
+            let declared = posture.expect("dsp-dataset resolves posture");
+            let dsp = DspOriginConfig {
+                path: dsp_path,
+                service_id,
+            };
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| BuildError::DatasetRuntime)
+                .and_then(|runtime| {
+                    runtime.block_on(fetch_dsp_dataset(&root, &dsp, &dataset_id, declared))
+                });
+            dataset_report(result, format, declared, stdout, stderr)
+        }
         command => match run(command, posture) {
             Ok((line, diagnostics)) => {
                 let _ = writeln!(stdout, "{line}");
@@ -596,37 +621,67 @@ fn run(
                     })
                     .map_err(|error| error.to_string())
             }),
-        Command::DspDataset {
-            root,
-            dsp_path,
-            service_id,
-            dataset_id,
-            ..
-        } => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "the Discovery dataset runtime could not start".to_owned())
-            .and_then(|runtime| {
-                let dsp = DspOriginConfig {
-                    path: dsp_path,
-                    service_id,
-                };
-                runtime
-                    .block_on(fetch_dsp_dataset(
-                        &root,
-                        &dsp,
-                        &dataset_id,
-                        declared.expect("dsp-dataset resolves posture"),
-                    ))
-                    .map_err(|error| error.to_string())
-                    .and_then(|dataset| {
-                        serde_json::to_string_pretty(&dataset)
-                            .map(|rendered| (rendered, vec![]))
-                            .map_err(|_| "the fetched dataset could not be rendered".to_owned())
-                    })
-            }),
+        Command::DspDataset { .. } => unreachable!("dataset reports through its own path"),
         Command::Build { .. } => Err(RETIRED_BUILD_ERROR.to_owned()),
     }
+}
+
+fn dataset_report(
+    result: Result<FetchedDspDataset, BuildError>,
+    format: OutputFormat,
+    declared: DeclaredPosture,
+    stdout: &mut dyn io::Write,
+    stderr: &mut dyn io::Write,
+) -> ExitCode {
+    let (exit, written) = match result {
+        Ok(dataset) => {
+            let written = match format {
+                OutputFormat::Json => {
+                    let body = json!({"dataset": dataset, "diagnostics":[]});
+                    report::write(&envelope("dsp-dataset", 0, body), Some(declared), stdout)
+                }
+                OutputFormat::Human => writeln!(
+                    stdout,
+                    "Verified dataset {} with {} distributions.",
+                    json!(dataset.dataset_id),
+                    dataset.distributions.len()
+                ),
+            };
+            (0, written)
+        }
+        Err(error) => {
+            let (exit, code, action) = match error {
+                BuildError::DatasetRuntime => (
+                    report::OPERATIONAL_FAILURE_EXIT,
+                    "discovery.dataset.runtime",
+                    "Check local resource limits and retry.",
+                ),
+                BuildError::Fetch => (
+                    report::OPERATIONAL_FAILURE_EXIT,
+                    "discovery.dataset.fetch",
+                    "Check connector availability and the approved public URL.",
+                ),
+                _ => (
+                    DOMAIN_REFUSAL_EXIT,
+                    "discovery.dataset.refused",
+                    "Check the dataset ID, public connector profile and declared posture.",
+                ),
+            };
+            let diagnostic = Diagnostic::error(code, "", error.to_string(), action);
+            let written = match format {
+                OutputFormat::Json => {
+                    let body = json!({"diagnostics":[diagnostic]});
+                    report::write(&envelope("dsp-dataset", exit, body), Some(declared), stdout)
+                }
+                OutputFormat::Human => write!(stderr, "{}", diagnostic.render_human()),
+            };
+            (exit, written)
+        }
+    };
+    if written.is_err() {
+        return ExitCode::from(report::OPERATIONAL_FAILURE_EXIT);
+    }
+    ExitCode::from(exit)
 }
 
 fn serve(args: ServeArgs, declared: DeclaredPosture, stderr: &mut dyn io::Write) -> ExitCode {
@@ -766,6 +821,54 @@ mod tests {
             root.join("runtime.yaml"),
         )
         .expect("runtime");
+    }
+
+    #[test]
+    fn dataset_refusal_has_a_versioned_report_without_echoing_input() {
+        let (exit, stdout, stderr) = run_cli(&[
+            "dsp-dataset",
+            "--root",
+            "https://private.example",
+            "--dsp-path",
+            "/protocol",
+            "--dataset-id",
+            "..",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(exit, ExitCode::from(1), "{stdout}{stderr}");
+        assert!(stderr.is_empty());
+        let report = json(&stdout);
+        assert_eq!(report["command"], "dsp-dataset");
+        assert_eq!(report["status"], "domain-refusal");
+        assert_eq!(report["apiVersion"], CTL_REPORT_API_VERSION);
+        assert_eq!(report["kind"], CTL_REPORT_KIND);
+        assert!(report["version"].is_string());
+        assert!(report.get("dataset").is_none());
+        assert!(!stdout.contains("private.example"));
+    }
+
+    #[test]
+    fn dataset_operational_failures_identify_where_to_recover() {
+        for (failure, code) in [
+            (BuildError::Fetch, "discovery.dataset.fetch"),
+            (BuildError::DatasetRuntime, "discovery.dataset.runtime"),
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let exit = dataset_report(
+                Err(failure),
+                OutputFormat::Json,
+                declared_from(None, None).unwrap(),
+                &mut stdout,
+                &mut stderr,
+            );
+            assert_eq!(exit, ExitCode::from(report::OPERATIONAL_FAILURE_EXIT));
+            assert!(stderr.is_empty());
+            let report: Value = serde_json::from_slice(&stdout).unwrap();
+            assert_eq!(report["status"], "operational-failure");
+            assert_eq!(report["diagnostics"][0]["code"], code);
+        }
     }
 
     #[test]
