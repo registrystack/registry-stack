@@ -427,12 +427,27 @@ fn a_session_application_shares_the_client_id_and_secret_namespaces() {
     assert!(codes(&secret).contains(&"identity.deployment.duplicate-secret".to_owned()));
 }
 
+fn assert_invalid_products(text: &str, path: &str) {
+    let Err(error) = read_text(text) else {
+        panic!("accepted invalid products at {path}");
+    };
+    let diagnostics = error.report().expect("a refused file").diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic.code, "identity.deployment.invalid-products");
+    assert_eq!(diagnostic.path, path);
+    assert_eq!(
+        diagnostic.suggested_action,
+        "List 1 to 8 distinct references. Use the `product` name for a single instance and the name under `audiences` for each instance of a repeated product."
+    );
+}
+
 #[test]
 fn a_session_application_needs_https_addresses_and_one_to_eight_distinct_products() {
     let sign_out = with_session_app().replace("https://pages.registry.example/signed-out", "http://pages.registry.example/signed-out");
     assert!(codes(&sign_out).contains(&"identity.deployment.invalid-origin".to_owned()));
     let none = with_session_app().replace("products: [breg, evidence]", "products: []");
-    assert!(codes(&none).contains(&"identity.deployment.invalid-products".to_owned()));
+    assert_invalid_products(&none, "/sessionApps/0/products");
     let nine = with_session_app().replace(
         "products: [breg, evidence]",
         "products: [a, b, c, d, e, f, g, h, i]",
@@ -625,8 +640,10 @@ fn session_exchange_clients_require_all_four_members_and_allow_empty_roles() {
         );
     }
     // Empty products, > 8 products, and duplicate products are refused.
-    assert!(codes(&base.replace("products: [breg, casework]", "products: []"))
-        .contains(&"identity.deployment.invalid-products".to_owned()));
+    assert_invalid_products(
+        &base.replace("products: [breg, casework]", "products: []"),
+        "/sessionExchangeClients/0/products",
+    );
     assert!(codes(&base.replace("products: [breg, casework]", "products: [breg, breg]"))
         .contains(&"config.duplicate-item".to_owned()));
     // Duplicate roles and > 16 roles are refused.

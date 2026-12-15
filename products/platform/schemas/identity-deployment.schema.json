@@ -285,7 +285,7 @@
           "uniqueItems": true
         },
         "products": {
-          "description": "The `product` values whose audiences the application's tokens may\nreach: 1 to 8, each once.",
+          "description": "The 1 to 8 distinct product instances the application's tokens may reach.\nUse the `product` name for a single instance. For several instances\nof one product, use each instance's name under `audiences`.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -355,7 +355,7 @@
           "type": "string"
         },
         "products": {
-          "description": "The `product` values whose audiences this sign-in kind reaches: 1 to 8,\neach once.",
+          "description": "The 1 to 8 distinct product instances this sign-in kind reaches.\nUse the `product` name for a single instance. For several instances\nof one product, use each instance's name under `audiences`.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -500,6 +500,21 @@
     "apiVersion": {
       "const": "id.registrystack.org/formats/platform/identity-deployment/v1",
       "type": "string"
+    },
+    "audiences": {
+      "additionalProperties": {
+        "maxLength": 4096,
+        "not": {
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@"
+        },
+        "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:(?:[A-Za-z0-9._~:/?\\[\\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*$",
+        "type": "string"
+      },
+      "description": "Map local names to absolute audience URIs from product identity facts.\nName each instance of a repeated product and list each URI only once.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "browserApps": {
       "items": {

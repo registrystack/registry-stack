@@ -36,6 +36,7 @@ pub const MAXIMUM_ROLES: usize = 16;
 
 const ROLE_REPLACEMENT: &str =
     "Assign role IDs with `roles` and define those roles in `service.yaml`.";
+const PRODUCTS_ACTION: &str = "List 1 to 8 distinct references. Use the `product` name for a single instance and the name under `audiences` for each instance of a repeated product.";
 
 pub const FORMAT: FormatSpec<'static> = FormatSpec {
     kind: KIND,
@@ -214,8 +215,9 @@ pub struct SessionApp {
     /// Where the issuer may send the browser after sign-out.
     #[serde(deserialize_with = "set")]
     pub post_logout_redirect_uris: Vec<String>,
-    /// The `product` values whose audiences the application's tokens may
-    /// reach: 1 to 8, each once.
+    /// The 1 to 8 distinct product instances the application's tokens may reach.
+    /// Use the `product` name for a single instance. For several instances
+    /// of one product, use each instance's name under `audiences`.
     #[serde(deserialize_with = "set")]
     #[cfg_attr(
         feature = "schema",
@@ -261,8 +263,9 @@ pub struct SessionExchangeClient {
     pub id: String,
     /// The external identity provider's exact HTTPS issuer identifier.
     pub identity_provider: String,
-    /// The `product` values whose audiences this sign-in kind reaches: 1 to 8,
-    /// each once.
+    /// The 1 to 8 distinct product instances this sign-in kind reaches.
+    /// Use the `product` name for a single instance. For several instances
+    /// of one product, use each instance's name under `audiences`.
     #[serde(deserialize_with = "set")]
     #[cfg_attr(
         feature = "schema",
@@ -337,9 +340,9 @@ pub struct IdentityDeployment {
     /// (an absolute URI). Omitted: every product keeps its own audience.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person_audience: Option<String>,
-    /// Local names for the audiences stated in product identity facts.
+    /// Map local names to absolute audience URIs from product identity facts.
+    /// Name each instance of a repeated product and list each URI only once.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[cfg_attr(feature = "schema", schemars(with = "BTreeMap<LocalId, String>"))]
     pub audiences: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<User>,
@@ -817,7 +820,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 &format!("{pointer}/products"),
                 "identity.deployment.invalid-products",
                 "a session application lists no product, more than 8, or a name that is not a local identifier",
-                "List 1 to 8 distinct products by their `product` name.",
+                PRODUCTS_ACTION,
             );
         }
         check_roles(&pointer, &app.roles, &mut error);
@@ -854,7 +857,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 &format!("{pointer}/products"),
                 "identity.deployment.invalid-products",
                 "a session exchange client lists no product, more than 8, or a name that is not a local identifier",
-                "List 1 to 8 distinct products by their `product` name.",
+                PRODUCTS_ACTION,
             );
         }
         if client.roles.len() > MAXIMUM_ROLES {
