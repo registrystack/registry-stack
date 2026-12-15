@@ -7,12 +7,12 @@ programme requires a separate decision.
 
 ## Try it offline
 
-From the Registry Stack root with `rstack` 0.59.0 and Adapter installed, run
+From the Registry Stack root with `rstack` 0.60.0 and Adapter installed, run
 
 ```sh
 example=products/adapter/examples/openspp-consultation
 pack=products/adapter/packs/openspp-api-v2/pack.yaml
-rstack adapter check "$example/project.yaml" --pack "$pack" --runtime "$example/runtime.example.yaml" --fixtures "$example/fixtures/exact-reads.yaml"
+rstack adapter check "$example/project.yaml" --pack "$pack" --runtime-config "$example/runtime.example.yaml" --fixtures "$example/fixtures/exact-reads.yaml"
 rstack adapter compile "$example/project.yaml" --pack "$pack" --check
 rstack adapter fixtures replay "$example/project.yaml" --pack "$pack" --fixtures "$example/fixtures/exact-reads.yaml"
 ```

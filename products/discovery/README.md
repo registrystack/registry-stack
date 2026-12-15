@@ -87,9 +87,9 @@ keep their exact v1 `catalogRevision`.
 
 1. Author `origins.yaml` (and optional `mappings/*.yaml` and local
    `contractFile` OpenAPI JSON documents), then run offline verification:
-   `discoveryctl check --project <project-dir> --runtime-config <runtime.yaml>`.
+   `discoveryctl check <project-dir> --runtime-config <runtime.yaml>`.
 2. Build a new immutable package directory (never overwrite an existing one):
-   `discoveryctl package --project <project-dir> --output <new-package-dir>`.
+   `discoveryctl package <project-dir> --output <new-package-dir>`.
    Any fetch, schema, contract, pagination, or bound failure leaves the previous
    package untouched.
 3. Update `package.root` and `package.expectedDigest` in `runtime.yaml`. Confirm

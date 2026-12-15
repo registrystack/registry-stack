@@ -628,7 +628,7 @@ origins:
         ));
         let result = tokio::task::spawn_blocking(move || {
             std::process::Command::new(env!("CARGO_BIN_EXE_discoveryctl"))
-                .args(["package", "--project"])
+                .arg("package")
                 .arg(project.path())
                 .arg("--output")
                 .arg(project.path().join("pkg"))
