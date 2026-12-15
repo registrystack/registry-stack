@@ -277,6 +277,7 @@ pub fn select_public_openapi(
     let mut seen_paths = BTreeSet::new();
     let mut seen_ids = BTreeSet::new();
     let mut matched_ids = BTreeSet::new();
+    let mut operation_refs = BTreeSet::new();
     let mut projected_paths = Map::new();
     let mut security_schemes = BTreeSet::new();
 
@@ -323,7 +324,9 @@ pub fn select_public_openapi(
                     let _ = validate_summary(summary_value)?;
                 }
                 matched_ids.insert(id);
-                let mut cleaned = strip_examples(operation.clone(), Context::OpenApi);
+                let segment = path.replace('~', "~0").replace('/', "~1");
+                operation_refs.insert(format!("#/paths/{segment}/{method}"));
+                let mut cleaned = operation.clone();
                 if server_url_override.is_some() {
                     if let Some(object) = cleaned.as_object_mut() {
                         object.remove("servers");
@@ -340,10 +343,7 @@ pub fn select_public_openapi(
                 }
             }
             if let Some(parameters) = item.get("parameters") {
-                selected_item.insert(
-                    "parameters".to_owned(),
-                    strip_examples(parameters.clone(), Context::OpenApi),
-                );
+                selected_item.insert("parameters".to_owned(), parameters.clone());
             }
             projected_paths.insert(path.clone(), Value::Object(selected_item));
         }
@@ -361,9 +361,15 @@ pub fn select_public_openapi(
         }
     }
 
-    let projected_paths_value = Value::Object(projected_paths);
+    let projection = Projection {
+        document: &document,
+        ids: &selected_ids,
+        operation_refs,
+    };
+    let mut projected_paths_value = Value::Object(projected_paths);
+    projection.clean(&mut projected_paths_value, Context::Names);
     let projected_components =
-        collect_reachable_components(&document, &projected_paths_value, &security_schemes)?;
+        collect_reachable_components(&projection, &projected_paths_value, &security_schemes)?;
 
     let mut root = Map::new();
     root.insert("openapi".to_owned(), document["openapi"].clone());
@@ -420,6 +426,8 @@ fn validate_openapi_root(document: &Value) -> Result<(), OpenApiError> {
 enum Context {
     OpenApi,
     Components,
+    Responses,
+    Response,
     Names,
     Schema,
     SchemaNames,
@@ -428,17 +436,19 @@ enum Context {
 
 impl Context {
     fn component(section: &str) -> Self {
-        if section == "schemas" {
-            Self::Schema
-        } else {
-            Self::OpenApi
+        match section {
+            "schemas" => Self::Schema,
+            "responses" => Self::Response,
+            _ => Self::OpenApi,
         }
     }
 
     fn child(self, key: &str) -> Self {
         match self {
             Self::Components if key == "schemas" => Self::SchemaNames,
+            Self::Components if key == "responses" => Self::Responses,
             Self::Components => Self::Names,
+            Self::Responses => Self::Response,
             Self::Names => Self::OpenApi,
             Self::SchemaNames => Self::Schema,
             Self::Schema => match key {
@@ -463,11 +473,12 @@ impl Context {
                 | "contentSchema" => Self::Schema,
                 _ => Self::OpenApi,
             },
-            Self::OpenApi => match key {
+            Self::OpenApi | Self::Response => match key {
+                "responses" => Self::Responses,
                 "components" => Self::Components,
                 "schema" => Self::Schema,
-                "security" | "scopes" | "paths" | "headers" | "content" | "encoding"
-                | "responses" | "links" | "callbacks" | "webhooks" => Self::Names,
+                "security" | "scopes" | "paths" | "headers" | "content" | "encoding" | "links"
+                | "callbacks" | "webhooks" => Self::Names,
                 _ => Self::OpenApi,
             },
             Self::Literal => Self::Literal,
@@ -475,7 +486,7 @@ impl Context {
     }
 
     fn keywords(self) -> bool {
-        matches!(self, Self::OpenApi | Self::Schema)
+        matches!(self, Self::OpenApi | Self::Schema | Self::Response)
     }
 }
 
@@ -507,11 +518,14 @@ fn visit_refs(
 
 fn validate_all_refs(document: &Value) -> Result<(), OpenApiError> {
     visit_refs(document, Context::OpenApi, &mut |target| {
-        validate_local_ref_chain(document, target)
+        resolve_local_ref_chain(document, target).map(|_| ())
     })
 }
 
-fn validate_local_ref_chain(document: &Value, initial_ref: &str) -> Result<(), OpenApiError> {
+fn resolve_local_ref_chain<'a>(
+    document: &'a Value,
+    initial_ref: &str,
+) -> Result<&'a Value, OpenApiError> {
     let mut current_ref = initial_ref.to_owned();
     let mut visited = BTreeSet::new();
     for _ in 0..MAX_REF_CHAIN_HOPS {
@@ -532,7 +546,7 @@ fn validate_local_ref_chain(document: &Value, initial_ref: &str) -> Result<(), O
         {
             current_ref = next_ref.to_owned();
         } else {
-            return Ok(());
+            return Ok(target);
         }
     }
     Err(OpenApiError::UnresolvedReference)
@@ -784,7 +798,7 @@ fn operation_security<'a>(
 }
 
 fn collect_reachable_components(
-    document: &Value,
+    projection: &Projection<'_>,
     projected_paths: &Value,
     security_schemes: &BTreeSet<String>,
 ) -> Result<Map<String, Value>, OpenApiError> {
@@ -794,7 +808,10 @@ fn collect_reachable_components(
         worklist.push_back(("securitySchemes".to_owned(), scheme.clone()));
     }
 
-    let source_components = document.get("components").and_then(Value::as_object);
+    let source_components = projection
+        .document
+        .get("components")
+        .and_then(Value::as_object);
     let mut seen = BTreeSet::new();
     let mut sections: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
 
@@ -808,7 +825,8 @@ fn collect_reachable_components(
             .and_then(|entries| entries.get(&name))
             .ok_or(OpenApiError::UnresolvedReference)?;
         let context = Context::component(&section);
-        let cleaned = strip_examples(target.clone(), context);
+        let mut cleaned = target.clone();
+        projection.clean(&mut cleaned, context);
         enqueue_refs(&cleaned, context, &mut worklist)?;
         sections.entry(section).or_default().insert(name, cleaned);
     }
@@ -856,29 +874,57 @@ fn parse_component_ref(reference: &str) -> Result<Option<(String, String)>, Open
     )))
 }
 
-fn strip_examples(mut value: Value, context: Context) -> Value {
-    remove_annotations(&mut value, context);
-    value
+struct Projection<'a> {
+    document: &'a Value,
+    ids: &'a BTreeSet<&'a str>,
+    operation_refs: BTreeSet<String>,
 }
 
-fn remove_annotations(value: &mut Value, context: Context) {
-    match value {
-        _ if context == Context::Literal => {}
-        Value::Object(map) => {
-            if context.keywords() {
-                map.remove("example");
-                map.remove("examples");
-            }
-            for (key, child) in map {
-                remove_annotations(child, context.child(key));
-            }
+impl Projection<'_> {
+    // Links are optional navigation. Never pull extra operations into the
+    // selection to satisfy one, or leave behind a pointer to an omitted path.
+    fn keeps_link(&self, link: &Value) -> bool {
+        let target = match link.get("$ref").and_then(Value::as_str) {
+            Some(reference) => match resolve_local_ref_chain(self.document, reference) {
+                Ok(resolved) => resolved,
+                Err(_) => return false,
+            },
+            None => link,
+        };
+        match (target.get("operationId"), target.get("operationRef")) {
+            (Some(Value::String(id)), None) => self.ids.contains(id.as_str()),
+            (None, Some(Value::String(reference))) => self.operation_refs.contains(reference),
+            _ => false,
         }
-        Value::Array(items) => {
-            for item in items {
-                remove_annotations(item, context);
+    }
+
+    fn clean(&self, value: &mut Value, context: Context) {
+        match value {
+            _ if context == Context::Literal => {}
+            Value::Object(map) => {
+                if context == Context::Response {
+                    if let Some(links) = map.get_mut("links").and_then(Value::as_object_mut) {
+                        links.retain(|_, link| self.keeps_link(link));
+                        if links.is_empty() {
+                            map.remove("links");
+                        }
+                    }
+                }
+                if context.keywords() {
+                    map.remove("example");
+                    map.remove("examples");
+                }
+                for (key, child) in map {
+                    self.clean(child, context.child(key));
+                }
             }
+            Value::Array(items) => {
+                for item in items {
+                    self.clean(item, context);
+                }
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 

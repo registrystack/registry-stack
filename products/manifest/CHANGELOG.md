@@ -47,6 +47,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `registry-manifest select-openapi <FILE> --operation <OPERATION_ID>... [--server <URL>]`
   to project selected operations, transitive local `#/components/...`
   dependencies, and referenced security schemes while removing example annotations.
+  Keep response links only when they point to a selected operation by ID or
+  exact local path reference.
   Preserve literal schema values in `const`, `enum` and `default`.
 
 ## [0.59.0]
