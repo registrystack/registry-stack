@@ -6306,11 +6306,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/AccessExplanation.schema.json",
-        "sha256": "6a72c533d01e9961d5bec55b2066ad689c64a17f41d5b59f2cbd33d9adc88a93"
+        "sha256": "b99018b934e74649f487bd5279c152e80eb82b03834b24c87e4247d5c0a867d6"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/AccessExplanation.schema.json",
-        "sha256": "6a72c533d01e9961d5bec55b2066ad689c64a17f41d5b59f2cbd33d9adc88a93",
+        "sha256": "b99018b934e74649f487bd5279c152e80eb82b03834b24c87e4247d5c0a867d6",
         "mediaType": "application/schema+json"
       }
     },
@@ -6342,7 +6342,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "d31e5bc5494e9427ad069c744f9f95c23fb015d60048e56a8a711d6ebeadf7ee"
+        "sha256": "7bd7b46ee49752a7bb5e08160ec31c25d0cccb991587028603adaa037093368e"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",

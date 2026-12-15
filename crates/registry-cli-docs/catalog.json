@@ -7007,7 +7007,7 @@
             {
               "name": "reconcile",
               "invocation": "bregctl migration reconcile",
-              "about": "Assess a Registry pinned by a failed activation, and execute only the safe transition it names",
+              "about": "Assess a failed activation. Pass --apply to perform the safe transition the assessment names",
               "long_about": null,
               "usage": "bregctl migration reconcile [OPTIONS] --runtime-config <ABSOLUTE_FILE> --package <ABSOLUTE_DIRECTORY> --operator-reference <REFERENCE>",
               "arguments": [],
@@ -7041,7 +7041,7 @@
                 },
                 {
                   "display": "--operator-reference <REFERENCE>",
-                  "description": "Operator change reference recorded as a keyed hash beside an executed transition",
+                  "description": "Operator change reference recorded as a keyed hash when applying the transition",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -7049,8 +7049,8 @@
                   "environment": null
                 },
                 {
-                  "display": "--execute",
-                  "description": "Perform the single safe transition the assessment names",
+                  "display": "--apply",
+                  "description": "Complete the pinned activation or revert it if safe. Omit to assess only",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -7222,8 +7222,8 @@
             {
               "name": "erase",
               "invocation": "bregctl history erase",
-              "about": "Erase retained history for one record using an owner-only JSON request file",
-              "long_about": null,
+              "about": "Preview what erasing retained history for one record would remove using an owner-only JSON request file, or with `--apply` erase it irreversibly",
+              "long_about": "Preview what erasing retained history for one record would remove using an owner-only JSON request file, or with `--apply` erase it irreversibly. Without `--apply`, the erasure runs inside a rolled-back transaction and changes nothing. With `--apply`, erasure cannot be undone and no command restores erased revisions.",
               "usage": "bregctl history erase [OPTIONS] --runtime-config <ABSOLUTE_FILE> --request-file <ABSOLUTE_FILE>",
               "arguments": [],
               "options": [
@@ -7255,8 +7255,8 @@
                   "environment": null
                 },
                 {
-                  "display": "--acknowledge-irreversible",
-                  "description": "Acknowledge that erasure cannot be undone. Without this flag the command is refused before any file is read or any database connection is opened.",
+                  "display": "--apply",
+                  "description": "Erase the requested history irreversibly. No command restores erased revisions. Without this flag, only preview what would be erased without changing data or writing an erase audit entry.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -8773,89 +8773,9 @@
               "subcommands": []
             },
             {
-              "name": "dry-run",
-              "invocation": "bregctl proposal-retention dry-run",
-              "about": "Count exactly what one Proposal retention erase would remove",
-              "long_about": null,
-              "usage": "bregctl proposal-retention dry-run [OPTIONS] --runtime-config <ABSOLUTE_FILE> --action-id <ACTION> --proposal-id <UUID> --submission-version <VERSION>",
-              "arguments": [],
-              "options": [
-                {
-                  "display": "--runtime-config <ABSOLUTE_FILE>",
-                  "description": "Runtime configuration file. A symbolic link at any component of this path is refused.",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--posture <POSTURE>",
-                  "description": "Declared posture: development or production. Unset means production",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--action-id <ACTION>",
-                  "description": "Compiled Action identifier",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--proposal-id <UUID>",
-                  "description": "Exact Proposal UUID",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--submission-version <VERSION>",
-                  "description": "Exact proposal version to inspect or erase",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--format <FORMAT>",
-                  "description": "Emit the selected command's report in this format",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [
-                    "human"
-                  ],
-                  "possible_values": [
-                    "human",
-                    "json"
-                  ],
-                  "environment": null
-                },
-                {
-                  "display": "-h, --help",
-                  "description": "Print help",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "constraints": [],
-              "subcommands": []
-            },
-            {
               "name": "erase",
               "invocation": "bregctl proposal-retention erase",
-              "about": "Erase eligible payload detail for one exact submission version",
+              "about": "Report what erasing one exact submission version would remove, or with `--apply` erase its eligible payload detail",
               "long_about": null,
               "usage": "bregctl proposal-retention erase [OPTIONS] --runtime-config <ABSOLUTE_FILE> --action-id <ACTION> --proposal-id <UUID> --submission-version <VERSION>",
               "arguments": [],
@@ -8900,6 +8820,15 @@
                   "display": "--submission-version <VERSION>",
                   "description": "Exact proposal version to inspect or erase",
                   "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--apply",
+                  "description": "Erase eligible payload detail for this submission version. Without it, only report what would be erased",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -8990,7 +8919,7 @@
         {
           "name": "review-recovery",
           "invocation": "bregctl review-recovery",
-          "about": "Recover a lost review or an automatic application blocked by executor authorization",
+          "about": "Recover a lost review or retry a blocked automatic application",
           "long_about": null,
           "usage": "bregctl review-recovery [OPTIONS] <COMMAND>",
           "arguments": [],
@@ -9184,8 +9113,8 @@
             {
               "name": "retry-application",
               "invocation": "bregctl review-recovery retry-application",
-              "about": "Requeue an automatic application blocked by executor authorization after correcting its credentials or grants",
-              "long_about": null,
+              "about": "Requeue a blocked automatic application after fixing the underlying problem",
+              "long_about": "Requeue a blocked automatic application after fixing the underlying problem. Use the migration role, matching posture and a writable audit journal. The current Proposal version must still be submitted and unblocked, with its frozen snapshot and system grant intact and no withdrawn review. For dependency-outage, source-unavailable or a retained executor-unavailable error, check the audit journal and restore the dependency before retrying. The built-in worker needs no executor credentials. Retry lease-expired only while attempts remain. A retry preserves the attempt count. If an outage exhausted the budget, each retry grants one more attempt. After 1,000 attempts BReg refuses retries. A separately authorised person can still apply the Proposal manually.",
               "usage": "bregctl review-recovery retry-application [OPTIONS] --runtime-config <ABSOLUTE_FILE> --action-id <ACTION> --proposal-id <UUID> --submission-version <VERSION>",
               "arguments": [],
               "options": [
@@ -9250,7 +9179,7 @@
                 },
                 {
                   "display": "-h, --help",
-                  "description": "Print help",
+                  "description": "Print help (see a summary with '-h')",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -9266,7 +9195,7 @@
         {
           "name": "evidence-retention",
           "invocation": "bregctl evidence-retention",
-          "about": "Erase expired protected action Evidence using configured migration authority",
+          "about": "Preview or erase expired protected action Evidence using configured migration authority",
           "long_about": null,
           "usage": "bregctl evidence-retention [OPTIONS] <COMMAND>",
           "arguments": [],
@@ -9300,7 +9229,7 @@
             {
               "name": "erase-expired",
               "invocation": "bregctl evidence-retention erase-expired",
-              "about": "Delete expired assertion bytes and verification context; receipts remain replayable",
+              "about": "Count expired Evidence uses, or delete their assertion bytes and verification context with --apply. Receipts remain replayable",
               "long_about": null,
               "usage": "bregctl evidence-retention erase-expired [OPTIONS] --runtime-config <ABSOLUTE_FILE> --before <BEFORE>",
               "arguments": [],
@@ -9327,6 +9256,15 @@
                   "display": "--before <BEFORE>",
                   "description": "RFC 3339 expiry cutoff, no later than the current time",
                   "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--apply",
+                  "description": "Erase expired Evidence. Without this flag, only report what would be erased",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -9364,7 +9302,7 @@
         {
           "name": "idempotency-retention",
           "invocation": "bregctl idempotency-retention",
-          "about": "Drop held idempotency responses past their receipt horizon using configured migration authority",
+          "about": "Preview or drop expired idempotency responses using configured migration authority",
           "long_about": null,
           "usage": "bregctl idempotency-retention [OPTIONS] <COMMAND>",
           "arguments": [],
@@ -9398,7 +9336,7 @@
             {
               "name": "erase-expired",
               "invocation": "bregctl idempotency-retention erase-expired",
-              "about": "Drop held responses past their receipt horizon; every key stays spent and a retry is still refused",
+              "about": "Count receipts past their horizon, or drop their held responses with --apply. Every key stays spent and a retry is still refused",
               "long_about": null,
               "usage": "bregctl idempotency-retention erase-expired [OPTIONS] --runtime-config <ABSOLUTE_FILE> --before <BEFORE>",
               "arguments": [],
@@ -9423,8 +9361,17 @@
                 },
                 {
                   "display": "--before <BEFORE>",
-                  "description": "RFC 3339 cutoff, no later than the current time; responses whose horizon passed before it are dropped",
+                  "description": "RFC 3339 cutoff, no later than the current time. Includes responses whose horizon passed at or before it",
                   "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--apply",
+                  "description": "Drop expired responses. Without this flag, only report what would be dropped",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -9558,7 +9505,7 @@
             {
               "name": "purge",
               "invocation": "bregctl external-projection purge",
-              "about": "End the scope and delete its cached rows; the projection stays unavailable until each replica restarts and binds again",
+              "about": "Report what purging the scope would erase, or with `--apply` end the scope and delete its cached rows; after `--apply`, the projection stays unavailable until each replica restarts and binds again",
               "long_about": null,
               "usage": "bregctl external-projection purge [OPTIONS] --runtime-config <ABSOLUTE_FILE> --projection <ID>",
               "arguments": [],
@@ -9585,6 +9532,15 @@
                   "display": "--projection <ID>",
                   "description": "Indexed external projection ID declared by the active package",
                   "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--apply",
+                  "description": "End the scope and delete its cached rows. Without it, only report what would be purged",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
