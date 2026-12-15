@@ -338,6 +338,11 @@ pub(crate) fn retry_response(description: &str) -> Value {
 }
 
 fn schemas() -> Value {
+    let display_text = json!({"type": "string", "minLength": 1, "maxLength": 256});
+    let locale = json!({
+        "type": "string", "maxLength": 35, "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+    });
+    let color = json!({"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"});
     json!({
         "HealthResponse": {
             "type": "object", "additionalProperties": false, "required": ["status"],
@@ -379,6 +384,10 @@ fn schemas() -> Value {
             ],
             "properties": {
                 "credential_issuer": {"type": "string", "format": "uri"},
+                "display": {
+                    "type": "array", "minItems": 1, "maxItems": 32,
+                    "items": {"$ref": "#/components/schemas/IssuerDisplay"}
+                },
                 "credential_endpoint": {"type": "string", "format": "uri"},
                 "nonce_endpoint": {"type": "string", "format": "uri"},
                 "authorization_servers": {
@@ -398,11 +407,13 @@ fn schemas() -> Value {
             "type": "object", "additionalProperties": false,
             "required": [
                 "format", "vct", "cryptographic_binding_methods_supported",
-                "credential_signing_alg_values_supported", "proof_types_supported"
+                "credential_signing_alg_values_supported", "proof_types_supported",
+                "credential_metadata"
             ],
             "properties": {
                 "format": {"const": CREDENTIAL_FORMAT},
                 "vct": {"type": "string", "format": "uri"},
+                "credential_metadata": {"$ref": "#/components/schemas/CredentialMetadata"},
                 "cryptographic_binding_methods_supported": {
                     "type": "array", "prefixItems": [{"const": "jwk"}, {"const": "did:jwk"}],
                     "minItems": 2, "maxItems": 2
@@ -421,6 +432,60 @@ fn schemas() -> Value {
                     }}
                 }
             }
+        },
+        "IssuerDisplay": {
+            "type": "object", "additionalProperties": false, "required": ["name"],
+            "properties": {
+                "name": display_text, "locale": locale,
+                "logo": {"$ref": "#/components/schemas/DisplayLogo"}
+            }
+        },
+        "DisplayLogo": {
+            "type": "object", "additionalProperties": false, "required": ["uri"],
+            "properties": {
+                "uri": {"type": "string", "format": "uri", "maxLength": 2048},
+                "alt_text": display_text
+            }
+        },
+        "CredentialMetadata": {
+            "type": "object", "additionalProperties": false, "required": ["display", "claims"],
+            "properties": {
+                "display": {
+                    "type": "array", "minItems": 1, "maxItems": 32,
+                    "items": {"$ref": "#/components/schemas/CredentialDisplay"}
+                },
+                "claims": {
+                    "type": "array", "minItems": 1, "maxItems": 16,
+                    "items": {"$ref": "#/components/schemas/ClaimMetadata"}
+                }
+            }
+        },
+        "CredentialDisplay": {
+            "type": "object", "additionalProperties": false, "required": ["name"],
+            "properties": {
+                "name": display_text, "locale": locale,
+                "logo": {"$ref": "#/components/schemas/DisplayLogo"},
+                "background_color": color, "text_color": color
+            },
+            "dependentRequired": {
+                "background_color": ["text_color"], "text_color": ["background_color"]
+            }
+        },
+        "ClaimMetadata": {
+            "type": "object", "additionalProperties": false, "required": ["path", "display"],
+            "properties": {
+                "path": {
+                    "type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "string"}
+                },
+                "display": {
+                    "type": "array", "minItems": 1, "maxItems": 32,
+                    "items": {"$ref": "#/components/schemas/ClaimDisplay"}
+                }
+            }
+        },
+        "ClaimDisplay": {
+            "type": "object", "additionalProperties": false, "required": ["name"],
+            "properties": {"name": display_text, "locale": locale}
         },
         "AuthorizationServerMetadata": {
             "type": "object", "additionalProperties": false,
