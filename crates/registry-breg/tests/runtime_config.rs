@@ -5088,6 +5088,8 @@ fn offline_check_enforces_declared_posture_for_runtime_file_and_ancestor_modes()
     };
     set_modes(0o600, 0o700);
     assert!(errors(PRODUCTION_POSTURE).is_empty());
+    set_modes(0o644, 0o755);
+    assert!(errors(PRODUCTION_POSTURE).is_empty());
     for (file, directory) in [(0o660, 0o700), (0o600, 0o770)] {
         set_modes(file, directory);
         assert!(errors(DEVELOPMENT_POSTURE).is_empty());

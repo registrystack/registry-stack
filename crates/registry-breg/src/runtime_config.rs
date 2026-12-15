@@ -1145,6 +1145,20 @@ pub fn check_runtime_config(
         posture: Posture::Development,
         source: declared.source,
     };
+    // The validation witness must not relax startup's file and ancestor
+    // permissions. Apply the loader's stricter path policy before it reads.
+    if declared.posture != validation_posture.posture {
+        if let Err(error) =
+            registry_platform_config::require_trusted_runtime_path(path, declared.posture)
+        {
+            return RuntimeConfigCheck {
+                diagnostics: error.diagnostics().to_vec(),
+                explicit_settings: Vec::new(),
+                unavailable: error.deciding_diagnostic().code
+                    == registry_platform_config::UNAVAILABLE_CODE,
+            };
+        }
+    }
     let mut check = runtime_config_loader(validation_posture).check_offline::<RawRuntimeConfig>(
         path,
         substitute,

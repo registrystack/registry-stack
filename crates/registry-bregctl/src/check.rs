@@ -16,7 +16,7 @@
 //! each as `bregctl check --file` checks it (CFG-CHECK-2).
 
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use registry_breg::contract::{read_module_yaml, read_project_yaml};
@@ -1372,7 +1372,7 @@ fn check_runtime_file(
     outcome: &mut Outcome,
 ) {
     let given = path.display().to_string();
-    let Some(absolute) = absolute_lexical(path) else {
+    let Some(absolute) = absolute_runtime_path(path) else {
         outcome.unavailable = true;
         outcome.report.push(file_diagnostic(
             "platform.runtime-config.unavailable",
@@ -1438,21 +1438,13 @@ fn explicit_setting_notes(settings: Option<&[registry_cli_report::ExplicitSettin
         .collect()
 }
 
-/// The path made absolute against the working directory, with `.` and `..`
-/// components removed lexically, as the runtime loader requires.
-fn absolute_lexical(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other),
-        }
+/// Keep `.` and `..` components for the runtime loader to reject.
+fn absolute_runtime_path(path: &Path) -> Option<PathBuf> {
+    if path.is_absolute() {
+        Some(path.to_path_buf())
+    } else {
+        Some(std::env::current_dir().ok()?.join(path))
     }
-    Some(normalized)
 }
 
 fn check_package(package: &Path, outcome: &mut Outcome) {
@@ -2150,6 +2142,26 @@ fn names(item: &Node, key: Option<&str>, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_check_refuses_dot_components_as_written() {
+        for given in ["config/./runtime.yaml", "config/../runtime.yaml"] {
+            let mut outcome = Outcome::default();
+            check_runtime_file(
+                crate::DEFAULT_POSTURE,
+                Path::new(given),
+                false,
+                None,
+                &mut outcome,
+            );
+            let [diagnostic] = outcome.report.diagnostics() else {
+                panic!("expected one path refusal for {given}");
+            };
+            assert_eq!(diagnostic.code, "platform.runtime-config.path");
+            assert_eq!(diagnostic.source.as_ref().unwrap().file, given);
+            assert!(!outcome.unavailable);
+        }
+    }
 
     #[test]
     fn packages_built_before_this_release_name_the_fresh_database_path() {
