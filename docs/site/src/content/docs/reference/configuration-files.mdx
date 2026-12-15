@@ -32,8 +32,8 @@ Shared rules apply to every maintained runtime (`breg`, `evidence`, `evidence-oi
   - **Group write, by posture:** `production` refuses group write access (mode bit `0o020`) on the file and every ancestor directory. `development` allows it and keeps the owner and other-write refusals.
   - **Root-owned sticky ancestors:** an ancestor directory owned by `root` with the sticky bit set (mode bit `0o1000`, such as `/tmp`) is exempt from the write-bit check in both postures. This never applies to the runtime file itself.
   - **No Unix file ownership:** on such platforms the check refuses every file with `platform.runtime-config.unsafe-file`.
-- **Registry Evidence target:** on top of the shared rule, `evidence` requires the file to be named `runtime.yaml`. It refuses any write bit on `runtime.yaml` (including owner write, mode bits `0o222`) unless the file sits on a read-only mount, in both `production` and `development`. See [authority and package immutability](../../security/hardening-checklist/#authority-and-package-immutability) for its other immutable inputs.
-- **Offline checks differ:** offline `check` commands do not all enforce startup path, ownership, symlink, or read-only checks, and can run as a different user or on a different host than the serving process. Confirm ownership, modes, mounts, and symlinks as the runtime user sees them on the target host or container. See [fix a mounted configuration file at the source](#fix-a-mounted-configuration-file-at-the-source) and [runtime configuration file codes](../errors/#runtime-configuration-file-codes) for the three `platform.runtime-config.*` codes and fixes.
+- **Registry Evidence target:** `evidence` requires a file named `runtime.yaml`. Startup and the optional `evidence check --require-runtime-dependencies` require an absolute path and frozen inputs on the target host in both postures. They refuse any write bit on `runtime.yaml` (including owner write, mode bits `0o222`) unless the file sits on a read-only mount. The shared ownership and write rules still apply on that mount. See [authority and package immutability](../../security/hardening-checklist/#authority-and-package-immutability) for its other immutable inputs.
+- **Offline checks differ:** confirm ownership, modes, mounts, and symlinks as the runtime user sees them on the target host or container. An [offline check](#offline-runtime-file-checks) on the host can see different owners from the service inside a container. See [fix a mounted configuration file at the source](#fix-a-mounted-configuration-file-at-the-source) and [runtime configuration file codes](../errors/#runtime-configuration-file-codes) for the three `platform.runtime-config.*` codes and fixes.
 - **Strict YAML 1.2 subset (at most 1 MiB, UTF-8, depth at most 128):** block mappings and lists indented with spaces. Every mapping is closed, and `x-` keys are refused (use comments instead).
 
 | Refused construct | Diagnostic code |
@@ -63,6 +63,7 @@ Shared rules apply to every maintained runtime (`breg`, `evidence`, `evidence-oi
     trusted_ownership_refuses_a_foreign_owner_in_both_postures,
     trusted_runtime_path_refuses_non_lexical_and_symbolic_paths;
     crates/registry-evidence/src/bundle.rs, RuntimeDocument, RUNTIME_FILE, validate_read_only;
+    crates/registry-evidence/src/main.rs, run_check, prove_runtime_dependencies;
     crates/registry-platform-yaml/src/document.rs, MAXIMUM_DOCUMENT_BYTES;
     crates/registry-platform-yaml/src/structure.rs, MAXIMUM_DEPTH;
     crates/registry-platform-yaml/src/scalar.rs, resolve_plain();
@@ -82,6 +83,56 @@ Shared rules apply to every maintained runtime (`breg`, `evidence`, `evidence-oi
     crates/registry-mcp/tests/cli.rs, check_preserves_relative_paths_and_refuses_ambiguous_components. */}
 
 </DocsetProduct>
+
+### Offline runtime file checks
+
+These [offline commands](#formats-by-product) apply the
+[ownership and write rules](#how-a-runtime-reads-its-file) to the runtime file and every ancestor directory.
+Each must belong to `root` or the account running the check.
+
+- `bregctl check <project> --runtime-config <file>` validates the runtime file alongside the project.
+- `evidence check --runtime-config runtime.yaml` accepts a staged file that only its owner can
+  write (for example, mode `0600`).
+  Keep the file unchanged while the check reads it.
+
+<DocsetProduct product="registry-adapter">
+
+- `adapterctl check` and `adapterctl job check` take the runtime file through `--runtime-config`.
+  Without that option, the job check uses `job-runtime.yaml` beside the pack.
+  In that case, change `./pack/pack.yaml` to `pack/pack.yaml` to remove `.` from the runtime path.
+- `adapterctl payments check <file>` takes the payments file as a positional argument.
+
+</DocsetProduct>
+
+When upgrading scripts, replace `./runtime.yaml` with `runtime.yaml` or the absolute path.
+These checks accept paths relative to the working directory and report the spelling you supplied.
+Use a regular file and avoid symbolic links, `.` and `..` anywhere in its path.
+
+- An invalid path or unsafe permissions cause exit `1`.
+  This includes a directory, a dangling symbolic link, or the wrong filename for Registry Evidence.
+  Correct the path or ownership as the diagnostic directs.
+  Moving a file within the same filesystem preserves its owner.
+  If both group and others can write in production, `chmod go-w` clears both write bits on the
+  named file or directory.
+- A missing or unreadable file at an otherwise valid path causes exit `3` (unavailable).
+  Confirm the file exists and the checking account can traverse every directory and read the file.
+
+Rerun the same check after the correction.
+
+{/* Evidence: products/platform/config-formats.yaml;
+    crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path, require_trusted_entry;
+    crates/registry-bregctl/src/check.rs, check_runtime_file, runtime_check_refuses_dot_components_as_written;
+    crates/registry-breg/src/runtime_config.rs, check_runtime_config;
+    crates/registry-evidence/src/check.rs, check_runtime_file, same_runtime_file, runtime_unavailable;
+    crates/registry-evidence/tests/cli.rs, check_passes_offline_without_secrets_or_immutable_modes;
+    crates/registry-adapterctl/src/check.rs, absolute_runtime_path, restore_runtime_path;
+    crates/registry-adapterctl/src/job.rs, run;
+    crates/registry-adapterctl/src/lib.rs, job_command;
+    crates/registry-adapterctl/src/payments.rs, PaymentsCommand;
+    crates/registry-adapterctl/tests/check.rs, job_check_rejects_dot_components_before_looking_for_the_runtime,
+    job_check_refuses_a_directory_or_dangling_link_as_an_unsafe_runtime,
+    job_check_reports_an_unreadable_runtime_as_unavailable;
+    crates/registry-adapterctl/tests/payments.rs, payment_check_keeps_the_dot_component_in_a_refused_path. */}
 
 ### Fix a mounted configuration file at the source
 
@@ -184,7 +235,7 @@ Acceptances persist until edited or deleted and change reporting only, never run
 ## Check a file before you deploy it
 
 Every check command runs offline without network, database, or secrets, accepting relative or absolute paths (deployment preflight commands such as `bregctl doctor` require an absolute path).
-Each applies the document and semantic rules. Offline checks do not all enforce startup file ownership, mode, symlink, or read-only checks, so confirm runtime file permissions on the target host or container under [how a runtime reads its file](#how-a-runtime-reads-its-file).
+Each applies the document and semantic rules. [Offline runtime file checks](#offline-runtime-file-checks) vary by command. Confirm [startup permissions](#how-a-runtime-reads-its-file) on the target host or container.
 
 - **Exit codes:** `0` accepted (warnings allowed unless `--deny-warnings`), `1` refused, `2` CLI usage error, `3` missing or unreadable input.
 - **JSON output (`--format json`):** prints `ok`, `command`, `status`, counts, and `diagnostics[]` (`severity`, `code`, `artifact`, `path`, `message`, `suggestedAction`, `source`, optional `related`).
@@ -200,7 +251,7 @@ For example, `requesterClients: ["*"]` in Messaging passes with warning `messagi
 
 {/* Evidence: products/platform/config-formats.yaml;
     crates/registry-discoveryctl/src/lib.rs, deny_warnings;
-    crates/registry-bregctl/src/check.rs, check_project, absolute_lexical;
+    crates/registry-bregctl/src/check.rs, check_project, absolute_runtime_path;
     crates/registry-bregctl/src/doctor.rs, run();
     crates/registry-evidencectl/src/tooling_editor.rs, EDITOR_SCHEMA_CATALOG. */}
 
