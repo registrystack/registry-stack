@@ -184,7 +184,8 @@
         "cursor",
         "limit",
         "queue",
-        "requestId"
+        "requestId",
+        "state"
       ],
       "headers": [
         "traceparent"
