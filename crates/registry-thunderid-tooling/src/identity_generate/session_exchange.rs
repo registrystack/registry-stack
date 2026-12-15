@@ -129,10 +129,13 @@ pub(super) struct Exchange {
 }
 
 #[derive(Default)]
-pub(super) struct Projection {
+pub(crate) struct Projection {
     pub(super) exchanges: Vec<Exchange>,
     pub(super) issuer: Option<String>,
     session_document: Option<Document>,
+    pub(super) runtime_digest: Option<String>,
+    // Only the offline check can defer pairing. Generation always requires it.
+    pub(super) check_without_runtime: bool,
 }
 
 fn invalid(code: &'static str, message: &'static str, kind: &str) -> ToolingError {
@@ -143,9 +146,12 @@ fn invalid(code: &'static str, message: &'static str, kind: &str) -> ToolingErro
     }
 }
 
-pub(super) fn read(path: &Path) -> Result<Vec<u8>, ToolingError> {
+pub(super) fn read(path: Option<&Path>) -> Result<Projection, ToolingError> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
+    let Some(path) = path else {
+        return Ok(Projection::default());
+    };
     let unavailable = |_| ToolingError::Filesystem {
         reason: "the Session runtime file must be readable and bounded",
     };
@@ -162,7 +168,10 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, ToolingError> {
             .read_to_end(&mut bytes)
             .map_err(unavailable)?;
         if bytes.len() as u64 <= MAXIMUM_INPUT_BYTES {
-            return Ok(bytes);
+            return project(Some(Source {
+                label: &path.display().to_string(),
+                bytes: &bytes,
+            }));
         }
     }
     Err(ToolingError::Filesystem {
@@ -319,6 +328,7 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
     }
     result.issuer = Some(runtime.issuer.id);
     result.session_document = Some(document);
+    result.runtime_digest = Some(digest_of(source.bytes));
     Ok(result)
 }
 
@@ -401,21 +411,18 @@ impl Projection {
 
         // Step 1: Pairing. Every external kind matches one deployment entry,
         // and every deployment entry matches one external kind.
-        let entries_by_id: BTreeMap<&str, (usize, &deployment_file::SessionExchangeClient)> =
+        let mut unpaired: BTreeMap<&str, (usize, &deployment_file::SessionExchangeClient)> =
             deployment
                 .session_exchange_clients
                 .iter()
                 .enumerate()
                 .map(|(index, entry)| (entry.id.as_str(), (index, entry)))
                 .collect();
-        let exchanges_by_id: BTreeMap<&str, &Exchange> = self
-            .exchanges
-            .iter()
-            .map(|exchange| (exchange.client_id.as_str(), exchange))
-            .collect();
-
+        let mut pairs = Vec::new();
         for exchange in &self.exchanges {
-            if !entries_by_id.contains_key(exchange.client_id.as_str()) {
+            if let Some((index, entry)) = unpaired.remove(exchange.client_id.as_str()) {
+                pairs.push((index, entry, Some(exchange)));
+            } else {
                 session_error(
                     findings,
                     &format!("/signIns/{}/productTokens/clientId", exchange.kind.as_str()),
@@ -426,7 +433,9 @@ impl Projection {
             }
         }
         for (index, entry) in deployment.session_exchange_clients.iter().enumerate() {
-            if !exchanges_by_id.contains_key(entry.id.as_str()) {
+            if self.check_without_runtime {
+                pairs.push((index, entry, None));
+            } else if unpaired.contains_key(entry.id.as_str()) {
                 findings.error(
                     &format!("/sessionExchangeClients/{index}/id"),
                     "identity.session.exchange-grant-unused",
@@ -440,17 +449,12 @@ impl Projection {
         let mut receipts = BTreeMap::new();
         let mut report_lines = Vec::new();
 
-        for exchange in &self.exchanges {
-            let Some(&(index, entry)) = entries_by_id.get(exchange.client_id.as_str()) else {
-                continue;
-            };
+        for (index, entry, exchange) in pairs {
             let pointer = format!("/sessionExchangeClients/{index}");
-            let at = exchange.kind.as_str();
-            let client = exchange.client_id.as_str();
             let findings_before = findings.found.len();
 
             // Step 2: Provider agreement.
-            if entry.identity_provider != exchange.provider_id {
+            if exchange.is_some_and(|exchange| entry.identity_provider != exchange.provider_id) {
                 findings.error(
                     &format!("{pointer}/identityProvider"),
                     "identity.session.exchange-grant-provider",
@@ -483,7 +487,9 @@ impl Projection {
                 }
                 product_audiences.insert(product.audience.clone());
             }
-            if all_products_known && exchange.audiences != product_audiences {
+            if all_products_known
+                && exchange.is_some_and(|exchange| exchange.audiences != product_audiences)
+            {
                 findings.error(
                     &format!("{pointer}/products"),
                     "identity.session.exchange-grant-audience",
@@ -572,8 +578,8 @@ impl Projection {
 
             // Step 5: Scopes agreement per audience.
             let mut granted_scopes_by_audience: BTreeMap<String, BTreeSet<String>> = exchange
-                .audiences
-                .iter()
+                .into_iter()
+                .flat_map(|exchange| &exchange.audiences)
                 .map(|audience| (audience.clone(), BTreeSet::new()))
                 .collect();
             for (product, profile) in &granted {
@@ -587,29 +593,33 @@ impl Projection {
                         .extend(profile.scopes.iter().cloned());
                 }
             }
-            let admitted_list: Vec<&str> = exchange.audiences.iter().map(String::as_str).collect();
-            let mut scopes_differ = !exchange
-                .scopes
-                .audience_mismatches(&admitted_list)
-                .is_empty();
-            for audience in &exchange.audiences {
-                let requested: Option<BTreeSet<String>> = exchange
+            if let Some(exchange) = exchange {
+                let at = exchange.kind.as_str();
+                let admitted_list: Vec<&str> =
+                    exchange.audiences.iter().map(String::as_str).collect();
+                let mut scopes_differ = !exchange
                     .scopes
-                    .for_audience(audience)
-                    .map(|list| list.iter().map(|token| token.as_str().to_owned()).collect());
-                let expected = granted_scopes_by_audience.get(audience);
-                if requested.as_ref() != expected {
-                    scopes_differ = true;
+                    .audience_mismatches(&admitted_list)
+                    .is_empty();
+                for audience in &exchange.audiences {
+                    let requested: Option<BTreeSet<String>> = exchange
+                        .scopes
+                        .for_audience(audience)
+                        .map(|list| list.iter().map(|token| token.as_str().to_owned()).collect());
+                    let expected = granted_scopes_by_audience.get(audience);
+                    if requested.as_ref() != expected {
+                        scopes_differ = true;
+                    }
                 }
-            }
-            if scopes_differ {
-                session_error(
-                    findings,
-                    &format!("/signIns/{at}/productTokens/scopes"),
-                    "identity.session.exchange-grant-scopes",
-                    "the requested scopes for this audience differ from the scopes of the granted access profiles",
-                    "Request exactly the granted profiles' scopes for this audience, or change the roles.",
-                );
+                if scopes_differ {
+                    session_error(
+                        findings,
+                        &format!("/signIns/{at}/productTokens/scopes"),
+                        "identity.session.exchange-grant-scopes",
+                        "the requested scopes for this audience differ from the scopes of the granted access profiles",
+                        "Request exactly the granted profiles' scopes for this audience, or change the roles.",
+                    );
+                }
             }
 
             // Step 7: Capability hold on pinned issuer.
@@ -625,6 +635,11 @@ impl Projection {
                 );
             }
 
+            let Some(exchange) = exchange else {
+                continue;
+            };
+            let at = exchange.kind.as_str();
+            let client = exchange.client_id.as_str();
             if description
                 .exchange_issuers
                 .iter()

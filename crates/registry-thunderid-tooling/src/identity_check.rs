@@ -8,7 +8,7 @@
 //! (never a secret) and refuses a missing, malformed or private key file.
 //! Given facts files, it runs the whole generation in memory and reports
 //! the cross-file rules too (grants against admitted clients, claim types,
-//! issuer), writing nothing.
+//! issuer), writing nothing. Session pairing also needs the runtime file.
 
 use std::{
     collections::BTreeSet,
@@ -27,10 +27,38 @@ use crate::ToolingError;
 /// product facts files to check a deployment against; they are ignored for a
 /// facts document.
 pub fn check_file(path: &Path, facts: &[PathBuf]) -> FileCheck {
-    read_and_check(path, |file, bytes| check_bytes(file, bytes, path, facts))
+    check_file_with_session_runtime(path, facts, None)
 }
 
-fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Report {
+/// Check a deployment against product facts and an optional Session runtime.
+pub fn check_file_with_session_runtime(
+    path: &Path,
+    facts: &[PathBuf],
+    session_runtime: Option<&Path>,
+) -> FileCheck {
+    if session_runtime.is_some() && facts.is_empty() {
+        return FileCheck {
+            report: Report::new(vec![Diagnostic::error(
+                "identity.facts.none",
+                "facts",
+                "the Session runtime checks need the identity facts. Add --facts FILE for each product.",
+                "Use the identity facts generated from each product's deployed configuration.",
+            )]),
+            unreadable: false,
+        };
+    }
+    read_and_check(path, |file, bytes| {
+        check_bytes(file, bytes, path, facts, session_runtime)
+    })
+}
+
+fn check_bytes(
+    file: &str,
+    bytes: &[u8],
+    path: &Path,
+    facts: &[PathBuf],
+    session_runtime: Option<&Path>,
+) -> Report {
     let formats = [
         facts_file::FORMAT,
         deployment_file::FORMAT,
@@ -68,6 +96,18 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
         Err(refused) => return report_of(file, refused),
     };
     let mut report = document.warnings();
+    if !facts.is_empty()
+        && session_runtime.is_none()
+        && !deployment.session_exchange_clients.is_empty()
+    {
+        report.push(document.diagnostic_at_value(
+            Severity::Warning,
+            "identity.session.runtime-not-checked",
+            "/sessionExchangeClients",
+            "the Session exchange clients were not checked against a Session runtime file",
+            "Pass --session-runtime-config FILE to check them.",
+        ));
+    }
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let mut public_jwks = generate::read_public_jwks(base, &deployment);
     let service_path = base.join("service.yaml");
@@ -83,12 +123,24 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
         label: &service_label,
         bytes: &service_bytes,
     };
-    if let Err(refused) =
-        generate::check_function_keys(service, &deployment, &document, &mut public_jwks)
-    {
-        report.extend(report_of(file, refused));
-        return report;
-    }
+    let projection = match generate::prepare_check(
+        service,
+        &deployment,
+        &document,
+        &mut public_jwks,
+        session_runtime,
+    ) {
+        Ok(projection) => projection,
+        Err(refused) => {
+            match (session_runtime, refused) {
+                (Some(path), ToolingError::Filesystem { .. }) => {
+                    report.push(unreadable(&path.display().to_string()));
+                }
+                (_, refused) => report.extend(report_of(file, refused)),
+            }
+            return report;
+        }
+    };
     if facts.is_empty() {
         let service = match registry_platform_config::service_roles::decode_role_document(
             service.label,
@@ -179,16 +231,23 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
         }
         return report;
     }
-    check_against_facts(file, bytes, service, facts, &public_jwks, report)
+    check_against_facts(
+        generate::Source { label: file, bytes },
+        service,
+        facts,
+        &public_jwks,
+        &projection,
+        report,
+    )
 }
 
 /// Run the generation in memory over the deployment and the facts files.
 fn check_against_facts(
-    file: &str,
-    bytes: &[u8],
+    deployment: generate::Source<'_>,
     service: generate::Source<'_>,
     facts: &[PathBuf],
     public_jwks: &std::collections::BTreeMap<String, Vec<u8>>,
+    projection: &generate::Projection,
     mut report: Report,
 ) -> Report {
     let mut labels = Vec::new();
@@ -212,13 +271,13 @@ fn check_against_facts(
         .map(|(label, bytes)| generate::Source { label, bytes })
         .collect();
     let inputs = generate::Inputs {
-        deployment: generate::Source { label: file, bytes },
+        deployment,
         service,
         facts: &sources,
         public_jwks,
     };
-    if let Err(refused) = generate::generate(&inputs) {
-        report.extend(report_of(file, refused));
+    if let Err(refused) = projection.check(&inputs) {
+        report.extend(report_of(deployment.label, refused));
     }
     report
 }

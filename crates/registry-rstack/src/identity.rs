@@ -667,10 +667,12 @@ pub(crate) struct CheckOutcome {
 pub(crate) fn check(
     file: &Path,
     facts: &[PathBuf],
+    session_runtime_config: Option<&Path>,
     deny_warnings: bool,
     json: bool,
 ) -> CheckOutcome {
-    let checked = identity_check::check_file(file, facts);
+    let checked =
+        identity_check::check_file_with_session_runtime(file, facts, session_runtime_config);
     let report = &checked.report;
     let code = if checked.unreadable {
         3
