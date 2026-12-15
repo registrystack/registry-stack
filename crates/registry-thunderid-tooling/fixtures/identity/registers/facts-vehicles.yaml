@@ -1,0 +1,13 @@
+apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: breg
+issuer: https://id.registry.example
+audience: urn:breg:vehicles
+allowedClients: [portal-exchange]
+claims:
+  registry_actor_kind: string
+  registry_purpose: string
+  registry_role: string
+accessProfiles:
+  - id: reader
+    scopes: [records:lookup]

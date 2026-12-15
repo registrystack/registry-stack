@@ -1,0 +1,18 @@
+apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
+kind: PlatformIdentityDeployment
+organizationUnit:
+  handle: registry
+  name: Registry
+audiences:
+  farmers: urn:breg:farmers
+  land: urn:breg:land
+  vehicles: urn:breg:vehicles
+clients:
+  - id: farm-office
+    publicJwksFile: keys/farm-office.jwks.json
+    roles: [farm-reader]
+sessionExchangeClients:
+  - id: portal-exchange
+    identityProvider: https://upstream.example/issuer
+    products: [farmers, land, vehicles]
+    roles: []

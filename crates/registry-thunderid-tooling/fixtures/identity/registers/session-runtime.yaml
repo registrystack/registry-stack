@@ -1,0 +1,53 @@
+apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+listener:
+  bind: ${SESSION_BIND_ADDRESS}:8120
+  tlsTermination: operator-controlled-upstream
+checkListener: ${SESSION_BIND_ADDRESS}:8121
+publicOrigin: https://app.example
+secretProviders:
+  file:
+    root: /run/secrets
+issuer:
+  id: https://id.registry.example
+  authorization: https://id.registry.example/oauth2/authorize
+  endSession: https://id.registry.example/oauth2/logout
+  token: https://id.registry.example/oauth2/token
+  revocation: https://id.registry.example/oauth2/revoke
+  jwks: https://id.registry.example/oauth2/jwks
+modules:
+  - id: farmers
+    product: breg
+    prefix: /api/farmers/
+    audience: urn:breg:farmers
+  - id: land
+    product: breg
+    prefix: /api/land/
+    audience: urn:breg:land
+  - id: vehicles
+    product: breg
+    prefix: /api/vehicles/
+    audience: urn:breg:vehicles
+pages:
+  - prefix: /apply/
+    signIn: citizen
+signIns:
+  citizen:
+    clientId: citizen-external
+    clientSecretRef: secret:file/citizen-secret
+    scopes: []
+    identityProvider:
+      id: https://upstream.example/issuer
+      authorization: https://upstream.example/authorize
+      token: https://upstream.example/token
+      jwks: https://upstream.example/keys
+    productTokens:
+      clientId: portal-exchange
+      signingKeyRef: secret:file/portal-exchange.jwk
+      scopes:
+        urn:breg:farmers: []
+        urn:breg:land: []
+        urn:breg:vehicles: []
+audit:
+  hashKeyRef: secret:file/session-audit-key
+  path: /var/lib/session/audit.jsonl

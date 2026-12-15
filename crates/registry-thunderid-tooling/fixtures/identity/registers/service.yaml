@@ -1,0 +1,7 @@
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  farm-reader:
+    actorKind: service
+    accessProfiles:
+      farmers: [reader]
