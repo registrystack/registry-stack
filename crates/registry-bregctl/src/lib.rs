@@ -327,7 +327,7 @@ enum Command {
     Hook(HookArgs),
     /// Inspect and erase eligible Proposal retention detail.
     ProposalRetention(ProposalRetentionArgs),
-    /// Recover a lost review or an automatic application blocked by executor authorization.
+    /// Recover a lost review or retry a blocked automatic application.
     ReviewRecovery(ReviewRecoveryArgs),
     /// Erase expired protected action Evidence using configured migration authority.
     EvidenceRetention(EvidenceRetentionArgs),
@@ -1192,7 +1192,20 @@ enum ReviewRecoveryCommand {
     Resubmit(ReviewRecoveryExactArgs),
     /// Close an accepted review without a result so it stops waiting on its authority.
     Close(ReviewRecoveryExactArgs),
-    /// Requeue an automatic application blocked by executor authorization after correcting its credentials or grants.
+    /// Requeue a blocked automatic application after fixing the underlying problem.
+    ///
+    /// Use the migration role, matching posture and a writable audit journal.
+    /// The current Proposal version must still be submitted and unblocked,
+    /// with its frozen snapshot and system grant intact and no withdrawn review.
+    ///
+    /// For dependency-outage, source-unavailable or a retained executor-unavailable
+    /// error, check the audit journal and restore the dependency before retrying.
+    /// The built-in worker needs no executor credentials.
+    ///
+    /// Retry lease-expired only while attempts remain. A retry preserves the
+    /// attempt count. If an outage exhausted the budget, each retry grants one
+    /// more attempt. After 1,000 attempts BReg refuses retries. A separately
+    /// authorised person can still apply the Proposal manually.
     RetryApplication(ReviewRecoveryExactArgs),
 }
 
@@ -1801,7 +1814,7 @@ enum MigrationCommand {
     /// Explain the verified package's closed migration plan without executing it.
     Explain(MigrationExplainArgs),
 
-    /// Assess a Registry pinned by a failed activation, and execute only the safe transition it names.
+    /// Assess a failed activation. Pass --apply to perform the safe transition the assessment names.
     Reconcile(MigrationReconcileArgs),
 
     /// Write the reviewed migration directory for a successor whose changes need no SQL.
@@ -1852,13 +1865,13 @@ struct MigrationReconcileArgs {
     #[arg(long, value_name = "ABSOLUTE_DIRECTORY")]
     package: PathBuf,
 
-    /// Operator change reference recorded as a keyed hash beside an executed transition.
+    /// Operator change reference recorded as a keyed hash when applying the transition.
     #[arg(long, value_name = "REFERENCE")]
     operator_reference: String,
 
-    /// Perform the single safe transition the assessment names.
+    /// Complete the pinned activation or revert it if safe. Omit to assess only.
     #[arg(long)]
-    execute: bool,
+    apply: bool,
 }
 
 #[derive(Debug, Args)]
@@ -8855,7 +8868,7 @@ fn migration_reconcile(
             runtime_config: &args.runtime_config,
             package: &args.package,
             operator_reference: &args.operator_reference,
-            execute: args.execute,
+            execute: args.apply,
         },
     )
     .map_err(reconcile_lifecycle_failure)?;
@@ -15757,13 +15770,18 @@ fn write_migration_reconcile_human(
     let outcome = &report.outcome;
     render_report(
         &format!(
-            "Reconciled the migration. Outcome {}, {}.",
+            "{} the migration. Outcome {}, {}.",
+            if outcome.executed {
+                "Reconciled"
+            } else {
+                "Assessed"
+            },
             outcome.outcome,
             report::counted(outcome.migration_step_count, "step")
         ),
         &[
             ("outcome", outcome.outcome.to_string()),
-            ("executed", outcome.executed.to_string()),
+            ("applied", outcome.executed.to_string()),
             (
                 "maintenance status",
                 optional(outcome.maintenance_status.as_deref()).to_owned(),
