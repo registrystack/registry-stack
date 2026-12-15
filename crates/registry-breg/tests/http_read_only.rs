@@ -1088,7 +1088,7 @@ async fn retired_record_paging_has_a_fixed_location_after_admission() {
 }
 
 #[tokio::test]
-async fn snapshot_locates_an_undecodable_limit_before_history_io() {
+async fn snapshot_conceals_an_undecodable_limit_before_admission() {
     let (app, records, snapshots) = snapshot_harness(SNAPSHOT_PROJECT, &[]);
     let response = send_to(
         &app,
@@ -1097,10 +1097,10 @@ async fn snapshot_locates_an_undecodable_limit_before_history_io() {
         Some(caseworker_claims("case-management")),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let problem = body_json(response).await;
-    assert_eq!(problem["code"], "query.invalid");
-    assert_eq!(problem["fieldPath"], "limit");
+    assert_eq!(problem["code"], "resource.not-found");
+    assert!(problem.get("fieldPath").is_none());
     assert!(!problem.to_string().contains("%FF"));
     assert!(snapshots.requests.lock().unwrap().is_empty());
     assert_eq!(records.calls(), 0);

@@ -5812,7 +5812,12 @@ impl QueryOptions {
         for pair in raw.split('&') {
             let (name, value) = pair.split_once('=').ok_or(QueryParseError::Invalid)?;
             let name = percent_decode(name)?;
-            let value = percent_decode(value)?;
+            let value = percent_decode(value).map_err(|error| {
+                strict_query::QUERY_PARAMETERS
+                    .into_iter()
+                    .find(|parameter| *parameter == name)
+                    .map_or(error, QueryParseError::InvalidAt)
+            })?;
             pairs.push((name, value));
         }
         let parsed = strict_query::parse_read_query_located(pairs).map_err(located_parse_error)?;
