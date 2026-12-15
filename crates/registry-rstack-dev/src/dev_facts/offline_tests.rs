@@ -180,11 +180,7 @@ fn check_receipt_and_drift(mut report: Value, product: Product, facts: &Identity
         });
     }
     report["ok"] = json!(true);
-    report["status"] = json!(if product == Product::Coordinator {
-        "generated"
-    } else {
-        "complete"
-    });
+    report["status"] = json!("complete");
     let command = if product == Product::Breg {
         "explain"
     } else {

@@ -1228,6 +1228,18 @@ fn init_starter_project() -> (tempfile::TempDir, std::path::PathBuf, std::path::
 }
 
 #[test]
+fn the_coordinatorctl_entry_installs_the_shared_panic_hook() {
+    let (entry, _) = include_str!("../src/ctl.rs")
+        .split_once("cli::run(")
+        .expect("coordinatorctl calls cli::run");
+    assert!(entry.contains("registry_cli_report::install_panic_hook("));
+    assert!(entry.contains(r#"binary: "coordinatorctl""#));
+    assert!(entry.contains("CTL_REPORT_API_VERSION"));
+    assert!(entry.contains("CTL_REPORT_KIND"));
+    assert!(entry.contains("DISPLAY_VERSION"));
+}
+
+#[test]
 fn every_json_report_opens_with_ok_command_status_api_version_kind_then_version() {
     use registry_coordinator::cli::{CTL_REPORT_API_VERSION, CTL_REPORT_KIND};
 

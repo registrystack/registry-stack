@@ -2350,3 +2350,44 @@ mod tests {
         );
     }
 }
+
+#[test]
+fn the_registered_example_is_the_envelope_check_writes() {
+    // The writer locks stdout, so capture its output in a separate test process.
+    const CHILD: &str = "COORDINATOR_TEST_WRITE_CHECK_REPORT";
+    if std::env::var_os(CHILD).is_some() {
+        let declared = registry_platform_config::declared_from(None, None).unwrap();
+        let check = json!({
+            "status": "valid",
+            "workflow": "follow-up",
+            "workflowVersion": "1",
+            "workflowRevision": format!("sha256:{}", "0".repeat(64)),
+            "steps": 3,
+            "diagnostics": [],
+        });
+        write_report(true, "check", with_posture(check, declared)).unwrap();
+        return;
+    }
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "cli::the_registered_example_is_the_envelope_check_writes",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    let rendered = stdout
+        .lines()
+        .find(|line| line.starts_with('{'))
+        .expect("check report");
+    let committed = include_str!("../../../products/coordinator/examples/formats/ctl-report.json");
+    let mut committed: Value = serde_json::from_str(committed).expect("example parses");
+    assert!(committed["version"]
+        .as_str()
+        .is_some_and(|value| !value.is_empty()));
+    committed["version"] = json!(registry_platform_buildinfo::DISPLAY_VERSION);
+    assert_eq!(committed, serde_json::from_str::<Value>(rendered).unwrap());
+}
