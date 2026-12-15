@@ -633,7 +633,7 @@ fn definitions_schema() -> Value {
         },
         "$defs": {
             "display-label": {
-                "description": "Display text of 1 to 256 UTF-8 bytes.",
+                "description": "Display text of 1 to 256 characters.",
                 "type": "string", "minLength": 1, "maxLength": 256,
                 "not": {"pattern": r"[\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff\ufdd0-\ufdef\ufffe\uffff]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"}
             },
@@ -643,7 +643,7 @@ fn definitions_schema() -> Value {
                     {"$ref": "#/$defs/display-label"},
                     {
                         "type": "object", "minProperties": 1, "maxProperties": 32,
-                        "propertyNames": {"pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$", "maxLength": 35},
+                        "propertyNames": {"type": "string", "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$", "maxLength": 35},
                         "additionalProperties": {"$ref": "#/$defs/display-label"}
                     }
                 ]
@@ -2335,7 +2335,7 @@ mod tests {
             "logo": {"uri": "https://example.org/seal.png", "altText": "Seal"}
         });
         let definition = &mut document["definitions"][0];
-        definition["label"] = json!({"en": "Membership", "fr": "Adhésion"});
+        definition["label"] = json!({"en": "Membership", "fr": "Adhésion", "ta": "அ".repeat(256)});
         definition["display"] = json!({
             "order": ["member"],
             "logo": {"uri": "https://example.org/card.png?v=3", "altText": {"en": "Card"}},
@@ -2384,6 +2384,7 @@ mod tests {
             ("/definitions/0/label", json!({"en_US": "Membership"})),
             ("/definitions/0/label/en", json!(42)),
             ("/definitions/0/label/fr", json!("x".repeat(257))),
+            ("/definitions/0/label/ta", json!("அ".repeat(257))),
             ("/definitions/0/label/fr", json!("x\u{202e}")),
             ("/definitions/0/display", json!({"textColor": "#FFFFFF"})),
             ("/definitions/0/display/order", json!(["member", "member"])),

@@ -15,7 +15,8 @@
           "minProperties": 1,
           "propertyNames": {
             "maxLength": 35,
-            "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+            "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$",
+            "type": "string"
           },
           "type": "object"
         }
@@ -389,7 +390,7 @@
       "type": "string"
     },
     "display-label": {
-      "description": "Display text of 1 to 256 UTF-8 bytes.",
+      "description": "Display text of 1 to 256 characters.",
       "maxLength": 256,
       "minLength": 1,
       "not": {
