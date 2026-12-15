@@ -20,78 +20,16 @@ The benefits office needs the applicant's region to route a claim.
 You can return the region without giving the office a street address.
 
 Use the running project from [the age check](../first-evidence-assertion/).
-In `standalone`, keep the run ID, Evidence URL and runtime file path from `rstack dev start` handy.
+In `age-check`, ask Evidence for the same applicant's region.
 
-```sh test-cwd="standalone"
-export REGISTRY_STACK_POSTURE=development
+```sh test-cwd="age-check"
+rstack evidence ask residence-region --subject adult --as caller
 ```
 
-## Request the region
+Look for the verified value `north`.
 
-Copy the login command for `caller` from the startup output.
-
-```sh
-rstack dev token "<run-id>" --as caller
-```
-
-```text test-excerpt test-capture
-  evidence headers <caller-file>
-```
-
-Use the path after `evidence headers` for `<caller-file>`.
-Keep the file private.
-
-Prepare a request for the same applicant.
-
-```sh
-rstack evidence request prepare residence-region \
-  --evidence-url "<evidence-url>" \
-  --header "@<caller-file>" \
-  --runtime-config "<runtime-file>" \
-  --purpose residence-check \
-  --subject subject:record-id=adult \
-  --name residence-region
-```
-
-```text test-expect
-Prepared request: .evidence/requests/residence-region/request.json
-Prepared verification context: .evidence/requests/residence-region/verification.json
-Prepared authorization: .evidence/requests/residence-region/authorization.curl
-```
-
-Send the request and verify the answer.
-
-```sh
-rstack evidence api /v1/evidence \
-  --url "<evidence-url>" \
-  --header "@<caller-file>" \
-  --input .evidence/requests/residence-region/request.json \
-  --accept application/jose+json \
-  --output residence-region.jws.json
-rstack evidence verify residence-region.jws.json \
-  --context .evidence/requests/residence-region/verification.json \
-  --output residence-region.verified.json
-```
-
-```text test-expect
-VERIFIED
-```
-
-Open `residence-region.verified.json`.
-The only value in `supportedValues` is `north`.
-
-```json test-excerpt="residence-region.verified.json"
-{
-  "supportedValues": [
-    {
-      "providesValueFor": "urn:example:concept:residence-region:v1",
-      "value": "north"
-    }
-  ]
-}
-```
-
-{/* Evidence: products/evidence/examples/standalone/serve-source.py, residence_region, address_canary. */}
+{/* Evidence: products/evidence/examples/standalone/serve-source.py, residence_region, address_canary;
+    products/evidence/examples/standalone/evidence.yaml, residence-region. */}
 
 ## See which values the answer may take
 
@@ -108,11 +46,11 @@ outputs:
     - south
 ```
 
-A [Derivation](../../reference/glossary/#derivation) that computed any other value would not get it
-past Registry Evidence. One fixture case proves that by returning a value outside the list; run the
-region fixtures with their trace:
+What happens if the calculation returns a value outside that list?
+Check the example that tries it.
 
 ```sh
+export REGISTRY_STACK_POSTURE=development
 rstack evidence test . --target local-target.yaml --fixture fixtures/residence-region.yaml --explain
 ```
 
@@ -160,7 +98,7 @@ access profile, for a deployment. The run reads this file through `local-target.
     valueOrigin: request
 ```
 
-Leave both services running for the next exercise.
+Leave the project running for the next exercise.
 
 {/* Evidence: products/evidence/examples/standalone/evidence.yaml, assertionDefinitions.residence-region.grantCeiling;
     products/evidence/examples/standalone/dev-authority.yaml, accessProfiles.standalone-service;

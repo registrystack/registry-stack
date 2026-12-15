@@ -17,15 +17,16 @@ next: false
 ---
 
 A benefits office needs proof of age.
-You'll ask Registry Evidence for a signed answer and verify it without seeing the applicant's birth date.
+Ask Registry Evidence for a signed answer without receiving the applicant's birth date.
 
-Allow about 15 minutes.
-You need two terminals, Python 3, `tar` and a free port 8081.
-Use synthetic records only.
+You'll need one terminal and about five minutes.
+Use the test records included in the example.
 
 ## Install Registry Stack
 
-Already have `rstack`? Run `rstack install evidence` and [get the example](#get-the-example).
+This example requires Registry Stack 0.60 or later.
+
+Already have `rstack`? Run `rstack install evidence` and [start the age check](#start-the-age-check).
 
 For a first install, run this in an empty directory.
 
@@ -36,157 +37,70 @@ export PATH="$HOME/.local/bin:$PATH"
 rstack evidence --version
 ```
 
-The last command prints the installed version.
+If you see an older version, select it in the docs version picker before you continue.
 The installer checks file hashes.
 To authenticate the publisher first, follow the [release verification guide](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and run the verified installer with `--asset-dir "$PWD" evidence`.
 
 {/* Evidence: crates/registry-rstack/README.md; crates/registry-rstack/install.sh; release/VERIFY.md;
     crates/registry-rstack/src/install.rs; release/scripts/release_candidate.py. */}
 
-## Get the example
-
-Download the [Evidence examples](../../examples/evidence-examples.tar.gz).
-In the folder where you saved the file, unpack the test register.
+## Start the age check
 
 ```sh
-tar -xzf evidence-examples.tar.gz standalone
-cd standalone
+rstack evidence init age-check
+cd age-check
+rstack dev start
 ```
 
-## Start the register
+This starts Evidence and a test register on your computer.
+The example asks about the applicant called `adult`.
+Look for a verified **yes**.
+If startup fails, [check the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
 
-Open a **second terminal** in `standalone` and start the test register.
+## Try a different applicant
 
-```sh test-background="http://127.0.0.1:8081/healthz"
-python3 serve-source.py --port 8081
-```
-
-Leave it running.
-Any local process can read these test records.
-
-## Start Evidence
-
-Return to your **first terminal**, where you installed `rstack`.
-Run the remaining commands there.
-
-```sh test-cwd="standalone"
-rstack dev start .
-```
-
-Look for `Journey ask-adult-status passed`.
-Evidence has already sent a test request to the register.
-If the check fails, confirm the register is running on port 8081, then [check the run report](../../configure/run-a-project-with-rstack-dev/#when-a-run-fails).
-
-Keep these three values handy.
-Replace each placeholder, including the angle brackets, and keep the quotes.
-
-```text test-excerpt test-capture
-Run <run-id> ready
-  evidence <evidence-url>
-  Runtime config evidence <runtime-file>
-```
-
-## Ask about one applicant
-
-Copy the command ending in `--as caller` from the startup output.
-It already includes your run ID.
+Repeat the question as `caller`, the benefits office's test account.
 
 ```sh
-rstack dev token "<run-id>" --as caller
+rstack evidence ask adult-status --subject adult --as caller
 ```
 
-```text test-excerpt test-capture
-  evidence headers <headers-file>
-```
+The answer is **yes**.
+Before showing the answer, the command checks its signature and confirms it belongs to your request.
 
-Use the file path after `evidence headers`.
-Keep the `@` before the path.
-
-The test applicant's ID is `adult`.
-Prepare the age check and save the information your application needs to verify the answer.
+Change only the applicant.
 
 ```sh
-rstack evidence request prepare adult-status \
-  --purpose age-check \
-  --subject subject:record-id=adult \
-  --evidence-url "<evidence-url>" \
-  --runtime-config "<runtime-file>" \
-  --header "@<headers-file>" \
-  --name age-check \
-  --posture development
+rstack evidence ask adult-status --subject minor --as caller
 ```
 
-Keep the header file and `.evidence/requests/` private.
-They contain login credentials.
+This time the verified answer is **no**.
+The register supplied a birth date and region to Evidence.
+The office received neither.
 
-Send the request.
+## What if the register has no match?
 
-```sh
-rstack evidence api /v1/evidence \
-  --url "<evidence-url>" \
-  --header "@<headers-file>" \
-  --input .evidence/requests/age-check/request.json \
-  --accept application/jose+json \
-  --output answer.jws
+```sh test-exit="1"
+rstack evidence ask adult-status --subject missing --as caller
 ```
 
-## Verify the answer
+The answer is **unavailable**.
+A missing record tells the office nothing about the applicant's age.
 
-```sh
-rstack evidence verify answer.jws \
-  --context .evidence/requests/age-check/verification.json \
-  --output answer.json
-```
+Open `evidence.yaml` and find `adult-status`.
+It defines the question, its purpose (`age-check`) and the one value the office can receive.
+[See how the rule handles an eighteenth birthday](../prove-an-evidence-project/).
 
-```text test-expect
-VERIFIED
-```
-
-If verification fails, discard the response.
-Otherwise, open `answer.json` and find `supportedValues`.
-
-```json test-excerpt="answer.json"
-{
-  "supportedValues": [
-    {
-      "providesValueFor": "urn:example:concept:adult-status:v1",
-      "value": true
-    }
-  ]
-}
-```
-
-The applicant is at least 18.
-The only value Evidence disclosed was `true`.
-
-## What did Evidence read?
-
-```sh
-rstack evidence explain . --target local-target.yaml
-```
-
-Find the `Facts` line under `Definition adult-status`.
-
-```text test-excerpt
-      Facts: birth-date (string), residence-region (string)
-```
-
-Evidence read two facts from the register.
-Neither appears in the signed answer.
-[See what happens at midnight on the applicant's birthday](../prove-an-evidence-project/).
-
-{/* Evidence: products/evidence/examples/standalone/serve-source.py, healthz and birth_date;
-    products/evidence/examples/standalone/dev.yaml; products/evidence/examples/standalone/dev-journeys.yaml;
-    crates/registry-rstack-dev/src/lib.rs, emit; crates/registry-rstack-dev/src/evidence.rs, activate_evidence;
-    products/evidence/examples/standalone/evidence.yaml, assertionDefinitions;
+{/* Evidence: products/evidence/examples/standalone/evidence.yaml, adult-status;
+    products/evidence/examples/standalone/serve-source.py, missing and minor;
+    products/evidence/examples/standalone/dev-authority.yaml, age-check;
     products/evidence/examples/standalone/functions/derive-adult-status.rhai;
-    products/evidence/examples/standalone/local-target.yaml;
-    crates/registry-evidencectl/src/{request,verify}.rs, prepare_local, rename_noreplace;
-    crates/registry-cli-api/src/api.rs, run_api, request_method. */}
+    crates/registry-evidencectl/src/request.rs; crates/registry-evidencectl/src/verify.rs;
+    crates/registry-rstack-dev/src/lib.rs. */}
 
 ## Stop or keep going
 
-To [restrict the questions each application can ask](../control-who-can-request-evidence/), leave both services running.
+Leave the example running to [choose which questions each application can ask](../control-who-can-request-evidence/).
 
-If you're finished, run `rstack dev stop "<run-id>"` in the first terminal.
-Press `Ctrl+C` in the second to stop the register.
+If you're finished, run `rstack dev stop`.
+To try again, run `rstack dev start` in `age-check`.

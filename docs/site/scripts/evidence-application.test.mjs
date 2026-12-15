@@ -16,7 +16,7 @@ const { steps: accessSteps, errors: accessErrors } = readJourney(accessPage);
 test('the two applications use values from the development run without parsing terminal reports', () => {
   assert.deepEqual(accessErrors, []);
   for (const [page, journey] of [[accessPage, accessSteps], [application, steps]]) {
-    assert.equal(journey.find((step) => step.kind === 'run').cwd, 'standalone');
+    assert.equal(journey.find((step) => step.kind === 'run').cwd, 'age-check');
     assert.doesNotMatch(page, /\b(?:jq|awk|headers_for|run\.json)\b|--format json|\$\(/u);
     const age = journey.find((step) => step.captures?.[0].placeholder === '<age-headers>');
     assert.equal(age.captures[0].before, 'evidence headers ');

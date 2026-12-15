@@ -39,11 +39,11 @@ Complete [Control who can request evidence](../control-who-can-request-evidence/
 `age-checker` if you have not already done so.
 This identity can request only `adult-status` for the purpose `age-check`.
 
-Work in the `standalone` directory.
-If you stopped the test register, run `python3 serve-source.py --port 8081` in another terminal.
+Work in the `age-check` directory.
+If you stopped the project, run `rstack dev start` again.
 Get a token using the ID from your latest `rstack dev start`.
 
-```sh test-cwd="standalone"
+```sh test-cwd="age-check"
 export REGISTRY_STACK_POSTURE=development
 rstack dev token "<run-id>" --as age-checker
 ```
@@ -193,8 +193,7 @@ Keep the project and the three files your program wrote for offline verification
   Keep its permissions at `0600` so only you can change the trusted keys.
 - `adult-status.verified-at.txt` records the decision time in Unix seconds.
 
-Press `Ctrl+C` in the test register's terminal.
-If you finish now, run `rstack dev stop "<run-id>"`.
+If you finish now, run `rstack dev stop`.
 Otherwise, leave the run for the cleanup step after verification.
 
 ## Next

@@ -19,7 +19,7 @@ tutorial_test:
 
 import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
-Open `standalone`, the example from
+Open `age-check`, the example from
 [the age check](../first-evidence-assertion/). Before anyone packages it for a real host,
 prove that every assertion definition gives the answer it should, including at the edges where a
 wrong answer would hurt. Fixtures run offline, so the source and Registry Evidence can keep running
@@ -29,7 +29,7 @@ in the background; nothing here uses them.
   outcome="Four assertion definitions proved offline, with the trace of one case read."
   time="About 10 minutes"
   level="Offline proof with synthetic data"
-  prerequisites={['The standalone project from the age check']}
+  prerequisites={['The local age-check project']}
 />
 
 For the local commands in this tutorial, declare development in your shell.
@@ -44,7 +44,7 @@ export REGISTRY_STACK_POSTURE=development
 Each assertion definition in `evidence.yaml` names its fixture, the file of synthetic cases that
 proves it. The project holds one fixture for each of its four definitions:
 
-```sh test-cwd="standalone"
+```sh test-cwd="age-check"
 ls fixtures
 ```
 
@@ -136,7 +136,21 @@ one JSON document.
 
 ## Explain one case
 
-When a case fails, the trace shows where. Ask for the trace of the midnight case:
+Which facts does the age check use?
+
+```sh
+rstack evidence explain . --target local-target.yaml
+```
+
+Look under `Definition adult-status`.
+
+```text test-excerpt
+      Facts: birth-date (string), residence-region (string)
+```
+
+Both facts are available to the calculation.
+Only the answer goes to the benefits office.
+Follow the midnight case through that calculation.
 
 ```sh
 rstack evidence test . --target local-target.yaml \

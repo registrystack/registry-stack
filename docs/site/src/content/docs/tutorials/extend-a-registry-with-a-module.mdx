@@ -163,19 +163,18 @@ string of at most 2000 characters, or null, and not in the `required` list.
 
 ## Stop the registry
 
-Stop the registry using the run ID from [Change a registry with an Action](../change-a-registry-with-an-action/).
+In `contacts`, stop the registry.
 Stopping keeps your local data.
 
 ```sh
-rstack dev stop "<run-id>"
+rstack dev stop
 ```
 
 ```text test-expect
 Run <run-id> stopped
 ```
 
-Keep the project: starting a new run with `rstack dev start .` in this directory runs it
-with the note.
+Run `rstack dev start` in this directory to try the registry with the note.
 
 {/* Evidence: crates/registry-breg/src/contract.rs, RegistryModule;
     crates/registry-bregctl/src/lib.rs, ProjectLockArgs; crates/registry-rstack-dev/src/lib.rs;

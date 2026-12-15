@@ -1010,33 +1010,30 @@ test('avoids competing next steps in Evidence and BReg tutorials', () => {
   }
 });
 
-test('first exercises follow human CLI output without parsing run reports', () => {
-  for (const [slug, service, caller] of [
-    ['first-evidence-assertion', 'evidence', 'caller'],
-    ['first-breg', 'breg', 'editor'],
-  ]) {
+test('each starter runs from its own directory with one terminal and no copied values', () => {
+  const commands = (slug) => {
     const source = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/' + slug + '.mdx'), 'utf8');
     const { steps, errors } = readJourney(source);
     assert.deepEqual(errors, []);
-    const commands = steps.filter(({ kind }) => kind === 'run').map(({ code }) => code).join('\n');
-    assert.doesNotMatch(commands, /\b(?:awk|jq|tee|sed|headers_for)\b|--format json|\$\(/);
-    assertOrdered(commands, ['rstack dev start .', 'rstack dev token "<run-id>" --as ' + caller, 'rstack ' + service + ' api'], slug);
-    const captured = steps.flatMap((step) => step.captures ?? []).map((item) => item.placeholder);
-    assert.ok(captured.includes('<run-id>'));
-    assert.ok(captured.includes('<' + service + '-url>'));
-  }
-});
-
-test('uses the generated BReg project unchanged to compare two readers', () => {
-  const firstBreg = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/first-breg.mdx'), 'utf8');
-  const { steps, errors } = readJourney(firstBreg);
-  assert.deepEqual(errors, []);
-  assert.ok(!steps.some(({ kind }) => ['edit', 'file'].includes(kind)));
-  const commands = steps.filter(({ kind }) => kind === 'run').map(({ code }) => code).join('\n');
-  assertOrdered(commands, ['rstack breg init', 'rstack dev start', '--as editor', '--as foreign-editor'], 'BReg first run');
-  const results = steps.filter(({ kind }) => kind === 'excerpt').map(({ text }) => text);
-  assert.ok(results.some((result) => result.includes('Example contact')));
-  assert.ok(results.some((result) => result.includes('"items": []')));
+    assert.ok(!steps.some(({ kind, background }) => background || ['edit', 'file', 'capture'].includes(kind)));
+    assert.ok(source.includes('`rstack dev stop`'));
+    return steps.filter(({ kind }) => kind === 'run').flatMap(({ code }) => code.split('\n'));
+  };
+  assert.deepEqual(commands('first-evidence-assertion'), [
+    'rstack evidence init age-check',
+    'cd age-check',
+    'rstack dev start',
+    'rstack evidence ask adult-status --subject adult --as caller',
+    'rstack evidence ask adult-status --subject minor --as caller',
+    'rstack evidence ask adult-status --subject missing --as caller',
+  ]);
+  assert.deepEqual(commands('first-breg'), [
+    'rstack breg init contacts',
+    'cd contacts',
+    'rstack dev start',
+    'rstack breg list contacts --as editor',
+    'rstack breg list contacts --as foreign-editor',
+  ]);
 });
 
 // Both runtime products ask an adopter for infrastructure before they serve

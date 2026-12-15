@@ -22,23 +22,21 @@ import QuickstartMeta from '../../../components/QuickstartMeta.astro';
 
 If your relying parties expect a Selective Disclosure JWT Verifiable Credential (SD-JWT VC),
 permit that representation for `adult-status`, then request and verify one. You continue in the
-project from [Assert a role-bound relationship](../assert-a-role-bound-relationship/), with the
-source and the run still going, and finish with the run still going.
+project from [Assert a role-bound relationship](../assert-a-role-bound-relationship/), with the project still running.
 
 <QuickstartMeta
   outcome="A verified SD-JWT VC adult-status response and a refused tampered copy."
   time="About 10 minutes"
   level="Local development with synthetic data"
-  prerequisites={['The project, source, and run left going by Assert a role-bound relationship']}
+  prerequisites={['The running project from Assert a role-bound relationship']}
 />
 
 ## Permit the representation
 
-In `standalone`, stop Evidence while you change the project.
-Leave the test register running.
+In `age-check`, stop the project while you edit it.
 
-```sh test-cwd="standalone"
-rstack dev stop "<run-id>"
+```sh test-cwd="age-check"
+rstack dev stop
 ```
 
 ```text test-expect
@@ -198,7 +196,7 @@ evidencectl: Evidence response verification failed
 
 ## Leave the run going
 
-Leave both services running to continue with Python.
+Leave the project running to continue with Python.
 
 ## Next
 
