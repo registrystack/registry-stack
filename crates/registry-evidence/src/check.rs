@@ -20,8 +20,10 @@ use std::{
 
 use registry_adapter_engine::evidence::EvidenceCompileError;
 use registry_platform_audit::AuditDestination;
-use registry_platform_config::{contains_environment_expression, PackageError, PackageErrorKind};
-use registry_platform_config::{DeclaredPosture, PostureReport};
+use registry_platform_config::{
+    contains_environment_expression, require_trusted_runtime_path, DeclaredPosture, PackageError,
+    PackageErrorKind, PostureReport, UNAVAILABLE_CODE,
+};
 use registry_platform_yaml::{
     escape_pointer_segment, Diagnostic, Node, NodeValue, Position, Reader, Refusal, Report,
     ScalarHook, ScalarSite, Severity, Source, MAXIMUM_DOCUMENT_BYTES,
@@ -132,6 +134,18 @@ impl OfflineCheck {
         self.unavailable = true;
     }
 
+    /// A missing or unreadable runtime file leaves the check incomplete (exit 3).
+    fn runtime_unavailable(mut self) -> Self {
+        self.push_deployment(
+            Severity::Error,
+            "evidence.runtime.unavailable",
+            "the runtime file could not be read",
+            "Pass --runtime-config the path of a readable runtime file.",
+        );
+        self.mark_unavailable();
+        self
+    }
+
     /// One diagnostic about the deployment as a whole, reported against the
     /// runtime file that describes it.
     pub fn push_deployment(
@@ -239,20 +253,27 @@ pub fn check_runtime_file(
     declared: DeclaredPosture,
 ) -> OfflineCheck {
     let mut check = OfflineCheck::new(path.display().to_string());
-    let bytes = match read_bounded(path, MAX_CONFIG_BYTES as u64) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            // A runtime file that is missing was not refused: the check
-            // depends on it and could not read it, so it exits 3 either way.
-            check.push_deployment(
-                Severity::Error,
-                "evidence.runtime.unavailable",
-                "the runtime file could not be read",
-                "Pass --runtime-config the path of a readable runtime file.",
-            );
-            check.mark_unavailable();
-            return check;
+    // Keep symlinks and dot components visible to startup's path policy.
+    let absolute = if path.is_absolute() || path.as_os_str().is_empty() {
+        path.to_owned()
+    } else {
+        let Ok(directory) = std::env::current_dir() else {
+            return check.runtime_unavailable();
+        };
+        directory.join(path)
+    };
+    if let Err(error) = require_trusted_runtime_path(&absolute, declared.posture) {
+        if error.deciding_diagnostic().code == UNAVAILABLE_CODE {
+            return check.runtime_unavailable();
         }
+        check.extend(report_in_file(
+            Report::new(error.diagnostics().to_vec()),
+            &check.file,
+        ));
+        return check;
+    }
+    let Ok(bytes) = read_bounded(&absolute, MAX_CONFIG_BYTES as u64) else {
+        return check.runtime_unavailable();
     };
     check.files_checked = 1;
 
