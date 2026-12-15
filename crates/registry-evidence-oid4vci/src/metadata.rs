@@ -321,10 +321,14 @@ pub(crate) mod tests {
         CredentialCatalog::derive(&document()).expect("the catalog is valid")
     }
 
-    fn credential_metadata(document: &EvidenceDefinitionsDocument) -> Value {
-        let metadata = CredentialCatalog::derive(document)
+    fn issuer_metadata(document: &EvidenceDefinitionsDocument) -> Value {
+        CredentialCatalog::derive(document)
             .expect("the catalog is valid")
-            .issuer_metadata(&crate::config::tests::valid_config());
+            .issuer_metadata(&crate::config::tests::valid_config())
+    }
+
+    fn credential_metadata(document: &EvidenceDefinitionsDocument) -> Value {
+        let metadata = issuer_metadata(document);
         let configuration = &metadata["credential_configurations_supported"]
             ["urn:example:requirement:holder-bound"];
         assert!(configuration.get("display").is_none());
@@ -412,6 +416,138 @@ pub(crate) mod tests {
         let metadata = credential_metadata(&document);
         let display = json!([{"name": "Certificate"}]);
         assert!(metadata["display"] == display);
+    }
+
+    #[test]
+    fn claims_follow_display_order_then_name_order_with_one_path_each() {
+        let mut document = document();
+        let definition = &mut document.definitions[0];
+        let output = &definition.concepts[0];
+        // Discovery order and concept identifier order both differ from output name order.
+        definition.concepts = [
+            ("charlie", "b"),
+            ("bravo", "a"),
+            ("delta", "c"),
+            ("alpha", "d"),
+        ]
+        .into_iter()
+        .map(|(handle, id)| registry_evidence_client::DefinitionConcept {
+            handle: handle.to_owned(),
+            concept: format!("urn:example:concept:{id}"),
+            ..output.clone()
+        })
+        .collect();
+
+        let alpha = json!({"path": ["urn:example:concept:d"], "display": [{"name": "Alpha"}]});
+        let bravo = json!({"path": ["urn:example:concept:a"], "display": [{"name": "Bravo"}]});
+        let charlie = json!({"path": ["urn:example:concept:b"], "display": [{"name": "Charlie"}]});
+        let delta = json!({"path": ["urn:example:concept:c"], "display": [{"name": "Delta"}]});
+        let by_name = json!([alpha, bravo, charlie, delta]);
+        assert!(credential_metadata(&document)["claims"] == by_name);
+
+        document.definitions[0].display = Some(
+            serde_json::from_value(json!({"order": ["delta", "bravo"]}))
+                .expect("the display parses"),
+        );
+        let ordered = json!([delta, bravo, alpha, charlie]);
+        assert!(credential_metadata(&document)["claims"] == ordered);
+    }
+
+    #[test]
+    fn a_projected_structured_value_is_described_under_its_claim_name() {
+        let mut document = document();
+        let output = &mut document.definitions[0].concepts[0];
+        output.form = serde_json::from_value(json!({"type": "structured"}))
+            .expect("the structured form parses");
+        output.sd_jwt_vc_claim = Some("decision_details".to_owned());
+        output.label = Some(LocalizedText::Plain("Details".to_owned()));
+
+        let metadata = credential_metadata(&document);
+        let claims = json!([{"path": ["decision_details"], "display": [{"name": "Details"}]}]);
+        assert!(metadata["claims"] == claims);
+    }
+
+    #[test]
+    fn technical_members_are_never_described_as_claims() {
+        let metadata = credential_metadata(&document());
+        let claims = json!([{
+            "path": ["urn:example:concept:outcome"],
+            "display": [{"name": "Outcome"}]
+        }]);
+        assert!(metadata["claims"] == claims);
+    }
+
+    #[test]
+    fn issuer_display_is_published_only_when_evidence_states_one() {
+        let mut document = document();
+        assert!(issuer_metadata(&document).get("display").is_none());
+
+        document.issuer_display = Some(
+            serde_json::from_value(json!({
+                "label": {"fr": "Registre", "en": "Registry"},
+                "logo": {"uri": "https://registry.example.org/seal.png", "altText": {"en": "Seal"}}
+            }))
+            .expect("the issuer display parses"),
+        );
+        let metadata = issuer_metadata(&document);
+        let display = json!([
+            {
+                "name": "Registry", "locale": "en",
+                "logo": {"uri": "https://registry.example.org/seal.png", "alt_text": "Seal"}
+            },
+            {
+                "name": "Registre", "locale": "fr",
+                "logo": {"uri": "https://registry.example.org/seal.png"}
+            }
+        ]);
+        assert!(metadata["display"] == display);
+    }
+
+    #[test]
+    fn metadata_carries_only_catalog_text() {
+        let mut document = document();
+        let definition = &mut document.definitions[0];
+        definition.label = Some(LocalizedText::Plain("Certificate".to_owned()));
+        definition.concepts[0].label = Some(LocalizedText::Plain("Decision".to_owned()));
+        definition.display = Some(
+            serde_json::from_value(json!({
+                "backgroundColor": "#12107C", "textColor": "#FFFFFF"
+            }))
+            .expect("the display parses"),
+        );
+
+        // Pin the whole public document so extra fields fail without printing their contents.
+        let metadata = issuer_metadata(&document);
+        let expected = json!({
+            "credential_issuer": "https://wallet.example.org",
+            "credential_endpoint": "https://wallet.example.org/credential",
+            "nonce_endpoint": "https://wallet.example.org/nonce",
+            "authorization_servers": ["https://wallet.example.org"],
+            "batch_credential_issuance": {"batch_size": 4},
+            "credential_configurations_supported": {
+                "urn:example:requirement:holder-bound": {
+                    "format": "dc+sd-jwt",
+                    "vct": "urn:example:evidence-type:holder-bound",
+                    "cryptographic_binding_methods_supported": ["jwk", "did:jwk"],
+                    "credential_signing_alg_values_supported": ["ES256"],
+                    "proof_types_supported": {
+                        "jwt": {"proof_signing_alg_values_supported": ["ES256"]}
+                    },
+                    "credential_metadata": {
+                        "display": [{
+                            "name": "Certificate",
+                            "background_color": "#12107C",
+                            "text_color": "#FFFFFF"
+                        }],
+                        "claims": [{
+                            "path": ["urn:example:concept:outcome"],
+                            "display": [{"name": "Decision"}]
+                        }]
+                    }
+                }
+            }
+        });
+        assert!(metadata == expected);
     }
 
     #[test]
