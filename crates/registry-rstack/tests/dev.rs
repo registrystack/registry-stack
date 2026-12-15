@@ -966,6 +966,40 @@ fn dev_stop_defaults_to_current_project() {
 }
 
 #[test]
+fn dev_clean_and_recover_require_explicit_targets() {
+    let tools = SourceTools::new();
+    for (action, option, target) in [
+        ("start", "--clean", "PROJECT"),
+        ("stop", "--clean", "RUN_ID"),
+        ("stop", "--recover", "RUN_ID"),
+    ] {
+        let output = tools
+            .command()
+            .current_dir(&tools.project)
+            .args(["dev", action, option])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(target), "{stderr}");
+
+        let explicit = if action == "start" { "." } else { "run-1" };
+        let output = tools
+            .command()
+            .current_dir(&tools.project)
+            .args(["dev", action, explicit, option])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            hosted(&output).1,
+            runner_arguments(action, &[option], Path::new(explicit))
+        );
+    }
+}
+
+#[test]
 fn dev_actions_encode_the_public_contract_and_launcher_json_format() {
     let tools = SourceTools::new();
     let run = |id: &str| PathBuf::from(id);

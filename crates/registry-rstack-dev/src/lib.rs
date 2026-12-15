@@ -2863,6 +2863,22 @@ fn status_target(target: &Path) -> Result<Value> {
 }
 
 fn status_project_at(project: &Path, state: &Path) -> Result<Value> {
+    let (project, runs) = live_project_runs(project, state)?;
+    Ok(json!({
+        "schema_version": SCHEMA,
+        "status": "complete",
+        "project": project.to_string_lossy(),
+        "runs": runs,
+    }))
+}
+
+#[derive(Serialize)]
+struct ProjectRun {
+    run_id: String,
+    status: String,
+}
+
+fn live_project_runs(project: &Path, state: &Path) -> Result<(PathBuf, Vec<ProjectRun>)> {
     let project = project.canonicalize().map_err(|error| {
         Usage(format!(
             "cannot open development project {}: {error}",
@@ -2888,19 +2904,27 @@ fn status_project_at(project: &Path, state: &Path) -> Result<Value> {
     for run_id in live.ids {
         let root = state.join(&run_id);
         match live_project_run(&root, &run_id, &project) {
-            Ok(Some(status)) => runs.push(json!({"run_id": run_id, "status": status})),
+            Ok(Some(status)) => runs.push(ProjectRun { run_id, status }),
             Ok(None) => {}
             Err(error)
                 if error.is::<RecoveryNeeded>() || missing_run_file(&error) || !root.exists() => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(json!({
-        "schema_version": SCHEMA,
-        "status": "complete",
-        "project": project.to_string_lossy(),
-        "runs": runs,
-    }))
+    Ok((project, runs))
+}
+
+fn project_run_id(project: &Path, state: &Path) -> Result<String> {
+    let (_, runs) = live_project_runs(project, state)?;
+    match runs.as_slice() {
+        [run] => Ok(run.run_id.clone()),
+        [] => anyhow::bail!(
+            "no live run for this project. Check the directory or start a run with rstack dev start"
+        ),
+        _ => anyhow::bail!(
+            "multiple live runs for this project. Use rstack dev status . to list them, then stop one with rstack dev stop RUN_ID"
+        ),
+    }
 }
 
 fn missing_run_file(error: &anyhow::Error) -> bool {
@@ -3124,6 +3148,10 @@ fn project_for_ended_run(root: &Path, run_id: &str) -> Result<Option<(String, Pa
 
 fn stop_with_clean(run_id: &str, clean: bool) -> Result<Value> {
     if !clean {
+        if run_id == "." {
+            let id = project_run_id(Path::new("."), &state_dir()?)?;
+            return stop(&id);
+        }
         return stop(run_id);
     }
     let root = run_dir(run_id)?;
@@ -4762,20 +4790,18 @@ mod tests {
         assert_eq!(code, 2);
     }
 
-    #[test]
-    fn project_status_lists_live_runs_from_only_the_canonical_project() {
-        let scratch = tempfile::tempdir().unwrap();
-        let state = scratch.path().join("state");
-        let project = scratch.path().join("project");
-        let other = scratch.path().join("other");
+    fn project_runs(scratch: &Path, live_matches: usize) -> (PathBuf, PathBuf, Vec<File>) {
+        let state = scratch.join("state");
+        let project = scratch.join("project");
+        let other = scratch.join("other");
         for path in [&state, &project, &other] {
             private_directory(path).unwrap();
         }
         let project = project.canonicalize().unwrap();
         let mut locks = Vec::new();
         for (prefix, source, live) in [
-            ('1', &project, true),
-            ('2', &project, true),
+            ('1', &project, live_matches >= 1),
+            ('2', &project, live_matches >= 2),
             ('3', &other, true),
             ('4', &project, false),
         ] {
@@ -4803,6 +4829,13 @@ mod tests {
             }
         }
         File::create(state.join("5".repeat(32))).unwrap();
+        (project, state, locks)
+    }
+
+    #[test]
+    fn project_status_lists_live_runs_from_only_the_canonical_project() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (project, state, _locks) = project_runs(scratch.path(), 2);
 
         let report = status_project_at(&project.join("../project"), &state).unwrap();
         assert_eq!(report["project"], json!(project));
@@ -4821,6 +4854,34 @@ mod tests {
 
         let empty = status_project_at(&project, &scratch.path().join("missing-state")).unwrap();
         assert_eq!(empty["runs"], json!([]));
+    }
+
+    #[test]
+    fn project_stop_selects_only_the_live_run_of_the_canonical_project() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (project, state, _locks) = project_runs(scratch.path(), 1);
+        let run_id = project_run_id(&project.join("../project"), &state).unwrap();
+        assert_eq!(run_id, "1".repeat(32));
+    }
+
+    #[test]
+    fn project_stop_explains_how_to_start_when_no_run_matches() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (project, state, _locks) = project_runs(scratch.path(), 0);
+        let error = project_run_id(&project, &state).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("no live"), "{message}");
+        assert!(message.contains("rstack dev start"), "{message}");
+    }
+
+    #[test]
+    fn project_stop_requires_a_run_id_when_multiple_runs_match() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (project, state, _locks) = project_runs(scratch.path(), 2);
+        let error = project_run_id(&project, &state).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("rstack dev status ."), "{message}");
+        assert!(message.contains("rstack dev stop RUN_ID"), "{message}");
     }
 
     #[test]
