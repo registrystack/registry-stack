@@ -43,7 +43,9 @@ pub enum OpenApiError {
     TooLarge,
     #[error("Supply one OpenAPI 3.0.x or 3.1.x JSON document with a paths object and no duplicate keys.")]
     InvalidDocument,
-    #[error("OpenAPI documents must be self-contained; external $ref references are not allowed.")]
+    #[error("Use document-local JSON pointers for schema references. Inline references under a schema $id and replace recursive or anchor references before publishing.")]
+    UnsupportedSchemaReference,
+    #[error("OpenAPI documents must be self-contained. External references are not allowed.")]
     ExternalReference,
     #[error("Define named security schemes in components.securitySchemes and resolve every local $ref inside the document without cycles or path-item indirection.")]
     UnresolvedReference,
@@ -376,6 +378,9 @@ pub fn select_public_openapi(
     let mut root = Map::new();
     root.insert("openapi".to_owned(), document["openapi"].clone());
     root.insert("info".to_owned(), Value::Object(projected_info));
+    if let Some(dialect) = document.get("jsonSchemaDialect") {
+        root.insert("jsonSchemaDialect".to_owned(), dialect.clone());
+    }
     if let Some(server_url) = server_url_override {
         root.insert("servers".to_owned(), json!([{ "url": server_url }]));
     } else if let Some(servers) = source_servers {
@@ -409,6 +414,12 @@ fn validate_openapi_root(document: &Value) -> Result<(), OpenApiError> {
         .strip_prefix("3.0.")
         .or_else(|| version.strip_prefix("3.1."))
         .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(OpenApiError::InvalidDocument);
+    }
+    if root
+        .get("jsonSchemaDialect")
+        .is_some_and(|d| d.as_str().is_none_or(|s| Iri::parse(s).is_err()))
     {
         return Err(OpenApiError::InvalidDocument);
     }
@@ -528,27 +539,40 @@ fn visit_mapping(
 fn visit_refs(
     value: &Value,
     context: Context,
+    scoped: bool,
     visit: &mut impl FnMut(&str) -> Result<(), OpenApiError>,
 ) -> Result<(), OpenApiError> {
     match value {
         _ if context == Context::Literal => {}
         Value::Object(map) => {
+            // A nested $id establishes a different resource root for fragments.
+            // Never resolve its pointers against the outer OpenAPI document.
+            let scoped = scoped || (context == Context::Schema && map.contains_key("$id"));
             if context == Context::Schema {
+                if map.contains_key("$recursiveRef") {
+                    return Err(OpenApiError::UnsupportedSchemaReference);
+                }
                 if let Some(mapping) = map.get("discriminator").and_then(|d| d.get("mapping")) {
                     visit_mapping(mapping, visit)?;
                 }
             }
             for (key, child) in map {
-                if context.keywords() && key == "$ref" {
-                    visit(child.as_str().ok_or(OpenApiError::InvalidDocument)?)?;
+                if (context.keywords() && key == "$ref")
+                    || (context == Context::Schema && key == "$dynamicRef")
+                {
+                    let target = child.as_str().ok_or(OpenApiError::InvalidDocument)?;
+                    if scoped || (target.starts_with('#') && !target.starts_with("#/")) {
+                        return Err(OpenApiError::UnsupportedSchemaReference);
+                    }
+                    visit(target)?;
                 } else {
-                    visit_refs(child, context.child(key), visit)?;
+                    visit_refs(child, context.child(key), scoped, visit)?;
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                visit_refs(item, context, visit)?;
+                visit_refs(item, context, scoped, visit)?;
             }
         }
         _ => {}
@@ -557,7 +581,7 @@ fn visit_refs(
 }
 
 fn validate_all_refs(document: &Value) -> Result<(), OpenApiError> {
-    visit_refs(document, Context::OpenApi, &mut |target| {
+    visit_refs(document, Context::OpenApi, false, &mut |target| {
         resolve_local_ref_chain(document, target).map(|_| ())
     })
 }
@@ -581,7 +605,7 @@ fn resolve_local_ref_chain<'a>(
         let target = resolve_json_pointer(document, &current_ref)?;
         if let Some(next_ref) = target
             .as_object()
-            .and_then(|object| object.get("$ref"))
+            .and_then(|object| object.get("$ref").or_else(|| object.get("$dynamicRef")))
             .and_then(Value::as_str)
         {
             current_ref = next_ref.to_owned();
@@ -883,7 +907,7 @@ fn enqueue_refs(
     context: Context,
     worklist: &mut VecDeque<(String, String)>,
 ) -> Result<(), OpenApiError> {
-    visit_refs(value, context, &mut |target| {
+    visit_refs(value, context, false, &mut |target| {
         if let Some(component) = parse_component_ref(target)? {
             worklist.push_back(component);
         }
