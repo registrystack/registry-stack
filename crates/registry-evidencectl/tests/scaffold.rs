@@ -37,8 +37,7 @@ fn bare_init_creates_the_editable_standalone_example_without_replacing_edits() {
     assert!(!printed.contains("another terminal"));
 
     let project = workspace.path().join("age-check");
-    let example =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone");
+    let example = standalone_example();
     macro_rules! files {
         ($($path:literal),+ $(,)?) => {
             [$($path),+]
@@ -61,14 +60,6 @@ fn bare_init_creates_the_editable_standalone_example_without_replacing_edits() {
     assert!(project
         .join(".generated/secrets/signing-p256-public.jwk.json")
         .is_file());
-    assert_eq!(
-        fs::metadata(project.join("serve-source.py"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o111,
-        0
-    );
     assert_editor_schema_mappings(&project);
 
     let document = project.join("evidence.yaml");
@@ -79,6 +70,51 @@ fn bare_init_creates_the_editable_standalone_example_without_replacing_edits() {
     assert!(stderr(&refused).contains("error[evidence.init.refused]"));
     assert_eq!(fs::read(document).unwrap(), b"# local edit\n");
     assert_no_staging_directories(workspace.path());
+}
+
+fn standalone_example() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone")
+}
+
+fn assert_standalone_mock(project: &Path) {
+    assert!(!project.join("serve-source.py").try_exists().unwrap());
+    let expected = standalone_example().join("mocks");
+    let copied = project.join("mocks");
+    let files = generated_files(&expected);
+    assert_eq!(files.len(), 12);
+    assert_eq!(generated_files(&copied), files);
+    for relative in files {
+        let path = copied.join(&relative);
+        assert!(
+            fs::read(&path).unwrap() == fs::read(expected.join(&relative)).unwrap(),
+            "{relative}"
+        );
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o111, 0);
+    }
+}
+
+#[test]
+fn bare_init_ships_the_mock_and_no_python_source() {
+    let workspace = TempDir::new().expect("temporary directory");
+    let project = workspace.path().join("age-check");
+    let output = evidencectl(&["init", path(&project)]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(output.stderr.is_empty());
+    assert_standalone_mock(&project);
+}
+
+#[test]
+fn explicit_standalone_starter_copies_its_mocks_directory() {
+    let workspace = TempDir::new().expect("temporary directory");
+    let project = workspace.path().join("age-check");
+    let output = starter_new(&project, &standalone_example(), &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(output.stderr.is_empty());
+    let printed = stdout(&output);
+    assert!(printed.contains("rstack dev start"));
+    assert!(!printed.contains("python"));
+    assert!(!printed.contains("another terminal"));
+    assert_standalone_mock(&project);
 }
 
 #[test]
@@ -177,9 +213,10 @@ fn a_complete_normalized_starter_is_preserved_with_its_assets_and_grants() {
         starter.join("serve-source.py"),
         b"print('synthetic reviewed source')\n",
     )
-    .expect("reviewed source helper");
+    .expect("plant a source script outside the reviewed asset list");
 
     let expected = [
+        "README.md",
         "evidence.yaml",
         "local-target.yaml",
         "dev-authority.yaml",
@@ -191,7 +228,6 @@ fn a_complete_normalized_starter_is_preserved_with_its_assets_and_grants() {
         "adapter-packs/starter-source/schemas/response.json",
         "adapter-packs/starter-source/scripts/extract.rhai",
         "fixtures/record-status.yaml",
-        "serve-source.py",
     ]
     .map(|relative| {
         (
@@ -203,6 +239,7 @@ fn a_complete_normalized_starter_is_preserved_with_its_assets_and_grants() {
     let project = root.join("project");
     let output = starter_new(&project, &starter, &[]);
     assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!project.join("serve-source.py").try_exists().unwrap());
     for (relative, bytes) in expected {
         assert_eq!(
             fs::read(project.join(relative)).expect("copied starter asset"),
