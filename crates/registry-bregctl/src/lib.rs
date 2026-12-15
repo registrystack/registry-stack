@@ -127,6 +127,7 @@ use registry_breg::migration_reconcile::{
 };
 use registry_breg_client::{
     BRegIngestionBlockedReason, BRegIngestionRunStatus, BRegReleaseStatus, BRegWithdrawalReason,
+    RegistryRecordCollectionResponse,
 };
 use review_recovery::{ReviewRecoveryCliError, ReviewRecoveryOperation, ReviewRecoveryOutcome};
 use safe_path::{EntryStat, SafeDir, SafeEntry, SafePathError, MAX_REMOVE_TREE_DEPTH};
@@ -245,6 +246,14 @@ struct Cli {
 enum Command {
     /// Send one raw HTTP request to a configured or ready local Base Registry Engine.
     Api(Box<registry_cli_api::ApiArgs>),
+    /// List the first page of visible records in this project's local development run.
+    List {
+        /// Record type API route.
+        route: String,
+        /// Test person named in the run's dev.yaml.
+        #[arg(long = "as")]
+        person: String,
+    },
     /// Manage named Base Registry Engine API connections.
     Connection {
         #[command(subcommand)]
@@ -3179,6 +3188,7 @@ where
     };
 
     let run_posture_flag = match &cli.command {
+        Command::List { .. } => Some(None),
         Command::Examples(args) => args.run_posture_flag(),
         Command::PrepareSource(args) => Some(args.posture.as_deref()),
         _ => None,
@@ -3330,6 +3340,7 @@ where
             })
         }
         Command::Api(_)
+        | Command::List { .. }
         | Command::Connection { .. }
         | Command::Init(_)
         | Command::Project(_)
@@ -3412,6 +3423,18 @@ where
                     let _ = writeln!(stderr, "error: {error}");
                     ExitCode::from(error.exit_code())
                 }
+            };
+        }
+        Command::List { route, person } => {
+            let result = registry_rstack_dev::LocalIdentity::breg(&person).and_then(|identity| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(list_records(&route, identity))
+            });
+            return match result {
+                Ok(page) => write_list_success(&route, &page, format, stdout, stderr),
+                Err(error) => write_failure(&list_failure(error), format, stdout, stderr),
             };
         }
         Command::Connection { command } => {
@@ -14510,75 +14533,111 @@ fn push_access_profile(profile: &Value, depth: usize, lines: &mut report::Lines)
     lines.pairs_at(depth + 1, &fields);
 }
 
-fn format_unreadable_lookup_selector_note(note: &Value) -> String {
-    let required_str = |key: &str| {
-        let value = note
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("unreadable lookup note is missing string `{key}`"));
-        assert!(
-            !value.is_empty(),
-            "unreadable lookup note has empty `{key}`"
-        );
-        value
+async fn list_records(
+    route: &str,
+    mut identity: registry_rstack_dev::LocalIdentity,
+) -> anyhow::Result<RegistryRecordCollectionResponse> {
+    use registry_breg_client::{
+        BRegListRequest, BRegRecordOptions, BaseRegistryClient, BaseRegistryClientConfig,
+        PeerPolicy, StaticToken,
     };
-    let record_type = required_str("recordType");
-    let profile = required_str("profile");
-    let selector = required_str("selector");
-    let lookup_index = note
-        .get("lookupIndex")
-        .and_then(Value::as_u64)
-        .expect("unreadable lookup note is missing integer `lookupIndex`");
-    let value_origin = required_str("valueOrigin");
-    let fields = note
-        .get("unreadableFields")
-        .and_then(Value::as_array)
-        .expect("unreadable lookup note is missing array `unreadableFields`")
-        .iter()
-        .map(|field| {
-            let name = field
-                .as_str()
-                .expect("unreadable lookup note `unreadableFields` entries must be strings");
-            assert!(
-                !name.is_empty(),
-                "unreadable lookup note `unreadableFields` entry must not be empty"
-            );
-            name
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        !fields.is_empty(),
-        "unreadable lookup note `unreadableFields` must not be empty"
-    );
-    let (noun, verb) = if fields.len() == 1 {
-        ("field", "is")
-    } else {
-        ("fields", "are")
+
+    let options = BRegRecordOptions::default().access_profile(identity.profile)?;
+    let request = BRegListRequest::default().options(options);
+    let token = StaticToken::new(std::mem::take(&mut *identity.token))?;
+    let config =
+        BaseRegistryClientConfig::new(identity.origin.parse()?, PeerPolicy::AcceptDevelopmentPeer)
+            .with_token_provider(std::sync::Arc::new(token));
+    let client = BaseRegistryClient::new(config)?;
+    Ok(client.list_records(route, &request).await?.value.value)
+}
+
+fn list_failure(error: anyhow::Error) -> FailureReport {
+    use registry_breg_client::{BRegProblemCode, BaseRegistryClientError};
+
+    let (code, artifact, action) = match error.downcast_ref::<BaseRegistryClientError>() {
+        Some(BaseRegistryClientError::Problem { code, .. }) => (
+            code.code(),
+            DiagnosticArtifact::DataOperation,
+            SuggestedAction::CorrectDataBinding,
+        ),
+        Some(BaseRegistryClientError::InvalidRequest { .. }) => (
+            BRegProblemCode::RequestInvalid.code(),
+            DiagnosticArtifact::CommandArguments,
+            SuggestedAction::CorrectCommandUsage,
+        ),
+        Some(client) => (
+            match client {
+                BaseRegistryClientError::Transport { .. } => {
+                    BRegProblemCode::ServiceUnavailable.code()
+                }
+                _ => client.kind(),
+            },
+            DiagnosticArtifact::DataTransport,
+            SuggestedAction::VerifyDataTransport,
+        ),
+        None => (
+            BRegProblemCode::RuntimeNotReady.code(),
+            DiagnosticArtifact::CommandArguments,
+            SuggestedAction::CorrectCommandUsage,
+        ),
     };
-    let field_list = fields.join(", ");
-    let source = note.get("source").map(|source| {
-        let file = source
-            .get("file")
-            .and_then(Value::as_str)
-            .expect("unreadable lookup note `source` is missing string `file`");
-        let pointer = source
-            .get("pointer")
-            .and_then(Value::as_str)
-            .expect("unreadable lookup note `source` is missing string `pointer`");
-        assert!(
-            !file.is_empty() && pointer.starts_with('/'),
-            "unreadable lookup note `source` must carry a non-empty file and JSON pointer"
+    source_failure(
+        "list",
+        diagnostic(code, "list", &error.to_string()),
+        artifact,
+        action,
+    )
+}
+
+fn write_list_success(
+    route: &str,
+    page: &RegistryRecordCollectionResponse,
+    format: OutputFormat,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    if format.is_json() {
+        let report = json!({
+            "ok": true, "command": "list", "items": page.items,
+            "pageInfo": page.page_info, "meta": page.meta
+        });
+        return write_result(
+            write_ctl_report(format, &mut *stdout, &report)
+                .map_err(io::Error::other)
+                .and_then(|()| writeln!(stdout)),
+            stderr,
         );
-        (file, pointer)
-    });
-    match source {
-        Some((file, pointer)) => format!(
-            "lookups[{lookup_index}] selector {selector} ({value_origin}) on record type {record_type} profile {profile}: selector {noun} {field_list} {verb} not in readableFields (not returned in domainData; {file} {pointer})"
-        ),
-        None => format!(
-            "lookups[{lookup_index}] selector {selector} ({value_origin}) on record type {record_type} profile {profile}: selector {noun} {field_list} {verb} not in readableFields (not returned in domainData)"
-        ),
     }
+    let mut lines = report::Lines::new();
+    if page.items.is_empty() {
+        lines.lead(&format!("There are no visible {route}."));
+    } else {
+        lines.lead(&format!("Visible {route}"));
+        for record in &page.items {
+            lines.item(&record.record_id);
+            let fields = record
+                .domain_data
+                .iter()
+                .map(|(key, value)| {
+                    let text = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    (key.as_str(), text)
+                })
+                .collect::<Vec<_>>();
+            lines.pairs_at(2, &fields);
+        }
+        if page.page_info.next_cursor.is_some() {
+            lines.prose(0, "Only the first page is shown.");
+        }
+    }
+    lines.blank();
+    lines.prose(
+        0,
+        "In the starter, the rowBoundaries rule shows only records whose jurisdiction matches the officer's district.",
+    );
+    write_result(stdout.write_all(lines.finish().as_bytes()), stderr)
 }
 
 fn write_source_preparation(
@@ -19172,6 +19231,98 @@ mod tests {
                 assert!(runtime.description.contains("Runtime configuration file"));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn list_uses_the_run_profile_and_reports_only_visible_records() {
+        use axum::{http::HeaderMap, http::Uri, routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/records/{route}",
+            get(|uri: Uri, headers: HeaderMap| async move {
+                assert_eq!(uri.query(), Some("accessProfile=run-reader"));
+                assert!(headers["authorization"] == "Bearer synthetic-canary");
+                let items = match uri.path() {
+                    "/v1/records/entries" => json!([{
+                        "recordId": "00000000-0000-4000-8000-000000000001",
+                        "revisionId": "1",
+                        "domainData": {"label": "Example contact", "jurisdiction": "zone-a"}
+                    }]),
+                    "/v1/records/contacts" => json!([]),
+                    "/v1/records/malformed" => json!("synthetic-canary"),
+                    _ => panic!("unexpected record route"),
+                };
+                (
+                    [
+                        ("Registry-Posture", "development"),
+                        ("Traceparent", "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01"),
+                        ("Link", r#"<https://id.registrystack.org/profiles/registry-record/v1>; rel="profile", </v1/schemas/entry>; rel="describedby""#),
+                    ],
+                    Json(json!({
+                        "items": items,
+                        "pageInfo": {"nextCursor": null},
+                        "meta": {"registryId": "directory", "datasetId": "entries", "recordTypeId": "entry"}
+                    })),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let identity = || registry_rstack_dev::LocalIdentity {
+            origin: origin.clone(),
+            runtime_config: PathBuf::new(),
+            profile: "run-reader".to_owned(),
+            token: zeroize::Zeroizing::new("synthetic-canary".to_owned()),
+        };
+        let page = list_records("entries", identity()).await.unwrap();
+        let contacts = list_records("contacts", identity()).await.unwrap();
+        let failure = list_failure(list_records("malformed", identity()).await.unwrap_err());
+        server.abort();
+        assert_eq!(
+            failure.diagnostics[0].artifact,
+            DiagnosticArtifact::DataTransport
+        );
+        assert!(!serde_json::to_string(&failure)
+            .unwrap()
+            .contains("synthetic-canary"));
+        let render = |route, page, format| {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            assert_eq!(
+                write_list_success(route, page, format, &mut stdout, &mut stderr),
+                ExitCode::SUCCESS
+            );
+            assert!(stderr.is_empty());
+            let text = String::from_utf8(stdout).unwrap();
+            assert!(!text.contains("synthetic-canary"));
+            text
+        };
+        let human = render("entries", &page, OutputFormat::Human);
+        for field in [
+            "entries",
+            "label",
+            "Example contact",
+            "zone-a",
+            "rowBoundaries",
+        ] {
+            assert!(human.contains(field));
+        }
+        let report: Value =
+            serde_json::from_str(&render("entries", &page, OutputFormat::Json)).unwrap();
+        assert_eq!(report["kind"], CTL_REPORT_KIND);
+        assert_eq!(report["command"], "list");
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["items"][0]["domainData"]["label"], "Example contact");
+        let empty = render("contacts", &contacts, OutputFormat::Human);
+        assert!(empty.contains("no visible contacts"));
+        assert!(empty.contains("rowBoundaries"));
+        assert!(!empty.contains("Example contact"));
+        assert!(!empty.contains("zone-a"));
+        let report: Value =
+            serde_json::from_str(&render("contacts", &contacts, OutputFormat::Json)).unwrap();
+        assert_eq!(report["items"], json!([]));
     }
 
     #[test]

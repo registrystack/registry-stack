@@ -75,6 +75,77 @@ fn api_and_connection_are_product_scoped_commands() {
 }
 
 #[test]
+fn list_failed_local_selection_never_uses_the_saved_project_connection() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("registry.yaml"), "marker").unwrap();
+    let config = project.path().join("config");
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bregctl"));
+        command
+            .current_dir(project.path())
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .env("RSTACK_DEV_STATE_DIR", project.path().join("state"))
+            .env("XDG_CONFIG_HOME", &config);
+        command
+    };
+    let remote = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    remote.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", remote.local_addr().unwrap());
+    for args in [
+        &["connection", "add", "remote", "--url", &url, "--anonymous"][..],
+        &["connection", "use", "remote"],
+    ] {
+        let output = command().args(args).output().unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+    }
+    let store = config.join("registrystack/connections.yaml");
+    let before = std::fs::read(&store).unwrap();
+    let output = command()
+        .args([
+            "list",
+            "contacts",
+            "--as",
+            "foreign-editor",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        remote.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(std::fs::read(store).unwrap(), before);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["kind"], "BRegCtlReport");
+    assert_eq!(report["command"], "list");
+    assert_eq!(report["ok"], false);
+    assert!(report["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("rstack dev start"));
+    assert!(!report.to_string().contains(&url));
+}
+
+#[test]
+fn list_refuses_explicit_production_before_selecting_a_local_identity() {
+    let project = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
+        .current_dir(project.path())
+        .env("RSTACK_DEV_STATE_DIR", project.path().join("state"))
+        .env("REGISTRY_STACK_POSTURE", "production")
+        .args(["list", "contacts", "--as", "editor"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("platform.posture.conflict"));
+}
+
+#[test]
 fn raw_api_rejects_the_global_report_format() {
     for format in ["human", "json"] {
         let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
