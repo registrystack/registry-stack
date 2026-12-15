@@ -226,17 +226,28 @@ command again using the same connection after restarting configured services.
 
 `identity_generate::generate_to_directory(deployment, facts, output)` derives
 hosted ThunderID configuration from the products' identity facts
-(`PlatformIdentityFacts`, one per product, written by each product's
+(`PlatformIdentityFacts`, one per product instance, written by each product's
 `generate identity-facts` command), `PlatformIdentityDeployment`, and the
 sibling `service.yaml` that defines the assigned roles. `identity_generate::generate` is the same
 function over bytes: it opens no file, reads no environment variable and
 resolves no secret.
 
-- Facts are merged by `identity_facts::merge`: the products must trust one
-  HTTPS issuer, declare each claim with one type, and state a shared assertion
-  issuer identically. Two products may share one audience only when the
-  deployment file declares it as `personAudience` (see below); any other
-  shared audience is refused (`identity.facts.duplicate-audience`).
+- The generator requires one HTTPS issuer. `identity_facts::merge_with_audiences`
+  checks that all instances trust the same issuer, declare each claim with one
+  type, and state a shared assertion issuer identically.
+  Two facts files with the same product and audience
+  trigger `identity.facts.duplicate-product`, even if other fields differ.
+  Different products may share only the declared `personAudience` (see below).
+  Any other shared audience triggers `identity.facts.duplicate-audience`.
+- Use the product name for a single instance. For several instances of one
+  product, map a local name to each audience URI under `audiences` in the
+  deployment file. Use those names in roles, applications and exchange clients.
+  A missing name triggers `identity.facts.instance-unnamed`. If another product
+  uses the same reference, the merge reports `identity.deployment.audience-name-taken`.
+- The deployment reader reports `identity.deployment.invalid-audiences` for
+  an invalid local name, a URI that is not absolute or two names for one URI.
+  The merge reports `identity.deployment.unknown-audience` if no facts file
+  states a listed audience, even for a product with one instance.
 - The deployment file states the organization unit, each client's public JWKS
   file, browser applications, session applications, users with holder claims,
   extension user types, and a `secret:env/NAME` reference for every secret.

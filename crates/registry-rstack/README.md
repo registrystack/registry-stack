@@ -95,10 +95,19 @@ for one-off and saved-connection setup.
 
 ## Identity configuration
 
-`rstack identity generate thunderid` derives hosted ThunderID configuration
-from the products' own configuration and one operator deployment file, and
-`rstack identity check FILE` checks that file or a product's identity facts
-offline. See [Generate ThunderID configuration](../../docs/site/src/content/docs/operate/advanced/generate-identity-configuration.mdx).
+`rstack identity generate thunderid` combines one deployment file with each
+product instance's identity facts. Repeat `--facts FILE` for each saved facts
+file. You can combine saved files with each product's configuration flags,
+which generate facts for at most one instance per product.
+If you include several instances of one product, name each
+audience under `audiences` in the deployment file and use those names in roles,
+applications and exchange clients. A function's `asService` role can reach a
+product only when exactly one facts file states that product.
+
+`rstack identity check FILE` checks a deployment or a product's identity facts
+offline. To check Session exchange clients, pass the deployment file with
+`--session-runtime-config FILE` and one `--facts FILE` per instance.
+See [Generate ThunderID configuration](../../docs/site/src/content/docs/operate/advanced/generate-identity-configuration.mdx).
 
 Identity generation checks the product grants of public function roles before
 writing the bundle. For BReg, point `--breg-project` at the project named for
