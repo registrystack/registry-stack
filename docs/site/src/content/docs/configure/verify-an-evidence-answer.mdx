@@ -34,10 +34,6 @@ rstack evidence jwks \
   provider-next.public.jwk.json
 ```
 
-```text test-expect
-wrote trusted-jwks.next.json
-```
-
 The command refuses private keys and existing files. Review the set before activating it.
 Keep the previous file for rollback. Use the approved file when you
 [create your client profile](../../tutorials/request-evidence-from-an-application/#create-the-client-profile).
@@ -50,13 +46,16 @@ For a compromised key, remove it from the profile's pinned set immediately.
 Clients constructed directly can also deny a key by its ID with `revoked_key_ids` in Python or
 `revokedKeyIds` in Node. Revocation takes precedence over pinning.
 
-If verification fails with `key`, stop and confirm the change with the provider.
+After changing the pinned set, [refresh each profile-based client](../../reference/client-api/#read-a-client-from-a-profile)
+before sending another request. If verification fails with `key`, stop and confirm the change
+with the provider. An unknown key does not trigger a refresh.
 [Replaying a saved answer](../../tutorials/request-evidence-from-an-application/#replay-the-decision-offline)
 uses the keys retained at request time.
 Providers can [rotate their signing keys](../../tutorials/rotate-evidence-signing-keys/) independently.
 
 {/* Evidence: crates/registry-evidencectl/src/jwks.rs, force;
     crates/registry-evidencectl/src/client.rs, pinned_jwks;
+    crates/registry-evidence-client/src/client.rs, an_unknown_response_key_never_triggers_metadata_refresh;
     crates/registry-evidence-client/src/client.rs, a_revoked_identifier_overrides_the_still_pinned_key;
     crates/registry-evidence-client/src/profile.rs, EvidenceClientProfile;
     crates/registry-evidence-client/src/retained.rs, RetainedEvidenceVerification;
@@ -115,13 +114,20 @@ The payload is the Evidence assertion itself, not a JWT claim set. It has no `ex
 or `aud` claim. The members that matter for verification are:
 
 - `requestNonce`, the exact nonce you sent
-- `audience`, the audience your access token was issued for
+- `audience`, the application the signed answer is for
 - `issuedAt`, `observedAt`, and `validUntil`, as RFC 3339 date-time strings
+
+In the age-check project, the caller's `evidence_audience` in `dev.yaml` sets the answer's
+`audience` to `urn:example:audience:standalone-app`. The separate `audiences.evidence` value
+identifies the service the access token lets you call.
 
 `validUntil` is the only claim that bounds how long the answer is valid. A check written for `exp`
 finds nothing and passes every answer, however old.
 
 {/* Evidence: products/evidence/contracts/jws-profile.yaml, response, protected_header;
+    products/evidence/examples/standalone/dev.yaml, evidence_audience;
+    crates/registry-evidence/src/runtime.rs, evidence_audience;
+    crates/registry-evidencectl/src/client.rs, expected_audience;
     products/evidence/contracts/evidence.schema.yaml, requestNonce, audience, validUntil;
     crates/registry-evidence/src/server.rs, resolve_response_format. */}
 
@@ -147,7 +153,8 @@ answer: do not use any value from the payload, and do not retry with the same no
 6. Compare the payload with values you hold yourself, never with values copied from this response.
    Each of these must be equal:
    - `requestNonce` and the nonce you sent with this request
-   - `audience` and the audience your access token was issued for
+   - `audience` and your application's expected answer audience
+     (`--expected-audience` in the client profile command)
    - `assuranceProfile`, `issuedBy`, `providedBy`, `supportsRequirement`, `isConformantTo`,
      `purpose`, and `configurationRevision`, and the values you expect from this provider and
      requirement
@@ -162,11 +169,12 @@ answer: do not use any value from the payload, and do not retry with the same no
    `observedAt` are not later than now. `validUntil` is exclusive: at that instant the answer has
    expired. Allow only the clock skew you have chosen, of at most 5 minutes.
 
-A subject binding is a value only the provider can compute. On the first request for a subject you
-cannot know it in advance, so the Evidence client either takes bindings you pinned from an earlier
-answer or accepts the response's bindings on first use and pins them. Accepting on first use proves
-every other check, but not that the answer is about the person you meant. The
-[client API reference](../../reference/client-api/#prepare-send-and-verify) describes both.
+Only the provider can compute a subject binding. Without a previous binding, a verified answer
+cannot establish that the provider selected the person you meant. For `client.request`, keep the
+[subject continuity receipt](../../reference/client-api/#one-call-requests-and-progressive-results)
+and pass it back on the next request for that subject. Without it, each call counts as first use.
+If you [prepare requests yourself](../../reference/client-api/#prepare-send-and-verify), keep and
+supply the bindings instead.
 
 A failed check on a response you already accepted, for example a later replay after `validUntil`,
 does not mean the answer was forged. Report authenticity and current validity separately when you
@@ -177,7 +185,8 @@ keep answers as records.
     header, revoked kid, pinned key, signature, payload schema, validate_policy) and validate_policy
     (expectations, then chronology, lifetime, and current validity with skew);
     crates/registry-evidence-verifier/src/verifier.rs, MAXIMUM_CLOCK_SKEW_SECONDS;
-    crates/registry-evidence-client/src/prepare.rs, SubjectExpectations. */}
+    crates/registry-evidence-client/src/prepare.rs, SubjectExpectations;
+    crates/registry-evidence-client/src/progressive.rs, binding_receipt, AcceptFirstUse. */}
 
 ## Test your checks against the published vector
 
