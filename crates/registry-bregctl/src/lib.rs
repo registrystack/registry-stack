@@ -9584,9 +9584,10 @@ fn removed_value_findings(diff: &CompiledRegistryDiff) -> Vec<Diagnostic> {
             severity: DiagnosticSeverity::Finding,
             code: REMOVED_VALUES_RETAINED_CODE.to_owned(),
             path: diff_change_path(&change.change),
-            message: "removing this from the package is not erasure: the values stay in every \
-                      revision snapshot recorded before the change; only `bregctl history erase` \
-                      removes them, one record's revisions at a time"
+            message: "removing this from the package is not erasure. Earlier revision snapshots \
+                      retain the values. `bregctl history erase --apply` permanently removes whole \
+                      revisions of one record at a time. Without `--apply`, the command only \
+                      previews the erasure"
                 .to_owned(),
             related: Vec::new(),
         })

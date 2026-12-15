@@ -646,9 +646,11 @@ that reads the history could also read that Proposal: it needs a `proposals` gra
 the Action, the same ownership and row boundaries a Proposal read applies, and a plain (not task)
 grant. Otherwise the member is absent and the response is the same as one for a revision no
 Proposal produced. A revision written by an immediate Action, a direct write, a batch or an import
-never carries it. Operator erasure of a Proposal's detail (`bregctl proposal-retention erase`) keeps
-the link: the identifier and state survive, and the Proposal read reports that its detail was
-erased. The member disappears once a record the Proposal targeted is tombstoned, because a Proposal
+never carries it.
+`bregctl proposal-retention erase --apply` erases eligible Proposal detail and keeps the link,
+identifier and state. A Proposal read then reports that the detail was erased.
+Without `--apply`, the command only previews the erasure.
+The member disappears once a record the Proposal targeted is tombstoned, because a Proposal
 read sees only active target records. If the check cannot finish, the read answers
 `503 source.unavailable` instead of leaving out the member. The generated OpenAPI document declares
 `proposal` only for a registry with a Proposal Action, and the caller-filtered `/openapi.json`

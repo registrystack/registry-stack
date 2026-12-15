@@ -197,12 +197,15 @@ Some of the most important things for a DPO to know are the absences.
   erasure, rectification, or access. The institution decides each request and runs the product
   operation that carries it out.
 - Erasure is per product and covers retained detail only: Registry Evidence erases nothing at the
-  source it reads. BReg erases retained record history with `bregctl history erase` and Proposal
-  detail with `bregctl proposal-retention erase`. It previews expired retained Evidence responses
-  by default and erases those expired before a time you give with
-  `bregctl evidence-retention erase-expired --apply`. None of these commands erases the
-  current record or the audit journal (see [Retain, erase, and audit](../../operate/breg-retention/)). Registry Casework erases
-  expired review data. Registry Messaging erases message payloads and records when their retention
+  source it reads. BReg erases retained record history with `bregctl history erase --apply` and
+  Proposal detail with `bregctl proposal-retention erase --apply`.
+  `bregctl evidence-retention erase-expired --apply` erases retained Evidence responses that
+  expired by the cutoff you give.
+  Without `--apply`, all three commands only preview the erasure.
+  All three leave the current record and the audit journal intact
+  (see [Retain, erase, and audit](../../operate/breg-retention/)).
+  Registry Casework erases expired review data.
+  Registry Messaging erases message payloads and records when their retention
   periods end. The Registry Document Store erases a removed document's bytes after the policy's
   grace period.
 - Rectification is an ordinary change: BReg corrects a record through a patch on a mutable Record
