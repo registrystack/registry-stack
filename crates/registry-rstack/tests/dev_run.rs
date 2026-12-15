@@ -4542,7 +4542,7 @@ impl SyntheticSource {
         )
         .unwrap();
         let child = Command::new(system_binary("python3"))
-            .arg("serve-source.py")
+            .arg(example_project("evidence/tests/fixtures/serve-source.py"))
             .args(["--port", &port.to_string()])
             .current_dir(project)
             .stdin(Stdio::null())

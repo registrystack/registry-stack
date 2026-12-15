@@ -4,23 +4,69 @@ openapi: register.openapi.yaml
 operations:
   - method: GET
     path: /people/{record-id}
-    response: {status: 200, mediaType: application/json}
+    response:
+      status: 200
+      mediaType: application/json
     cases:
-      - {name: adult, request: {pathParameters: {record-id: adult}}, body: cases/people-adult.json}
-      - {name: minor, request: {pathParameters: {record-id: minor}}, body: cases/people-minor.json}
-      - {name: missing, request: {pathParameters: {record-id: missing}}, body: cases/people-missing.json}
-      - {name: ambiguous, request: {pathParameters: {record-id: ambiguous}}, body: cases/people-ambiguous.json}
+      - name: adult
+        request:
+          pathParameters:
+            record-id: adult
+        body: cases/people-adult.json
+      - name: minor
+        request:
+          pathParameters:
+            record-id: minor
+        body: cases/people-minor.json
+      - name: missing
+        request:
+          pathParameters:
+            record-id: missing
+        body: cases/people-missing.json
+      - name: ambiguous
+        request:
+          pathParameters:
+            record-id: ambiguous
+        body: cases/people-ambiguous.json
   - method: GET
     path: /licences/{record-id}
-    response: {status: 200, mediaType: application/json}
+    response:
+      status: 200
+      mediaType: application/json
     cases:
-      - {name: active, request: {pathParameters: {record-id: active}}, body: cases/licences-active.json}
-      - {name: suspended, request: {pathParameters: {record-id: suspended}}, body: cases/licences-suspended.json}
-      - {name: expired, request: {pathParameters: {record-id: expired}}, body: cases/licences-expired.json}
-      - {name: missing, request: {pathParameters: {record-id: missing}}, body: cases/licences-missing.json}
+      - name: active
+        request:
+          pathParameters:
+            record-id: active
+        body: cases/licences-active.json
+      - name: suspended
+        request:
+          pathParameters:
+            record-id: suspended
+        body: cases/licences-suspended.json
+      - name: expired
+        request:
+          pathParameters:
+            record-id: expired
+        body: cases/licences-expired.json
+      - name: missing
+        request:
+          pathParameters:
+            record-id: missing
+        body: cases/licences-missing.json
   - method: GET
     path: /parents/{record-id}
-    response: {status: 200, mediaType: application/json}
+    response:
+      status: 200
+      mediaType: application/json
     cases:
-      - {name: child, request: {pathParameters: {record-id: child}}, body: cases/parents-child.json}
-      - {name: missing, request: {pathParameters: {record-id: missing}}, body: cases/parents-missing.json}
+      - name: child
+        request:
+          pathParameters:
+            record-id: child
+        body: cases/parents-child.json
+      - name: missing
+        request:
+          pathParameters:
+            record-id: missing
+        body: cases/parents-missing.json
