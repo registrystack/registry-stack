@@ -217,13 +217,12 @@ private-key-JWT provider can make a separate token-endpoint exchange when it nee
 refresh a bearer. No client follows redirects, reads ambient proxy configuration, fetches referenced
 schemas, or advances pagination on its own, and none retries any other exchange.
 
-The Evidence client's profile-driven methods are the exception. `request`, `prepare_progressive`,
-`contracts_candidate`, and `refresh_metadata` assemble or refresh a cached service snapshot first,
-which can cost a protected-resource metadata fetch, an authorization-server metadata fetch, and, for
-the `https-discovery` and `local-loopback-discovery` trust profiles, a service JWKS fetch. `request`,
-`prepare_progressive`, and `contracts_candidate` also fetch the published definitions catalogue when
-the profile's contracts are `published` rather than a reviewed file. A cached, unexpired snapshot
-skips all of it.
+The Evidence client's profile-driven methods are the exception. `request`, `prepare_progressive`
+and `contracts_candidate` reuse an unexpired service snapshot. `refresh_metadata` refreshes it
+even before expiry. A refresh can fetch protected-resource metadata, authorization-server
+metadata and, for `https-discovery` and `local-loopback-discovery`, the service JWKS.
+The definitions catalogue is separate. `contracts_candidate` fetches it for review.
+`request` and `prepare_progressive` fetch it when the profile uses `published` contracts.
 
 Base URLs may carry a deployment prefix. HTTPS is required except for loopback HTTP, and the URL
 cannot contain credentials, a query, a fragment, or ambiguous empty path segments.
@@ -568,7 +567,7 @@ one file; each is a reference to material, never the material itself. The profil
 JSON document `evidencectl client profile create --output` writes. The trust configuration decides
 whether the deployment's published key set is fetched: the default `https-discovery` trust (and
 `local-loopback-discovery`) fetches and verifies against it, while `pinned-jwks` instead points to a
-reviewed local key set file, so nothing is fetched. The optional second argument is a private JWK
+reviewed local key set file. The optional second argument is a private JWK
 held in memory, for an application that reads its key from a secret manager rather than from disk.
 It is never retained by the wrapper, and profile paths and file-backed secrets are redacted from
 every error.
@@ -581,6 +580,12 @@ client = evidence.EvidenceClient.from_profile("evidence-client.json")
 const client = evidence.EvidenceClient.fromProfile('evidence-client.json');
 ```
 
+If you replace the pinned key file at the same path, call `client.refresh_metadata()` in Python
+or `await client.refreshMetadata()` in Node on each running client to reload the keys.
+If the refresh fails, stop sending requests until it succeeds. The client may still have the
+previous keys cached. If you change a path or another profile setting, create a client from
+the updated profile.
+
 The Rust entry points for a decoded profile are `EvidenceClient::from_profile`,
 `EvidenceClient::from_profile_with_key`, and `EvidenceClient::from_profile_with_authorization`.
 Their file-based counterparts are `EvidenceClient::from_profile_path`,
@@ -590,6 +595,11 @@ choose. The transitional `_without_peer_policy` variants use `RefuseDevelopmentP
 The Node and Python profile factories use `AcceptDevelopmentPeer`.
 
 {/* Evidence: crates/registry-evidence-client/src/client.rs, from_profile_without_peer_policy;
+    crates/registry-evidence-client/src/client.rs, refresh_metadata, acquire_service_snapshot;
+    crates/registry-evidence-client/src/client.rs, progressive_snapshot, contracts_candidate;
+    crates/registry-evidence-client/src/profile.rs, load_pinned_jwks;
+    crates/registry-evidence-client-node/index.d.ts, refreshMetadata;
+    crates/registry-evidence-client-py/python/registry_evidence_client/__init__.pyi, refresh_metadata;
     crates/registry-evidence-client-node/src/lib.rs, AcceptDevelopmentPeer;
     crates/registry-evidence-client-py/src/lib.rs, AcceptDevelopmentPeer */}
 
