@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod fixture_tests;
 mod identity;
+mod junit;
 mod project;
 mod project_types;
 mod provider_add;
@@ -13,7 +14,7 @@ pub mod schema;
 mod selected_binary;
 mod templates;
 use anyhow::Result;
-use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use registry_platform_config::{declared, DeclaredPosture, Posture};
 use serde_json::{json, Value};
 use std::{
@@ -26,7 +27,7 @@ use std::{
 #[derive(Debug, Parser)]
 #[command(name="caseworkctl",version=registry_platform_buildinfo::DISPLAY_VERSION,about="Compile and operate bounded review policies")]
 struct Cli {
-    /// Write human diagnostics and reports, or one typed JSON report.
+    /// Write human diagnostics and reports, one typed JSON report, or JUnit XML for test.
     #[arg(long, value_enum, global = true, default_value_t)]
     format: OutputFormat,
     #[command(subcommand)]
@@ -37,6 +38,7 @@ enum OutputFormat {
     #[default]
     Human,
     Json,
+    Junit,
 }
 #[derive(Debug, Subcommand)]
 enum Command {
@@ -356,8 +358,11 @@ fn main_entry_with_posture_resolver(
         arg == "--format=json"
             || (arg == "--format" && args.get(index + 1).is_some_and(|value| value == "json"))
     });
-    let cli = match Cli::try_parse_from(args) {
-        Ok(cli) => cli,
+    let parsed = Cli::command()
+        .try_get_matches_from(args)
+        .and_then(|matches| Cli::from_arg_matches(&matches).map(|cli| (cli, matches)));
+    let (cli, matches) = match parsed {
+        Ok(parsed) => parsed,
         Err(error) => {
             if !error.use_stderr() {
                 return if write!(stdout, "{error}").is_ok() {
@@ -392,6 +397,9 @@ fn main_entry_with_posture_resolver(
         }
     };
     let Cli { format, command } = cli;
+    if matches!(format, OutputFormat::Junit) && !matches!(command, Command::Test(_)) {
+        return junit::unsupported(&matches, stderr);
+    }
     let command_posture = match command.posture_flag() {
         Some(Err(diagnostic)) => return posture_usage(diagnostic, format, stdout, stderr),
         Some(Ok(flag)) => match resolve(flag) {
@@ -470,7 +478,7 @@ fn main_entry_with_posture_resolver(
                 });
                 let written = match format {
                     OutputFormat::Json => report::write(&value, stdout),
-                    OutputFormat::Human => render_human(&value, stderr),
+                    OutputFormat::Human | OutputFormat::Junit => render_human(&value, stderr),
                 };
                 ExitCode::from(if written.is_ok() {
                     exit
@@ -480,8 +488,16 @@ fn main_entry_with_posture_resolver(
             }
         };
     }
-    let result = run(command, command_posture)
-        .and_then(|value| report::CliReport::from_value(report_command, value));
+    let (result, junit_run) = match (format, command) {
+        (OutputFormat::Junit, Command::Test(args)) => {
+            let mut fixtures = Vec::new();
+            let result =
+                project::test_with_fixtures(&args.project, args.deny_warnings, &mut fixtures);
+            (result, Some((args, fixtures)))
+        }
+        (_, command) => (run(command, command_posture), None),
+    };
+    let result = result.and_then(|value| report::CliReport::from_value(report_command, value));
     let (value, exit) = match result {
         Ok(value) => {
             let value =
@@ -547,16 +563,16 @@ fn main_entry_with_posture_resolver(
             (value, exit)
         }
     };
-    let output = if matches!(format, OutputFormat::Human) && exit != 0 {
-        stderr as &mut dyn Write
+    let written = if let Some((args, fixtures)) = junit_run {
+        junit::write(&args, &fixtures, &value, stdout, stderr)
+    } else if matches!(format, OutputFormat::Json) {
+        // The lifecycle describes the review contract and has a closed report shape.
+        let report_posture = command_posture.filter(|_| report_command != "lifecycle");
+        report::write_with_posture(&value, stdout, report_posture)
+    } else if exit != 0 {
+        render_human(&value, stderr)
     } else {
-        stdout as &mut dyn Write
-    };
-    // The lifecycle describes the review contract and has a closed report shape.
-    let report_posture = command_posture.filter(|_| report_command != "lifecycle");
-    let written = match format {
-        OutputFormat::Json => report::write_with_posture(&value, output, report_posture),
-        OutputFormat::Human => render_human(&value, output),
+        render_human(&value, stdout)
     };
     ExitCode::from(if written.is_ok() {
         exit
@@ -577,7 +593,7 @@ fn posture_usage(
             .expect("a usage report serializes");
     let result = match format {
         OutputFormat::Json => report::write(&value, stdout),
-        OutputFormat::Human => render_human(&value, stderr),
+        OutputFormat::Human | OutputFormat::Junit => render_human(&value, stderr),
     };
     ExitCode::from(if result.is_ok() {
         report::USAGE_EXIT
@@ -1062,7 +1078,9 @@ fn serve(
             "Remove --format and retry the serve command.",
         );
         let result: Result<()> = match format {
-            OutputFormat::Human => writeln!(stderr, "{}", diagnostic.message).map_err(Into::into),
+            OutputFormat::Human | OutputFormat::Junit => {
+                writeln!(stderr, "{}", diagnostic.message).map_err(Into::into)
+            }
             OutputFormat::Json => report::CliReport::failure(
                 "usage",
                 report::ReportStatus::UsageError,
