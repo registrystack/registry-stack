@@ -641,19 +641,102 @@ The historical decision remains evidence; the current turn belongs to the reques
     already_terminal_approval_after_activation_remains_readable_without_a_job,
     manual_late_approval_after_rollback_keeps_the_requester_turn. */}
 
-A Proposal reports its `applicationStatus` with a safe reason and a recovery hint. A missing review
-authority binding stops only the Proposals that depend on it; restore the exact endpoint, producer,
-policy, and credential, and never read an authority outage as an approval. When automatic
-application is `blocked` with a last error of `dependency-outage`, `source-unavailable`, or
-`lease-expired`, fix the cause and requeue it:
+A Proposal reports its `applicationStatus` with a safe reason and a recovery hint.
+Automatic application uses the package's compiled built-in system grant, with no executor OAuth
+credential or self-HTTP binding.
+A missing `reviewAuthorities` binding stops only reviewed Proposals that depend on that authority.
+Restore its exact endpoint, producer, policy, and credential, and never read an authority outage as
+an approval.
+
+To requeue a blocked automatic application, confirm that the Proposal itself is still `submitted` at
+that `submissionVersion`, unwithdrawn, and unblocked (`blockedReason` absent).
+Its application job must be `blocked`. A `cancelled` job cannot resume.
+Both retry paths return an eligible job to `queued`.
+They keep the original job, frozen binding, idempotency key, and consumed attempt count, and cannot
+replace a review decision.
+A Proposal-level block or a `cancelled` job overrides transient job errors in `applicationStatus`.
+
+Both paths accept `dependency-outage`, `source-unavailable`, and retained `executor-unavailable` errors.
+For these errors, `applicationStatus` reports `dependency-outage` with recovery `retry` while the job is blocked.
+The built-in worker does not write `executor-unavailable`.
+
+For an Evidence outage, `pending` with `automaticRetry.scheduled: true` means the worker will try again.
+A held Evidence fault and an exhausted outage both show `state: blocked`, `reason: dependency-outage`, `recovery: retry` and `automaticRetry.scheduled: false`.
+Before you run `retry-application` or ask an official to use Retry, check [`refusalReason` in the audit journal](../breg-monitor/#interpret-refusal-reasons).
+Look for Apply refusals with the same `actionId` around the time the job stopped. If available, use the job's last update time (`updated_at`) as a guide.
+The audit entry and job have no shared Proposal or job identifier, so you may be unable to distinguish concurrent jobs for the same Action.
+
+- `evidence_not_accepted` normally puts the job on hold even with attempts left. Check the provider, binding, credentials, trust settings and clock synchronisation.
+- `evidence_outage` with no attempts left means the worker has spent its budget. Confirm the provider is available again.
+
+A missing Evidence term does not identify the cause. Another dependency may have failed, the attempt may have stalled, or the audit journal may have been unavailable.
+If the journal could not record the refusal and the job had attempts left, expect one further attempt in the journal.
+If the records are inconclusive, investigate before retrying. Each attempt counts and requests fresh Evidence when it reaches the provider.
+
+While attempts remain, requeuing preserves the budget.
+If an outage spends the last attempt, the job stays `blocked` with the same reason and recovery.
+The turn stays with officials. An outage never calls for `correct-input`.
+Each accepted HTTP Retry or operator `retry-application` then grants one further attempt.
+`automaticRetry.maximumAttempts` includes that extra attempt and can exceed the configured limit.
+The worker cannot extend its own budget.
+
+After 1,000 attempts the outage status stays the same, but HTTP Retry returns `412 precondition.failed` and the CLI refuses with `application-state`.
+A verified human with a separate `apply` grant can still use manual Apply.
+
+Both paths accept `lease-expired` only while attempts remain.
+Neither path extends the budget after a refusal.
+A final `application-refused` or `lease-expired` gives `attempts-exhausted` with recovery `correct-input`.
+Ask the requester to Revise, Rebase, or Cancel.
+For `target-outside-party` or `transfer-refused`, only Cancel is available.
+
+Fix the underlying cause, then choose the matching retry path:
+
+- CLI operator path: uses an absolute `--runtime-config`, the migration database role, matching
+  posture, and a working audit destination, with no bearer token. It verifies the active package and
+  database catalogue under the migration lock, and checks that the frozen snapshot and built-in
+  grant binding stay intact. It refuses active jobs, erased detail, withdrawn or superseded versions,
+  `package-changed`, and refusals on the merits (`application-refused`, `target-outside-party`, or `transfer-refused`).
+- HTTP serving path (`POST /v1/proposals/{proposal_id}/retry`): for automatic application, requires
+  a verified human caller with an explicit `retry` grant, an `Idempotency-Key`, and `If-Match`.
+  Service, agent, and unspecified-actor callers fail automatic `Retry` authorisation and see no
+  `retry` link. Depending on route-wide admission and Proposal visibility, refused callers see
+  either `403` or a concealed `404`. HTTP Retry also nudges an unleased `pending`, `uncertain`, or
+  `accepted` review submission without a recorded result.
 
 ```sh test-skip="needs the reader's production database and a blocked Proposal"
 bregctl review-recovery retry-application --runtime-config /etc/breg/runtime.yaml \
   --action-id <action> --proposal-id <proposal-id> --submission-version <version>
 ```
 
-The command needs attempts remaining, puts the application back in the queue, and cannot replace a
-review decision or reset a refusal on the merits.
+{/* Evidence: crates/registry-breg/src/postgres/proposal.rs, EvidenceRecoveryClass, proposal_mutation_with_deadline();
+    crates/registry-breg/src/audit.rs, action_resource_pre_io_record();
+    crates/registry-breg/src/action_evidence_client.rs, validate_observation_age();
+    crates/registry-breg/src/mutation.rs, evidence_refusal_reason();
+    crates/registry-breg/tests/postgres_proposal_guard_failure.rs,
+    automatic_proposal_evidence_denied_credential_holds_with_no_scheduled_retry,
+    a_refusal_the_journal_cannot_record_requeues_as_an_outage_and_the_next_attempt_is_audited_before_the_provider_call,
+    operator_retry_application_requeues_a_held_evidence_fault_without_resetting_attempts,
+    human_retry_of_a_held_evidence_fault_sends_one_fresh_request_and_applies_when_the_provider_recovers,
+    outage_exhausted_job_reads_dependency_outage_retry_and_each_human_retry_grants_one_attempt,
+    a_job_at_the_stored_attempt_ceiling_refuses_retry_and_still_allows_manual_apply;
+    crates/registry-breg/src/mutation/proposal.rs, automatic_application_recovery();
+    crates/registry-breg/src/review_recovery.rs, ReviewRecoveryOperatorService,
+    retry_application_in_transaction(), and ReviewRecoveryRefusal;
+    crates/registry-breg/src/review_store.rs, requeue_application(), submission_work_is_retryable() and
+    retry_submission_work();
+    crates/registry-breg/src/mutation/proposal.rs, proposal_application_status();
+    crates/registry-breg/src/lifecycle.rs, proposal_turn();
+    crates/registry-breg/src/postgres/proposal.rs, run_automatic_proposal_once();
+    crates/registry-breg/src/postgres/proposal_context.rs, for_system();
+    crates/registry-breg/src/api/mod.rs, router();
+    crates/registry-breg/src/api/proposals.rs, external_recovery_actor_allowed(),
+    admitted_proposal_route_authorities(), authorize_target(), and known_action_refusal();
+    crates/registry-breg/src/proposal_retention.rs, begin_verified_transaction();
+    crates/registry-breg/tests/postgres_native_retention.rs,
+    native_operator_retry_preserves_the_exact_job_and_refuses_stale_or_exhausted_work;
+    crates/registry-breg/tests/postgres_proposal_human_recovery.rs,
+    automatic_retry_requires_human_and_preserves_the_exact_job_and_budget;
+    crates/registry-bregctl/src/review_recovery.rs, recover(). */}
 
 ## Resubmit or close a review the authority lost
 

@@ -354,10 +354,35 @@ async fn missing_evidence_refuses_guarded_action_while_unrelated_action_commits(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn commit_evidence_is_guard_only_and_replay_never_reacquires() {
+async fn immediate_action_evidence_failures_keep_the_static_503_for_every_class_and_are_not_retried(
+) {
+    use action_evidence_provider::{assert_commit_evidence_problem, COMMIT_EVIDENCE_FAILURES};
+
+    let (database, registry, identity) = setup_commit_evidence().await;
+    let provider = EvidenceProvider::start().await;
+    let (app, _) = app(&database, registry.clone(), identity, &provider, None);
+    for (mode, expected_status, reason) in COMMIT_EVIDENCE_FAILURES {
+        provider.mode(mode);
+        let calls = provider.calls();
+        let before = database.audit_entries().len();
+        let (status, problem) =
+            send(app.clone(), ACTION, mode, input("refused", false), true).await;
+        assert_commit_evidence_problem(mode, expected_status, status.as_u16(), &problem);
+        assert_eq!(provider.calls(), calls + 1, "{mode}");
+        provider.assert_refusal_audit(&database.audit_entries()[before..], Some(reason), None);
+        assert_eq!(counts(&database, &registry).await, vec![0; 6]);
+    }
+    database.cleanup().await;
+}
+
+async fn setup_commit_evidence() -> (
+    TestDatabase,
+    Arc<registry_breg::CompiledRegistry>,
+    ExpectedRegistryIdentity,
+) {
     let pure = r#"fn plan(ctx) { #{effects:[#{id:"landholding",set:#{
         "farmer-number":ctx.inputs["farmer-number"],"parcel-code":ctx.inputs["parcel-code"]}}]} }"#;
-    let (database, registry, identity) = setup_customized(Some(pure), 60, None, |project| {
+    setup_customized(Some(pure), 60, None, |project| {
         let action = project.actions.iter_mut().find(|action| action.id == "register-landholding").unwrap();
         action.evidence.clear();
         action.commit_guards.evidence.push(serde_json::from_value(json!({
@@ -372,7 +397,12 @@ async fn commit_evidence_is_guard_only_and_replay_never_reacquires() {
                 "field": "parcel-code", "claim": "permitted-parcels", "operator": "in"
             })).unwrap(),
         );
-    }).await;
+    }).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn commit_evidence_is_guard_only_and_replay_never_reacquires() {
+    let (database, registry, identity) = setup_commit_evidence().await;
     let provider = EvidenceProvider::start().await;
     let (app, _) = app(
         &database,

@@ -32,7 +32,7 @@ product can take back.
 | Party | Trusted for | Not defended against |
 | --- | --- | --- |
 | Holder of the migration credential | Applying a reviewed package and running operator commands (`bregctl apply`, `adopt`, `hook discard`, erasure). | Applying any valid successor of the active package. Packages are unsigned (`BREG-SEC-02`). |
-| Holder of the runtime credential | Serving reads and writes through the generated row-level security policies. | In split-role mode, nothing beyond what the grants allow (`BREG-SEC-04`, `BREG-SEC-118`, `BREG-SEC-119`); the grants include reading any row by setting the transaction context the policies read (see [Read boundary](#read-boundary)). In single-role mode, rewriting the activation ledger. |
+| Holder of the runtime credential | Serving reads and writes through the generated row-level security policies. | In split-role mode, nothing beyond what the grants allow (`BREG-SEC-04`, `BREG-SEC-118`, `BREG-SEC-119`, `BREG-SEC-307`), including reading any row by setting the transaction context the policies read (see [Read boundary](#read-boundary)) and non-delete hook-table writes needed for delivery, without direct table `DELETE` on hook rows. In single-role mode (shared migration owner), rewriting the activation ledger or deleting hook delivery rows (`BREG-RES-02`). |
 | Database superuser | Nothing is withheld from a superuser. | Editing the ledger, the instance claim, or any row. The activation audit stream is the independent trace. |
 | Operator who writes the runtime file | Naming the issuer, JWKS source, listeners, secret references, and destinations. | Naming a private-network issuer, or a non-loopback HTTP issuer in development with `allowInsecureHttp` set. |
 | Token issuer | Authenticating callers and signing the claims the access profiles map to authority. | An issuer that signs wrong claims. BReg verifies signature, issuer, audience, and lifetime; it does not second-guess the claims. |
@@ -51,6 +51,9 @@ product can take back.
     real_postgres_kernel_proves_roles_rls_interlock_and_pool_isolation;
     crates/registry-breg/tests/postgres_startup.rs,
     split_startup_refuses_a_runtime_role_that_can_write_the_ledger_and_writes_nothing;
+    crates/registry-breg/tests/support/webhook_retention_function.rs,
+    runtime_cannot_delete_hook_rows_and_prunes_only_through_the_function,
+    single_role_hook_retention_prunes_via_product_and_retains_owner_delete;
     crates/registry-breg/tests/postgres_proposal_review_delivery.rs,
     first_acceptance_refuses_wrong_policy_id_or_exact_pin. */}
 
@@ -443,9 +446,12 @@ A failed field guard counts under `action-guard`, also when it answers the gener
 A refusal on the `scope` check also names the claim that carries scopes, the scope the operation needs and the access profile, each as the configuration or package declares it.
 Neither the counter nor the line holds a token, claim, client, subject, scope or identifier from the request. In production recording a refusal changes nothing the caller receives, and in development a JSON refusal body also carries `failedCheck`.
 A `visibility` count is a record that is absent or outside the boundary, and BReg does not say which, so it also counts a caller probing for identifiers.
-The audit journal's `refusalReason` stays the three values it lists below.
+The audit journal uses three `refusalReason` values for concealed read refusals and three separate values for Evidence refusals on immediate Actions and Proposal Apply.
+See [how to interpret refusal reasons](../../operate/breg-monitor/#interpret-refusal-reasons).
 
-{/* Evidence: crates/registry-breg/tests/concealment_refusals.rs,
+{/* Evidence: crates/registry-breg/src/audit.rs, ReadRefusalReason;
+    crates/registry-breg/src/mutation.rs, evidence_refusal_reason();
+    crates/registry-breg/tests/concealment_refusals.rs,
     every_concealed_read_refusal_is_counted_logged_and_unchanged_on_the_wire;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/src/api/mod.rs, concealed(), refusal_check_tests;
@@ -778,8 +784,8 @@ The receipt of the original apply is not rewritten.
 While the registry holds that response, a retry by the same authorised caller with the same
 idempotency key returns the receipt as first issued.
 It names the record and the revision number, and carries no field values.
-`bregctl proposal-retention erase` for that Proposal removes the held response with the rest of the
-Proposal's detail, where the Action's retention mode allows it.
+`bregctl proposal-retention erase --apply` for that Proposal removes the held response with the
+rest of the Proposal's detail, where the Action's retention mode allows it.
 A Proposal read still checks every record the application wrote, including a record whose revision
 was erased.
 The check reads the Proposal without locking its row, because an applied Proposal no longer changes.
@@ -1167,9 +1173,10 @@ and its ancestors. Deny other write access in every posture and group write acce
    A wildcard bind needs an explicit `metricsListener.networkExposure: container-private`, and the metrics port must not be published.
    {/* Evidence: crates/registry-breg/src/runtime_config.rs, InvalidMetricsListener,
         MetricsListenerConfig. */}
-9. Run the idempotency sweep.
-   `bregctl idempotency-retention erase-expired` is the only thing that clears raw caller and key
-   values from spent rows; the engine schedules nothing.
+9. Run the idempotency sweep with `--apply`.
+   `bregctl idempotency-retention erase-expired --apply` is the only thing that clears raw caller
+   and key values from spent rows. Without `--apply`, the command previews and exits `0` without
+   erasing anything, and the engine schedules nothing.
    Resolve uncertain writes and finish or cancel open ingestion runs before changing
    `authentication.oidc.issuers.ISSUER_ID.issuer` or the principal claim (`BREG-RES-05`).
    {/* Evidence: crates/registry-breg/tests/postgres_mutation.rs,
@@ -1260,13 +1267,32 @@ and its ancestors. Deny other write access in every posture and group write acce
          crates/registry-breg/src/migration.rs, successor_plan_content;
          release/scripts/rehearse-upgrade.py, rehearse_breg. */}
 16. Resume a blocked application deliberately.
-    `bregctl review-recovery retry-application` requeues only an application job that is blocked
-    with attempts left and a last error of `dependency-outage`, `source-unavailable`, or
-    `lease-expired`, for the current submitted Proposal.
-    Run it after the cause is fixed; it refuses a withdrawn, unsubmitted, or detail-erased Proposal
-    and one blocked as `package-changed` or `application-refused`.
+    BReg never applies a change on a malformed or unverifiable Evidence answer.
+    The worker holds the job for a person unless one of two things happens.
+    If a worker stalls past its lease, another worker can reclaim the job before the first records the hold.
+    If the journal cannot record the refusal, the worker treats the failure as an outage and requeues the job while attempts remain.
+    In either case, another attempt requires remaining budget and a successful attempt audit entry before the provider call.
+    BReg can apply the change only after verifying fresh Evidence for the frozen input.
+    After fixing the cause, use `bregctl review-recovery retry-application` only for a blocked job on the current submitted Proposal.
+    The operator command checks the frozen digest and system grant.
+    It refuses active jobs, withdrawn submissions, erased detail, and Proposals blocked by `package-changed` or `application-refused`.
+    It accepts `lease-expired` only while attempts remain.
+    Only `dependency-outage`, `source-unavailable`, or `executor-unavailable` can justify extending a spent budget.
+    Each accepted operator decision or HTTP Retry by a verified human with a `retry` grant then allows one further attempt, up to 1,000.
+    The worker cannot extend its own budget. Manual Apply requires separate authority.
     {/* Evidence: crates/registry-breg/src/review_recovery.rs, retry_application_in_transaction,
-         ReviewRecoveryRefusal; crates/registry-bregctl/tests/review_recovery.rs. */}
+         ReviewRecoveryRefusal; crates/registry-bregctl/tests/review_recovery.rs;
+         crates/registry-breg/src/postgres/proposal.rs, run_automatic_proposal_once(), proposal_mutation_with_deadline();
+         crates/registry-breg/src/mutation.rs, RegistryAuditError;
+         crates/registry-breg/src/audit.rs, begin_attempt();
+         crates/registry-breg/src/commit_evidence.rs, verify();
+         crates/registry-breg/tests/postgres_proposal_guard_failure.rs,
+         automatic_proposal_evidence_unverifiable_assertion_holds_with_no_scheduled_retry,
+         a_refusal_the_journal_cannot_record_requeues_as_an_outage_and_the_next_attempt_is_audited_before_the_provider_call,
+         automatic_proposal_evidence_fault_holds_even_when_the_attempt_outlived_its_lease;
+         crates/registry-breg/src/review_store.rs, requeue_application();
+         crates/registry-breg/tests/postgres_native_retention.rs, native_operator_retry_preserves_the_exact_job_and_refuses_stale_or_exhausted_work;
+         crates/registry-breg/tests/postgres_proposal_guard_failure.rs, a_job_at_the_stored_attempt_ceiling_refuses_retry_and_still_allows_manual_apply. */}
 17. Grant write access to a link's `fromField` only to identities trusted to assert that link.
     Whoever can set that field on a root chooses the outside subject BReg asks the source for, under
     the deployment's source grant, and which subject's values readers of that root then see.
@@ -1282,7 +1308,7 @@ and its ancestors. Deny other write access in every posture and group write acce
     Keep those copies no longer than the source grant permits storage, or erase them under a
     separately approved procedure.
     Before a physical restore or a replica promotion serves under changed source authority, run
-    `bregctl external-projection purge` for each affected projection
+    `bregctl external-projection purge --apply` for each affected projection
     ([back up logically](../../configure/breg-external-projections/#back-up-logically),
     [physical copies](../../configure/breg-external-projections/#physical-backups-wal-and-replicas)).
     {/* Evidence: crates/registry-breg/src/postgres/external_projection.rs,
@@ -1290,8 +1316,8 @@ and its ancestors. Deny other write access in every posture and group write acce
          projection_expiry_purge_and_excluded_backup_restore_are_closed. */}
 19. Withdraw a source grant in deployment configuration.
     Remove the binding and its refresh plans and restart; that is the only cutoff for acquisition.
-    `bregctl external-projection purge` erases retained values and refresh receipts but does not
-    stop acquisition, and a binding that stays configured acquires again at the next start.
+    `bregctl external-projection purge --apply` erases retained values and refresh receipts but
+    does not stop acquisition, and a binding that stays configured acquires again at the next start.
     Record the withdrawal in deployment configuration or at the source authority so it also holds
     after a restore
     ([stop acquisition](../../configure/breg-external-projections/#stop-acquisition-purge-and-renew)).
@@ -1420,17 +1446,28 @@ Each lists the condition, the consequence, the mitigation, and the related matri
 ### `BREG-RES-02`: single-role mode does not separate the credentials
 
 - Condition: `database.roles.migration` equals `database.roles.runtime`.
-- Consequence: a holder of the runtime credential can write the ledger and change which package the
+- Consequence: because the runtime connects as the shared migration owner rather than a separate
+  split runtime role, a holder of that credential can write the ledger and change which package the
   runtime serves.
-  `bregctl doctor` and the startup log (`startup.role_mode.single`) say so.
+  `bregctl doctor` and the startup log (`startup.role_mode.single`) report single-role mode and
+  that the activation ledger check catches mistakes, not a holder of that credential.
+  That shared owner role can also delete any webhook delivery row directly, including pending and
+  leased work, because the hook-retention function narrows table `DELETE` only when the runtime
+  role is separate (BReg's own retention worker still prunes through that bounded function in both
+  modes).
 - Mitigation: run split roles in production.
-- Related: `BREG-SEC-04`, `BREG-SEC-118`, `BREG-SEC-119`.
+- Related: `BREG-SEC-04`, `BREG-SEC-118`, `BREG-SEC-119`, `BREG-SEC-307`.
 
 {/* Evidence: crates/registry-breg/src/startup.rs, startup.role_mode.single;
+    crates/registry-bregctl/src/lib.rs, SINGLE_ROLE_MODE_NOTE;
+    crates/registry-breg/src/postgres/hook_retention.rs, HOOK_RETENTION_FUNCTION;
     crates/registry-breg/tests/postgres_kernel.rs,
     real_postgres_kernel_proves_roles_rls_interlock_and_pool_isolation;
     crates/registry-breg/tests/postgres_startup.rs,
-    split_startup_refuses_a_runtime_role_that_can_write_the_ledger_and_writes_nothing. */}
+    split_startup_refuses_a_runtime_role_that_can_write_the_ledger_and_writes_nothing;
+    crates/registry-breg/tests/support/webhook_retention_function.rs,
+    runtime_cannot_delete_hook_rows_and_prunes_only_through_the_function,
+    single_role_hook_retention_prunes_via_product_and_retains_owner_delete. */}
 
 ### `BREG-RES-03`: the migration credential authorises any valid successor
 
@@ -1474,8 +1511,8 @@ Each lists the condition, the consequence, the mitigation, and the related matri
   principal, and key stay until the sweep clears them.
   A late retry cannot recover a lost body and must read the Record or its history.
   Ingestion run creator values stay as long as the run row; there is no run retention.
-- Mitigation: resolve uncertain writes and finish or cancel runs before a mapping change; run
-  `erase-expired` on a schedule.
+- Mitigation: resolve uncertain writes and finish or cancel runs before a mapping change, and run
+  `bregctl idempotency-retention erase-expired --apply` on a schedule.
 - Related: `BREG-SEC-12`, `BREG-SEC-162` to `BREG-SEC-167`.
 
 {/* Evidence: crates/registry-breg/src/idempotency.rs, DEFAULT_RECEIPT_RETENTION_DAYS;

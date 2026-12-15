@@ -3,6 +3,7 @@
 """Exercise operator purge and restart on the disposable native fixture."""
 
 import json
+import os
 import re
 import subprocess
 
@@ -21,8 +22,9 @@ def operator_report(output, action):
         report = json.loads(output)
     except ValueError as error:
         raise JourneyError("the operator returned an invalid scope report") from error
-    expect(isinstance(report, dict) and report.get("ok") is True
+    expect(action in ("inspect", "purge") and isinstance(report, dict) and report.get("ok") is True
            and report.get("command") == f"external-projection {action}"
+           and (action != "purge" or report.get("applied") is True)
            and isinstance(report.get("scope"), dict),
            "the operator did not return one successful scope report")
     return report["scope"]
@@ -46,6 +48,10 @@ def verify_holdings(journey):
            "the fixture did not have a complete two-page holdings snapshot")
 
 
+def _open_private(path, flags):
+    return os.open(path, flags, 0o600)
+
+
 class ScopeRecovery:
     def __init__(self, journey, fixture, work, facts, ctl, runtime, write_json):
         self.journey = journey
@@ -57,10 +63,14 @@ class ScopeRecovery:
         self.fact = next(fact for fact in facts["projections"] if fact["id"] == PROJECTION)
 
     def operator(self, action, step, current=None):
-        with (self.work / f"scope-{step}.stderr").open("xb") as error:
+        expect(action in ("inspect", "purge"), "unsupported external projection operator action")
+        command = [*self.ctl, "external-projection", action, "--runtime-config", self.runtime,
+                   "--projection", PROJECTION]
+        if action == "purge":
+            command.append("--apply")
+        with open(self.work / f"scope-{step}.stderr", "xb", opener=_open_private) as error:
             result = subprocess.run(
-                [*self.ctl, "external-projection", action, "--runtime-config", self.runtime,
-                 "--projection", PROJECTION],
+                command,
                 cwd=self.work, stdout=subprocess.PIPE, stderr=error, timeout=60, check=False,
             )
         expect(result.returncode == 0, "the migration-only scope operator failed; see the owner-only fixture log")

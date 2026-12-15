@@ -2577,6 +2577,13 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
         ("limit=0", "limit"),
         ("cursor=not-a-uuid", "cursor"),
         ("owner=another", "owner"),
+        ("state=unknown", "state"),
+        ("turn=unknown", "turn"),
+        ("include=unknown", "include"),
+        ("target=not-a-uuid", "target"),
+        ("id=not-a-uuid", "id"),
+        ("action=a&action=b", "action"),
+        ("malformed", "query"),
         ("top=1", "query"),
         ("limit=1&%74op=2", "query"),
     ] {
@@ -2594,6 +2601,13 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
         let problem: Value = response.json().await.unwrap();
         assert_eq!(problem["code"], "query.invalid", "{query}: {problem}");
         assert_eq!(problem["fieldPath"], field_path, "{query}: {problem}");
+        if query.contains("top=") || query.contains("%74op=") {
+            let detail = problem["detail"].as_str().unwrap_or("");
+            assert!(
+                detail.contains("`limit`") && detail.contains("`top`"),
+                "{query}: {problem}"
+            );
+        }
     }
 
     let mut unknown_problems = Vec::new();
@@ -2614,8 +2628,10 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
     }
     assert_eq!(unknown_problems[0], unknown_problems[1]);
 
+    let mut concealed_problem: Option<Value> = None;
     for query in [
         "accessProfile=missing&limit=0",
+        "accessProfile=missing&top=1",
         "accessProfile=Clerk&limit=0",
         "accessProfile=clerk&accessProfile=clerk&limit=0",
     ] {
@@ -2624,10 +2640,81 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN, "{query}");
-        let problem: Value = response.json().await.unwrap();
+        let mut problem: Value = response.json().await.unwrap();
         assert_eq!(
             problem["code"], "profile.not-authorized",
             "{query}: {problem}"
+        );
+        assert!(problem.get("fieldPath").is_none(), "{query}: {problem}");
+        assert!(
+            !problem["detail"].as_str().unwrap_or("").contains("`limit`"),
+            "{query}: {problem}"
+        );
+        problem.as_object_mut().unwrap().remove("traceId");
+        if let Some(expected) = &concealed_problem {
+            assert_eq!(&problem, expected, "{query}");
+        } else {
+            concealed_problem = Some(problem);
+        }
+        let entries = fixture.audit_capture.entries();
+        let refusals = entries[before..]
+            .iter()
+            .filter(|entry| entry["record"]["phase"] == "refusal")
+            .collect::<Vec<_>>();
+        assert_eq!(refusals.len(), 1, "{query}: {:?}", &entries[before..]);
+        assert_eq!(refusals[0]["record"]["operationId"], "proposals.list");
+        assert!(refusals[0]["record"].get("actionId").is_none());
+        assert!(
+            refusals[0]["record"].get("selectedAccessProfile").is_none(),
+            "{query}: {:?}",
+            refusals[0]
+        );
+    }
+
+    let unauthorized_claims = VerifiedRequestClaims::authenticated_with_actor_kind(
+        "sub",
+        "unauthorized-caller",
+        BTreeSet::new(),
+        Some("registry-administration".into()),
+        BTreeMap::from([(
+            "jurisdiction".into(),
+            VerifiedClaimValue::direct_string("zone-a").unwrap(),
+        )]),
+        registry_platform_oidc::ActorKind::Human,
+    )
+    .unwrap();
+    let unauthorized = client_http::ClientHttp::start(
+        registry_breg::api::router(fixture.service()),
+        unauthorized_claims,
+    )
+    .await;
+    for query in [
+        "accessProfile=clerk&limit=0",
+        "accessProfile=clerk&top=1",
+        "top=1",
+        "unknownCanary=1",
+    ] {
+        let before = fixture.audit_capture.entries().len();
+        let response = reqwest::get(format!("{}/v1/proposals?{query}", unauthorized.base_url))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN, "{query}");
+        let mut problem: Value = response.json().await.unwrap();
+        assert_eq!(
+            problem["code"], "profile.not-authorized",
+            "{query}: {problem}"
+        );
+        assert!(problem.get("fieldPath").is_none(), "{query}: {problem}");
+        assert!(!problem.to_string().contains("unknownCanary"), "{problem}");
+        assert!(
+            !problem["detail"].as_str().unwrap_or("").contains("`limit`"),
+            "{query}: {problem}"
+        );
+        problem.as_object_mut().unwrap().remove("traceId");
+        assert_eq!(
+            Some(&problem),
+            concealed_problem.as_ref(),
+            "unauthorized list refusals match bad-profile concealment: {query}"
         );
         let entries = fixture.audit_capture.entries();
         let refusals = entries[before..]
@@ -2639,6 +2726,7 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
         assert!(refusals[0]["record"].get("actionId").is_none());
     }
 
+    drop(unauthorized);
     fixture.finish().await;
 }
 
@@ -6871,19 +6959,70 @@ async fn automatic_claim_pins_digest_grant_and_lease_before_any_effect() {
         "operator recovery preserves consumed attempts"
     );
     fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_application_jobs
-        SET state='blocked',attempt_count=maximum_attempts,last_error_code='dependency-outage' WHERE proposal_id=$1",&[&id]).await.unwrap();
+        SET state='blocked',attempt_count=maximum_attempts,last_error_code='application-refused' WHERE proposal_id=$1",&[&id]).await.unwrap();
     let tx = migration.transaction().await.unwrap();
-    assert!(registry_breg::review_recovery::retry_application_for_test(
+    let refusal = registry_breg::review_recovery::retry_application_for_test(
         &tx,
         registry_breg::review_recovery::ReviewRecoveryScope {
             action_id: "correct-name",
             proposal_id: id,
-            submission_version: 1
-        }
+            submission_version: 1,
+        },
     )
     .await
-    .is_err());
+    .unwrap_err();
+    assert_eq!(
+        refusal,
+        registry_breg::review_recovery::ReviewRecoveryError::Ineligible {
+            reason: registry_breg::review_recovery::ReviewRecoveryRefusal::ApplicationState,
+            state: "blocked".into(),
+            code: Some("application-refused".into()),
+        }
+    );
     tx.rollback().await.unwrap();
+    for code in [
+        "dependency-outage",
+        "source-unavailable",
+        "executor-unavailable",
+    ] {
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_application_jobs
+                 SET state='blocked',maximum_attempts=3,last_error_code=$2 WHERE proposal_id=$1",
+                &[&id, &code],
+            )
+            .await
+            .unwrap();
+        let tx = migration.transaction().await.unwrap();
+        let recovery = registry_breg::review_recovery::retry_application_for_test(
+            &tx,
+            registry_breg::review_recovery::ReviewRecoveryScope {
+                action_id: "correct-name",
+                proposal_id: id,
+                submission_version: 1,
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(recovery.previous_code.as_deref(), Some(code));
+        assert_eq!(recovery.state, "queued");
+        let job = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT state, attempt_count, last_error_code
+                 FROM registry_internal.registry_proposal_application_jobs WHERE proposal_id=$1",
+                &[&id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(job.get::<_, String>(0), "queued");
+        assert_eq!(job.get::<_, i32>(1), 3);
+        assert_eq!(job.get::<_, Option<String>>(2), None);
+    }
     drop(migration);
     task.abort();
     fixture
@@ -6891,7 +7030,7 @@ async fn automatic_claim_pins_digest_grant_and_lease_before_any_effect() {
         .admin
         .execute(
             "UPDATE registry_internal.registry_proposal_application_jobs
-        SET state='queued',attempt_count=0,last_error_code=NULL WHERE proposal_id=$1",
+        SET state='queued',attempt_count=0,maximum_attempts=3,last_error_code=NULL WHERE proposal_id=$1",
             &[&id],
         )
         .await

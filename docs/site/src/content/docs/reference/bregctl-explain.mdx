@@ -153,6 +153,19 @@ The local development runner (`rstack dev`) reads Model `requiresPostgis` and Ac
   `minimumLength`.
   It also requires `externalViews` and `refreshExternalProjections`. They list the External Views each
   access profile can reach and the indexed external projections each profile can refresh.
+  - A Record profile entry (`recordTypes[].profiles[]`) may carry optional
+    `unreadableLookupSelectorFields`, without changing `lookups[]` or bumping `v2`.
+    `bregctl` omits this array when every granted lookup selector field is in the profile's
+    resolved `readableFields`.
+    When present, each entry carries `recordType`, `profile`, `selector`, zero-based `lookupIndex`
+    into `lookups[]`, `valueOrigin` (`request` or `verified-claim`), and non-empty
+    `unreadableFields`.
+    Project inspection (`bregctl explain access <project>`) adds `source` with the authored `file`
+    (`registry.yaml` or `modules/<id>/module.yaml`) and JSON `pointer` to `lookups/<index>`.
+    Package inspection (`bregctl explain access --package <dir>`) omits `source` instead of
+    inventing an authored path.
+    Plain text prints each note beside `lookups` under `unreadable lookup fields`, stating that the
+    listed selector field is not returned in `domainData`.
 - `v1alpha9` pins `claimContract.purposeRequired` and adds the pinned
   `claimContract.requesterClients`: every client any Record profile, statistical dataset, Action or
   Proposal permission restricts its requester to.
@@ -170,6 +183,16 @@ The local development runner (`rstack dev`) reads Model `requiresPostgis` and Ac
 Each Record type's access explanation lists its `disclosureConditions` in full, with the `when`
 literals, because it is author-facing. A profile entry also shows `requireAccessReason` when set.
 The author inspection of a registry carries the same `disclosureConditions` list.
+
+Unreadable lookup selector fields can be intentional, for example in a Record-ID-only lookup.
+They appear as informational notes in `bregctl explain access` only, with no `bregctl check`
+warning and no suppression or acceptance entry.
+By contrast, a Record permission with `lookup` in `operations` and omitted or empty `lookups` fails
+`bregctl check` and project-backed `bregctl explain`.
+The refusal uses `breg.access-profile.lookup-grants-required` at the exact authored permission
+location.
+To resolve that refusal, list only the intended selector or selectors under `lookups`, or remove
+`lookup` from `operations` when unused.
 
 ### Access preview
 
@@ -215,11 +238,25 @@ previewed profile on the Record type, present only when one does. It names no li
 - `v1alpha5` replaces the request state machine with the Proposal state machine.
 
 {/* Evidence: products/breg/contracts/explain/ModelExplanation.schema.json;
-    products/breg/contracts/explain/AccessExplanation.schema.json;
+    products/breg/contracts/explain/AccessExplanation.schema.json, unreadableLookupSelectorFields,
+    lookupIndex, unreadableFields;
     products/breg/contracts/explain/ActionsExplanation.schema.json;
     products/breg/contracts/explain/EventsExplanation.schema.json;
     products/breg/contracts/explain/LifecycleExplanation.schema.json;
-    crates/registry-bregctl/tests/explain_contract.rs. */}
+    crates/registry-breg/src/access.rs, inspect_record_profile, UnreadableLookupSelectorFieldNote;
+    crates/registry-breg/src/compiler.rs, validate_lookup_permissions, access_profile_path;
+    crates/registry-bregctl/src/check.rs, attach_access_lookup_sources,
+    resolve_record_lookup_source, action_for;
+    crates/registry-bregctl/src/lib.rs, explain_access_package,
+    format_unreadable_lookup_selector_note;
+    crates/registry-breg/tests/access_configuration.rs,
+    lookup_operation_without_lookups_is_refused_for_omitted_and_empty_grants,
+    explain_access_reports_unreadable_lookup_selector_fields_without_inventing_source;
+    crates/registry-bregctl/tests/explain_contract.rs,
+    access_contract_pins_optional_unreadable_lookup_selector_notes_and_v2_compatibility;
+    crates/registry-bregctl/tests/cli.rs,
+    check_places_lookup_permission_errors_at_exact_authored_pointers_lines_and_columns,
+    explain_access_reports_unreadable_lookup_selector_fields_for_projects_modules_and_packages. */}
 {/* TODO[evidence]: the per-version change history is stated from the schemas' version history;
     the anchors show the current shape only, so each historical version claim is weakly anchored. */}
 

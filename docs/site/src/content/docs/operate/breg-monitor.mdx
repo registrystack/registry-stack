@@ -263,7 +263,7 @@ None of its signals carries a source key, a value, or a secret:
 - A pass that deletes rows logs one `info` line per projection and reason, with `snapshots` and
   `receipts` counts. The reason is `expired`, `replaced` for an epoch that a changed contract,
   operation, allowed field list, or cache lifetime replaced, or `withdrawn` for a scope that
-  `bregctl external-projection purge` made inactive.
+  `bregctl external-projection purge --apply` made inactive.
 - A pass that deletes refresh queue rows logs `external refresh retention removed queue state` at
   `info`, with `work` and `plans` counts. It deletes queued work that expired or belongs to an
   inactive plan, an older plan generation, or a purged or replaced epoch, and an inactive plan 24
@@ -421,14 +421,35 @@ With more than one issuer entry, every authenticated caller is derived over its 
 Moving from one issuer entry to more changes callers' audit pseudonyms, like rotating `audit.hashKeyRef`, and returning to one entry restores the single-entry form.
 Engine-initiated writes that no bearer token verified (record timers, review-authority completions, and hook-declared proposals) are recorded under the issuer of the first entry in issuer-ID order.
 
-A read authorisation refusal may carry `refusalReason` with one of three fixed values:
+### Interpret refusal reasons
+
+The optional `refusalReason` on a refusal audit record is for operators only.
+BReg omits it from caller responses.
+For read authorisation refusals you may see one of three values.
 
 - `surface_unavailable`: the authorised surface is unavailable.
 - `profile_admission`: the access profile did not admit the request.
 - `select_overreach`: the request named a projection field that is withheld or unknown.
 
-These values contain no claim, purpose, field, credential, or Record value, and they do not change the response the caller sees.
-A refusal without one of these causes omits the field.
+For automatic or manual Proposal Apply and immediate Actions, an Evidence refusal can carry one of these values.
+
+- `evidence_outage` indicates a temporary failure such as an unreachable provider or a valid service unavailable response.
+- `evidence_not_accepted` indicates a fault such as a refused credential, a missing binding, or an unverifiable answer.
+- `evidence_not_satisfied` indicates invalid selector arguments, no Evidence for the input, or an unmet predicate on verified Evidence.
+
+These fixed values contain no claim, purpose, field, credential, Record value, or provider response.
+A change to a frozen Evidence selector field alone leaves `refusalReason` absent.
+
+{/* Evidence: crates/registry-breg/src/mutation.rs, evidence_refusal_reason();
+    crates/registry-breg/src/action_evidence_validation.rs, recovery_class();
+    crates/registry-breg/tests/support/action_evidence_provider.rs, assert_refusal_audit();
+    crates/registry-breg/tests/postgres_proposal_guard_failure.rs,
+    evidence_refusals_record_a_fixed_reason_and_no_provider_or_selector_values(),
+    manual_apply_evidence_failures_keep_the_static_503_and_leave_the_proposal_submitted_and_unblocked(),
+    manual_proposal_changed_target_selector_returns_the_generic_412_and_blocks_for_rebase(),
+    automatic_proposal_changed_target_selector_blocks_for_rebase();
+    crates/registry-breg/tests/postgres_action_evidence.rs,
+    immediate_action_evidence_failures_keep_the_static_503_for_every_class_and_are_not_retried(). */}
 
 {/* Evidence: crates/registry-breg/src/audit.rs surface_unavailable, profile_admission,
     select_overreach, breg-hook-event-v1, breg-hook-delivery-v1;
@@ -522,18 +543,17 @@ Find the code the command, log, or HTTP problem printed. A `*` stands for any pa
 | `external-projection.runtime-config.path-invalid` | `bregctl external-projection` was given a relative runtime file path. A runtime file it cannot read or accept reports the same reader codes `bregctl status` does. | Pass the runtime file by absolute path. |
 | `external-projection.package.refused` | From `bregctl external-projection`, the active package was refused: `package.expectedDigest` pins another package (both digests are named), or the package at `package.root` failed verification (the message names why). | Deploy the pinned package or update the pin; for a failed verification, restore the reviewed package directory. |
 | `external-projection.database-configuration.refused` | `bregctl external-projection` could not build its database connections: `database.runtimeUrlRef` or `database.migrationUrlRef` did not resolve to a PostgreSQL URL that names its configured role under `database.roles`. Nothing changed. | Correct the reference or its secret, then rerun. |
-| `external-projection.database.unavailable` | `bregctl external-projection` could not reach the database, or a statement or the commit did not complete. A purge whose commit was not acknowledged may have taken effect. | Check the database, then run `bregctl external-projection inspect` before rerunning a change. |
+| `external-projection.database.unavailable` | `bregctl external-projection` could not reach the database, or a statement or the commit did not complete. A `purge --apply` whose commit was not acknowledged may have taken effect. | Check the database, then run `bregctl external-projection inspect` before rerunning a change. |
 | `external-projection.migration-authority.refused` | The migration connection does not hold the migration authority: it connects as another role than `database.roles.migration`, holds database-level administrative authority, or does not own the registry schemas. Nothing changed. | Point `database.migrationUrlRef` at the migration role, then rerun. |
 | `external-projection.not-ready` | The database is not ready for the active package, or its activation changed after the command opened it. Nothing changed. | Run `bregctl doctor` to name the cause, fix it, then rerun. |
-| `external-projection.audit.unavailable` | The audit destination could not be opened or refused an entry. When it refused the outcome entry, the change committed. | Repair the audit path and directory permissions, then run `bregctl external-projection inspect` before retrying. |
+| `external-projection.audit.unavailable` | For `inspect` or a `purge` preview, the configured audit profile was refused. For `purge --apply`, the audit destination could not be opened or refused an entry, and when it refused the outcome entry the change committed. | Repair the audit configuration, path, or directory permissions, then run `bregctl external-projection inspect` before retrying. |
 | `external-projection.runtime.unavailable` | `bregctl external-projection` could not start its async runtime. Nothing changed. | Rerun the command. |
 | `external-projection.unknown` | The projection named to `bregctl external-projection` is not an indexed external projection of the active package. | Name one the package declares. |
-| `external-projection.not-bound` | `bregctl external-projection purge` found no bound scope for the projection. Nothing changed. | Nothing to purge. |
+| `external-projection.not-bound` | `bregctl external-projection purge --apply` found no bound scope for the projection (a preview without `--apply` succeeds with a `null` epoch and zeroed counts). Nothing changed. | Nothing to purge. |
 | `idempotency.expired` | The write committed; its receipt expired. | Read the record instead. |
-| `history.erase.acknowledgement.required` | `--acknowledge-irreversible` is missing. | Confirm, then add the flag. |
 | `history.rebaseline.live-rows.unverified` | A live row disagrees with its journal head. | Compare suspect records' revisions. |
-| `proposal-retention.mode.retain` | The Action retains Proposal detail. | Nothing to erase. |
-| `proposal-retention.detail.pinned` | The version is pinned. | Check `proposal-retention dry-run`. |
+| `proposal-retention.mode.retain` | From `proposal-retention erase --apply`, the Action retains Proposal detail (a preview without `--apply` succeeds with `eligibleForErasure: false`). | Nothing to erase. |
+| `proposal-retention.detail.pinned` | From `proposal-retention erase --apply`, the submission version is pinned (a preview without `--apply` succeeds with `pinned: true` and `eligibleForErasure: false`). | Run `proposal-retention erase` without `--apply` to preview eligibility, or finish the Proposal first. |
 | `import-authority.already-open` | An authority is already open. | Close it or let it expire. |
 | `import-authority.grant.not-importable` | The profile has no `import` grant. | Grant it in a successor package. |
 | `data.import.ingestion-run.import-authority-required` | No open authority admits the run. | Open one. |
@@ -564,9 +584,15 @@ Find the code the command, log, or HTTP problem printed. A `*` stands for any pa
     crates/registry-breg/src/postgres/context.rs, begin_registry_transaction();
     crates/registry-breg/tests/postgres_startup.rs,
     live_old_server_drains_apply_and_exact_successor_restart_becomes_ready;
-    crates/registry-bregctl/src/lib.rs, external_projection_failure();
+    crates/registry-bregctl/src/lib.rs, external_projection_failure(), proposal_retention_failure(),
+    history_erasure_lifecycle_failure();
     crates/registry-breg/src/external_projection_maintenance.rs, ExternalProjectionMaintenanceError,
-    inspect() and purge();
+    CompanionAuditMode, inspect() and purge();
+    crates/registry-breg/tests/postgres_external_projection.rs,
+    external_projection_purge_previews_then_applies_through_configured_bregctl;
+    crates/registry-breg/tests/postgres_native_retention.rs,
+    retain_mode_preview_reports_ineligible_applied_proposal_and_apply_refuses_without_erasure,
+    operator_erase_preview_reports_pinned_unsubmitted_draft_and_apply_refuses_without_erasure;
     crates/registry-breg/src/external_refresh_config.rs, the breg.external-refresh codes;
     crates/registry-breg/src/runtime_config.rs, ExternalRefreshIdCollision;
     crates/registry-breg/src/startup.rs, ExternalViewsStage and external_views_refused();

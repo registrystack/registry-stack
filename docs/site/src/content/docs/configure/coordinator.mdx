@@ -727,9 +727,11 @@ No operation approves, rejects, decides, or applies a Proposal; BReg and its rev
 Each mutation sends its frozen command with the same key on every attempt.
 `breg.start-proposal/v1` and `breg.submit-proposal/v1` lift the Proposal refusal for their own Action only; `breg.invoke-action/v1` keeps refusing a Proposal Action.
 Coordinator never asserts who started a run.
-An initiator-excluding review policy refuses a workflow submission in the review authority, and BReg reports it as the Proposal's `handoffRefusal`.
+An initiator-excluding review policy refuses a workflow submission in the review authority, and BReg reports an active remote refusal on Proposal Get as `handoffRefusal.code`.
+A hand-off refusal is not a review decision: the Proposal stays `submitted` and carries no `decision`.
 A follow of `breg.submit-proposal/v1` then holds the run with `proposal-handoff-refused` and shows the allowlisted code to operators.
-A follow of `breg.read-proposal/v1` or `breg.start-proposal/v1` keeps waiting and records the code in `lastObservation`, because the person who submitted cures it by revising and resubmitting in BReg, and the refusal clears for that later submission version.
+A follow of `breg.read-proposal/v1` or `breg.start-proposal/v1` keeps waiting and records the code in `lastObservation`.
+The person who submitted cures it by revising and resubmitting in BReg, and the refusal clears for that later submission version.
 
 `breg.cancel-proposal/v1` is limited to work the run owns.
 Compilation requires its `proposalId` input to map from the output of an earlier `breg.start-proposal/v1` or `breg.submit-proposal/v1` step on every route, and refuses any other source with `definition.proposal-not-run-owned`.
@@ -741,9 +743,11 @@ Use `breg.submit-proposal/v1` only when no person started the run.
 A draft that `breg.start-proposal/v1` creates is owned by the Coordinator's BReg connection principal.
 Have the applicant create and submit their draft in BReg when they need caller-owned progress access, and follow it with `breg.read-proposal/v1`.
 
-{/* Evidence: crates/registry-coordinator/src/breg_proposal.rs proposal-handoff-refused;
+{/* Evidence: crates/registry-coordinator/src/breg_proposal.rs observe, observation, classify, proposal-handoff-refused;
     crates/registry-coordinator/tests/breg_proposal_follow.rs definition.proposal-not-run-owned;
-    crates/registry-coordinator/tests/breg_proposal_adapter.rs proposal-handoff-refused. */}
+    crates/registry-coordinator/tests/breg_proposal_adapter.rs each_follow_turns_the_current_proposal_into_the_contract_observation, follow_uses_only_proposal_get_when_review_progress_is_advertised, each_answered_follow_read_records_what_the_proposal_showed;
+    crates/registry-breg/src/review_store.rs HANDOFF_FAILURE_REASONS, PUBLIC_REFUSAL_CODES, public_refusal_code;
+    crates/registry-breg/src/mutation/proposal.rs handoff_refusal. */}
 
 ### The proposal completion
 
@@ -767,10 +771,10 @@ Each read maps as follows:
 | Proposal read | Run started from a person's Proposal | Run submitted it |
 | --- | --- | --- |
 | `state: applied`, `rejected`, or `cancelled` | the same outcome | the same outcome |
-| `state: draft`, or `submitted` with `turn: party` | keeps waiting: the holder corrects and resubmits in BReg | `returned` |
 | `submitted` with a `submissionVersion` higher than the one the run submitted | keeps waiting, recording the new version | `returned` |
-| `submitted` with `turn: official` or `nobody` | keeps waiting | keeps waiting |
-| `handoffRefusal` present | keeps waiting, recording the code in `lastObservation` | holds with `proposal-handoff-refused` |
+| `submitted` with `handoffRefusal` present | keeps waiting, recording the code in `lastObservation` | holds with `proposal-handoff-refused` |
+| `state: draft`, or `submitted` with `turn: party` and no `handoffRefusal` | keeps waiting while the holder corrects and resubmits in BReg | `returned` |
+| `submitted` with `turn: official` or `nobody` and no `handoffRefusal` | keeps waiting | keeps waiting |
 | 404, 401, or 403 from BReg | holds with `proposal-unreadable` | holds with `proposal-unreadable` |
 
 The first column of the second table column covers `read-proposal` and `start-proposal`, and the last column covers `submit-proposal`.
@@ -783,6 +787,17 @@ Each read stores a `lastObservation` on the wait: the Proposal `state`, `turn`, 
 `lastObservation` holds no person's name or other value, keeps only the latest read, and is deleted with the wait.
 BReg's own Proposal history remains the audit trail, and inspection shows it in `waits[].lastObservation`.
 
+Coordinator observes only BReg's Proposal Get, never `/review-status`, so it reads `handoffRefusal.code` and never `handoff.reason`.
+The two BReg fields keep separate vocabularies with no one-to-one mapping: see [Read review status](../breg-proposals/#read-review-status) and [When the review authority refuses the hand-off](../breg-proposals/#when-the-review-authority-refuses-the-hand-off).
+`handoffRefusal.code` is one of `review.initiator-required`, `review.initiator-excluded`, `review.policy-mismatch`, or `review.refused`.
+It appears only for an active, non-withdrawn remote refusal that stored a provider problem code.
+`handoffRefusal` is absent while a hand-off is pending, accepted, retrying, or withdrawn.
+It is also absent after a terminal local BReg failure or any of the other six `handoff.reason` values.
+In a terminal local failure, `handoff.reason` still reads `remote-refused` with no provider problem code.
+When a hand-off fails with no `handoffRefusal`, `lastObservation` has no `handoffRefusal` member and BReg still moves `turn` to `party`.
+A `breg.submit-proposal/v1` follow then settles as `returned` instead of holding with `proposal-handoff-refused`, while a `read-proposal` or `start-proposal` follow keeps waiting.
+Check BReg's review-status read under BReg authority when you need `handoff.reason` for a failed hand-off without a refusal code.
+
 `check` warns `coordinator.follow.long` for a wait that follows a Proposal for more than 90 days, because long waits delay drain-based upgrades, and `coordinator.follow.timeout-unrouted` when the wait has no `onTimeout` route, so the run would fail with `wait-timed-out`.
 A `breg` connection also takes `resultCheckSeconds` for the Proposal reads, and `requestLink`, an `https` URL template with exactly one `{proposalId}` placeholder, usually the BReg staff page for `/v1/proposals/{id}`.
 It may use `http` only on a loopback IP address, for a staff app on the operator's own machine.
@@ -790,8 +805,10 @@ Inspection then offers "Open the request" for each Proposal wait.
 The link carries only the opaque ID, which grants nothing without BReg's own grant, and neither setting is part of a live run's binding, so both can change while runs wait.
 
 {/* Evidence: crates/registry-coordinator/src/operations.rs breg-proposal;
+    crates/registry-coordinator/src/breg_proposal.rs classify, observation;
     crates/registry-coordinator/tests/breg_proposal_follow.rs coordinator.follow.long, coordinator.follow.timeout-unrouted;
-    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs last_observation, request_link;
+    crates/registry-coordinator/tests/breg_proposal_adapter.rs each_follow_turns_the_current_proposal_into_the_contract_observation, follow_uses_only_proposal_get_when_review_progress_is_advertised, each_answered_follow_read_records_what_the_proposal_showed;
+    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs a_handoff_refusal_on_a_followed_request_keeps_waiting_and_shows_its_code, a_held_read_keeps_the_observation_that_explains_it, last_observation, request_link;
     crates/registry-coordinator/src/runtime.rs request_link. */}
 
 ### Read the record in force
@@ -869,7 +886,7 @@ These are the codes this section introduces:
 - `mapping.fields-depth` (`check` error): a `fields` mapping nests deeper than 4 levels.
 - `mapping.fields-count` (`check` error): a `fields` mapping builds more than 64 members across its levels.
 - `proposal-unreadable` (run hold): BReg refused or concealed the request; check the connection profile's `get` grant and row boundary, then retry.
-- `proposal-handoff-refused` (run hold): the review authority refused to take the request this run submitted, and a person may need to submit it.
+- `proposal-handoff-refused` (run hold): the review authority refused to accept the submitted Proposal with an allowlisted `handoffRefusal.code`. This is not a review decision, and a person may need to submit it.
 - `in-force-ambiguous` (run hold): two records are in force for the subject on the date; correct the register, then retry.
 - `definition-refused` (run hold): the run's retained definition no longer restores, so only a release that accepts that definition can end the run.
 - `check.not-waiting` (HTTP 409): the named step is not waiting.

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use registry_breg::migration::{read_activation_status, successor_plan_is_empty_with_predecessor};
+use registry_breg::migration::{
+    read_activation_status, successor_plan_is_empty_with_predecessor, ActivationPlan,
+    ActivationStatus,
+};
 use registry_breg::migration_reconcile::{
     reconcile_failed_migration, v051_predecessor_catalog_for_test, ReconcileActiveCatalog,
-    ReconcileAudit, ReconcileOutcome, ReconcileRequest, ReconcileTimeouts,
-    MIGRATION_RECONCILE_AUDIT_SCHEMA, UNRESOLVABLE_CATALOG_UNMATCHED,
+    ReconcileAudit, ReconcileError, ReconcileOutcome, ReconcileReport, ReconcileRequest,
+    ReconcileTimeouts, MIGRATION_RECONCILE_AUDIT_SCHEMA, UNRESOLVABLE_CATALOG_UNMATCHED,
     UNRESOLVABLE_IDENTITY_DIFFERS, UNRESOLVABLE_LEDGER_DIFFERS,
 };
 use registry_breg::mutation::install_mutation_schema;
@@ -13,7 +16,15 @@ use registry_breg::package::{PreparedPackage, VerifiedPackage, VerifiedPredecess
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, RegistryStateTestIdentity,
 };
-use tokio_postgres::Client;
+use tokio_postgres::{error::SqlState, Client};
+
+const HOOK_RETENTION_FUNCTION: &str =
+    "registry_internal.prune_terminal_hook_deliveries(integer, integer)";
+const HOOK_DELIVERY_TABLES: [&str; 3] = [
+    "registry_internal.registry_outbox",
+    "registry_internal.registry_webhook_deliveries",
+    "registry_internal.registry_webhook_delivery_state",
+];
 
 #[test]
 fn v051_proposal_ownership_comparison_preserves_the_full_governed_model() {
@@ -779,6 +790,1261 @@ async fn reconciliation_completes_the_exact_target_of_a_v051_predecessor() {
     database.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_plans_and_applies_to_narrowed_hook_retention() {
+    let fixture = V059PredecessorFixture::install().await;
+    let before = fixture.assert_s0_ready().await;
+
+    fixture
+        .assert_clean_s0_plan(&before, "S0 plans successor cleanly")
+        .await;
+
+    let activated = fixture
+        .apply()
+        .await
+        .expect("S0 applies successor cleanly to S3");
+    assert_eq!(activated.package_digest, fixture.target.package_digest());
+    assert_eq!(activated.schema_fingerprint, fixture.target_fingerprint);
+    fixture.assert_s3_runtime_ready(&activated).await;
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_refuses_unrelated_extra_grant() {
+    let fixture = V059PredecessorFixture::install().await;
+    let before = fixture.assert_s0_ready().await;
+    fixture
+        .assert_clean_s0_plan(&before, "clean S0 plans cleanly before drift")
+        .await;
+
+    let runtime_role = quote_identifier(fixture.database.runtime_role.as_str());
+    fixture
+        .migration
+        .batch_execute(&format!(
+            "GRANT SELECT ON registry_internal.registry_proposal_evidence_uses TO {runtime_role}"
+        ))
+        .await
+        .unwrap();
+
+    for result in [fixture.plan().await.err(), fixture.apply().await.err()] {
+        assert!(matches!(
+            result,
+            Some(MigrationError::CatalogRefused(
+                "managed object privileges differ from the closed catalog"
+            ))
+        ));
+    }
+    assert_eq!(fixture.status().await, before);
+    assert_eq!(
+        hook_retention_privileges(&fixture.database).await,
+        HookRetentionPrivileges::S0,
+        "refused S0 apply must leave hook privileges untouched"
+    );
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_reconciles_applying_s1_back_to_s0() {
+    let fixture = V059PredecessorFixture::install().await;
+    let (activation_id, pinned) = fixture.pin_applying().await;
+    assert_eq!(
+        hook_retention_privileges(&fixture.database).await,
+        HookRetentionPrivileges::S0,
+        "S1 must retain the v0.59 hook privileges before target DDL runs"
+    );
+
+    let operator_reference = "v059-s1-revert";
+    let assessed = fixture.reconcile_assess(operator_reference).await.unwrap();
+    fixture.assert_revertible_s0_report(&assessed, "applying", false);
+    assert_eq!(fixture.status().await, pinned);
+    assert!(fixture.database.activation_audit_entries().is_empty());
+    assert_eq!(
+        hook_retention_privileges(&fixture.database).await,
+        HookRetentionPrivileges::S0,
+        "assessing S1 must leave hook privileges unchanged"
+    );
+
+    let reverted = fixture.reconcile_execute(operator_reference).await.unwrap();
+    fixture.assert_revertible_s0_report(&reverted, "applying", true);
+
+    let activation_id = activation_id.to_string();
+    let ready = fixture.status().await;
+    assert_eq!(ready.identity, fixture.current);
+    assert_eq!(ready.maintenance_status, "ready");
+    assert!(ready.maintenance_target_package_digest.is_none());
+    assert_eq!(ready.ledger.len(), 2);
+    assert_eq!(ready.active_entry().unwrap().outcome, "applied");
+    let abandoned = ready
+        .ledger
+        .iter()
+        .find(|entry| entry.activation_id == activation_id)
+        .expect("reverted ledger entry must remain in the activation ledger");
+    assert_eq!(abandoned.outcome, "reverted");
+    assert!(abandoned.completed_at.is_some());
+    assert!(abandoned.applied_at.is_none());
+    assert_eq!(
+        hook_retention_privileges(&fixture.database).await,
+        HookRetentionPrivileges::S0,
+        "reverting S1 must leave the database in S0"
+    );
+    fixture.assert_reconcile_audit(&activation_id, "reverted", operator_reference, false, true);
+    assert_eq!(
+        fixture
+            .reconcile_assess(operator_reference)
+            .await
+            .unwrap()
+            .outcome,
+        ReconcileOutcome::Ready,
+    );
+    let replanned = fixture
+        .plan()
+        .await
+        .expect("reverted S0 plans a fresh successor cleanly");
+    assert_eq!(replanned.activation, PlannedActivation::Successor);
+    assert!(replanned.resumes_activation_id.is_none());
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_reconciles_applying_s2_to_s3() {
+    let mut fixture = V059PredecessorFixture::install().await;
+    let (activation_id, pinned) = fixture.pin_applying().await;
+    // Model an interrupted activation after the target catalog transaction
+    // committed the revoked DELETE and retention function, before activation.
+    fixture.commit_target_catalog_in_transaction().await;
+    assert_eq!(fixture.status().await, pinned);
+
+    let operator_reference = "v059-s2-complete";
+    let assessed = fixture.reconcile_assess(operator_reference).await.unwrap();
+    fixture.assert_completable_s2_report(&assessed, false);
+
+    let resume = fixture
+        .plan()
+        .await
+        .expect("S2 remains resumable by plan before completion");
+    assert_eq!(resume.activation, PlannedActivation::Successor);
+    assert_eq!(
+        resume.resumes_activation_id,
+        Some(activation_id.to_string())
+    );
+    assert_eq!(fixture.status().await, pinned);
+    assert!(fixture.database.activation_audit_entries().is_empty());
+
+    let completed = fixture.reconcile_execute(operator_reference).await.unwrap();
+    fixture.assert_completable_s2_report(&completed, true);
+
+    let activation_id = activation_id.to_string();
+    let expected_identity = ExpectedRegistryIdentity {
+        package_digest: fixture.target.package_digest().to_owned(),
+        activation_id: activation_id.clone(),
+        schema_fingerprint: fixture.target_fingerprint.clone(),
+        ..fixture.current.clone()
+    };
+    fixture.assert_reconcile_audit(&activation_id, "completed", operator_reference, true, false);
+    fixture.assert_s3_runtime_ready(&expected_identity).await;
+    assert_eq!(
+        fixture
+            .reconcile_assess(operator_reference)
+            .await
+            .unwrap()
+            .outcome,
+        ReconcileOutcome::Ready,
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_reconcile_refuses_mixed_function_and_runtime_delete() {
+    let mut fixture = V059PredecessorFixture::install().await;
+    let (_activation_id, pinned) = fixture.pin_applying().await;
+    fixture.commit_target_catalog_in_transaction().await;
+    grant_runtime_hook_delete(&fixture.migration, fixture.database.runtime_role.as_str()).await;
+    assert_eq!(
+        hook_retention_privileges(&fixture.database).await,
+        HookRetentionPrivileges::MIXED,
+        "tampered database must hold both the retention function and runtime DELETE on hook tables"
+    );
+
+    let operator_reference = "v059-mixed-refusal";
+    let assessed = fixture.reconcile_assess(operator_reference).await.unwrap();
+    assert_eq!(assessed.outcome, ReconcileOutcome::Unresolvable);
+    fixture.assert_reconcile_report_identity(&assessed, "applying");
+    assert_eq!(
+        assessed.unresolvable_reason,
+        Some(UNRESOLVABLE_CATALOG_UNMATCHED),
+    );
+    assert_eq!(
+        assessed.target_catalog_finding,
+        Some("managed object privileges differ from the closed catalog"),
+    );
+    assert_eq!(
+        assessed.active_catalog_finding,
+        Some("managed object ownership differs from the closed catalog"),
+    );
+    assert!(!assessed.executed);
+
+    let refused = fixture.reconcile_execute(operator_reference).await;
+    assert_eq!(
+        refused,
+        Err(ReconcileError::Unresolvable {
+            reason: UNRESOLVABLE_CATALOG_UNMATCHED,
+            target_catalog_finding: Some(
+                "managed object privileges differ from the closed catalog",
+            ),
+            active_catalog_finding: Some(
+                "managed object ownership differs from the closed catalog",
+            ),
+        }),
+    );
+    assert_eq!(fixture.status().await, pinned);
+    assert!(fixture.database.activation_audit_entries().is_empty());
+    assert_eq!(
+        hook_retention_privileges(&fixture.database).await,
+        HookRetentionPrivileges::MIXED,
+        "refused reconciliation must not mutate database state or hook privileges"
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_apply_interrupts_between_catalog_commit_and_activation() {
+    let fixture = V059PredecessorFixture::install().await;
+    fixture.assert_s0_ready().await;
+
+    let (mut blocker, blocker_task) = fixture.database.connect_migration().await;
+    let blocker_pid: i32 = blocker
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let held = blocker.transaction().await.unwrap();
+    // Let successor apply pin the ledger and commit the target catalog and
+    // hook privileges, then pause activation on the target history descriptor.
+    held.batch_execute("LOCK TABLE registry_internal.registry_history_schemas IN SHARE MODE")
+        .await
+        .expect("test blocks descriptor writes while permitting reads");
+
+    let apply_timeouts =
+        ApplyTimeouts::new(Duration::from_secs(5), Duration::from_secs(10)).unwrap();
+    let (pinned, pending_activation_id) = {
+        let apply = fixture.apply_with_timeouts(apply_timeouts);
+        tokio::pin!(apply);
+        let pid = tokio::select! {
+            result = &mut apply => panic!("apply exited before the descriptor write: {result:?}"),
+            pid = wait_for_blocked_apply_backend(
+                &fixture.database.admin,
+                fixture.database.migration_role.as_str(),
+                blocker_pid,
+            ) => pid,
+        };
+        let (pinned, pending_activation_id) = fixture
+            .assert_unactivated_successor_status("applying", "metadata-only")
+            .await;
+        assert!(
+            retained_history_descriptor(&fixture.database, &pending_activation_id)
+                .await
+                .is_none(),
+            "activation must pause before committing the target history descriptor"
+        );
+        fixture
+            .assert_target_catalog_and_privileges(
+                "committed target catalog and hook privileges must be visible outside the apply transaction",
+            )
+            .await;
+        assert!(fixture
+            .database
+            .admin
+            .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+            .await
+            .expect("test interrupts its own blocked apply backend")
+            .get::<_, bool>(0));
+        assert_eq!(apply.await.err(), Some(MigrationError::ApplyFailed));
+        (pinned, pending_activation_id)
+    };
+    held.rollback()
+        .await
+        .expect("test releases descriptor write lock");
+    drop(blocker);
+    blocker_task.abort();
+
+    assert_eq!(fixture.status().await, pinned);
+    assert!(
+        retained_history_descriptor(&fixture.database, &pending_activation_id)
+            .await
+            .is_none()
+    );
+    fixture
+        .assert_target_catalog_and_privileges(
+            "interrupted S2 must retain revoked runtime DELETE and granted EXECUTE on the hook function",
+        )
+        .await;
+
+    let audit_before_assess = fixture.database.activation_audit_entries();
+    let assessed = fixture
+        .reconcile_assess("v059-interrupted-s2-assess")
+        .await
+        .unwrap();
+    fixture.assert_completable_s2_report(&assessed, false);
+    assert_eq!(fixture.status().await, pinned);
+    assert_eq!(
+        fixture.database.activation_audit_entries(),
+        audit_before_assess
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_metadata_apply_rolls_back_hook_privileges_and_function() {
+    let fixture = V059PredecessorFixture::install().await;
+    let before = fixture.assert_s0_ready().await;
+
+    // After live metadata-only apply revokes runtime DELETE and creates the
+    // hook retention function inside reconcile_exact_target_catalog, inject an
+    // isolated catalog constraint so verify_managed_catalog fails before commit.
+    // The sequence advance survives transaction rollback and proves live apply
+    // reached function creation after revoking DELETE.
+    fixture.install_hook_retention_rollback_fault(None).await;
+
+    fixture
+        .assert_clean_s0_plan(
+            &before,
+            "planning S0 must succeed without tripping the live-apply fault",
+        )
+        .await;
+    assert!(
+        !fixture.hook_retention_fault_triggered().await,
+        "rehearsal during plan must not reach hook retention function creation"
+    );
+
+    fixture
+        .assert_apply_fails_catalog_mismatch(
+            "live metadata-only apply must fail catalog verification before commit",
+        )
+        .await;
+
+    fixture
+        .assert_rolled_back_apply_state(
+            "metadata-only",
+            "v059-rolled-back-metadata-apply",
+            "reconcile_exact_target_catalog",
+        )
+        .await;
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_compiled_ddl_apply_rolls_back_hook_privileges_and_function() {
+    let fixture = V059PredecessorFixture::install_compiled_additive().await;
+    let second_table = format!(
+        "registry_data.{}",
+        quote_identifier(&fixture.target.registry().entities()["second-record"].physical_table),
+    );
+    assert!(
+        !fixture
+            .target
+            .manifest()
+            .migration_plan
+            .statements
+            .is_empty(),
+        "compiled additive successor must carry package DDL statements"
+    );
+    assert_eq!(
+        regclass_name(&fixture.database, &second_table).await,
+        None,
+        "S0 must omit the compiled additive target table before apply"
+    );
+    let before = fixture.assert_s0_ready().await;
+
+    // Live compiled-DDL apply first probes reconcile_exact_target_catalog
+    // before the additive table exists, rolls that probe back, and then runs
+    // execute_successor_package_ddl to execute the compiled DDL, revoke runtime
+    // DELETE, create the hook retention function, and verify the target catalog
+    // in one transaction. Requiring the new table to exist gates the fault to
+    // execute_successor_package_ddl after both compiled DDL and privilege
+    // narrowing ran, never during planning or the earlier catalog probe.
+    fixture
+        .install_hook_retention_rollback_fault(Some(&second_table))
+        .await;
+
+    fixture
+        .assert_clean_s0_plan(
+            &before,
+            "planning S0 compiled additive successor must succeed without tripping the live-apply fault",
+        )
+        .await;
+    assert!(
+        !fixture.hook_retention_fault_triggered().await,
+        "rehearsal during plan must not reach hook retention function creation"
+    );
+    assert_eq!(
+        regclass_name(&fixture.database, &second_table).await,
+        None,
+        "planning S0 must not create the compiled additive target table"
+    );
+
+    fixture
+        .assert_apply_fails_catalog_mismatch(
+            "live compiled-DDL apply must fail catalog verification before commit",
+        )
+        .await;
+
+    fixture
+        .assert_rolled_back_apply_state(
+            "compiled-additive",
+            "v059-rolled-back-compiled-ddl-apply",
+            "execute_successor_package_ddl",
+        )
+        .await;
+    assert_eq!(
+        regclass_name(&fixture.database, &second_table).await,
+        None,
+        "independent admin connection must observe the compiled additive table rolled back"
+    );
+    let ledger = migration_ledger_snapshot(&fixture.database.admin).await;
+    let [_, (_, package_digest, _, statement_checksums, outcome, _, _)] = ledger.as_slice() else {
+        panic!("migration ledger must hold the active predecessor and failed successor");
+    };
+    assert_eq!(package_digest.as_str(), fixture.target.package_digest());
+    assert_eq!(
+        statement_checksums.len(),
+        fixture.target.manifest().migration_plan.statements.len(),
+        "failed compiled-additive ledger entry must record the package DDL statement checksums"
+    );
+    assert!(!statement_checksums.is_empty());
+    assert_eq!(outcome.as_str(), "failed");
+    fixture.finish().await;
+}
+
+struct V059PredecessorFixture {
+    database: TestDatabase,
+    migration: Client,
+    migration_task: tokio::task::JoinHandle<()>,
+    registry: registry_breg::CompiledRegistry,
+    target_fingerprint: String,
+    _predecessor_archive: PackageFixture,
+    predecessor: VerifiedPredecessorPackage,
+    current: ExpectedRegistryIdentity,
+    target_archive: PackageFixture,
+    target: VerifiedPackage,
+}
+
+impl V059PredecessorFixture {
+    async fn install() -> Self {
+        Self::install_with_target_plan(PlanChoice::Schema).await
+    }
+
+    async fn install_compiled_additive() -> Self {
+        Self::install_with_target_plan(PlanChoice::SecondTable).await
+    }
+
+    async fn install_with_target_plan(target_plan: PlanChoice) -> Self {
+        let database = TestDatabase::create(1).await;
+        let target_prepared =
+            prepare_proposal_store_package_for_plan(target_plan, fingerprint(1), None, |_| {});
+        let target_registry = target_prepared.registry().clone();
+        let target_fingerprint = measure_fresh_compiled_schema(&database, &target_registry).await;
+
+        let (migration, migration_task) = database.connect_migration().await;
+        let predecessor_prepared = prepare_proposal_store_package(fingerprint(1), None, |_| {});
+        let predecessor_registry = predecessor_prepared.registry().clone();
+        install_compiled_schema(&migration, &predecessor_registry, &database.runtime_role)
+            .await
+            .unwrap();
+        let predecessor_target_catalog = ExpectedManagedCatalog::compiled(&predecessor_registry);
+
+        let provisional_fingerprint = fingerprint(9);
+        let predecessor_archive = v059_sealed_package(provisional_fingerprint.clone());
+        let provisional_predecessor = load_predecessor_package(
+            predecessor_archive.root.path(),
+            &predecessor_archive.context(),
+        )
+        .unwrap();
+        assert_eq!(provisional_predecessor.compiler_release(), Some("0.59.0"));
+
+        let mut current = initialize_compiled_registry_state_for_test(
+            &migration,
+            &database.runtime_role,
+            &predecessor_registry,
+            RegistryStateTestIdentity {
+                package_id: provisional_predecessor.package_id(),
+                database_id: DATABASE,
+                label: provisional_predecessor.package_digest(),
+            },
+        )
+        .await
+        .unwrap();
+
+        restore_v059_hook_privileges(&migration, database.runtime_role.as_str()).await;
+        assert!(matches!(
+            managed_schema_fingerprint(
+                &migration,
+                &database.runtime_role,
+                &predecessor_target_catalog
+            )
+            .await,
+            Err(registry_breg::postgres::PostgresKernelError::CatalogInvariant(_)),
+        ));
+
+        // Measure S0's exact fingerprint through the real predecessor-catalog
+        // rehearsal path without introducing a test-only catalog seam.
+        set_recorded_fingerprint(&migration, &provisional_fingerprint).await;
+        current
+            .schema_fingerprint
+            .clone_from(&provisional_fingerprint);
+        let (_provisional_target_archive, provisional_target) =
+            proposal_store_only_successor(&provisional_predecessor, target_fingerprint.clone());
+        let provisional_history = provisional_predecessor.history_schema_descriptor();
+        let s0_fingerprint = match plan_verified_package(
+            ApplyVerifiedPackageRequest::plan(
+                &database.migration_config,
+                &provisional_target,
+                ActivationDeployment::new("local", INSTANCE, DATABASE),
+                ApplyPrecondition::Successor { current: &current },
+                ApplyRoles::new(&database.migration_role, &database.runtime_role),
+                ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap(),
+            )
+            .with_verified_predecessor(&provisional_predecessor)
+            .with_predecessor_history_descriptor(&provisional_history),
+        )
+        .await
+        {
+            Err(MigrationError::SchemaFingerprintMismatch { declared, measured }) => {
+                assert_eq!(declared, provisional_fingerprint);
+                measured
+            }
+            other => panic!(
+                "v0.59 predecessor catalog must verify S0 and report its measured fingerprint, got {other:?}"
+            ),
+        };
+        assert_ne!(s0_fingerprint, target_fingerprint);
+
+        rewrite_unsigned(predecessor_archive.root.path(), |manifest| {
+            manifest.compiler.release = Some("0.59.0".to_owned());
+            manifest.schema_fingerprint.clone_from(&s0_fingerprint);
+        });
+        let predecessor = load_predecessor_package(
+            predecessor_archive.root.path(),
+            &predecessor_archive.context(),
+        )
+        .unwrap();
+        assert_eq!(predecessor.compiler_release(), Some("0.59.0"));
+        assert_eq!(predecessor.schema_fingerprint(), s0_fingerprint.as_str());
+
+        current.package_digest = predecessor.package_digest().to_owned();
+        current.schema_fingerprint = s0_fingerprint;
+        assert_eq!(
+            migration
+                .execute(
+                    "UPDATE registry_internal.registry_state
+                        SET active_package_digest = $1, schema_fingerprint = $2
+                      WHERE singleton",
+                    &[&current.package_digest, &current.schema_fingerprint],
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            migration
+                .execute(
+                    "UPDATE registry_internal.registry_migrations
+                        SET package_digest = $1
+                      WHERE activation_id = $2::text::uuid",
+                    &[&current.package_digest, &current.activation_id],
+                )
+                .await
+                .unwrap(),
+            1
+        );
+
+        let (target_archive, target) = if matches!(target_plan, PlanChoice::Schema) {
+            proposal_store_only_successor(&predecessor, target_fingerprint.clone())
+        } else {
+            compiled_additive_successor(&predecessor, target_plan, target_fingerprint.clone())
+        };
+        assert!(!successor_plan_is_empty_with_predecessor(
+            &target,
+            &predecessor
+        ));
+
+        Self {
+            database,
+            migration,
+            migration_task,
+            registry: target_registry,
+            target_fingerprint,
+            _predecessor_archive: predecessor_archive,
+            predecessor,
+            current,
+            target_archive,
+            target,
+        }
+    }
+
+    async fn install_hook_retention_rollback_fault(&self, required_table: Option<&str>) {
+        let migration_role = quote_identifier(self.database.migration_role.as_str());
+        let runtime_role_literal = self.database.runtime_role.as_str().replace('\'', "''");
+        let target_digest_literal = self.target.package_digest().replace('\'', "''");
+        let required_table_guard = required_table.map_or_else(String::new, |table| {
+            let table_literal = table.replace('\'', "''");
+            format!("\n                 AND pg_catalog.to_regclass('{table_literal}') IS NOT NULL")
+        });
+        self.database
+            .admin
+            .batch_execute(&format!(
+                "CREATE SEQUENCE public.fixture_hook_function_creations;
+                 GRANT USAGE ON SEQUENCE public.fixture_hook_function_creations TO {migration_role};
+                 CREATE FUNCTION public.fixture_fault_after_hook_retention_function() RETURNS event_trigger
+                     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+                 BEGIN
+                     IF EXISTS (
+                         SELECT 1
+                         FROM pg_catalog.pg_event_trigger_ddl_commands()
+                         WHERE command_tag = 'CREATE FUNCTION'
+                           AND objid = pg_catalog.to_regprocedure(
+                               '{HOOK_RETENTION_FUNCTION}'
+                           )::oid
+                     ) AND EXISTS (
+                         SELECT 1
+                         FROM registry_internal.registry_state
+                         WHERE singleton
+                           AND maintenance_status = 'applying'
+                           AND maintenance_target_package_digest = '{target_digest_literal}'
+                     ) AND NOT pg_catalog.has_table_privilege(
+                         '{runtime_role_literal}'::name,
+                         'registry_internal.registry_outbox'::text,
+                         'DELETE'::text
+                     ) AND NOT pg_catalog.has_table_privilege(
+                         '{runtime_role_literal}'::name,
+                         'registry_internal.registry_webhook_deliveries'::text,
+                         'DELETE'::text
+                     ) AND NOT pg_catalog.has_table_privilege(
+                         '{runtime_role_literal}'::name,
+                         'registry_internal.registry_webhook_delivery_state'::text,
+                         'DELETE'::text
+                     ){required_table_guard} THEN
+                         ALTER TABLE registry_internal.registry_state
+                             ADD CONSTRAINT fixture_epoch_check CHECK (epoch >= 0);
+                         PERFORM pg_catalog.nextval('public.fixture_hook_function_creations');
+                     END IF;
+                 END
+                 $$;
+                 CREATE EVENT TRIGGER fixture_fault_after_hook_retention_function ON ddl_command_end
+                     WHEN TAG IN ('CREATE FUNCTION')
+                     EXECUTE FUNCTION public.fixture_fault_after_hook_retention_function();",
+            ))
+            .await
+            .expect("administrator installs the live-apply hook-retention fault trigger");
+    }
+
+    async fn hook_retention_fault_triggered(&self) -> bool {
+        self.database
+            .admin
+            .query_one(
+                "SELECT is_called FROM public.fixture_hook_function_creations",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    async fn assert_rolled_back_apply_state(
+        &self,
+        expected_migration_kind: &str,
+        operator_reference: &str,
+        path_label: &str,
+    ) {
+        let fault_state = self
+            .database
+            .admin
+            .query_one(
+                "SELECT seq.is_called,
+                        seq.last_value,
+                        EXISTS (
+                            SELECT 1
+                            FROM pg_catalog.pg_constraint
+                            WHERE conrelid = pg_catalog.to_regclass('registry_internal.registry_state')
+                              AND conname = 'fixture_epoch_check'
+                        )
+                 FROM public.fixture_hook_function_creations AS seq",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            fault_state.get::<_, bool>(0),
+            "live apply must reach hook retention function creation inside {path_label}"
+        );
+        assert_eq!(
+            fault_state.get::<_, i64>(1),
+            1,
+            "live apply must create the hook retention function once before catalog rollback"
+        );
+        assert!(
+            !fault_state.get::<_, bool>(2),
+            "the catalog constraint injected inside {path_label} must roll back"
+        );
+
+        assert_eq!(
+            hook_retention_privileges(&self.database).await,
+            HookRetentionPrivileges::S0,
+            "independent admin connection must observe S0 runtime DELETE and no retention function after rollback"
+        );
+        let pool = self.database.runtime_config.build_pool().unwrap();
+        let runtime = pool.get_for_test().await.unwrap();
+        for table in HOOK_DELIVERY_TABLES {
+            assert_eq!(
+                runtime
+                    .execute(&format!("DELETE FROM {table} WHERE false"), &[])
+                    .await
+                    .expect(
+                        "independent runtime connection must keep direct DELETE on hook tables in S0",
+                    ),
+                0,
+            );
+        }
+        let missing_function = runtime
+            .query_one(
+                "SELECT registry_internal.prune_terminal_hook_deliveries($1, $2)",
+                &[&7_i32, &7_i32],
+            )
+            .await
+            .expect_err(
+                "independent runtime connection must not see the rolled-back retention function",
+            );
+        assert_eq!(
+            missing_function.code().map(SqlState::code),
+            Some("42883"),
+            "calling the rolled-back hook retention function must fail with SQLSTATE 42883"
+        );
+        drop(runtime);
+        drop(pool);
+
+        let (after, failed_activation_id) = self
+            .assert_unactivated_successor_status("failed", expected_migration_kind)
+            .await;
+        assert!(
+            retained_history_descriptor(&self.database, &failed_activation_id)
+                .await
+                .is_none(),
+            "failed catalog reconciliation must not commit a target history descriptor"
+        );
+
+        let audit_before_assess = self.database.activation_audit_entries();
+        let [request, response] = audit_before_assess.as_slice() else {
+            panic!("failed apply must record one activation request and one failed response");
+        };
+        assert_eq!(request["correlation"], failed_activation_id);
+        assert_eq!(request["phase"], "request");
+        assert_eq!(request["record"]["outcome"], "started");
+        assert_eq!(response["correlation"], failed_activation_id);
+        assert_eq!(response["phase"], "response");
+        assert_eq!(response["record"]["outcome"], "failed");
+
+        let assessed = self.reconcile_assess(operator_reference).await.unwrap();
+        self.assert_revertible_s0_report(&assessed, "failed", false);
+        assert_eq!(assessed.plan_kind, expected_migration_kind);
+        assert_eq!(self.status().await, after);
+        assert_eq!(
+            self.database.activation_audit_entries(),
+            audit_before_assess
+        );
+    }
+
+    async fn assert_s0_ready(&self) -> ActivationStatus {
+        assert_eq!(
+            hook_retention_privileges(&self.database).await,
+            HookRetentionPrivileges::S0,
+            "S0 must hold runtime DELETE on the three hook tables and omit the retention function"
+        );
+        let status = self.status().await;
+        assert_eq!(status.identity, self.current);
+        assert_eq!(status.maintenance_status, "ready");
+        assert_eq!(status.ledger.len(), 1);
+        assert!(self.database.activation_audit_entries().is_empty());
+        status
+    }
+
+    async fn assert_clean_s0_plan(&self, before: &ActivationStatus, message: &str) {
+        let planned = self.plan().await.expect(message);
+        assert_eq!(planned.activation, PlannedActivation::Successor);
+        assert_eq!(planned.role_mode, "split");
+        assert!(planned.resumes_activation_id.is_none());
+        assert!(planned.active_catalog_finding.is_none());
+        assert_eq!(&self.status().await, before);
+        assert!(self.database.activation_audit_entries().is_empty());
+        assert_eq!(
+            hook_retention_privileges(&self.database).await,
+            HookRetentionPrivileges::S0,
+            "planning S0 must leave privileges and function presence unchanged"
+        );
+    }
+
+    async fn assert_apply_fails_catalog_mismatch(&self, message: &str) {
+        let refusal = self.apply().await.expect_err(message);
+        let MigrationError::SchemaFingerprintMismatchAfterMaintenance { declared, measured } =
+            refusal
+        else {
+            panic!("expected catalog mismatch after maintenance, got {refusal:?}");
+        };
+        assert_eq!(declared, self.target_fingerprint);
+        assert_ne!(measured, declared);
+    }
+
+    async fn assert_unactivated_successor_status(
+        &self,
+        expected_status: &str,
+        expected_migration_kind: &str,
+    ) -> (ActivationStatus, String) {
+        let status = self.status().await;
+        assert_eq!(status.identity, self.current);
+        assert_ne!(status.identity.package_digest, self.target.package_digest());
+        assert_eq!(status.maintenance_status, expected_status);
+        assert_eq!(
+            status.maintenance_target_package_digest.as_deref(),
+            Some(self.target.package_digest()),
+        );
+        let [active, pending] = status.ledger.as_slice() else {
+            panic!(
+                "ledger must record the active predecessor and one {expected_status} {expected_migration_kind} successor"
+            );
+        };
+        assert_eq!(active.activation_id, self.current.activation_id);
+        assert_eq!(active.package_digest, self.predecessor.package_digest());
+        assert_eq!(active.outcome, "applied");
+        assert_eq!(
+            status
+                .active_entry()
+                .map(|entry| entry.activation_id.as_str()),
+            Some(self.current.activation_id.as_str()),
+        );
+        assert_eq!(pending.package_digest, self.target.package_digest());
+        assert_eq!(
+            pending.predecessor_package_digest.as_deref(),
+            Some(self.predecessor.package_digest()),
+        );
+        assert_eq!(pending.migration_kind, expected_migration_kind);
+        assert_eq!(pending.outcome, expected_status);
+        if expected_status == "failed" {
+            assert!(pending.completed_at.is_some());
+        } else {
+            assert_eq!(expected_status, "applying");
+            assert!(pending.completed_at.is_none());
+        }
+        assert!(pending.applied_at.is_none());
+        let pending_activation_id = pending.activation_id.clone();
+        (status, pending_activation_id)
+    }
+
+    fn timeouts() -> ApplyTimeouts {
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5)).unwrap()
+    }
+
+    async fn status(&self) -> ActivationStatus {
+        read_activation_status(
+            &self.database.migration_config,
+            &self.database.migration_role,
+            Self::timeouts(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    async fn plan(&self) -> Result<ActivationPlan, MigrationError> {
+        let history = self.predecessor.history_schema_descriptor();
+        plan_verified_package(
+            ApplyVerifiedPackageRequest::plan(
+                &self.database.migration_config,
+                &self.target,
+                ActivationDeployment::new("local", INSTANCE, DATABASE),
+                ApplyPrecondition::Successor {
+                    current: &self.current,
+                },
+                ApplyRoles::new(&self.database.migration_role, &self.database.runtime_role),
+                Self::timeouts(),
+            )
+            .with_verified_predecessor(&self.predecessor)
+            .with_predecessor_history_descriptor(&history),
+        )
+        .await
+    }
+
+    async fn apply(&self) -> Result<ExpectedRegistryIdentity, MigrationError> {
+        self.apply_with_timeouts(Self::timeouts()).await
+    }
+
+    async fn apply_with_timeouts(
+        &self,
+        timeouts: ApplyTimeouts,
+    ) -> Result<ExpectedRegistryIdentity, MigrationError> {
+        let history = self.predecessor.history_schema_descriptor();
+        apply_verified_package(
+            ApplyVerifiedPackageRequest::new(
+                &self.database.migration_config,
+                &self.target,
+                ActivationDeployment::new("local", INSTANCE, DATABASE),
+                ApplyPrecondition::Successor {
+                    current: &self.current,
+                },
+                ApplyRoles::new(&self.database.migration_role, &self.database.runtime_role),
+                timeouts,
+                self.database.activation_audit(),
+            )
+            .with_verified_predecessor(&self.predecessor)
+            .with_predecessor_history_descriptor(&history),
+        )
+        .await
+    }
+
+    async fn pin_applying(&self) -> (Uuid, ActivationStatus) {
+        let activation_id = pin_successor(
+            &self.migration,
+            &self.database,
+            &self.predecessor,
+            &self.target,
+            "applying",
+        )
+        .await;
+        let (pinned, open_activation_id) = self
+            .assert_unactivated_successor_status("applying", "metadata-only")
+            .await;
+        assert_eq!(open_activation_id, activation_id.to_string());
+        (activation_id, pinned)
+    }
+
+    async fn commit_target_catalog_in_transaction(&mut self) {
+        let transaction = self.migration.transaction().await.unwrap();
+        install_mutation_schema(&transaction, &self.database.runtime_role)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        self.assert_target_catalog_and_privileges(
+            "committed target catalog must revoke runtime DELETE and grant EXECUTE on the hook function",
+        )
+        .await;
+    }
+
+    async fn assert_target_catalog_and_privileges(&self, message: &str) {
+        assert_eq!(
+            managed_schema_fingerprint(
+                &self.migration,
+                &self.database.runtime_role,
+                &ExpectedManagedCatalog::compiled(&self.registry),
+            )
+            .await
+            .unwrap(),
+            self.target_fingerprint,
+        );
+        assert_eq!(
+            hook_retention_privileges(&self.database).await,
+            HookRetentionPrivileges::S3,
+            "{message}"
+        );
+    }
+
+    async fn reconcile(
+        &self,
+        audit: ReconcileAudit<'_>,
+        operator_reference: &str,
+    ) -> Result<ReconcileReport, ReconcileError> {
+        reconcile_failed_migration(ReconcileRequest {
+            config: &self.database.migration_config,
+            target_package: &self.target,
+            current: &self.current,
+            current_catalog: ReconcileActiveCatalog::VerifiedPredecessor(&self.predecessor),
+            migration_role: &self.database.migration_role,
+            runtime_role: &self.database.runtime_role,
+            timeouts: ReconcileTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+                .unwrap(),
+            audit,
+            operator_reference,
+            proposal_activation_compatibility_inventory: None,
+        })
+        .await
+    }
+
+    async fn reconcile_assess(
+        &self,
+        operator_reference: &str,
+    ) -> Result<ReconcileReport, ReconcileError> {
+        let audit = self.database.activation_audit();
+        self.reconcile(ReconcileAudit::Assess(audit.profile()), operator_reference)
+            .await
+    }
+
+    async fn reconcile_execute(
+        &self,
+        operator_reference: &str,
+    ) -> Result<ReconcileReport, ReconcileError> {
+        let audit = self.database.activation_audit();
+        self.reconcile(ReconcileAudit::Execute(&audit), operator_reference)
+            .await
+    }
+
+    async fn assert_s3_runtime_ready(&self, expected: &ExpectedRegistryIdentity) {
+        let ready = self.status().await;
+        assert_eq!(&ready.identity, expected);
+        assert_eq!(ready.maintenance_status, "ready");
+        assert!(ready.maintenance_target_package_digest.is_none());
+        assert_eq!(ready.ledger.len(), 2);
+        let applied = ready.active_entry().unwrap();
+        assert_eq!(applied.activation_id, expected.activation_id);
+        assert_eq!(applied.migration_kind, "metadata-only");
+        assert_eq!(applied.outcome, "applied");
+        assert!(applied.applied_at.is_some());
+        assert_eq!(
+            applied.predecessor_package_digest.as_deref(),
+            Some(self.predecessor.package_digest()),
+        );
+
+        self.assert_target_catalog_and_privileges(
+            "S3 must revoke runtime DELETE on all three hook tables and grant EXECUTE only to runtime",
+        )
+        .await;
+
+        let pool = self.database.runtime_config.build_pool().unwrap();
+        let mut runtime = pool.get_for_test().await.unwrap();
+        let startup = prepare_startup(
+            self.target_archive.root.path(),
+            &self.target_archive.context(),
+            DATABASE,
+            &mut runtime,
+            &self.database.migration_role,
+            &self.database.runtime_role,
+        )
+        .await
+        .expect("0.60 runtime starts cleanly against S3");
+        assert_eq!(startup.expected_identity(), expected);
+
+        for table in HOOK_DELIVERY_TABLES {
+            let error = runtime
+                .execute(&format!("DELETE FROM {table} WHERE false"), &[])
+                .await
+                .expect_err("runtime must not hold direct DELETE on hook tables in S3");
+            assert_eq!(
+                error.code().map(SqlState::code),
+                Some("42501"),
+                "direct DELETE on {table} must fail with SQLSTATE 42501 in S3"
+            );
+        }
+        let pruned: i64 = runtime
+            .query_one(
+                "SELECT registry_internal.prune_terminal_hook_deliveries($1, $2)",
+                &[&7_i32, &7_i32],
+            )
+            .await
+            .expect("runtime can execute the hook retention function in S3")
+            .get(0);
+        assert_eq!(pruned, 0);
+
+        drop(runtime);
+        drop(pool);
+    }
+
+    fn assert_reconcile_report_identity(&self, report: &ReconcileReport, maintenance_status: &str) {
+        assert_eq!(
+            report.maintenance_status.as_deref(),
+            Some(maintenance_status),
+        );
+        assert_eq!(
+            report.maintenance_target_package_digest.as_deref(),
+            Some(self.target.package_digest()),
+        );
+        assert_eq!(
+            report.active_package_digest.as_deref(),
+            Some(self.predecessor.package_digest()),
+        );
+        assert_eq!(report.target_package_digest, self.target.package_digest());
+    }
+
+    fn assert_revertible_s0_report(
+        &self,
+        report: &ReconcileReport,
+        maintenance_status: &str,
+        executed: bool,
+    ) {
+        assert_eq!(report.outcome, ReconcileOutcome::Revertible);
+        self.assert_reconcile_report_identity(report, maintenance_status);
+        assert_eq!(
+            report.target_catalog_finding,
+            Some("managed object ownership differs from the closed catalog"),
+        );
+        assert!(report.active_catalog_finding.is_none());
+        assert!(report.unresolvable_reason.is_none());
+        assert_eq!(report.executed, executed);
+    }
+
+    fn assert_completable_s2_report(&self, report: &ReconcileReport, executed: bool) {
+        assert_eq!(report.outcome, ReconcileOutcome::Completable);
+        self.assert_reconcile_report_identity(report, "applying");
+        assert!(report.target_catalog_finding.is_none());
+        assert_eq!(
+            report.active_catalog_finding,
+            Some("managed object ownership differs from the closed catalog"),
+        );
+        assert!(report.unresolvable_reason.is_none());
+        assert_eq!(report.executed, executed);
+    }
+
+    fn assert_reconcile_audit(
+        &self,
+        activation_id: &str,
+        action: &str,
+        operator_reference: &str,
+        target_verified: bool,
+        active_verified: bool,
+    ) {
+        let entries = self.database.activation_audit_entries();
+        let [request, response] = entries.as_slice() else {
+            panic!("one reconciliation request and response must be recorded");
+        };
+        for (entry, phase, outcome) in [
+            (request, "request", "started"),
+            (response, "response", "committed"),
+        ] {
+            assert_eq!(entry["schema"], MIGRATION_RECONCILE_AUDIT_SCHEMA);
+            assert_eq!(entry["correlation"], activation_id);
+            assert_eq!(entry["phase"], phase);
+            let record = &entry["record"];
+            assert_eq!(record["outcome"], outcome);
+            assert_eq!(record["action"], action);
+            assert_eq!(record["packageDigest"], self.predecessor.package_digest());
+            assert_eq!(record["targetPackageDigest"], self.target.package_digest());
+            assert!(!entry.to_string().contains(operator_reference));
+        }
+        assert_eq!(response["record"]["targetCatalogVerified"], target_verified);
+        assert_eq!(response["record"]["activeCatalogVerified"], active_verified);
+    }
+
+    async fn finish(self) {
+        drop(self.migration);
+        self.migration_task.abort();
+        self.database.cleanup().await;
+    }
+}
+
+fn v059_sealed_package(schema_fingerprint: String) -> PackageFixture {
+    let archive = PackageFixture {
+        root: TempRoot::create(),
+    };
+    prepare_proposal_store_package(schema_fingerprint, None, |_| {})
+        .publish_to_directory(archive.root.path())
+        .unwrap();
+    rewrite_unsigned(archive.root.path(), |manifest| {
+        manifest.compiler.release = Some("0.59.0".to_owned());
+    });
+    archive
+}
+
+async fn restore_v059_hook_privileges(migration: &impl GenericClient, runtime_role: &str) {
+    migration
+        .batch_execute(&format!("DROP FUNCTION {HOOK_RETENTION_FUNCTION};"))
+        .await
+        .unwrap();
+    grant_runtime_hook_delete(migration, runtime_role).await;
+}
+
+async fn grant_runtime_hook_delete(migration: &impl GenericClient, runtime_role: &str) {
+    let role = quote_identifier(runtime_role);
+    let tables = HOOK_DELIVERY_TABLES.join(", ");
+    migration
+        .batch_execute(&format!("GRANT DELETE ON TABLE {tables} TO {role};"))
+        .await
+        .unwrap();
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct HookRetentionPrivileges {
+    outbox_delete: bool,
+    deliveries_delete: bool,
+    state_delete: bool,
+    function_exists: bool,
+    runtime_execute: bool,
+    public_execute: bool,
+}
+
+impl HookRetentionPrivileges {
+    const S0: Self = Self {
+        outbox_delete: true,
+        deliveries_delete: true,
+        state_delete: true,
+        function_exists: false,
+        runtime_execute: false,
+        public_execute: false,
+    };
+
+    const S3: Self = Self {
+        outbox_delete: false,
+        deliveries_delete: false,
+        state_delete: false,
+        function_exists: true,
+        runtime_execute: true,
+        public_execute: false,
+    };
+
+    const MIXED: Self = Self {
+        outbox_delete: true,
+        deliveries_delete: true,
+        state_delete: true,
+        function_exists: true,
+        runtime_execute: true,
+        public_execute: false,
+    };
+}
+
+async fn regclass_name(database: &TestDatabase, qualified_table: &str) -> Option<String> {
+    database
+        .admin
+        .query_one(
+            "SELECT pg_catalog.to_regclass($1)::text",
+            &[&qualified_table],
+        )
+        .await
+        .expect("candidate table existence reads")
+        .get(0)
+}
+
+async fn hook_retention_privileges(database: &TestDatabase) -> HookRetentionPrivileges {
+    let row = database
+        .admin
+        .query_one(
+            "SELECT pg_catalog.has_table_privilege($1, 'registry_internal.registry_outbox', 'DELETE'),
+                    pg_catalog.has_table_privilege($1, 'registry_internal.registry_webhook_deliveries', 'DELETE'),
+                    pg_catalog.has_table_privilege($1, 'registry_internal.registry_webhook_delivery_state', 'DELETE'),
+                    pg_catalog.to_regprocedure($2) IS NOT NULL,
+                    COALESCE(
+                        pg_catalog.has_function_privilege(
+                            $1,
+                            pg_catalog.to_regprocedure($2)::oid,
+                            'EXECUTE'
+                        ),
+                        false
+                    ),
+                    COALESCE(
+                        pg_catalog.has_function_privilege(
+                            'public',
+                            pg_catalog.to_regprocedure($2)::oid,
+                            'EXECUTE'
+                        ),
+                        false
+                    )",
+            &[&database.runtime_role.as_str(), &HOOK_RETENTION_FUNCTION],
+        )
+        .await
+        .unwrap();
+    HookRetentionPrivileges {
+        outbox_delete: row.get(0),
+        deliveries_delete: row.get(1),
+        state_delete: row.get(2),
+        function_exists: row.get(3),
+        runtime_execute: row.get(4),
+        public_execute: row.get(5),
+    }
+}
+
 async fn install_v051_predecessor(
     migration: &mut Client,
     database: &TestDatabase,
@@ -869,6 +2135,43 @@ fn proposal_store_only_successor(
     (archive, target)
 }
 
+fn compiled_additive_successor(
+    predecessor: &VerifiedPredecessorPackage,
+    plan: PlanChoice,
+    schema_fingerprint: String,
+) -> (PackageFixture, VerifiedPackage) {
+    let archive = PackageFixture {
+        root: TempRoot::create(),
+    };
+    prepare_proposal_store_package_for_plan(plan, schema_fingerprint, Some(predecessor), |_| {})
+        .publish_to_directory(archive.root.path())
+        .unwrap();
+    let target = load_package(archive.root.path(), &archive.context()).unwrap();
+    assert!(
+        !target.manifest().migration_plan.statements.is_empty(),
+        "compiled additive successor must carry compiled DDL statements"
+    );
+    assert!(
+        !target.manifest().migration_plan.changes.is_empty(),
+        "compiled additive successor must record additive schema changes"
+    );
+    assert!(target
+        .manifest()
+        .migration_plan
+        .reviewed_descriptors
+        .is_empty());
+    assert!(target
+        .manifest()
+        .migration_plan
+        .prior_schema_fingerprint
+        .is_none());
+    assert_eq!(
+        &target.manifest().engine_features,
+        &predecessor.migration_baseline().engine_features,
+    );
+    (archive, target)
+}
+
 fn metadata_only_successor(
     predecessor: &VerifiedPredecessorPackage,
     schema_fingerprint: String,
@@ -902,7 +2205,21 @@ fn prepare_proposal_store_package(
     predecessor: Option<&VerifiedPredecessorPackage>,
     edit_project: impl FnOnce(&mut Value),
 ) -> PreparedPackage {
-    let module_bytes = module_bytes(PlanChoice::Schema);
+    prepare_proposal_store_package_for_plan(
+        PlanChoice::Schema,
+        schema_fingerprint,
+        predecessor,
+        edit_project,
+    )
+}
+
+fn prepare_proposal_store_package_for_plan(
+    plan: PlanChoice,
+    schema_fingerprint: String,
+    predecessor: Option<&VerifiedPredecessorPackage>,
+    edit_project: impl FnOnce(&mut Value),
+) -> PreparedPackage {
+    let module_bytes = module_bytes(plan);
     let module = parse_module_yaml(&module_bytes).unwrap();
     let mut project: Value =
         serde_json::from_slice(&project_bytes(&module_digest(&module))).unwrap();

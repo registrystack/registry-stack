@@ -123,7 +123,9 @@ def main() -> None:
             if status != 404 or denied.get("code") != "resource.not-found":
                 raise SystemExit("action-only profile gained direct create authority")
             # Fresh retained evidence must survive an ordinary expiry maintenance run.
-            erased = cli("retention", "evidence-retention", "erase-expired", "--runtime-config", str(active_runtime), "--before", datetime.now(timezone.utc).isoformat())
+            erased = cli("retention", "evidence-retention", "erase-expired", "--runtime-config", str(active_runtime), "--before", datetime.now(timezone.utc).isoformat(), "--apply")
+            if erased.get("applied") is not True:
+                raise SystemExit("expiry maintenance did not report applied=true")
             if erased.get("erased") != 0:
                 raise SystemExit("expiry maintenance removed fresh evidence")
             calls_before_replay = call_count()

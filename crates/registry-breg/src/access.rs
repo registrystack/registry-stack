@@ -983,6 +983,17 @@ pub struct EntityAccessExplanation {
     pub profiles: Vec<serde_json::Value>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnreadableLookupSelectorFieldNote<'a> {
+    record_type: &'a str,
+    profile: &'a str,
+    selector: &'a str,
+    lookup_index: usize,
+    value_origin: crate::contract::LookupValueOrigin,
+    unreadable_fields: Vec<&'a str>,
+}
+
 /// Make effective defaults explicit only in author inspection. The compiled
 /// profile's serialization remains the package and runtime authority contract.
 fn inspect_record_profile(
@@ -1001,6 +1012,33 @@ fn inspect_record_profile(
         value["readPaths"][index]["targetRecordType"] = serde_json::json!(path.to);
         value["readPaths"][index]["throughRecordType"] = serde_json::json!(path.through);
         value["readPaths"][index]["route"] = serde_json::json!(path.route);
+    }
+    let unreadable_lookup_selector_fields = profile
+        .lookups
+        .iter()
+        .enumerate()
+        .filter_map(|(lookup_index, grant)| {
+            let selector = entity.selector_profiles.get(&grant.selector)?;
+            let unreadable_fields = selector
+                .fields
+                .iter()
+                .filter(|field| !profile.readable_fields.contains(field.as_str()))
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            (!unreadable_fields.is_empty()).then_some(UnreadableLookupSelectorFieldNote {
+                record_type: &entity.id,
+                profile: &profile.id,
+                selector: &grant.selector,
+                lookup_index,
+                value_origin: grant.value_origin,
+                unreadable_fields,
+            })
+        })
+        .collect::<Vec<_>>();
+    if !unreadable_lookup_selector_fields.is_empty() {
+        value["unreadableLookupSelectorFields"] =
+            serde_json::to_value(unreadable_lookup_selector_fields)
+                .expect("unreadable lookup selector field notes serialize");
     }
     value
 }

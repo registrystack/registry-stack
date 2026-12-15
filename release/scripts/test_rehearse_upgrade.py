@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import unittest
 import unittest.mock
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -898,21 +899,44 @@ def bregctl_refusal(code: str, message: str = PREDECESSOR_SUCCESSOR_MESSAGE, *,
 
 
 class BregSuccessorRehearsalTest(unittest.TestCase):
-    def test_v056_dispatch_rehearses_scoped_breg_state_from_signed_v0551(self) -> None:
+    HOOK_PRIVILEGES_OK = (
+        "table|registry_internal.registry_outbox|f\n"
+        "table|registry_internal.registry_webhook_deliveries|f\n"
+        "table|registry_internal.registry_webhook_delivery_state|f\n"
+        "function|registry_internal.prune_terminal_hook_deliveries(integer, integer)|t\n"
+    )
+
+    @contextlib.contextmanager
+    def mocked_breg_rehearsal(
+        self,
+        *,
+        workspace_version: str = "0.60.0",
+        candidate_version: str = "0.60.0-dev",
+        from_version: str = "0.59.0",
+        released: list[str] | None = None,
+        extra_args: tuple[str, ...] = (),
+        sql_side_effect: Any = None,
+        sql_return_value: str | None = None,
+    ) -> Iterator[dict[str, Any]]:
         predecessor_digest = "sha256:" + "a" * 64
         successor_digest = "sha256:" + "b" * 64
-        models, records, allocations = {}, {}, []
+        models: dict[str, Any] = {}
+        records: dict[str, dict[str, Any]] = {}
+        allocations: list[tuple[str, str, str | None]] = []
         counters: dict[str, int] = {}
         lookups: list[str] = []
+        events: list[tuple[Any, ...]] = []
+        released_list = released if released is not None else ["0.58.0", from_version]
 
         def binaries(side, expected_version, names):
-            version = "0.55.1" if side.label == "from" else "0.56.0-dev"
+            version = from_version if side.label == "from" else candidate_version
             if side.label == "from":
                 self.assertEqual(expected_version, version)
             return {name: f"{name} {version}" for name in names}
 
         def bregctl_json(side, binary, command, *args):
             self.assertEqual(binary, "bregctl")
+            events.append(("cli_json", side.label, command))
             if command == "package":
                 models[side.label] = MODULE.load_yaml(Path(args[0]) / "registry.yaml")
                 output = Path(args[args.index("--output") + 1]) / "package"
@@ -929,12 +953,30 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertEqual(command, "status")
             return {"activePackageDigest": successor_digest, "maintenanceStatus": "ready"}
 
+        def bregctl(side, binary, command, *args, **kwargs):
+            self.assertEqual(binary, "bregctl")
+            events.append(("cli", side.label, command))
+            if side.label == "to" and command == "verify" and "--format" in args:
+                self.assertEqual(kwargs, {"check": False})
+                return bregctl_refusal(MODULE.BREG_PREDECESSOR_SUCCESSOR_REQUIRED)
+            stderr_text = ""
+            if side.label == "to" and command == "test" and "--baseline-package" in args:
+                stderr_text = "advisory: migration.rehearsal.baseline-fingerprint-drift\n"
+            return MODULE.subprocess.CompletedProcess([binary, command], 0, stdout="", stderr=stderr_text)
+
+        def serve(side, name, _args, _log, ready_url):
+            events.append(("service_start", side.label, name, ready_url.endswith("/ready")))
+            handle = unittest.mock.Mock()
+            handle.stop.side_effect = lambda: events.append(("service_stop", side.label, name))
+            return handle
+
         def http(method, url, *, headers, body=None):
             if method == "GET":
                 identifier = urlsplit(url).path.rsplit("/", 1)[-1]
                 lookups.append(identifier)
                 record = records[identifier]
                 self.assertEqual(headers["Authorization"], f"Bearer {record['domainData']['jurisdiction']}")
+                events.append(("http", "GET", identifier))
                 return 200, {}, {"data": record}
             self.assertEqual(method, "POST")
             domain = {**body["data"], "code": "REF-FIXTURE1"}
@@ -949,26 +991,30 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             identifier = f"contact-{len(records) + 1}"
             record = {"recordId": identifier, "revisionId": "rev-1", "domainData": domain}
             records[identifier] = record
+            events.append(("http", "POST", jurisdiction, domain.get("number")))
             return 201, {}, {"data": record}
 
-        def bregctl(side, binary, command, *args, **kwargs):
-            if side.label == "to" and command == "verify" and "--format" in args:
-                self.assertEqual(kwargs, {"check": False})
-                return bregctl_refusal(MODULE.BREG_PREDECESSOR_SUCCESSOR_REQUIRED)
-            return unittest.mock.MagicMock()
+        def sql(database, statements):
+            events.append(("postgres.sql", database))
+            if isinstance(sql_side_effect, Exception):
+                raise sql_side_effect
+            if sql_side_effect is not None:
+                return sql_side_effect(database, statements)
+            return self.HOOK_PRIVILEGES_OK if sql_return_value is None else sql_return_value
 
         patch = unittest.mock.patch.object
         stderr = io.StringIO()
         with tempfile.TemporaryDirectory() as temporary, \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr), \
-                patch(MODULE, "workspace_version", return_value="0.56.0"), \
-                patch(MODULE, "FORWARD_PATH_FLOOR", (0, 55, 1)), \
-                patch(MODULE, "released_versions", return_value=["0.54.0", "0.55.0", "0.55.1"]), \
-                patch(MODULE, "published_tags", return_value=["v0.54.0", "v0.55.0", "v0.55.1"]), \
+                patch(MODULE, "workspace_version", return_value=workspace_version), \
+                patch(MODULE, "FORWARD_PATH_FLOOR", MODULE.parse_version(from_version)), \
+                patch(MODULE, "released_versions", return_value=released_list), \
+                patch(MODULE, "published_tags", return_value=[f"v{item}" for item in released_list]), \
                 patch(MODULE, "fetch_release") as fetch, patch(MODULE, "check_binaries", side_effect=binaries), \
                 patch(MODULE, "Keys") as keys, patch(MODULE, "Postgres") as postgres, \
-                patch(MODULE, "rehearse_breg_v055_bridge") as bridge, patch(MODULE, "Service"), \
-                patch(MODULE, "http", side_effect=http), patch(MODULE.Side, "run", autospec=True, side_effect=bregctl) as cli, \
+                patch(MODULE, "rehearse_breg_v055_bridge") as bridge, \
+                patch(MODULE, "Service", side_effect=serve), patch(MODULE, "http", side_effect=http), \
+                patch(MODULE.Side, "run", autospec=True, side_effect=bregctl) as cli, \
                 patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
             root = Path(temporary).resolve()
             work = root / "work"
@@ -978,23 +1024,42 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             postgres.return_value.ca_file.read_bytes.return_value = b"fixture CA"
             postgres.return_value.admin_url.return_value = "synthetic admin URL"
             postgres.return_value.url.return_value = "synthetic database URL"
+            postgres.return_value.sql.side_effect = sql
             status = MODULE.main([
-                "--product", "breg", "--breg-v055-bridge", "--platform", "linux-amd64",
+                "--product", "breg", *extra_args, "--platform", "linux-amd64",
                 "--to-bin-dir", str(root / "bin"), "--work-dir", str(work), "--report", str(report),
             ])
-            self.assertEqual(status, 0, stderr.getvalue())
-            fetch.assert_called_once_with("v0.55.1", "linux-amd64", work / "download", work / "from-bin",
-                                          ("breg", "bregctl"))
-            bridge.assert_not_called()
-            document = MODULE.load_yaml(report)
+            yield {
+                "status": status, "stderr": stderr.getvalue(),
+                "document": MODULE.load_yaml(report), "work": work,
+                "fetch": fetch, "bridge": bridge, "cli": cli, "postgres": postgres.return_value,
+                "models": models, "lookups": lookups, "allocations": allocations, "events": events,
+                "predecessor_digest": predecessor_digest, "successor_digest": successor_digest,
+            }
+
+    def test_v056_dispatch_rehearses_scoped_breg_state_from_signed_v0551(self) -> None:
+        with self.mocked_breg_rehearsal(
+            workspace_version="0.56.0", candidate_version="0.56.0-dev", from_version="0.55.1",
+            released=["0.54.0", "0.55.0", "0.55.1"], extra_args=("--breg-v055-bridge",),
+        ) as run:
+            self.assertEqual(run["status"], 0, run["stderr"])
+            run["fetch"].assert_called_once_with(
+                "v0.55.1", "linux-amd64", run["work"] / "download", run["work"] / "from-bin",
+                ("breg", "bregctl"),
+            )
+            run["bridge"].assert_not_called()
+            run["postgres"].sql.assert_not_called()
+            document = run["document"]
             self.assertEqual(document["from"], "v0.55.1")
             self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
             self.assertTrue(document["breg"]["releaseOnly"])
+            self.assertNotIn("hookRetentionPrivilegesVerified", document["breg"])
             self.assertEqual(document["breg"]["modelChanges"], 0)
             self.assertEqual(document["breg"]["migrationStatements"], 0)
             self.assertEqual(document["breg"]["recordsRetained"], 1)
-            self.assertEqual(lookups, ["contact-1", "contact-1"])
+            self.assertEqual(run["lookups"], ["contact-1", "contact-1"])
 
+            models = run["models"]
             from_fields = models["from"]["recordTypes"]["contact"]["fields"]
             generated_fields = [field for field in from_fields if field["id"] in {"code", "number"}]
             for side, fixture in (
@@ -1009,7 +1074,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     self.assertEqual(models[side], expected)
 
             with self.subTest(check="pre-activation verification"):
-                commands = [call.args[2:] for call in cli.call_args_list if call.args[0].label == "to"]
+                commands = [call.args[2:] for call in run["cli"].call_args_list if call.args[0].label == "to"]
                 self.assertEqual([command[0] for command in commands],
                                  ["verify", "provision", "test", "verify", "apply"])
                 retained = MODULE.load_yaml(Path(commands[0][2]))
@@ -1017,14 +1082,14 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 activation = MODULE.load_yaml(Path(commands[4][2]))
                 self.assertEqual(commands[0][3:], ("--format", "json"))
                 self.assertEqual(commands[0][2], commands[4][2])
-                self.assertEqual(retained["package"]["expectedDigest"], predecessor_digest)
-                self.assertEqual(verification["package"]["expectedDigest"], successor_digest)
-                self.assertEqual(activation["package"]["expectedDigest"], predecessor_digest)
+                self.assertEqual(retained["package"]["expectedDigest"], run["predecessor_digest"])
+                self.assertEqual(verification["package"]["expectedDigest"], run["successor_digest"])
+                self.assertEqual(activation["package"]["expectedDigest"], run["predecessor_digest"])
                 self.assertTrue(document["breg"]["successorVerified"])
                 self.assertEqual(document["breg"]["predecessorVerifyRefusal"],
                                  "verify.package.predecessor-successor-required")
             with self.subTest(check="independent sequence allocation"):
-                self.assertEqual([allocation[1:] for allocation in allocations], [
+                self.assertEqual([allocation[1:] for allocation in run["allocations"]], [
                     ("zone-a", "SEQ-0001"), ("zone-b", "SEQ-0001"),
                     ("zone-a", "SEQ-0002"), ("zone-b", "SEQ-0002"),
                 ])
@@ -1215,6 +1280,156 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertFalse(release_only)
             fields = MODULE.load_yaml(manifest)["recordTypes"]["contact"]["fields"]
             self.assertEqual([field["id"] for field in fields], ["notes"])
+
+    def test_hook_retention_privilege_check_applies_from_v060_including_dev(self) -> None:
+        requires = MODULE.breg_requires_hook_retention_privileges
+        for candidate in ("bregctl 0.60.0", "bregctl 0.60.0-dev", "bregctl 0.60.1", "bregctl 0.60.1-dev",
+                          "bregctl 0.61.0", "bregctl 0.61.0-dev", "bregctl 1.0.0", "bregctl 1.0.0-dev"):
+            with self.subTest(expected=True, candidate=candidate):
+                self.assertTrue(requires(candidate))
+        for candidate in ("bregctl 0.55.1", "bregctl 0.56.0-dev", "bregctl 0.59.0",
+                          "bregctl 0.59.1-dev", "bregctl 0.59.9"):
+            with self.subTest(expected=False, candidate=candidate):
+                self.assertFalse(requires(candidate))
+        for candidate in ("", "   ", "bregctl", "bregctl unparsable", "bregctl 0.60.0-rc.1"):
+            with self.subTest(invalid=candidate), self.assertRaises(Error):
+                requires(candidate)
+
+    def test_hook_privilege_query_covers_all_three_tables_and_prune_function(self) -> None:
+        self.assertEqual(MODULE.BREG_RUNTIME_ROLE, "breg_runtime")
+        self.assertEqual(MODULE.BREG_HOOK_TABLES, (
+            "registry_internal.registry_outbox",
+            "registry_internal.registry_webhook_deliveries",
+            "registry_internal.registry_webhook_delivery_state",
+        ))
+        self.assertEqual(
+            MODULE.BREG_HOOK_RETENTION_FUNCTION,
+            "registry_internal.prune_terminal_hook_deliveries(integer, integer)",
+        )
+        query = MODULE.breg_hook_privilege_query()
+        for table in MODULE.BREG_HOOK_TABLES:
+            self.assertIn(f"has_table_privilege('breg_runtime', '{table}', 'DELETE')", query)
+        self.assertIn(
+            f"has_function_privilege('breg_runtime', '{MODULE.BREG_HOOK_RETENTION_FUNCTION}', 'EXECUTE')",
+            query,
+        )
+
+    def test_hook_privilege_check_accepts_expected_and_refuses_unexpected_without_leaking_data(self) -> None:
+        check = MODULE.check_breg_hook_privileges
+        fn = MODULE.BREG_HOOK_RETENTION_FUNCTION
+        check(self.HOOK_PRIVILEGES_OK)
+        # Order of rows returned by PostgreSQL does not matter when all four exact checks match.
+        check("\n".join(reversed(self.HOOK_PRIVILEGES_OK.splitlines())) + "\n")
+
+        for table in MODULE.BREG_HOOK_TABLES:
+            with self.subTest(held_delete=table):
+                bad = self.HOOK_PRIVILEGES_OK.replace(f"table|{table}|f", f"table|{table}|t")
+                with self.assertRaises(Error) as context:
+                    check(bad)
+                self.assertIn(f"breg_runtime still holds DELETE on {table}", str(context.exception))
+
+        with self.subTest(missing_execute=True):
+            bad = self.HOOK_PRIVILEGES_OK.replace(f"function|{fn}|t", f"function|{fn}|f")
+            with self.assertRaises(Error) as context:
+                check(bad)
+            self.assertIn(f"breg_runtime lacks EXECUTE on {fn}", str(context.exception))
+
+        with self.subTest(combined_failures=True):
+            bad = self.HOOK_PRIVILEGES_OK.replace(
+                "table|registry_internal.registry_outbox|f",
+                "table|registry_internal.registry_outbox|t",
+            ).replace(f"function|{fn}|t", f"function|{fn}|f")
+            with self.assertRaises(Error) as context:
+                check(bad)
+            self.assertIn("registry_internal.registry_outbox", str(context.exception))
+            self.assertIn(fn, str(context.exception))
+
+        lines = self.HOOK_PRIVILEGES_OK.splitlines()
+        for index, omitted in enumerate(lines):
+            target = omitted.split("|")[1]
+            with self.subTest(missing=target):
+                with self.assertRaises(Error) as context:
+                    check("\n".join(lines[:index] + lines[index + 1:]) + "\n")
+                self.assertIn("missing", str(context.exception))
+                self.assertIn(target, str(context.exception))
+
+        marker = "UNEXPECTED_VALUE"
+        for label, payload, pattern in (
+            ("empty", "", "no rows"),
+            ("non-text", None, "non-text"),
+            ("malformed-row", f"{marker}\n", "malformed row"),
+            ("trailing-blank-line", self.HOOK_PRIVILEGES_OK + "\n", "malformed row"),
+            ("unexpected-entry", f"table|{marker}|f\n", "unexpected entry"),
+            ("unexpected-boolean", f"table|registry_internal.registry_outbox|{marker}\n", "unexpected boolean"),
+            ("null-boolean", "table|registry_internal.registry_outbox|\n", "unexpected boolean"),
+            ("duplicate-row", self.HOOK_PRIVILEGES_OK + lines[0] + "\n", "duplicate entry"),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(Error, pattern) as context:
+                    check(payload)  # type: ignore[arg-type]
+                self.assertNotIn(marker, str(context.exception))
+
+    def test_v060_rehearsal_verifies_hook_privileges_after_apply_and_before_start(self) -> None:
+        expected_events = [
+            ("cli", "from", "provision"), ("cli", "from", "test"), ("cli_json", "from", "package"),
+            ("cli", "from", "provision"), ("cli", "from", "apply"),
+            ("service_start", "from", "breg", True), ("http", "POST", "zone-a", "SEQ-0001"),
+            ("http", "GET", "contact-1"), ("service_stop", "from", "breg"),
+            ("cli", "to", "provision"), ("cli", "to", "test"), ("cli_json", "to", "package"),
+            ("cli", "to", "verify"), ("cli_json", "to", "plan"), ("cli", "to", "apply"),
+            ("postgres.sql", "breg_rehearsal"),
+            ("service_start", "to", "breg", True), ("cli_json", "to", "status"),
+            ("http", "GET", "contact-1"), ("http", "POST", "zone-b", "SEQ-0001"),
+            ("http", "POST", "zone-a", "SEQ-0002"), ("http", "POST", "zone-b", "SEQ-0002"),
+            ("service_stop", "to", "breg"),
+        ]
+        for workspace_version, candidate_version in (
+            ("0.60.0", "0.60.0-dev"), ("0.60.0", "0.60.0"), ("0.61.0", "0.61.0-dev"),
+        ):
+            with self.subTest(workspace_version=workspace_version, candidate_version=candidate_version), \
+                    self.mocked_breg_rehearsal(
+                        workspace_version=workspace_version, candidate_version=candidate_version,
+                    ) as run:
+                self.assertEqual(run["status"], 0, run["stderr"])
+                run["postgres"].sql.assert_called_once_with("breg_rehearsal", MODULE.breg_hook_privilege_query())
+                self.assertEqual(run["events"], expected_events)
+                breg = run["document"]["breg"]
+                self.assertTrue(breg["hookRetentionPrivilegesVerified"])
+                self.assertTrue(breg["successorVerified"])
+                self.assertTrue(breg["releaseOnly"])
+                self.assertEqual(breg["recordsRetained"], 1)
+                self.assertEqual(breg["scopedSequenceAllocations"], 3)
+
+    def test_v060_rehearsal_fails_visibly_before_start_when_hook_privilege_check_fails(self) -> None:
+        marker = "UNEXPECTED_VALUE"
+        fn = MODULE.BREG_HOOK_RETENTION_FUNCTION
+        cases = [
+            (table, self.HOOK_PRIVILEGES_OK.replace(f"table|{table}|f", f"table|{table}|t"),
+             None, f"breg_runtime still holds DELETE on {table}")
+            for table in MODULE.BREG_HOOK_TABLES
+        ] + [
+            ("missing-execute", self.HOOK_PRIVILEGES_OK.replace(f"function|{fn}|t", f"function|{fn}|f"),
+             None, f"breg_runtime lacks EXECUTE on {fn}"),
+            ("missing-row", "\n".join(self.HOOK_PRIVILEGES_OK.splitlines()[:3]) + "\n",
+             None, f"missing function privilege check result for {fn}"),
+            ("unexpected-value", f"table|registry_internal.registry_outbox|{marker}\n",
+             None, "unexpected boolean"),
+            ("sql-error", None, Error("docker exec psql exited 1: function does not exist"),
+             "function does not exist"),
+        ]
+        for label, sql_output, sql_error, expected_message in cases:
+            with self.subTest(case=label), self.mocked_breg_rehearsal(
+                sql_return_value=sql_output, sql_side_effect=sql_error,
+            ) as run:
+                self.assertEqual(run["status"], 1)
+                self.assertIn(expected_message, run["stderr"])
+                self.assertNotIn(marker, run["stderr"])
+                self.assertNotIn("breg", run["document"])
+                self.assertIn(("cli", "to", "apply"), run["events"])
+                self.assertIn(("postgres.sql", "breg_rehearsal"), run["events"])
+                self.assertNotIn(("service_start", "to", "breg", True), run["events"])
+                run["postgres"].sql.assert_called_once_with("breg_rehearsal", MODULE.breg_hook_privilege_query())
+                run["postgres"].remove.assert_called_once()
 
 
 class CaseworkUpgradeTest(unittest.TestCase):

@@ -5524,6 +5524,105 @@ fn checked_connection(
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+
+    use super::{parse_runtime_config, RuntimeConfig};
+
+    fn create_owner_only_dir(path: &Path) {
+        fs::create_dir(path).expect("directory creates");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .expect("directory mode sets");
+        }
+    }
+
+    fn write_owner_only_file(path: &Path, bytes: &[u8]) {
+        fs::write(path, bytes).expect("file writes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("file mode sets");
+        }
+    }
+
+    pub(crate) struct SyntheticConfigFixture {
+        _scratch: tempfile::TempDir,
+        root: PathBuf,
+        secrets_dir: PathBuf,
+    }
+
+    impl SyntheticConfigFixture {
+        pub(crate) fn new() -> Self {
+            let scratch = tempfile::tempdir().expect("tempdir creates");
+            let root = scratch
+                .path()
+                .canonicalize()
+                .expect("tempdir canonicalizes");
+            let secrets_dir = root.join("secrets");
+            create_owner_only_dir(&secrets_dir);
+            Self {
+                _scratch: scratch,
+                root,
+                secrets_dir,
+            }
+        }
+
+        pub(crate) fn dir(&self, name: &str) -> PathBuf {
+            let path = self.root.join(name);
+            create_owner_only_dir(&path);
+            path
+        }
+
+        pub(crate) fn absent_dir(&self, name: &str) -> PathBuf {
+            self.root.join(name)
+        }
+
+        pub(crate) fn write_secret(&self, name: &str, bytes: &[u8]) {
+            write_owner_only_file(&self.secrets_dir.join(name), bytes);
+        }
+
+        pub(crate) fn runtime_config_yaml(&self, audit_dir: &Path) -> String {
+            let example =
+                include_str!("../../../products/breg/examples/minimal/runtime.example.yaml");
+            let audit_file = audit_dir.join("audit.jsonl");
+            example
+                .replace(
+                    "root: /var/lib/breg/secrets",
+                    &format!("root: {}", self.secrets_dir.display()),
+                )
+                .replace(
+                    "path: /var/log/breg/audit.jsonl",
+                    &format!("path: {}", audit_file.display()),
+                )
+        }
+
+        pub(crate) fn runtime_config(&self, audit_dir: &Path) -> RuntimeConfig {
+            parse_runtime_config(
+                &self.runtime_config_yaml(audit_dir),
+                DeclaredPosture {
+                    posture: Posture::Production,
+                    source: PostureSource::Default,
+                },
+            )
+            .expect("synthetic runtime config parses")
+        }
+    }
+
+    pub(crate) fn directory_entries(path: &Path) -> Vec<PathBuf> {
+        fs::read_dir(path)
+            .expect("directory reads")
+            .map(|entry| entry.expect("entry reads").path())
+            .collect()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::RuntimeConfigError;
     use crate::attachment_verification_worker::ATTEMPT_BUDGET;

@@ -14,6 +14,7 @@ pub(crate) mod external_runtime;
 pub(crate) mod external_view_query;
 mod failure;
 mod history_read;
+mod hook_retention;
 mod interlock;
 mod migration_ledger;
 mod mutation;
@@ -82,6 +83,9 @@ pub use failure::PostgresFailure;
 pub use history_read::PostgresSnapshotReadService;
 #[cfg(feature = "postgres-test")]
 pub use history_read::SnapshotReadFaultPoint;
+pub(crate) use hook_retention::{
+    install as install_hook_retention, prune_terminal_hook_deliveries,
+};
 pub(crate) use interlock::retained_local_hook_deliveries;
 #[cfg(feature = "postgres-test")]
 pub use interlock::DedicatedApplyConnection;

@@ -6,7 +6,7 @@ use crate::action_evidence_contracts::CompiledEvidenceCapability;
 use crate::model::{
     CompiledCommitEvidence, CompiledCommitEvidenceExpected, CompiledCommitEvidenceSelector,
 };
-use crate::mutation::MutationError;
+use crate::mutation::{EvidenceFailure, MutationError};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,7 +92,7 @@ pub(crate) fn verify(
         }
         acquisition
             .validate_acceptance(now)
-            .map_err(MutationError::from)?;
+            .map_err(|_| MutationError::stale_evidence(None))?;
         crate::action_evidence_validation::validate_selected_outputs(
             &guard.capability,
             acquisition.outputs(),
@@ -119,7 +119,10 @@ pub(crate) fn verify(
                     .is_some_and(|actual| actual <= *value),
             };
             if !accepted {
-                return Err(MutationError::PreconditionFailed);
+                return Err(MutationError::ActionEvidenceFailure {
+                    capability: None,
+                    failure: EvidenceFailure::UnmetPredicate,
+                });
             }
         }
     }

@@ -180,8 +180,8 @@ struct EncryptedFixture {
     package: VerifiedPackage,
 }
 
-fn project_source(module_digest_value: &str) -> Vec<u8> {
-    PROJECT_TEMPLATE
+fn project_source(template: &str, module_digest_value: &str) -> Vec<u8> {
+    template
         .replace("MODULE_DIGEST", module_digest_value)
         .into_bytes()
 }
@@ -249,13 +249,21 @@ async fn boot_encrypted_database() -> BootedDatabase {
 }
 
 async fn boot_encrypted_database_with_identity(canonical_base_iri: &str) -> BootedDatabase {
+    boot_encrypted_database_with_template(canonical_base_iri, PROJECT_TEMPLATE).await
+}
+
+async fn boot_encrypted_database_with_template(
+    canonical_base_iri: &str,
+    project_template: &str,
+) -> BootedDatabase {
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let module = parse_module_yaml(MODULE_SOURCE.as_bytes()).expect("fixture module parses");
-    let project_bytes = String::from_utf8(project_source(&module_digest(&module)))
-        .unwrap()
-        .replace("https://field-encryption.example.test", canonical_base_iri)
-        .into_bytes();
+    let project_bytes =
+        String::from_utf8(project_source(project_template, &module_digest(&module)))
+            .unwrap()
+            .replace("https://field-encryption.example.test", canonical_base_iri)
+            .into_bytes();
     let project = parse_project_yaml(&project_bytes).expect("fixture project parses");
     let registry = Arc::new(
         compile_project(&project, &[module], CompileProfile::Production)
@@ -1079,8 +1087,16 @@ impl LiveServer {
 }
 
 async fn boot_live_server() -> LiveServer {
+    boot_live_server_with_template(PROJECT_TEMPLATE).await
+}
+
+async fn boot_live_server_with_template(project_template: &str) -> LiveServer {
     let runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
-    let booted = boot_encrypted_database().await;
+    let booted = boot_encrypted_database_with_template(
+        "https://field-encryption.example.test",
+        project_template,
+    )
+    .await;
     let secrets = booted.directory.join("secrets");
     fs::create_dir_all(&secrets).expect("fixture secret root creates");
     write_private(
@@ -2402,6 +2418,401 @@ async fn tampered_revision_snapshot_fails_closed_and_sibling_surfaces_serve() {
     )
     .await;
     assert_eq!(notes.status(), StatusCode::OK);
+
+    server.shutdown().await;
+}
+
+const ACTION_AND_PROPOSAL_BLOCK: &str = r#"actions:
+  update-holder-secret:
+    execution:
+      mode: immediate
+    inputs:
+      - {id: holder, type: reference, target: holder, required: true, classification: restricted}
+      - {id: secret, type: string, maximumLength: 256, required: true, classification: restricted}
+      - {id: code, type: string, maximumLength: 32, required: true, classification: restricted}
+    plan:
+      type: fixed
+      effects:
+        - id: update-holder
+          target: {fromInput: holder}
+          operation: patch
+          set:
+            secret: {fromInput: secret}
+            code: {fromInput: code}
+  update-holder-label:
+    execution:
+      mode: proposal
+      proposal:
+        review: {type: none}
+        application: {mode: manual}
+        retention: {mode: retain}
+    inputs:
+      - {id: holder, type: reference, target: holder, required: true, classification: restricted}
+      - {id: label, type: string, maximumLength: 128, required: true, classification: public}
+    plan:
+      type: fixed
+      effects:
+        - id: update-label
+          target: {fromInput: holder}
+          operation: patch
+          set:
+            label: {fromInput: label}
+"#;
+
+const ACTION_AND_PROPOSAL_PERMISSIONS: &str = r#"      actions:
+        - action: update-holder-secret
+          operations: [invoke]
+          results: [update-holder]
+          targets:
+            - recordType: holder
+              rowBoundaries:
+                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+        - action: update-holder-label
+          operations: [start]
+          targets:
+            - recordType: holder
+              rowBoundaries:
+                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+      proposals:
+        - action: update-holder-label
+          operations: [get, edit, submit, apply]
+          party: owner
+          readableInputs: [holder, label]
+          targets:
+            - recordType: holder
+              rowBoundaries:
+                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn immediate_action_seals_encrypted_field_while_proposal_write_is_refused_before_execution() {
+    let valid_template = format!(
+        "{}{}{}",
+        PROJECT_TEMPLATE.replace(
+            "accessProfiles:\n",
+            &format!("{ACTION_AND_PROPOSAL_BLOCK}accessProfiles:\n")
+        ),
+        "",
+        ACTION_AND_PROPOSAL_PERMISSIONS
+    );
+
+    // Turning the encrypted-field writer into a Proposal is refused at check
+    // time before any package build or PostgreSQL execution.
+    let module = parse_module_yaml(MODULE_SOURCE.as_bytes()).expect("fixture module parses");
+    let unsupported_yaml = valid_template
+        .replace(
+            "  update-holder-secret:\n    execution:\n      mode: immediate\n",
+            "  update-holder-secret:\n    execution:\n      mode: proposal\n      proposal:\n        review: {type: none}\n        application: {mode: manual}\n        retention: {mode: retain}\n",
+        )
+        .replace(
+            "        - action: update-holder-secret\n          operations: [invoke]\n          results: [update-holder]\n",
+            "        - action: update-holder-secret\n          operations: [start]\n",
+        )
+        + r#"        - action: update-holder-secret
+          operations: [get, edit, submit, apply]
+          party: owner
+          readableInputs: [holder, secret, code]
+          targets:
+            - recordType: holder
+              rowBoundaries:
+                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+"#;
+    let unsupported_bytes = project_source(&unsupported_yaml, &module_digest(&module));
+    let unsupported_project =
+        parse_project_yaml(&unsupported_bytes).expect("unsupported Proposal fixture parses");
+    let failure = compile_project(&unsupported_project, &[module], CompileProfile::Production)
+        .expect_err("Proposal writing encrypted fields must be refused before deployment");
+    let refusal_paths = failure
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "breg.proposal.effect-field-encrypted")
+        .map(|diagnostic| {
+            assert!(
+                diagnostic.message.contains("update-holder-secret")
+                    && diagnostic.message.contains("immediate Action"),
+                "expected Action and repair guidance: {}",
+                diagnostic.message
+            );
+            diagnostic.path.as_str()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        refusal_paths,
+        vec![
+            "actions[id=update-holder-secret].plan.effects[id=update-holder].set.code",
+            "actions[id=update-holder-secret].plan.effects[id=update-holder].set.secret",
+        ]
+    );
+
+    // Boot real PostgreSQL with the valid immediate Action and plaintext Proposal.
+    let server = boot_live_server_with_template(&valid_template).await;
+    let (status, created, _) = create_holder(
+        &server,
+        "action-encrypted-create",
+        json!({
+            "jurisdiction": "area-a",
+            "label": "action-initial",
+            "secret": "initial-secret",
+            "code": "INIT-0001",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let record_id = created["data"]["recordId"]
+        .as_str()
+        .expect("record identifier is present")
+        .to_owned();
+    let before_secret = stored_column(
+        &server,
+        &envelope_column(server.registry(), "secret"),
+        &record_id,
+    )
+    .await;
+    let before_code = stored_column(
+        &server,
+        &envelope_column(server.registry(), "code"),
+        &record_id,
+    )
+    .await;
+
+    // Immediate Action writes both encrypted fields, resealing them at rest.
+    let condition = send(
+        &server,
+        Method::POST,
+        "/v1/actions/update-holder-secret/target-conditions",
+        &[("content-type", "application/json".to_owned())],
+        Some(json!({"input": {"holder": record_id}})),
+    )
+    .await;
+    assert_eq!(condition.status(), StatusCode::OK);
+    let condition = body_json(condition).await;
+
+    let invoked = send(
+        &server,
+        Method::POST,
+        "/v1/actions/update-holder-secret",
+        &[
+            ("content-type", "application/json".to_owned()),
+            ("idempotency-key", "action-encrypted-write".to_owned()),
+        ],
+        Some(json!({
+            "input": {
+                "holder": record_id,
+                "secret": "action-sealed-secret",
+                "code": "ACT-9999",
+            },
+            "preconditions": condition["preconditions"].clone(),
+        })),
+    )
+    .await;
+    assert_eq!(invoked.status(), StatusCode::OK);
+    let invoked = body_json(invoked).await;
+    assert_eq!(invoked["results"]["update-holder"]["recordId"], record_id);
+    assert_eq!(invoked["results"]["update-holder"]["revision"], 2);
+
+    // Stored envelopes changed and hold no plaintext.
+    let after_secret = stored_column(
+        &server,
+        &envelope_column(server.registry(), "secret"),
+        &record_id,
+    )
+    .await;
+    let after_code = stored_column(
+        &server,
+        &envelope_column(server.registry(), "code"),
+        &record_id,
+    )
+    .await;
+    assert_ne!(before_secret, after_secret);
+    assert_ne!(before_code, after_code);
+    assert!(after_secret.len() > 32);
+    assert!(
+        !after_secret
+            .windows(b"action-sealed-secret".len())
+            .any(|window| window == b"action-sealed-secret"),
+        "the action-written secret envelope must not contain plaintext"
+    );
+    assert!(
+        !after_code
+            .windows(b"ACT-9999".len())
+            .any(|window| window == b"ACT-9999"),
+        "the action-written code envelope must not contain plaintext"
+    );
+    let blind = stored_column(
+        &server,
+        &blind_column(server.registry(), "secret"),
+        &record_id,
+    )
+    .await;
+    assert_eq!(blind.len(), 32);
+
+    // Revision 2 snapshot stays sealed with tagged envelopes, and cached
+    // idempotency bodies never retain encrypted plaintext.
+    let rev2_snapshot =
+        String::from_utf8(revision_snapshot(&server, "holder", &record_id, 2).await)
+            .expect("revision 2 snapshot is UTF-8");
+    assert!(
+        rev2_snapshot.contains("__bregEncryptedV1"),
+        "{rev2_snapshot}"
+    );
+    assert!(!rev2_snapshot.contains("action-sealed-secret"));
+    assert!(!rev2_snapshot.contains("ACT-9999"));
+    let cached_rows = server
+        .booted
+        .database
+        .admin
+        .query(
+            "SELECT convert_from(response_body, 'UTF8') FROM registry_internal.registry_idempotency",
+            &[],
+        )
+        .await
+        .expect("idempotency responses read");
+    assert!(
+        cached_rows.len() >= 2,
+        "create and immediate action responses are cached"
+    );
+    for row in cached_rows {
+        let body: String = row.get(0);
+        assert!(!body.contains("action-sealed-secret"), "{body}");
+        assert!(!body.contains("ACT-9999"), "{body}");
+    }
+
+    // Current read and blind-index lookup resolve the newly sealed value.
+    let fetched = send(
+        &server,
+        Method::GET,
+        &format!("/v1/records/holders/{record_id}"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(fetched.status(), StatusCode::OK);
+    let fetched = body_json(fetched).await;
+    assert_eq!(
+        fetched["data"]["domainData"]["secret"],
+        "action-sealed-secret"
+    );
+    assert_eq!(fetched["data"]["domainData"]["code"], "ACT-9999");
+
+    let lookup = send(
+        &server,
+        Method::POST,
+        "/v1/records/holders:lookup?$select=label,secret,code",
+        &[
+            ("content-type", "application/json".to_owned()),
+            ("idempotency-key", "action-encrypted-lookup".to_owned()),
+        ],
+        Some(json!({"selector": "by-secret", "values": {"secret": "  ACTION-SEALED-SECRET "}})),
+    )
+    .await;
+    assert_eq!(lookup.status(), StatusCode::OK);
+    let lookup = body_json(lookup).await;
+    assert_eq!(lookup["data"]["recordId"], record_id);
+    assert_eq!(
+        lookup["data"]["domainData"]["secret"],
+        "action-sealed-secret"
+    );
+
+    // Existing support: a Proposal patching only plaintext `label` on the same
+    // encrypted Record type still succeeds and preserves untouched envelopes.
+    let started = send(
+        &server,
+        Method::POST,
+        "/v1/actions/update-holder-label/proposals",
+        &[
+            ("content-type", "application/json".to_owned()),
+            ("idempotency-key", "proposal-plaintext-start".to_owned()),
+        ],
+        Some(json!({"input": {"holder": record_id, "label": "proposal-renamed"}})),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::CREATED);
+    let draft_etag = response_etag(&started);
+    let started = body_json(started).await;
+    let proposal_id = started["id"]
+        .as_str()
+        .expect("proposal identifier is present")
+        .to_owned();
+
+    let submitted = send(
+        &server,
+        Method::POST,
+        &format!("/v1/proposals/{proposal_id}/submit"),
+        &[
+            ("content-type", "application/json".to_owned()),
+            ("idempotency-key", "proposal-plaintext-submit".to_owned()),
+            ("if-match", draft_etag),
+        ],
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(submitted.status(), StatusCode::OK);
+    let submitted_etag = response_etag(&submitted);
+    let submitted = body_json(submitted).await;
+    let submission_version = submitted["submissionVersion"]
+        .as_u64()
+        .expect("submissionVersion is present");
+    let effect_digest = submitted["effectDigest"]
+        .as_str()
+        .expect("effectDigest is present")
+        .to_owned();
+
+    let applied = send(
+        &server,
+        Method::POST,
+        &format!("/v1/proposals/{proposal_id}/apply"),
+        &[
+            ("content-type", "application/json".to_owned()),
+            ("idempotency-key", "proposal-plaintext-apply".to_owned()),
+            ("if-match", submitted_etag),
+        ],
+        Some(json!({
+            "submissionVersion": submission_version,
+            "effectDigest": effect_digest,
+        })),
+    )
+    .await;
+    assert_eq!(applied.status(), StatusCode::OK);
+
+    let after_proposal = send(
+        &server,
+        Method::GET,
+        &format!("/v1/records/holders/{record_id}"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(after_proposal.status(), StatusCode::OK);
+    let after_proposal = body_json(after_proposal).await;
+    assert_eq!(
+        after_proposal["data"]["domainData"]["label"],
+        "proposal-renamed"
+    );
+    assert_eq!(
+        after_proposal["data"]["domainData"]["secret"],
+        "action-sealed-secret"
+    );
+    assert_eq!(after_proposal["data"]["domainData"]["code"], "ACT-9999");
+
+    // The untouched encrypted envelope bytes survived Proposal application unchanged.
+    assert_eq!(
+        stored_column(
+            &server,
+            &envelope_column(server.registry(), "secret"),
+            &record_id,
+        )
+        .await,
+        after_secret
+    );
+    let rev3_snapshot =
+        String::from_utf8(revision_snapshot(&server, "holder", &record_id, 3).await)
+            .expect("revision 3 snapshot is UTF-8");
+    assert!(
+        rev3_snapshot.contains("__bregEncryptedV1"),
+        "{rev3_snapshot}"
+    );
+    assert!(!rev3_snapshot.contains("action-sealed-secret"));
+    assert!(!rev3_snapshot.contains("ACT-9999"));
 
     server.shutdown().await;
 }

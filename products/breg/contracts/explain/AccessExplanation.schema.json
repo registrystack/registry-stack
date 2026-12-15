@@ -219,6 +219,71 @@
                     },
                     "x-registry-passthrough": "The inspector retains the compiled read-path permission and adds targetRecordType, throughRecordType, and route for inspection."
                   }
+                },
+                "unreadableLookupSelectorFields": {
+                  "type": "array",
+                  "minItems": 1,
+                  "description": "Informational notes for lookup grants whose selector names fields outside this profile's resolved readableFields. Omitted when every granted lookup selector field is readable.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "recordType",
+                      "profile",
+                      "selector",
+                      "lookupIndex",
+                      "valueOrigin",
+                      "unreadableFields"
+                    ],
+                    "properties": {
+                      "recordType": {
+                        "$ref": "#/$defs/LocalId"
+                      },
+                      "profile": {
+                        "$ref": "#/$defs/LocalId"
+                      },
+                      "selector": {
+                        "$ref": "#/$defs/LocalId"
+                      },
+                      "lookupIndex": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4294967295
+                      },
+                      "valueOrigin": {
+                        "enum": [
+                          "request",
+                          "verified-claim"
+                        ]
+                      },
+                      "unreadableFields": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {
+                          "$ref": "#/$defs/LocalId"
+                        }
+                      },
+                      "source": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "file",
+                          "pointer"
+                        ],
+                        "properties": {
+                          "file": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "pointer": {
+                            "type": "string",
+                            "pattern": "^/"
+                          }
+                        }
+                      }
+                    }
+                  }
                 }
               },
               "x-registry-passthrough": "The inspector retains the compiled AccessProfileSource members, with explicit defaults for rowBoundaries and allowCount. Members without a declared schema follow the compiled contract."

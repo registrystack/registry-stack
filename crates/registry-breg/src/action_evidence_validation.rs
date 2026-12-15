@@ -8,14 +8,31 @@ use registry_evidence_client::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 pub type EvidenceSubjects = BTreeMap<String, BTreeMap<String, Value>>;
+
+/// Closed recovery and audit classification for Evidence acquisition failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvidenceRecoveryClass {
+    /// No answer arrived, or a well-formed answer asked BReg to retry later.
+    Outage,
+    /// An answer arrived that BReg cannot trust or use, or BReg is misconfigured.
+    NotAccepted,
+    /// A valid refusal on the merits, including invalid selector arguments or
+    /// an unmet predicate.
+    NotSatisfied,
+}
+
 /// Static categories only: provider problems and computed selector values never
 /// become action diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EvidenceAcquisitionFailure {
     #[error("Evidence arguments do not satisfy the declared capability")]
     InvalidArguments,
+    #[error("Evidence could not be produced for the request")]
+    NotAvailable,
     #[error("Evidence is unavailable")]
     Unavailable,
+    #[error("Evidence exchange could not be accepted")]
+    NotAccepted,
     #[error("Evidence verification failed")]
     Verification,
     #[error("Evidence is outside the accepted observation age")]
@@ -26,6 +43,22 @@ pub enum EvidenceAcquisitionFailure {
     BudgetExceeded,
     #[error("Evidence provider binding is unusable")]
     Configuration,
+}
+
+impl EvidenceAcquisitionFailure {
+    /// Classify a static acquisition failure for worker recovery and audit.
+    #[must_use]
+    pub const fn recovery_class(self) -> EvidenceRecoveryClass {
+        match self {
+            Self::Unavailable | Self::Cancelled => EvidenceRecoveryClass::Outage,
+            Self::NotAccepted
+            | Self::Verification
+            | Self::Expired
+            | Self::BudgetExceeded
+            | Self::Configuration => EvidenceRecoveryClass::NotAccepted,
+            Self::InvalidArguments | Self::NotAvailable => EvidenceRecoveryClass::NotSatisfied,
+        }
+    }
 }
 
 pub(crate) fn validate_subjects(

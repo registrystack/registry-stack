@@ -8,9 +8,9 @@
 //! poll budget eventually fails it. These operations give the operator two
 //! supported answers: resubmit the exact retained review request, or close a
 //! review that will never be answered. An existing acceptance is immutable; a
-//! provider that lost it requires a new Proposal submission. A built-in automatic application may
-//! retry a transient dependency failure within its original attempt budget,
-//! preserving its frozen submission and idempotency key.
+//! provider that lost it requires a new Proposal submission. An explicit Retry
+//! can grant one more attempt after an outage exhausts the automatic budget,
+//! preserving the frozen submission, idempotency key and consumed attempts.
 //! Each runs in one verified migration transaction under the Registry lock,
 //! with an audit `request` entry accepted before the transaction opens and its
 //! `response` written after the commit.
@@ -75,7 +75,7 @@ pub enum ReviewRecoveryRefusal {
     SubmissionState,
     /// The retained initiator predates claim binding and requires the previous release.
     InitiatorUpgrade,
-    /// The application job has no transient failure with remaining attempts.
+    /// The application job is ineligible for Retry or has reached the stored attempt limit.
     ApplicationState,
     /// The exact proposal no longer has an unexpired approval.
     ApprovalUnavailable,
@@ -203,7 +203,7 @@ impl ReviewRecoveryOperatorService {
         self.recover(scope, Operation::Close).await
     }
 
-    /// Retry a transient dependency failure within the frozen attempt budget.
+    /// Retry a transient failure, granting one more attempt for an exhausted outage.
     /// The exact job, submission, key and consumed attempts survive. The
     /// built-in coordinator checks current authority and fresh approval again.
     pub async fn retry_application(
@@ -468,7 +468,6 @@ async fn retry_application_in_transaction(
                 w.state='submitted' AND w.submission_version=j.submission_version,
                 p.effect_digest=j.proposal_digest AND p.snapshot IS NOT NULL
                     AND p.snapshot->>'systemGrantRevision'=j.system_grant_revision,
-                j.attempt_count<j.maximum_attempts,
                 CASE WHEN w.submission_version=j.submission_version THEN w.blocked_reason END
            FROM registry_internal.registry_proposal_application_jobs j
            LEFT JOIN registry_internal.registry_proposal_review_submissions s
@@ -491,7 +490,7 @@ async fn retry_application_in_transaction(
     let state: String = row.get(0);
     let code: Option<String> = row.get(1);
     let blocked = row
-        .get::<_, Option<String>>(7)
+        .get::<_, Option<String>>(6)
         .filter(|_| row.get::<_, bool>(4));
     let reason = if let Some(blocked) = blocked {
         Some(block_refusal(&blocked))
@@ -506,14 +505,6 @@ async fn retry_application_in_transaction(
         Some(ReviewRecoveryRefusal::ProposalNotSubmitted)
     } else if row.get::<_, Option<bool>>(5) != Some(true) {
         Some(ReviewRecoveryRefusal::DetailErased)
-    } else if state != "blocked"
-        || !row.get::<_, bool>(6)
-        || !matches!(
-            code.as_deref(),
-            Some("dependency-outage" | "source-unavailable" | "lease-expired")
-        )
-    {
-        Some(ReviewRecoveryRefusal::ApplicationState)
     } else {
         None
     };
@@ -524,20 +515,21 @@ async fn retry_application_in_transaction(
             code,
         });
     }
-    transaction
-        .execute(
-            "UPDATE registry_internal.registry_proposal_application_jobs
-            SET state='queued',claim_token=NULL,last_error_code=NULL,next_attempt_at=transaction_timestamp(),
-                updated_at=transaction_timestamp()
-          WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3",
-            &[
-                &scope.action_id,
-                &scope.proposal_id,
-                &scope.submission_version,
-            ],
-        )
-        .await
-        .map_err(|_| ReviewRecoveryError::Unavailable)?;
+    let updated = crate::review_store::requeue_application(
+        transaction,
+        scope.action_id,
+        scope.proposal_id,
+        scope.submission_version,
+    )
+    .await
+    .map_err(|_| ReviewRecoveryError::Unavailable)?;
+    if updated != 1 {
+        return Err(ReviewRecoveryError::Ineligible {
+            reason: ReviewRecoveryRefusal::ApplicationState,
+            state,
+            code,
+        });
+    }
     Ok(ReviewRecovery {
         action_id: scope.action_id.to_owned(),
         proposal_id: scope.proposal_id.to_string(),

@@ -1535,6 +1535,7 @@ async fn action_conditions_and_invocation_refuse_aliases_wrong_records_and_bound
     .await;
     assert_eq!(logical_alias.status, StatusCode::BAD_REQUEST);
 
+    let before_concealed = action_counts(&database, &registry).await;
     let wrong_record = response_parts(
         send(
             &app,
@@ -1560,6 +1561,53 @@ async fn action_conditions_and_invocation_refuse_aliases_wrong_records_and_bound
     )
     .await;
     assert_eq!(wrong_record.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(wrong_record.body["code"], "precondition.failed");
+    assert_eq!(
+        wrong_record.body["detail"],
+        "The mutation precondition failed."
+    );
+    assert_fixed_problem_members(&wrong_record.body);
+    for concealed in ["zone-a", "zone-b", "P-WRONG-RECORD", "Wrong Record"] {
+        assert!(
+            !wrong_record.body.to_string().contains(concealed),
+            "Hidden target refusal disclosed {concealed}: {}",
+            wrong_record.body
+        );
+    }
+
+    let missing_target = response_parts(
+        send(
+            &app,
+            Method::POST,
+            "/v1/actions/register-household-contact",
+            Some(claims.clone()),
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "missing-target"),
+            ],
+            serde_json::to_vec(&json!({
+                "input": {
+                    "householdId": Uuid::new_v4().to_string(),
+                    "personCode": "P-MISSING-TARGET",
+                    "legalName": "Missing Target",
+                    "jurisdiction": "zone-a"
+                },
+                "preconditions": {"householdId": {"ifMatch": token}}
+            }))
+            .expect("missing target body serializes"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(missing_target.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(
+        without_trace(missing_target.body.clone()),
+        without_trace(wrong_record.body.clone())
+    );
+    assert_eq!(
+        action_counts(&database, &registry).await.without_audit(),
+        before_concealed.without_audit()
+    );
 
     let before = action_counts(&database, &registry).await;
     let boundary_escape = response_parts(
@@ -1567,7 +1615,7 @@ async fn action_conditions_and_invocation_refuse_aliases_wrong_records_and_bound
             &app,
             Method::POST,
             "/v1/actions/register-household-contact",
-            Some(claims),
+            Some(claims.clone()),
             &[
                 ("content-type", "application/json"),
                 ("idempotency-key", "boundary-escape"),
@@ -1596,18 +1644,7 @@ async fn action_conditions_and_invocation_refuse_aliases_wrong_records_and_bound
         boundary_escape.body["detail"],
         "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition."
     );
-    assert_eq!(
-        boundary_escape
-            .body
-            .as_object()
-            .expect("problem is an object")
-            .keys()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>(),
-        ["type", "title", "status", "detail", "code", "traceId"]
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-    );
+    assert_fixed_problem_members(&boundary_escape.body);
     for concealed in ["zone-b", "P-ESCAPE", "Boundary Escape"] {
         assert!(
             !boundary_escape.body.to_string().contains(concealed),
@@ -1618,6 +1655,93 @@ async fn action_conditions_and_invocation_refuse_aliases_wrong_records_and_bound
     assert_eq!(
         action_counts(&database, &registry).await.without_audit(),
         before.without_audit()
+    );
+
+    // Advance the visible household inside zone-a so the previously obtained
+    // target condition is genuinely stale. An in-boundary invoke with that
+    // stale condition answers the same value-free 412 as a hidden or missing
+    // target, whereas an out-of-boundary create stays 403 from the request
+    // alone without consulting the stale target.
+    bump_household_revision_same_boundary(&database, &registry, HOUSEHOLD_ID).await;
+    let before_stale = action_counts(&database, &registry).await;
+    let stale_condition = response_parts(
+        send(
+            &app,
+            Method::POST,
+            "/v1/actions/register-household-contact",
+            Some(claims.clone()),
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "genuine-stale-condition"),
+            ],
+            serde_json::to_vec(&json!({
+                "input": {
+                    "householdId": HOUSEHOLD_ID,
+                    "personCode": "P-STALE-CONDITION",
+                    "legalName": "Stale Condition",
+                    "jurisdiction": "zone-a"
+                },
+                "preconditions": {"householdId": {"ifMatch": token}}
+            }))
+            .expect("stale condition body serializes"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(stale_condition.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(
+        without_trace(stale_condition.body.clone()),
+        without_trace(wrong_record.body.clone())
+    );
+    for concealed in ["P-STALE-CONDITION", "Stale Condition", "zone-a"] {
+        assert!(
+            !stale_condition.body.to_string().contains(concealed),
+            "Stale condition refusal disclosed {concealed}: {}",
+            stale_condition.body
+        );
+    }
+
+    let stale_boundary_escape = response_parts(
+        send(
+            &app,
+            Method::POST,
+            "/v1/actions/register-household-contact",
+            Some(claims),
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "stale-boundary-escape"),
+            ],
+            serde_json::to_vec(&json!({
+                "input": {
+                    "householdId": HOUSEHOLD_ID,
+                    "personCode": "P-STALE-ESCAPE",
+                    "legalName": "Stale Boundary Escape",
+                    "jurisdiction": "zone-b"
+                },
+                "preconditions": {"householdId": {"ifMatch": token}}
+            }))
+            .expect("stale boundary escape body serializes"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(stale_boundary_escape.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        without_trace(stale_boundary_escape.body),
+        without_trace(boundary_escape.body)
+    );
+    assert_eq!(
+        action_counts(&database, &registry).await.without_audit(),
+        before_stale.without_audit()
+    );
+    assert_eq!(entity_count(&database, &registry, "person").await, 0);
+    assert_eq!(
+        household_code_note_revision(&database, &registry, HOUSEHOLD_ID).await,
+        ("H-001".to_owned(), None, 2)
+    );
+    assert_eq!(
+        household_code_note_revision(&database, &registry, OTHER_HOUSEHOLD_ID).await,
+        ("H-002".to_owned(), None, 1)
     );
     database.cleanup().await;
 }
@@ -4021,6 +4145,20 @@ fn without_trace(mut body: Value) -> Value {
     body
 }
 
+fn assert_fixed_problem_members(body: &Value) {
+    assert_eq!(
+        body.as_object()
+            .expect("problem is an object")
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        ["type", "title", "status", "detail", "code", "traceId"]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        "{body}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_current_revision_action_commits_over_plain_http_without_a_condition() {
     let (database, registry, identity) = install_action_registry(current_revision_registry()).await;
@@ -4245,6 +4383,9 @@ async fn a_current_revision_action_does_not_tell_a_hidden_record_from_a_missing_
         "{}",
         missing.body
     );
+    assert_eq!(missing.body["code"], "precondition.failed");
+    assert_eq!(missing.body["detail"], "The mutation precondition failed.");
+    assert_fixed_problem_members(&missing.body);
     assert_eq!(outside.status, missing.status);
     assert_eq!(
         without_trace(outside.body.clone()),

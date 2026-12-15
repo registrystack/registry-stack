@@ -537,8 +537,8 @@ struct ExternalProjectionArgs {
 enum ExternalProjectionCommand {
     /// Report one projection's scope, refresh outcome counts and snapshot counts; reads no source values.
     Inspect(ExternalProjectionTargetArgs),
-    /// End the scope and delete its cached rows; the projection stays unavailable until each replica restarts and binds again.
-    Purge(ExternalProjectionTargetArgs),
+    /// Report what purging the scope would erase, or with `--apply` end the scope and delete its cached rows; after `--apply`, the projection stays unavailable until each replica restarts and binds again.
+    Purge(ExternalProjectionPurgeArgs),
 }
 
 #[derive(Debug, Args)]
@@ -552,6 +552,15 @@ struct ExternalProjectionTargetArgs {
     /// Indexed external projection ID declared by the active package.
     #[arg(long, value_name = "ID")]
     projection: String,
+}
+
+#[derive(Debug, Args)]
+struct ExternalProjectionPurgeArgs {
+    #[command(flatten)]
+    target: ExternalProjectionTargetArgs,
+    /// End the scope and delete its cached rows. Without it, only report what would be purged.
+    #[arg(long)]
+    apply: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1107,9 +1116,7 @@ enum HookCommand {
 enum ProposalRetentionCommand {
     /// List bounded value-free Proposal retention rows.
     List(ProposalRetentionListArgs),
-    /// Count exactly what one Proposal retention erase would remove.
-    DryRun(ProposalRetentionExactArgs),
-    /// Erase eligible payload detail for one exact submission version.
+    /// Report what erasing one exact submission version would remove, or with `--apply` erase its eligible payload detail.
     Erase(ProposalRetentionExactArgs),
     /// Retry deletion of unreferenced external attachments without erasing request detail.
     CleanupAttachments(AttachmentCleanupArgs),
@@ -1167,6 +1174,10 @@ struct ProposalRetentionExactArgs {
     /// Exact proposal version to inspect or erase.
     #[arg(long, value_name = "VERSION")]
     submission_version: i64,
+
+    /// Erase eligible payload detail for this submission version. Without it, only report what would be erased.
+    #[arg(long)]
+    apply: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1809,7 +1820,9 @@ enum MigrationCommand {
 
 #[derive(Debug, Subcommand)]
 enum HistoryCommand {
-    /// Erase retained history for one record using an owner-only JSON request file.
+    /// Preview what erasing retained history for one record would remove using an owner-only JSON request file, or with `--apply` erase it irreversibly.
+    ///
+    /// Without `--apply`, the erasure runs inside a rolled-back transaction and changes nothing. With `--apply`, erasure cannot be undone and no command restores erased revisions.
     Erase(HistoryEraseArgs),
 
     /// Restore snapshot coverage from the current state using an owner-only JSON request file.
@@ -1895,12 +1908,11 @@ struct HistoryEraseArgs {
     #[arg(long, value_name = "ABSOLUTE_FILE")]
     request_file: PathBuf,
 
-    /// Acknowledge that erasure cannot be undone.
+    /// Erase the requested history irreversibly. No command restores erased revisions.
     ///
-    /// Without this flag the command is refused before any file is read or
-    /// any database connection is opened.
+    /// Without this flag, only preview what would be erased without changing data or writing an erase audit entry.
     #[arg(long)]
-    acknowledge_irreversible: bool,
+    apply: bool,
 }
 
 #[derive(Debug, Args)]
@@ -2509,6 +2521,7 @@ struct MigrationReconcileSuccessReport {
 struct HistoryEraseSuccessReport {
     ok: bool,
     command: &'static str,
+    applied: bool,
     #[serde(flatten)]
     outcome: HistoryErasureLifecycleOutcome,
 }
@@ -2863,6 +2876,7 @@ struct ProposalRetentionListSuccessReport {
 struct ProposalRetentionDryRunSuccessReport {
     ok: bool,
     command: &'static str,
+    applied: bool,
     #[serde(flatten)]
     outcome: ProposalRetentionDryRunOutcome,
 }
@@ -2872,6 +2886,7 @@ struct ProposalRetentionDryRunSuccessReport {
 struct ProposalRetentionEraseSuccessReport {
     ok: bool,
     command: &'static str,
+    applied: bool,
     #[serde(flatten)]
     outcome: ProposalRetentionEraseOutcome,
 }
@@ -3209,9 +3224,6 @@ where
             command: ProposalRetentionCommand::List(args),
         }) => Some(args.posture.flag.as_deref()),
         Command::ProposalRetention(ProposalRetentionArgs {
-            command: ProposalRetentionCommand::DryRun(args),
-        }) => Some(args.posture.flag.as_deref()),
-        Command::ProposalRetention(ProposalRetentionArgs {
             command: ProposalRetentionCommand::Erase(args),
         }) => Some(args.posture.flag.as_deref()),
         Command::ProposalRetention(ProposalRetentionArgs {
@@ -3237,7 +3249,7 @@ where
         }) => Some(args.posture.flag.as_deref()),
         Command::ExternalProjection(ExternalProjectionArgs {
             command: ExternalProjectionCommand::Purge(args),
-        }) => Some(args.posture.flag.as_deref()),
+        }) => Some(args.target.posture.flag.as_deref()),
         Command::ImportAuthority(ImportAuthorityArgs {
             command: ImportAuthorityCommand::Open(args),
         }) => Some(args.posture.flag.as_deref()),
@@ -3885,17 +3897,13 @@ where
         }
         Command::ExternalProjection(args) => {
             use registry_breg::external_projection_maintenance as maintenance;
-            let (command, lead, target) = match &args.command {
-                ExternalProjectionCommand::Inspect(target) => (
-                    "external-projection inspect",
-                    "External projection scope.",
-                    target,
-                ),
-                ExternalProjectionCommand::Purge(target) => (
-                    "external-projection purge",
-                    "Purged the external projection scope and its cached rows.",
-                    target,
-                ),
+            let (command, target) = match &args.command {
+                ExternalProjectionCommand::Inspect(target) => {
+                    ("external-projection inspect", target)
+                }
+                ExternalProjectionCommand::Purge(args) => {
+                    ("external-projection purge", &args.target)
+                }
             };
             let path = target.runtime_config.as_path();
             let projection = target.projection.as_str();
@@ -3920,29 +3928,15 @@ where
                 );
             };
             let outcome = runtime.block_on(async {
-                match &args.command {
-                    ExternalProjectionCommand::Inspect(_) => {
-                        maintenance::inspect(path, projection, posture).await
-                    }
-                    ExternalProjectionCommand::Purge(_) => {
-                        maintenance::purge(path, projection, posture).await
-                    }
+                if external_projection_runs_purge(&args.command) {
+                    maintenance::purge(path, projection, posture).await
+                } else {
+                    maintenance::inspect(path, projection, posture).await
                 }
             });
             return match outcome {
                 Ok(scope) => {
-                    let result = if format.is_json() {
-                        write_ctl_report(
-                            format,
-                            &mut *stdout,
-                            &json!({"ok":true,"command":command,"scope":scope}),
-                        )
-                        .map_err(io::Error::other)
-                        .and_then(|()| writeln!(stdout))
-                    } else {
-                        render_report(lead, &external_projection_pairs(&scope), stdout)
-                    };
-                    write_result(result, stderr)
+                    write_external_projection_success(&args.command, &scope, format, stdout, stderr)
                 }
                 Err(error) => write_failure(
                     &external_projection_failure(command, error),
@@ -4006,20 +4000,21 @@ where
                         Err(failure) => write_failure(&failure, format, stdout, stderr),
                     }
                 }
-                ProposalRetentionCommand::DryRun(args) => {
-                    match proposal_retention_dry_run(posture, &args) {
-                        Ok(report) => write_proposal_retention_dry_run_success(
-                            &report, format, stdout, stderr,
-                        ),
-                        Err(failure) => write_failure(&failure, format, stdout, stderr),
-                    }
-                }
                 ProposalRetentionCommand::Erase(args) => {
-                    match proposal_retention_erase(posture, &args) {
-                        Ok(report) => {
-                            write_proposal_retention_erase_success(&report, format, stdout, stderr)
+                    if args.apply {
+                        match proposal_retention_erase(posture, &args) {
+                            Ok(report) => write_proposal_retention_erase_success(
+                                &report, format, stdout, stderr,
+                            ),
+                            Err(failure) => write_failure(&failure, format, stdout, stderr),
                         }
-                        Err(failure) => write_failure(&failure, format, stdout, stderr),
+                    } else {
+                        match proposal_retention_dry_run(posture, &args) {
+                            Ok(report) => write_proposal_retention_dry_run_success(
+                                &report, format, stdout, stderr,
+                            ),
+                            Err(failure) => write_failure(&failure, format, stdout, stderr),
+                        }
                     }
                 }
                 ProposalRetentionCommand::CleanupAttachments(args) => {
@@ -4413,10 +4408,11 @@ fn proposal_retention_dry_run(
         &args.proposal_id,
         args.submission_version,
     )
-    .map_err(|error| proposal_retention_failure("proposal-retention dry-run", error))?;
+    .map_err(|error| proposal_retention_failure("proposal-retention erase", error))?;
     Ok(ProposalRetentionDryRunSuccessReport {
         ok: true,
-        command: "proposal-retention dry-run",
+        command: "proposal-retention erase",
+        applied: false,
         outcome,
     })
 }
@@ -4436,6 +4432,7 @@ fn proposal_retention_erase(
     Ok(ProposalRetentionEraseSuccessReport {
         ok: true,
         command: "proposal-retention erase",
+        applied: true,
         outcome,
     })
 }
@@ -4506,6 +4503,68 @@ fn idempotency_retention_failure(error: registry_breg::mutation::MutationError) 
             SuggestedAction::VerifyIdempotencyRetentionOperation,
         ),
     }
+}
+
+const EXTERNAL_PROJECTION_PURGE_PREVIEW_NOTICE: &str =
+    "Preview only. Nothing was erased. Pass --apply to erase.";
+const IRREVERSIBLE_ERASURE_PREVIEW_NOTICE: &str =
+    "Preview only. Nothing was erased. This erasure cannot be undone. Pass --apply to erase.";
+
+fn external_projection_runs_purge(command: &ExternalProjectionCommand) -> bool {
+    matches!(command, ExternalProjectionCommand::Purge(args) if args.apply)
+}
+
+fn write_external_projection_success(
+    command: &ExternalProjectionCommand,
+    scope: &Value,
+    format: OutputFormat,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    let (name, lead, applied) = match command {
+        ExternalProjectionCommand::Inspect(_) => (
+            "external-projection inspect",
+            "External projection scope.",
+            None,
+        ),
+        ExternalProjectionCommand::Purge(args) if args.apply => (
+            "external-projection purge",
+            "Purged the external projection scope and its cached rows.",
+            Some(true),
+        ),
+        ExternalProjectionCommand::Purge(_) => (
+            "external-projection purge",
+            "External projection purge preview.",
+            Some(false),
+        ),
+    };
+    let result = if format.is_json() {
+        let report = match applied {
+            Some(applied) => json!({
+                "ok": true,
+                "command": name,
+                "applied": applied,
+                "scope": scope,
+            }),
+            None => json!({
+                "ok": true,
+                "command": name,
+                "scope": scope,
+            }),
+        };
+        write_ctl_report(format, &mut *stdout, &report)
+            .map_err(io::Error::other)
+            .and_then(|()| writeln!(stdout))
+    } else {
+        render_report(lead, &external_projection_pairs(scope), stdout).and_then(|()| {
+            if applied == Some(false) {
+                writeln!(stderr, "{EXTERNAL_PROJECTION_PURGE_PREVIEW_NOTICE}")
+            } else {
+                Ok(())
+            }
+        })
+    };
+    write_result(result, stderr)
 }
 
 /// The scope fields an operator reads in human output. Counts appear only
@@ -4644,7 +4703,7 @@ fn proposal_retention_failure(
         ProposalRetentionCliError::MigrationLockHeld => (
             "proposal-retention.in-progress",
             "database",
-            "another session held the exclusive migration lock past the lock timeout, so an apply, an adoption, a migration reconcile, or other registry maintenance is in progress. A detail erasure that committed before the wait stays erased, which `proposal-retention dry-run` shows. Retry the same operation once it releases",
+            "another session held the exclusive migration lock past the lock timeout, so an apply, an adoption, a migration reconcile, or other registry maintenance is in progress. A detail erasure that committed before the wait stays erased, which a `proposal-retention erase` preview shows. Retry the same operation once it releases",
             DiagnosticArtifact::DatabaseMigration,
             SuggestedAction::RetryAfterMigrationLockReleases,
         ),
@@ -5091,32 +5150,19 @@ fn history_erase(
     posture: DeclaredPosture,
     args: &HistoryEraseArgs,
 ) -> Result<HistoryEraseSuccessReport, FailureReport> {
-    if !args.acknowledge_irreversible {
-        return Err(FailureReport {
-            ok: false,
-            command: "history erase",
-            diagnostics: vec![tool_diagnostic(
-                diagnostic(
-                    "history.erase.acknowledgement.required",
-                    "acknowledgeIrreversible",
-                    "history erasure is irreversible: no command restores erased revisions; pass --acknowledge-irreversible to proceed",
-                ),
-                DiagnosticArtifact::CommandArguments,
-                SuggestedAction::CorrectCommandUsage,
-            )],
-        });
-    }
     let outcome = history_erasure_lifecycle::run(
         posture,
         HistoryErasureLifecycleRequest {
             runtime_config: &args.runtime_config,
             request_file: &args.request_file,
+            apply: args.apply,
         },
     )
     .map_err(history_erasure_lifecycle_failure)?;
     Ok(HistoryEraseSuccessReport {
         ok: true,
         command: "history erase",
+        applied: args.apply,
         outcome,
     })
 }
@@ -10756,7 +10802,7 @@ fn explain(
             "name the registry project directory to explain; only explain lifecycle runs without one",
         ))
     })?;
-    let (compiled, findings, authoring) = check::compile_for_inspection(project_path, profile)?;
+    let (compiled, findings, documents) = check::compile_for_inspection(project_path, profile)?;
     let scenario = if let Some(path) = scenario_path {
         if !matches!(subject, ExplainSubject::Access) {
             return Err(explain_usage_error(diagnostic(
@@ -10793,7 +10839,9 @@ fn explain(
             if let Some(scenario) = scenario {
                 serde_json::to_value(scenario)
             } else {
-                serde_json::to_value(registry_breg::access::explain_access(&compiled))
+                let mut explanation = registry_breg::access::explain_access(&compiled);
+                documents.attach_access_lookup_sources(&compiled, &mut explanation);
+                serde_json::to_value(explanation)
             }
         }
         ExplainSubject::Routes => explain_routes(&compiled),
@@ -10805,6 +10853,7 @@ fn explain(
     }
     .map_err(|_| explain_render_error())?;
     if subject == ExplainSubject::Model {
+        let authoring = documents.model_authoring(&compiled);
         explanation
             .as_object_mut()
             .expect("the model explanation serializes as an object")
@@ -14359,6 +14408,19 @@ fn push_access_profile(profile: &Value, depth: usize, lines: &mut report::Lines)
             value.to_string()
         };
         fields.push((label, rendered));
+        if field == "lookups" {
+            if let Some(notes_value) = profile.get("unreadableLookupSelectorFields") {
+                let notes = notes_value
+                    .as_array()
+                    .expect("unreadableLookupSelectorFields is an array");
+                for note in notes {
+                    fields.push((
+                        "unreadable lookup fields",
+                        format_unreadable_lookup_selector_note(note),
+                    ));
+                }
+            }
+        }
     }
     if membership_restricted {
         fields.push((
@@ -14382,6 +14444,77 @@ fn push_access_profile(profile: &Value, depth: usize, lines: &mut report::Lines)
         fields.push(("requireAccessReason", "true".to_owned()));
     }
     lines.pairs_at(depth + 1, &fields);
+}
+
+fn format_unreadable_lookup_selector_note(note: &Value) -> String {
+    let required_str = |key: &str| {
+        let value = note
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("unreadable lookup note is missing string `{key}`"));
+        assert!(
+            !value.is_empty(),
+            "unreadable lookup note has empty `{key}`"
+        );
+        value
+    };
+    let record_type = required_str("recordType");
+    let profile = required_str("profile");
+    let selector = required_str("selector");
+    let lookup_index = note
+        .get("lookupIndex")
+        .and_then(Value::as_u64)
+        .expect("unreadable lookup note is missing integer `lookupIndex`");
+    let value_origin = required_str("valueOrigin");
+    let fields = note
+        .get("unreadableFields")
+        .and_then(Value::as_array)
+        .expect("unreadable lookup note is missing array `unreadableFields`")
+        .iter()
+        .map(|field| {
+            let name = field
+                .as_str()
+                .expect("unreadable lookup note `unreadableFields` entries must be strings");
+            assert!(
+                !name.is_empty(),
+                "unreadable lookup note `unreadableFields` entry must not be empty"
+            );
+            name
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        !fields.is_empty(),
+        "unreadable lookup note `unreadableFields` must not be empty"
+    );
+    let (noun, verb) = if fields.len() == 1 {
+        ("field", "is")
+    } else {
+        ("fields", "are")
+    };
+    let field_list = fields.join(", ");
+    let source = note.get("source").map(|source| {
+        let file = source
+            .get("file")
+            .and_then(Value::as_str)
+            .expect("unreadable lookup note `source` is missing string `file`");
+        let pointer = source
+            .get("pointer")
+            .and_then(Value::as_str)
+            .expect("unreadable lookup note `source` is missing string `pointer`");
+        assert!(
+            !file.is_empty() && pointer.starts_with('/'),
+            "unreadable lookup note `source` must carry a non-empty file and JSON pointer"
+        );
+        (file, pointer)
+    });
+    match source {
+        Some((file, pointer)) => format!(
+            "lookups[{lookup_index}] selector {selector} ({value_origin}) on record type {record_type} profile {profile}: selector {noun} {field_list} {verb} not in readableFields (not returned in domainData; {file} {pointer})"
+        ),
+        None => format!(
+            "lookups[{lookup_index}] selector {selector} ({value_origin}) on record type {record_type} profile {profile}: selector {noun} {field_list} {verb} not in readableFields (not returned in domainData)"
+        ),
+    }
 }
 
 fn write_source_preparation(
@@ -15697,11 +15830,19 @@ fn write_history_erase_success(
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
     } else {
-        render_report(
-            &format!(
+        let lead = if report.applied {
+            format!(
                 "Erased the requested history. {} affected.",
                 report::counted_total(report.outcome.affected_commit_count, "commit")
-            ),
+            )
+        } else {
+            format!(
+                "Previewed the requested history erasure. Would affect {}.",
+                report::counted_total(report.outcome.affected_commit_count, "commit")
+            )
+        };
+        render_report(
+            &lead,
             &[
                 ("package revision", report.outcome.package_revision.clone()),
                 ("coverage ready", report.outcome.coverage_ready.to_string()),
@@ -15749,6 +15890,10 @@ fn write_history_erase_success(
                     report.outcome.scrubbed_cached_response_count.to_string(),
                 ),
                 (
+                    "scrubbed ingestion receipts",
+                    report.outcome.scrubbed_ingestion_receipt_count.to_string(),
+                ),
+                (
                     "scrubbed Proposal targets",
                     report.outcome.scrubbed_proposal_target_count.to_string(),
                 ),
@@ -15766,6 +15911,13 @@ fn write_history_erase_success(
             ],
             stdout,
         )
+        .and_then(|()| {
+            if report.applied {
+                Ok(())
+            } else {
+                writeln!(stderr, "{IRREVERSIBLE_ERASURE_PREVIEW_NOTICE}")
+            }
+        })
     };
     write_result(result, stderr)
 }
@@ -16350,6 +16502,13 @@ fn write_proposal_retention_dry_run_success(
             write_runtime_findings(&report.outcome.diagnostics, stdout)
         }
     });
+    let result = result.and_then(|()| {
+        if format.is_json() {
+            Ok(())
+        } else {
+            writeln!(stderr, "{IRREVERSIBLE_ERASURE_PREVIEW_NOTICE}")
+        }
+    });
     write_result(result, stderr)
 }
 
@@ -16413,6 +16572,14 @@ fn write_proposal_retention_erase_success(
                             ("submission version", erase.submission_version.to_string()),
                             ("retention mode", erase.retention_mode.to_owned()),
                             ("erased", erasure),
+                            (
+                                "pending external deletions",
+                                erase.pending_external_deletions.to_string(),
+                            ),
+                            (
+                                "external deletion tombstones",
+                                erase.external_deletion_tombstones.to_string(),
+                            ),
                         ],
                         stdout,
                     )
@@ -18990,7 +19157,31 @@ mod tests {
 
     #[test]
     fn history_erase_requires_request_file_not_inline_target_values() {
-        let parsed = Cli::try_parse_from([
+        for apply in [false, true] {
+            let mut arguments = vec![
+                "bregctl",
+                "history",
+                "erase",
+                "--runtime-config",
+                "/tmp/runtime.yaml",
+                "--request-file",
+                "/tmp/request.json",
+            ];
+            if apply {
+                arguments.push("--apply");
+            }
+            let parsed = Cli::try_parse_from(arguments).expect("history erase parses");
+            let Command::History(args) = parsed.command else {
+                panic!("history command parsed");
+            };
+            let HistoryCommand::Erase(args) = args.command else {
+                panic!("history erase command parsed");
+            };
+            assert_eq!(args.runtime_config, PathBuf::from("/tmp/runtime.yaml"));
+            assert_eq!(args.request_file, PathBuf::from("/tmp/request.json"));
+            assert_eq!(args.apply, apply);
+        }
+        let retired = Cli::try_parse_from([
             "bregctl",
             "history",
             "erase",
@@ -19000,16 +19191,8 @@ mod tests {
             "/tmp/request.json",
             "--acknowledge-irreversible",
         ])
-        .expect("history erase parses");
-        let Command::History(args) = parsed.command else {
-            panic!("history command parsed");
-        };
-        let HistoryCommand::Erase(args) = args.command else {
-            panic!("history erase command parsed");
-        };
-        assert_eq!(args.runtime_config, PathBuf::from("/tmp/runtime.yaml"));
-        assert_eq!(args.request_file, PathBuf::from("/tmp/request.json"));
-        assert!(args.acknowledge_irreversible);
+        .expect_err("retired acknowledgement flag is rejected");
+        assert_eq!(retired.kind(), clap::error::ErrorKind::UnknownArgument);
         assert!(Cli::try_parse_from([
             "bregctl",
             "history",
@@ -19024,60 +19207,150 @@ mod tests {
 
     #[test]
     fn history_erase_success_report_is_value_free() {
-        let report = HistoryEraseSuccessReport {
-            ok: true,
-            command: "history erase",
-            outcome: HistoryErasureLifecycleOutcome {
-                package_revision: "pkg-1".to_owned(),
-                coverage_ready: false,
-                unavailable_after_position: None,
-                affected_commit_count: 1,
-                erased_revision_count: 2,
-                erased_commit_member_count: 1,
-                scrubbed_change_context_count: 1,
-                scrubbed_outbox_payload_count: 1,
-                scrubbed_cached_response_count: 1,
-                scrubbed_ingestion_receipt_count: 1,
-                scrubbed_proposal_target_count: 1,
-                scrubbed_proposal_submission_count: 0,
-                removed_descriptor_count: 0,
-                erased_file_reference_count: 1,
-                kept_file_reference_count: 2,
-                removed_proposal_link_count: 3,
-            },
+        const PREVIEW_NOTICE: &str =
+            "Preview only. Nothing was erased. This erasure cannot be undone. Pass --apply to erase.";
+        let outcome = HistoryErasureLifecycleOutcome {
+            package_revision: "pkg-1".to_owned(),
+            coverage_ready: false,
+            unavailable_after_position: None,
+            affected_commit_count: 1,
+            erased_revision_count: 2,
+            erased_commit_member_count: 1,
+            scrubbed_change_context_count: 1,
+            scrubbed_outbox_payload_count: 1,
+            scrubbed_cached_response_count: 1,
+            scrubbed_ingestion_receipt_count: 1,
+            scrubbed_proposal_target_count: 1,
+            scrubbed_proposal_submission_count: 0,
+            removed_descriptor_count: 0,
+            erased_file_reference_count: 1,
+            kept_file_reference_count: 2,
+            removed_proposal_link_count: 3,
         };
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-
-        assert_eq!(
-            write_history_erase_success(&report, OutputFormat::Json, &mut stdout, &mut stderr),
-            ExitCode::SUCCESS
-        );
-        let rendered = String::from_utf8(stdout).expect("json is utf8");
-        assert!(rendered.contains("\"command\": \"history erase\""));
-        assert!(rendered.contains("\"scrubbedCachedResponseCount\": 1"));
-        assert!(rendered.contains("\"scrubbedIngestionReceiptCount\": 1"));
-        assert!(rendered.contains("\"erasedFileReferenceCount\": 1"));
-        assert!(rendered.contains("\"keptFileReferenceCount\": 2"));
-        assert!(rendered.contains("\"removedProposalLinkCount\": 3"));
-        assert!(!rendered.contains("018feaa0-68f9-4a45-b9e3-58436df07af7"));
-        assert!(!rendered.contains("operator"));
-        assert!(!rendered.contains("reason"));
-        let mut human = Vec::new();
-        assert_eq!(
-            write_history_erase_success(&report, OutputFormat::Human, &mut human, &mut stderr),
-            ExitCode::SUCCESS
-        );
-        let human = String::from_utf8(human).unwrap();
-        for (label, count) in [
+        let expected_json_fields = [
+            ("packageRevision", json!("pkg-1")),
+            ("coverageReady", json!(false)),
+            ("unavailableAfterPosition", Value::Null),
+            ("affectedCommitCount", json!(1)),
+            ("erasedRevisionCount", json!(2)),
+            ("erasedCommitMemberCount", json!(1)),
+            ("scrubbedChangeContextCount", json!(1)),
+            ("scrubbedOutboxPayloadCount", json!(1)),
+            ("scrubbedCachedResponseCount", json!(1)),
+            ("scrubbedIngestionReceiptCount", json!(1)),
+            ("scrubbedProposalTargetCount", json!(1)),
+            ("scrubbedProposalSubmissionCount", json!(0)),
+            ("removedDescriptorCount", json!(0)),
+            ("erasedFileReferenceCount", json!(1)),
+            ("keptFileReferenceCount", json!(2)),
+            ("removedProposalLinkCount", json!(3)),
+        ];
+        let expected_human_pairs = [
+            ("package revision", "pkg-1"),
+            ("coverage ready", "false"),
+            ("unavailable after position", "none"),
+            ("affected commits", "1"),
+            ("erased revisions", "2"),
             ("erased file references", "1"),
             ("kept file references", "2"),
             ("removed Proposal links", "3"),
-        ] {
-            assert!(human
-                .lines()
-                .any(|line| line.contains(label) && line.trim_end().ends_with(count)));
-        }
+            ("erased commit members", "1"),
+            ("scrubbed change contexts", "1"),
+            ("scrubbed outbox payloads", "1"),
+            ("scrubbed cached responses", "1"),
+            ("scrubbed ingestion receipts", "1"),
+            ("scrubbed Proposal targets", "1"),
+            ("scrubbed Proposal submissions", "0"),
+            ("removed descriptors", "0"),
+        ];
+        let forbidden = ["018feaa0-68f9-4a45-b9e3-58436df07af7", "operator", "reason"];
+
+        let [mut preview_json, apply_json] = [false, true].map(|applied| {
+            let report = HistoryEraseSuccessReport {
+                ok: true,
+                command: "history erase",
+                applied,
+                outcome: outcome.clone(),
+            };
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            assert_eq!(
+                write_history_erase_success(&report, OutputFormat::Json, &mut stdout, &mut stderr),
+                ExitCode::SUCCESS
+            );
+            assert!(
+                stderr.is_empty(),
+                "JSON history erase output writes nothing to stderr"
+            );
+            let rendered = String::from_utf8(stdout).expect("json is utf8");
+            for secret in forbidden {
+                assert!(!rendered.contains(secret));
+            }
+            let parsed: Value = serde_json::from_str(&rendered).expect("JSON report");
+            assert_eq!(parsed["ok"], true);
+            assert_eq!(parsed["command"], "history erase");
+            assert_eq!(parsed["status"], "complete");
+            assert_eq!(parsed["apiVersion"], CTL_REPORT_API_VERSION);
+            assert_eq!(parsed["kind"], CTL_REPORT_KIND);
+            assert_eq!(parsed.get("applied"), Some(&json!(applied)));
+            assert_eq!(parsed["diagnostics"], json!([]));
+            for (field, expected) in &expected_json_fields {
+                assert_eq!(parsed.get(*field), Some(expected), "JSON field {field}");
+            }
+
+            let mut human_out = Vec::new();
+            let mut human_err = Vec::new();
+            assert_eq!(
+                write_history_erase_success(
+                    &report,
+                    OutputFormat::Human,
+                    &mut human_out,
+                    &mut human_err,
+                ),
+                ExitCode::SUCCESS
+            );
+            let human = plain(&human_out);
+            let human_err = String::from_utf8(human_err).expect("stderr is utf8");
+            for secret in forbidden {
+                assert!(!human.contains(secret));
+                assert!(!human_err.contains(secret));
+            }
+            let lead = human.lines().next().expect("human output has a lead line");
+            if applied {
+                assert_eq!(lead, "Erased the requested history. 1 commit affected.");
+                assert!(!human.contains("Preview only."));
+                assert!(human_err.is_empty());
+            } else {
+                let lower_lead = lead.to_ascii_lowercase();
+                assert!(
+                    lower_lead.contains("preview") || lower_lead.contains("would "),
+                    "human preview lead must clearly describe a preview: {lead}"
+                );
+                assert!(
+                    !lead.contains("Erased") && !human.contains("Erased the requested history."),
+                    "human preview must not claim erasure occurred: {lead}"
+                );
+                assert!(
+                    !lower_lead.contains("commit affected")
+                        && !lower_lead.contains("commits affected"),
+                    "human preview lead must stay prospective: {lead}"
+                );
+                assert!(!human.contains(PREVIEW_NOTICE));
+                assert_eq!(human_err.lines().last(), Some(PREVIEW_NOTICE));
+            }
+            for (label, count) in expected_human_pairs {
+                assert!(
+                    human
+                        .lines()
+                        .any(|line| line.contains(label) && line.trim_end().ends_with(count)),
+                    "human output missing {label}: {count}\n{human}"
+                );
+            }
+            parsed
+        });
+
+        preview_json["applied"] = json!(true);
+        assert_eq!(preview_json, apply_json);
     }
 
     #[test]
@@ -21352,6 +21625,20 @@ fn operator_maintenance_reports_a_held_migration_lock_as_in_progress() {
                 diagnostic.message
             );
         }
+        if code == "proposal-retention.in-progress" {
+            assert!(
+                !diagnostic.message.contains("dry-run"),
+                "proposal-retention.in-progress omits retired dry-run verb"
+            );
+            assert!(
+                diagnostic.message.contains("proposal-retention erase"),
+                "proposal-retention.in-progress names proposal-retention erase"
+            );
+            assert!(
+                diagnostic.message.to_ascii_lowercase().contains("preview"),
+                "proposal-retention.in-progress describes preview recovery"
+            );
+        }
     }
     let unavailable = evidence_retention_failure(MutationError::Unavailable);
     assert_eq!(
@@ -22232,5 +22519,724 @@ fn external_projection_failures_each_carry_one_code() {
     assert_eq!(
         package.diagnostics[0].artifact,
         DiagnosticArtifact::VerifiedPackage
+    );
+}
+
+#[cfg(test)]
+fn try_parse_external_projection(
+    subcommand: &str,
+    apply: bool,
+) -> Result<ExternalProjectionCommand, clap::Error> {
+    let mut arguments = vec![
+        "bregctl",
+        "external-projection",
+        subcommand,
+        "--runtime-config",
+        "/tmp/runtime.yaml",
+        "--projection",
+        "holdings-indexed",
+    ];
+    if apply {
+        arguments.push("--apply");
+    }
+    let parsed = Cli::try_parse_from(arguments)?;
+    let Command::ExternalProjection(args) = parsed.command else {
+        panic!("expected external-projection command");
+    };
+    Ok(args.command)
+}
+
+#[cfg(test)]
+fn parse_external_projection(subcommand: &str, apply: bool) -> ExternalProjectionCommand {
+    try_parse_external_projection(subcommand, apply).expect("external-projection command parses")
+}
+
+#[cfg(test)]
+#[test]
+fn external_projection_parser_and_dispatch_default_purge_to_preview_and_apply_to_purge() {
+    for (subcommand, apply, runs_purge) in [
+        ("inspect", false, false),
+        ("purge", false, false),
+        ("purge", true, true),
+    ] {
+        let parsed = parse_external_projection(subcommand, apply);
+        assert_eq!(external_projection_runs_purge(&parsed), runs_purge);
+    }
+    let refused =
+        try_parse_external_projection("inspect", true).expect_err("inspect refuses --apply");
+    assert_eq!(refused.kind(), clap::error::ErrorKind::UnknownArgument);
+}
+
+#[cfg(test)]
+#[test]
+fn external_projection_success_formatting_covers_inspect_preview_unbound_and_apply() {
+    const EPOCH: &str = "11111111-1111-1111-1111-111111111111";
+    const PREVIEW_NOTICE: &str = "Preview only. Nothing was erased. Pass --apply to erase.";
+
+    let make_scope = |bound: bool, active: bool, counts: Option<([u64; 2], [u64; 3])>| -> Value {
+        let mut scope = json!({
+            "projection": "holdings-indexed",
+            "epoch": bound.then_some(EPOCH),
+            "active": active,
+            "bindingDigest": bound.then_some("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            "grantDigest": bound.then_some("sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            "cacheTtlSeconds": bound.then_some(60_u64),
+            "packageDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "activationId": "22222222-2222-2222-2222-222222222222"
+        });
+        if let Some(([published, unavailable], [fresh, expired, invalidated])) = counts {
+            let map = scope.as_object_mut().expect("scope is an object");
+            map.insert(
+                "refreshCounts".to_owned(),
+                json!({
+                    "allocated": 0,
+                    "published": published,
+                    "unavailable": unavailable,
+                    "denied": 0,
+                    "incomplete": 0,
+                    "invalid-binding": 0,
+                    "retention-refused": 0
+                }),
+            );
+            map.insert(
+                "snapshotCounts".to_owned(),
+                json!({"fresh": fresh, "expired": expired, "invalidated": invalidated}),
+            );
+        }
+        scope
+    };
+    let render = |command: &ExternalProjectionCommand,
+                  scope: &Value,
+                  format: OutputFormat|
+     -> (ExitCode, String, String) {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit =
+            write_external_projection_success(command, scope, format, &mut stdout, &mut stderr);
+        let stdout = String::from_utf8(stdout).expect("stdout is UTF-8");
+        let stdout = if format.is_json() {
+            stdout
+        } else {
+            anstream::adapter::strip_str(&stdout).to_string()
+        };
+        (
+            exit,
+            stdout,
+            String::from_utf8(stderr).expect("stderr is UTF-8"),
+        )
+    };
+
+    let bound_inspect = make_scope(true, true, Some(([4, 1], [3, 1, 2])));
+    let unbound_inspect = make_scope(false, false, Some(([0, 0], [0, 0, 0])));
+    let purged = make_scope(true, false, None);
+    let default_posture = registry_cli_report::declared_from(None, None).expect("default posture");
+
+    for (subcommand, apply, scope, posture, lead, epoch, counts, notice) in [
+        (
+            "inspect",
+            false,
+            &bound_inspect,
+            None,
+            "External projection scope.\n",
+            EPOCH,
+            Some(["3", "1", "2"]),
+            None,
+        ),
+        (
+            "purge",
+            false,
+            &bound_inspect,
+            None,
+            "External projection purge preview.\n",
+            EPOCH,
+            Some(["3", "1", "2"]),
+            Some(PREVIEW_NOTICE),
+        ),
+        (
+            "purge",
+            false,
+            &unbound_inspect,
+            None,
+            "External projection purge preview.\n",
+            "none",
+            Some(["0", "0", "0"]),
+            Some(PREVIEW_NOTICE),
+        ),
+        (
+            "purge",
+            true,
+            &purged,
+            Some("production"),
+            "Purged the external projection scope and its cached rows.\n",
+            EPOCH,
+            None,
+            None,
+        ),
+    ] {
+        let parsed = parse_external_projection(subcommand, apply);
+        let json_format = if posture.is_some() {
+            OutputFormat::JsonWithPosture(default_posture)
+        } else {
+            OutputFormat::Json
+        };
+        let (exit, stdout, stderr) = render(&parsed, scope, json_format);
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(stderr.is_empty());
+        let report: Value = serde_json::from_str(&stdout).expect("JSON report");
+        assert_eq!(report["ok"], true);
+        assert_eq!(
+            report["command"],
+            format!("external-projection {subcommand}")
+        );
+        assert_eq!(report["status"], "complete");
+        match (subcommand == "purge").then_some(apply) {
+            Some(expected) => assert_eq!(report["applied"], expected),
+            None => assert!(report.get("applied").is_none()),
+        }
+        assert_eq!(report["scope"], *scope);
+        if let Some(expected_posture) = posture {
+            assert_eq!(report["posture"]["value"], expected_posture);
+        }
+        assert_eq!(report["diagnostics"], json!([]));
+
+        let (exit, stdout, stderr) = render(&parsed, scope, OutputFormat::Human);
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(stdout.starts_with(lead));
+        assert!(stdout.contains("holdings-indexed"));
+        assert!(stdout.contains(epoch));
+        match counts {
+            Some([fresh, expired, invalidated]) => {
+                for (label, expected) in [
+                    ("fresh snapshots", fresh),
+                    ("expired snapshots", expired),
+                    ("invalidated snapshots", invalidated),
+                ] {
+                    assert!(stdout
+                        .lines()
+                        .any(|line| line.contains(label) && line.trim_end().ends_with(expected)));
+                }
+            }
+            None => assert!(!stdout.contains("fresh snapshots")),
+        }
+        match notice {
+            Some(expected_notice) => {
+                assert!(!stdout.contains("Purged"));
+                assert!(!stdout.contains("Erased"));
+                assert_eq!(stderr.lines().last(), Some(expected_notice));
+            }
+            None => assert!(stderr.is_empty()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn external_projection_success_formatting_does_not_swallow_output_errors() {
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+        }
+    }
+
+    let scope = json!({
+        "projection": "holdings-indexed",
+        "epoch": null,
+        "active": false,
+        "cacheTtlSeconds": null,
+        "snapshotCounts": {"fresh": 0, "expired": 0, "invalidated": 0}
+    });
+
+    for (subcommand, apply) in [("inspect", false), ("purge", false), ("purge", true)] {
+        let command = parse_external_projection(subcommand, apply);
+        for format in [OutputFormat::Human, OutputFormat::Json] {
+            let mut stderr = Vec::new();
+            let exit = write_external_projection_success(
+                &command,
+                &scope,
+                format,
+                &mut FailingWriter,
+                &mut stderr,
+            );
+            assert_eq!(exit, ExitCode::from(OPERATIONAL_FAILURE_EXIT));
+            let stderr = String::from_utf8(stderr).expect("stderr is UTF-8");
+            assert!(stderr.contains("output could not be written"));
+            assert!(!stderr.contains("Preview only."));
+        }
+    }
+
+    let preview = parse_external_projection("purge", false);
+    let mut stdout = Vec::new();
+    let exit = write_external_projection_success(
+        &preview,
+        &scope,
+        OutputFormat::Human,
+        &mut stdout,
+        &mut FailingWriter,
+    );
+    assert_eq!(exit, ExitCode::from(OPERATIONAL_FAILURE_EXIT));
+}
+
+#[cfg(test)]
+mod proposal_retention_report_tests {
+    use super::*;
+
+    const ACTION_ID: &str = "review-entry";
+    const PROPOSAL_ID: &str = "00000000-0000-4000-8000-000000000001";
+    const PREVIEW_NOTICE: &str =
+        "Preview only. Nothing was erased. This erasure cannot be undone. Pass --apply to erase.";
+    const ADVISORY_CODE: &str = "runtime.posture.advisory";
+    const ADVISORY_MESSAGE: &str = "runtime posture advisory";
+
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+        }
+    }
+
+    fn sample_erasure() -> registry_breg::proposal_retention::ProposalDetailErasure {
+        registry_breg::proposal_retention::ProposalDetailErasure {
+            proposal_snapshots: 1,
+            target_snapshots: 2,
+            review_submission_requests: 3,
+            review_accepted_bindings: 4,
+            review_result_payloads: 5,
+            application_reasons: 6,
+            idempotency_results: 7,
+            draft_inputs: 8,
+            attachment_references: 9,
+            review_asks: 10,
+            review_answers: 11,
+            review_answer_files: 12,
+            messages: 13,
+            form_entries: 14,
+            review_answer_form_entries: 15,
+        }
+    }
+
+    fn sample_diagnostics(include: bool) -> Vec<ToolDiagnostic> {
+        if !include {
+            return Vec::new();
+        }
+        vec![ToolDiagnostic {
+            severity: DiagnosticSeverity::Finding,
+            code: ADVISORY_CODE.to_owned(),
+            artifact: DiagnosticArtifact::RuntimeConfiguration,
+            path: "posture".to_owned(),
+            message: ADVISORY_MESSAGE.to_owned(),
+            suggested_action: SuggestedAction::RuntimeRecovery("review-posture".to_owned()),
+            source: None,
+            related: Vec::new(),
+        }]
+    }
+
+    fn preview_report(
+        proposal_state: &str,
+        retention_mode: &'static str,
+        pinned: bool,
+        eligible_for_erasure: bool,
+        with_diagnostic: bool,
+    ) -> ProposalRetentionDryRunSuccessReport {
+        ProposalRetentionDryRunSuccessReport {
+            ok: true,
+            command: "proposal-retention erase",
+            applied: false,
+            outcome: ProposalRetentionDryRunOutcome {
+                dry_run: registry_breg::proposal_retention::ProposalRetentionDryRun {
+                    action_id: ACTION_ID.to_owned(),
+                    proposal_id: PROPOSAL_ID.to_owned(),
+                    submission_version: 2,
+                    proposal_state: proposal_state.to_owned(),
+                    retention_mode,
+                    pinned,
+                    eligible_for_erasure,
+                    detail_erased: false,
+                    erasure: sample_erasure(),
+                },
+                diagnostics: sample_diagnostics(with_diagnostic),
+            },
+        }
+    }
+
+    fn apply_report(with_diagnostic: bool) -> ProposalRetentionEraseSuccessReport {
+        ProposalRetentionEraseSuccessReport {
+            ok: true,
+            command: "proposal-retention erase",
+            applied: true,
+            outcome: ProposalRetentionEraseOutcome {
+                erase: registry_breg::proposal_retention::ProposalRetentionErase {
+                    action_id: ACTION_ID.to_owned(),
+                    proposal_id: PROPOSAL_ID.to_owned(),
+                    submission_version: 2,
+                    proposal_state: "applied".to_owned(),
+                    retention_mode: "operator-erase",
+                    erasure: sample_erasure(),
+                    pending_external_deletions: 3,
+                    external_deletion_tombstones: 5,
+                },
+                diagnostics: sample_diagnostics(with_diagnostic),
+            },
+        }
+    }
+
+    fn render_report_output(
+        format: OutputFormat,
+        write: impl FnOnce(OutputFormat, &mut dyn Write, &mut dyn Write) -> ExitCode,
+    ) -> (ExitCode, String, String) {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = write(format, &mut stdout, &mut stderr);
+        let stdout = String::from_utf8(stdout).expect("stdout is UTF-8");
+        let stdout = if format.is_json() {
+            stdout
+        } else {
+            anstream::adapter::strip_str(&stdout).to_string()
+        };
+        (
+            exit,
+            stdout,
+            String::from_utf8(stderr).expect("stderr is UTF-8"),
+        )
+    }
+
+    fn assert_common_json(
+        write: impl FnOnce(OutputFormat, &mut dyn Write, &mut dyn Write) -> ExitCode,
+        applied: bool,
+        proposal_state: &str,
+        retention_mode: &str,
+        with_posture: bool,
+        with_diagnostic: bool,
+    ) -> Value {
+        let format = if with_posture {
+            OutputFormat::JsonWithPosture(
+                registry_cli_report::declared_from(None, None).expect("default posture"),
+            )
+        } else {
+            OutputFormat::Json
+        };
+        let (exit, stdout, stderr) = render_report_output(format, write);
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(stderr.is_empty());
+        let parsed: Value = serde_json::from_str(&stdout).expect("JSON report");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["command"], "proposal-retention erase");
+        assert_eq!(parsed["status"], "complete");
+        assert_eq!(parsed["applied"], applied);
+        assert_eq!(parsed["actionId"], ACTION_ID);
+        assert_eq!(parsed["proposalId"], PROPOSAL_ID);
+        assert_eq!(parsed["submissionVersion"], 2);
+        assert_eq!(parsed["proposalState"], proposal_state);
+        assert_eq!(parsed["retentionMode"], retention_mode);
+        assert_eq!(
+            parsed["erasure"],
+            serde_json::to_value(sample_erasure()).expect("erasure value")
+        );
+        if with_posture {
+            assert_eq!(parsed["posture"]["value"], "production");
+        }
+        assert_eq!(
+            parsed["diagnostics"],
+            serde_json::to_value(sample_diagnostics(with_diagnostic)).expect("diagnostics value")
+        );
+        parsed
+    }
+
+    fn assert_common_human(
+        write: impl FnOnce(OutputFormat, &mut dyn Write, &mut dyn Write) -> ExitCode,
+        expected_lead: &str,
+        retention_mode: &str,
+        with_diagnostic: bool,
+        expected_notice: Option<&str>,
+    ) -> String {
+        let expected_erasure = serde_json::to_string(&sample_erasure()).expect("erasure JSON");
+        let (exit, stdout, stderr) = render_report_output(OutputFormat::Human, write);
+        assert_eq!(exit, ExitCode::SUCCESS);
+        assert!(stdout.starts_with(expected_lead));
+        assert!(stdout.contains(ACTION_ID));
+        assert!(stdout.contains(PROPOSAL_ID));
+        assert!(stdout.contains(retention_mode));
+        assert!(stdout.contains(&expected_erasure));
+        assert!(stdout
+            .lines()
+            .any(|line| line.contains("submission version") && line.trim_end().ends_with('2')));
+        if with_diagnostic {
+            assert!(stdout.contains(ADVISORY_CODE));
+            assert!(stdout.contains(ADVISORY_MESSAGE));
+        }
+        match expected_notice {
+            Some(notice) => {
+                assert!(!stdout.contains("Erased the retained Proposal."));
+                assert_eq!(stderr.lines().last(), Some(notice));
+            }
+            None => {
+                assert!(!stdout.contains("Preview only."));
+                assert!(stderr.is_empty());
+            }
+        }
+        stdout
+    }
+
+    fn assert_stdout_write_failure(
+        write: impl Fn(OutputFormat, &mut dyn Write, &mut dyn Write) -> ExitCode,
+    ) {
+        for format in [OutputFormat::Human, OutputFormat::Json] {
+            let mut stderr = Vec::new();
+            let exit = write(format, &mut FailingWriter, &mut stderr);
+            assert_eq!(exit, ExitCode::from(OPERATIONAL_FAILURE_EXIT));
+            let stderr = String::from_utf8(stderr).expect("stderr is UTF-8");
+            assert!(stderr.contains("output could not be written"));
+            assert!(!stderr.contains("Preview only."));
+        }
+    }
+
+    #[test]
+    fn proposal_retention_erase_report_formatting_covers_preview_and_apply() {
+        for (proposal_state, retention_mode, pinned, eligible, with_posture, with_diagnostic) in [
+            ("applied", "operator-erase", false, true, false, false),
+            ("submitted", "operator-erase", true, false, false, false),
+            ("applied", "retain", false, false, true, false),
+            ("applied", "operator-erase", false, true, false, true),
+        ] {
+            let report = preview_report(
+                proposal_state,
+                retention_mode,
+                pinned,
+                eligible,
+                with_diagnostic,
+            );
+            let parsed = assert_common_json(
+                |format, out, err| {
+                    write_proposal_retention_dry_run_success(&report, format, out, err)
+                },
+                false,
+                proposal_state,
+                retention_mode,
+                with_posture,
+                with_diagnostic,
+            );
+            assert_eq!(parsed["pinned"], pinned);
+            assert_eq!(parsed["eligibleForErasure"], eligible);
+            assert_eq!(parsed["detailErased"], false);
+            assert!(parsed.get("pendingExternalDeletions").is_none());
+            assert!(parsed.get("externalDeletionTombstones").is_none());
+
+            let expected_lead = if eligible {
+                "Previewed the erasure. The request is eligible for erasure. Nothing was erased.\n"
+            } else {
+                "Previewed the erasure. The request is not eligible for erasure. Nothing was erased.\n"
+            };
+            let stdout = assert_common_human(
+                |format, out, err| {
+                    write_proposal_retention_dry_run_success(&report, format, out, err)
+                },
+                expected_lead,
+                retention_mode,
+                with_diagnostic,
+                Some(PREVIEW_NOTICE),
+            );
+            for (label, value) in [
+                ("pinned", if pinned { "true" } else { "false" }),
+                (
+                    "eligible for erasure",
+                    if eligible { "true" } else { "false" },
+                ),
+            ] {
+                assert!(stdout
+                    .lines()
+                    .any(|line| line.contains(label) && line.trim_end().ends_with(value)));
+            }
+            for forbidden in [
+                "pendingExternalDeletions",
+                "externalDeletionTombstones",
+                "pending external deletions",
+                "external deletion tombstones",
+            ] {
+                assert!(!stdout.contains(forbidden));
+            }
+        }
+
+        for (with_posture, with_diagnostic) in [(true, false), (false, true)] {
+            let report = apply_report(with_diagnostic);
+            let parsed = assert_common_json(
+                |format, out, err| {
+                    write_proposal_retention_erase_success(&report, format, out, err)
+                },
+                true,
+                "applied",
+                "operator-erase",
+                with_posture,
+                with_diagnostic,
+            );
+            assert_eq!(parsed["pendingExternalDeletions"], 3);
+            assert_eq!(parsed["externalDeletionTombstones"], 5);
+            assert!(parsed.get("pinned").is_none());
+            assert!(parsed.get("eligibleForErasure").is_none());
+            assert!(parsed.get("detailErased").is_none());
+
+            let stdout = assert_common_human(
+                |format, out, err| {
+                    write_proposal_retention_erase_success(&report, format, out, err)
+                },
+                "Erased the retained Proposal.\n",
+                "operator-erase",
+                with_diagnostic,
+                None,
+            );
+            for (label, value) in [
+                ("pending external deletions", "3"),
+                ("external deletion tombstones", "5"),
+            ] {
+                assert!(stdout
+                    .lines()
+                    .any(|line| line.contains(label) && line.trim_end().ends_with(value)));
+            }
+        }
+    }
+
+    #[test]
+    fn proposal_retention_erase_report_formatting_does_not_swallow_output_errors() {
+        let preview = preview_report("applied", "operator-erase", false, true, false);
+        let apply = apply_report(false);
+
+        assert_stdout_write_failure(|format, out, err| {
+            write_proposal_retention_dry_run_success(&preview, format, out, err)
+        });
+        assert_stdout_write_failure(|format, out, err| {
+            write_proposal_retention_erase_success(&apply, format, out, err)
+        });
+
+        let mut stdout = Vec::new();
+        let exit = write_proposal_retention_dry_run_success(
+            &preview,
+            OutputFormat::Human,
+            &mut stdout,
+            &mut FailingWriter,
+        );
+        assert_eq!(exit, ExitCode::from(OPERATIONAL_FAILURE_EXIT));
+    }
+
+    #[test]
+    fn proposal_retention_erase_failures_preserve_existing_diagnostics() {
+        let cases = [
+            (
+                ProposalRetentionCliError::Operator,
+                "proposal-retention.operation.refused",
+                "proposalRetention",
+                DiagnosticArtifact::ProposalRetentionOperation,
+                SuggestedAction::VerifyProposalRetentionOperation,
+            ),
+            (
+                ProposalRetentionCliError::ActiveDetailPinned,
+                "proposal-retention.detail.pinned",
+                "proposalRetention",
+                DiagnosticArtifact::ProposalRetentionOperation,
+                SuggestedAction::VerifyProposalRetentionOperation,
+            ),
+            (
+                ProposalRetentionCliError::RetainMode,
+                "proposal-retention.mode.retain",
+                "proposalRetention",
+                DiagnosticArtifact::ProposalRetentionOperation,
+                SuggestedAction::VerifyProposalRetentionOperation,
+            ),
+            (
+                ProposalRetentionCliError::ErasureUnaudited,
+                "proposal-retention.erasure.unaudited",
+                "proposalRetention",
+                DiagnosticArtifact::ProposalRetentionOperation,
+                SuggestedAction::VerifyProposalRetentionOperation,
+            ),
+            (
+                ProposalRetentionCliError::AttachmentStorageBindingMismatch,
+                "proposal-retention.attachment-storage.binding-mismatch",
+                "proposalRetention",
+                DiagnosticArtifact::ProposalRetentionOperation,
+                SuggestedAction::VerifyProposalRetentionOperation,
+            ),
+            (
+                ProposalRetentionCliError::MigrationLockHeld,
+                "proposal-retention.in-progress",
+                "database",
+                DiagnosticArtifact::DatabaseMigration,
+                SuggestedAction::RetryAfterMigrationLockReleases,
+            ),
+        ];
+        let mut codes = BTreeSet::new();
+        for (error, code, path, artifact, action) in cases {
+            let report = proposal_retention_failure("proposal-retention erase", error);
+            assert!(!report.ok);
+            assert_eq!(report.command, "proposal-retention erase");
+            let [diagnostic] = report.diagnostics.as_slice() else {
+                panic!("expected one proposal-retention diagnostic");
+            };
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(diagnostic.path, path);
+            assert_eq!(diagnostic.artifact, artifact);
+            assert_eq!(diagnostic.suggested_action, action);
+            assert!(codes.insert(code));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn format_unreadable_lookup_selector_note_refuses_missing_required_fields_instead_of_fabricating_defaults(
+) {
+    let base = serde_json::json!({
+        "recordType": "entry",
+        "profile": "reader",
+        "selector": "by-code",
+        "lookupIndex": 1,
+        "valueOrigin": "request",
+        "unreadableFields": ["code"],
+        "source": {
+            "file": "registry.yaml",
+            "pointer": "/accessProfiles/reader/permissions/records/0/lookups/1"
+        }
+    });
+    assert!(format_unreadable_lookup_selector_note(&base)
+        .contains("registry.yaml /accessProfiles/reader/permissions/records/0/lookups/1"));
+    let mut without_source = base.clone();
+    without_source.as_object_mut().unwrap().remove("source");
+    assert!(!format_unreadable_lookup_selector_note(&without_source).contains("registry.yaml"));
+
+    for key in [
+        "recordType",
+        "profile",
+        "selector",
+        "lookupIndex",
+        "valueOrigin",
+        "unreadableFields",
+    ] {
+        let mut missing = base.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(
+            std::panic::catch_unwind(|| format_unreadable_lookup_selector_note(&missing)).is_err(),
+            "missing required `{key}` must fail loudly rather than fabricating defaults"
+        );
+    }
+
+    let mut empty_fields = base.clone();
+    empty_fields["unreadableFields"] = serde_json::json!([]);
+    assert!(
+        std::panic::catch_unwind(|| format_unreadable_lookup_selector_note(&empty_fields)).is_err(),
+        "empty unreadableFields must fail loudly"
+    );
+
+    let mut malformed_source = base;
+    malformed_source["source"] = serde_json::json!({"file": "registry.yaml"});
+    assert!(
+        std::panic::catch_unwind(|| format_unreadable_lookup_selector_note(&malformed_source))
+            .is_err(),
+        "partial source must fail loudly rather than silently dropping source"
     );
 }

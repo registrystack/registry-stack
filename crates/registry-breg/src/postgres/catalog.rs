@@ -48,17 +48,14 @@ const FUNCTION_OWNER_PRIVILEGES: &[&str] = &["EXECUTE"];
 // library's own, and the runtime privileges on each stay Base Registry
 // Engine's decision.
 const DELIVERY_TABLE_PRIVILEGES: &[(&str, &[&str])] = &[
-    (
-        "registry_internal.registry_outbox",
-        &["DELETE", "INSERT", "SELECT"],
-    ),
+    ("registry_internal.registry_outbox", &["INSERT", "SELECT"]),
     (
         "registry_internal.registry_webhook_deliveries",
-        &["DELETE", "INSERT", "SELECT"],
+        &["INSERT", "SELECT"],
     ),
     (
         "registry_internal.registry_webhook_delivery_state",
-        &["DELETE", "INSERT", "SELECT", "UPDATE"],
+        &["INSERT", "SELECT", "UPDATE"],
     ),
 ];
 const DELIVERY_SEQUENCE: &str = "registry_internal.registry_outbox_outbox_id_seq";
@@ -419,6 +416,11 @@ impl ExpectedManagedCatalog {
             Some("EXECUTE"),
             None,
         );
+        catalog.function(
+            super::hook_retention::HOOK_RETENTION_FUNCTION,
+            Some("EXECUTE"),
+            None,
+        );
         if registry.ddl().requires_spatial_bbox() {
             catalog.grant_schema_spatial_bbox("registry_data");
             catalog.grant_schema_spatial_bbox("registry_context");
@@ -763,6 +765,33 @@ impl ExpectedManagedCatalog {
                         | "registry_internal.registry_proposal_review_ask_form_entries"
                 ))
         });
+        self
+    }
+
+    /// The v0.59 engine inventory paired with the same archived Registry
+    /// model: omits the hook-retention function and restores runtime `DELETE`
+    /// on the three delivery tables.
+    pub(crate) fn v059_predecessor(mut self) -> Self {
+        self.objects.retain(|object| {
+            !(object.kind == ManagedObjectKind::Function
+                && object.name == super::hook_retention::HOOK_RETENTION_FUNCTION)
+        });
+        for (name, _) in DELIVERY_TABLE_PRIVILEGES {
+            let Some(existing) = self
+                .objects
+                .iter()
+                .find(|object| object.kind == ManagedObjectKind::Table && object.name == *name)
+                .cloned()
+            else {
+                continue;
+            };
+            let mut object = self
+                .objects
+                .take(&existing)
+                .expect("delivery table object from exact catalog is removable");
+            object.runtime_privileges.insert("DELETE".to_owned());
+            self.objects.insert(object);
+        }
         self
     }
 
@@ -1702,6 +1731,16 @@ async fn verify_closed_ambient_catalog(
                                AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
                                AND p.proconfig = ARRAY['search_path=pg_catalog, registry_internal'])
                            OR (n.nspname = 'registry_internal'
+                               AND p.proname = 'prune_terminal_hook_deliveries'
+                               AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'integer, integer'
+                               AND p.prorettype = 'bigint'::regtype
+                               AND NOT p.proretset AND p.prosecdef
+                               AND p.provolatile = 'v'
+                               AND p.prokind = 'f'
+                               AND NOT p.proisstrict AND NOT p.proleakproof
+                               AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+                               AND p.proconfig = ARRAY['search_path=pg_catalog, registry_internal'])
+                           OR (n.nspname = 'registry_internal'
                                AND p.proname = 'withdraw_statistical_release'
                                AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'text, text, bigint, text'
                                AND p.prorettype = 'boolean'::regtype
@@ -2568,6 +2607,211 @@ mod tests {
                 inventoried.contains(&object.as_str()),
                 "the managed catalog does not inventory the delivery object {object}"
             );
+        }
+    }
+
+    fn minimal_compiled_registry() -> CompiledRegistry {
+        let project = crate::contract::parse_project_json(
+            br#"{
+              "apiVersion":"id.registrystack.org/formats/breg/project/v1",
+              "kind":"BRegProject",
+              "project":{"id":"catalog-hook-inventory","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
+              "datasets":{"test-dataset": {}},
+              "recordTypes":{"entry": {"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable",
+                "fields":[{"id":"label","type":"string","maximumLength":64,"required":true,"classification":"internal"}]
+              }},
+              "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{"recordType":"entry","operations":["get"],"readableFields":["label"],"rowBoundaries":"unrestricted"}]}}}
+            }"#,
+        )
+        .expect("minimal catalog fixture parses");
+        crate::compiler::compile_project(&project, &[], crate::compiler::CompileProfile::Authoring)
+            .expect("minimal catalog fixture compiles")
+    }
+
+    #[test]
+    fn compiled_inventory_lists_hook_retention_function_with_runtime_execute() {
+        let registry = minimal_compiled_registry();
+        let catalog = ExpectedManagedCatalog::compiled(&registry);
+        let expected_name = "registry_internal.prune_terminal_hook_deliveries(integer, integer)";
+        let function = catalog
+            .objects
+            .iter()
+            .find(|object| {
+                object.kind == ManagedObjectKind::Function && object.name == expected_name
+            })
+            .unwrap_or_else(|| panic!("compiled catalog must inventory {expected_name}"));
+        assert_eq!(function.owner, DdlObjectOwner::Migration);
+        assert_eq!(
+            function.runtime_privileges,
+            BTreeSet::from(["EXECUTE".to_owned()])
+        );
+        assert!(function.spatial_bbox_privileges.is_empty());
+        assert_eq!(function.row_security, None);
+    }
+
+    #[test]
+    fn compiled_inventory_narrows_hook_delivery_table_acls_without_delete() {
+        let registry = minimal_compiled_registry();
+        let catalog = ExpectedManagedCatalog::compiled(&registry);
+        for (table, expected_privileges) in [
+            (
+                "registry_internal.registry_outbox",
+                &["INSERT", "SELECT"][..],
+            ),
+            (
+                "registry_internal.registry_webhook_deliveries",
+                &["INSERT", "SELECT"][..],
+            ),
+            (
+                "registry_internal.registry_webhook_delivery_state",
+                &["INSERT", "SELECT", "UPDATE"][..],
+            ),
+        ] {
+            let object = catalog
+                .objects
+                .iter()
+                .find(|object| object.kind == ManagedObjectKind::Table && object.name == table)
+                .unwrap_or_else(|| panic!("compiled catalog must inventory {table}"));
+            assert_eq!(object.owner, DdlObjectOwner::Migration);
+            assert!(
+                !object.runtime_privileges.contains("DELETE"),
+                "{table} must not grant runtime DELETE"
+            );
+            let expected: BTreeSet<String> = expected_privileges
+                .iter()
+                .map(|privilege| (*privilege).to_owned())
+                .collect();
+            assert_eq!(
+                object.runtime_privileges, expected,
+                "{table} runtime table privileges must match narrowed hook ACL"
+            );
+            assert!(object.spatial_bbox_privileges.is_empty());
+            assert_eq!(object.row_security, Some((false, false)));
+        }
+        let outbox_column_privileges: Vec<_> = catalog
+            .column_privileges
+            .iter()
+            .filter(|grant| grant.table == "registry_internal.registry_outbox")
+            .collect();
+        assert_eq!(
+            outbox_column_privileges,
+            [&ManagedColumnPrivilege {
+                table: "registry_internal.registry_outbox".to_owned(),
+                column: "payload".to_owned(),
+                grantee: "runtime".to_owned(),
+                privilege: "UPDATE".to_owned(),
+                grantable: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn v059_predecessor_inventory_differs_only_by_hook_function_and_delivery_deletes() {
+        let registry = minimal_compiled_registry();
+        let compiled = ExpectedManagedCatalog::compiled(&registry);
+        let predecessor = compiled.clone().v059_predecessor();
+        assert_ne!(predecessor, compiled);
+        assert!(
+            !compiled.column_privileges.is_empty(),
+            "minimal compiled catalog must cover column privileges"
+        );
+        assert!(
+            !compiled.policies.is_empty(),
+            "minimal compiled catalog must cover row-level policies"
+        );
+
+        let hook_function_name =
+            "registry_internal.prune_terminal_hook_deliveries(integer, integer)";
+        let delivery_tables = BTreeSet::from([
+            "registry_internal.registry_outbox",
+            "registry_internal.registry_webhook_deliveries",
+            "registry_internal.registry_webhook_delivery_state",
+        ]);
+
+        // Every column privilege and row-level policy remains identical across
+        // the whole catalog.
+        assert_eq!(predecessor.column_privileges, compiled.column_privileges);
+        assert_eq!(predecessor.policies, compiled.policies);
+
+        // Derive the exact v0.59 catalog from compiled(): drop only the hook
+        // retention function and restore runtime DELETE only on the three
+        // delivery tables, keeping every other object, owner, ACL, spatial
+        // privilege set, and row-security setting identical.
+        let mut removed_functions = 0usize;
+        let mut restored_tables = BTreeSet::new();
+        let mut expected_objects = BTreeSet::new();
+        for object in &compiled.objects {
+            if object.kind == ManagedObjectKind::Function && object.name == hook_function_name {
+                removed_functions += 1;
+                continue;
+            }
+            let mut expected = object.clone();
+            if expected.kind == ManagedObjectKind::Table
+                && delivery_tables.contains(expected.name.as_str())
+            {
+                assert!(
+                    expected.runtime_privileges.insert("DELETE".to_owned()),
+                    "compiled inventory must not already grant runtime DELETE on {}",
+                    expected.name
+                );
+                restored_tables.insert(expected.name.clone());
+            }
+            expected_objects.insert(expected);
+        }
+        assert_eq!(
+            removed_functions, 1,
+            "compiled inventory must list the hook retention function once"
+        );
+        let expected_tables: BTreeSet<String> = delivery_tables
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        assert_eq!(
+            restored_tables, expected_tables,
+            "compiled inventory must list all three hook delivery tables"
+        );
+
+        let expected_predecessor = ExpectedManagedCatalog {
+            objects: expected_objects,
+            column_privileges: compiled.column_privileges.clone(),
+            policies: compiled.policies.clone(),
+        };
+        assert_eq!(predecessor, expected_predecessor);
+
+        assert_eq!(predecessor.objects.len() + 1, compiled.objects.len());
+        assert!(
+            !predecessor.objects.iter().any(|object| {
+                object.kind == ManagedObjectKind::Function && object.name == hook_function_name
+            }),
+            "v0.59 predecessor inventory must omit {hook_function_name}"
+        );
+        for (table, expected_privileges) in [
+            (
+                "registry_internal.registry_outbox",
+                &["DELETE", "INSERT", "SELECT"][..],
+            ),
+            (
+                "registry_internal.registry_webhook_deliveries",
+                &["DELETE", "INSERT", "SELECT"][..],
+            ),
+            (
+                "registry_internal.registry_webhook_delivery_state",
+                &["DELETE", "INSERT", "SELECT", "UPDATE"][..],
+            ),
+        ] {
+            let object = predecessor
+                .objects
+                .iter()
+                .find(|object| object.kind == ManagedObjectKind::Table && object.name == table)
+                .unwrap_or_else(|| panic!("v0.59 predecessor inventory must include {table}"));
+            let expected: BTreeSet<String> = expected_privileges
+                .iter()
+                .map(|privilege| (*privilege).to_owned())
+                .collect();
+            assert_eq!(object.owner, DdlObjectOwner::Migration);
+            assert_eq!(object.runtime_privileges, expected);
+            assert!(object.spatial_bbox_privileges.is_empty());
+            assert_eq!(object.row_security, Some((false, false)));
         }
     }
 }

@@ -2345,3 +2345,54 @@ fn historical_formats_requiring_a_fresh_baseline_stay_separate_from_unmarked_v1_
         }
     }
 }
+
+#[test]
+fn predates_hook_retention_function_stops_at_v0600() {
+    let parent = tempfile::tempdir().unwrap();
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+
+    for release in ["0.58.0", "0.59.0", "0.59.1"] {
+        let root = package_sealed_by(parent.path(), release, |_| {});
+        let predecessor = load_predecessor_package(&root, &context)
+            .expect("pre-v0.60.0 predecessor package loads");
+        assert_eq!(predecessor.compiler_release(), Some(release));
+        assert!(
+            predecessor.predates_hook_retention_function(),
+            "v{release} must select the v0.59 predecessor catalog"
+        );
+    }
+
+    let root = package_sealed_by(parent.path(), "0.60.0", |_| {});
+    let mut v060 =
+        load_predecessor_package(&root, &context).expect("v0.60.0 package loads as a predecessor");
+    assert_eq!(v060.compiler_release(), Some("0.60.0"));
+    assert_eq!(
+        validate_predecessor_compiler_release(&v060.manifest.compiler, "0.60.1"),
+        Ok(()),
+        "a v0.60.0 seal is a valid predecessor for a later patch release"
+    );
+    assert!(
+        sealed_by_an_earlier_release(&v060.manifest.compiler, "0.60.1"),
+        "a later patch release crosses compiler releases relative to v0.60.0"
+    );
+    assert!(
+        !v060.predates_hook_retention_function(),
+        "a v0.60.0 seal must keep the strict catalog even when read by a later patch"
+    );
+
+    v060.manifest.compiler.release = None;
+    assert!(
+        v060.predates_hook_retention_function(),
+        "an unmarked historical seal predates v0.60.0"
+    );
+
+    for release in ["0.60.1", "0.61.0", "1.0.0", "0.60"] {
+        v060.manifest.compiler.release = Some(release.to_owned());
+        assert!(
+            !v060.predates_hook_retention_function(),
+            "v{release} must not select the v0.59 predecessor catalog"
+        );
+    }
+}

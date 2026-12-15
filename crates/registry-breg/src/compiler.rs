@@ -375,7 +375,7 @@ fn compile_with_source_rules(
         &project.project.id,
         &sources,
         &project.access_profiles,
-        &origins.hook_paths,
+        &origins,
         profile,
         source_rules,
         &mut diagnostics,
@@ -3558,6 +3558,25 @@ type DerivedOriginMap = BTreeMap<(String, String), Option<String>>;
 type HookOriginMap = BTreeMap<(String, String), Option<String>>;
 /// Exact authored path of each collected hook, including module extensions.
 type HookPathMap = BTreeMap<(String, String), String>;
+/// Where an entity-attached access profile was authored before project
+/// `accessProfiles` expansion. Grants absent from this map came from top-level
+/// project `accessProfiles`.
+enum AccessProfileOrigin {
+    ProjectInline,
+    ModuleRecordType(String),
+    ModuleExtension(String),
+}
+
+impl AccessProfileOrigin {
+    fn module(&self) -> Option<&str> {
+        match self {
+            Self::ProjectInline => None,
+            Self::ModuleRecordType(module) | Self::ModuleExtension(module) => Some(module),
+        }
+    }
+}
+
+type AccessProfileOriginMap = BTreeMap<(String, String), AccessProfileOrigin>;
 /// Which module contributed one id-keyed member of an entity, by
 /// `(entity id, member id)`.
 type EntityMemberOriginMap = BTreeMap<(String, String), Option<String>>;
@@ -3580,7 +3599,7 @@ struct CollectedOrigins {
     constraints: EntityMemberOriginMap,
     derived: DerivedOriginMap,
     indexes: EntityMemberOriginMap,
-    access_profiles: EntityMemberOriginMap,
+    access_profiles: AccessProfileOriginMap,
     selector_profiles: EntityMemberOriginMap,
     timers: EntityMemberOriginMap,
     read_paths: EntityMemberOriginMap,
@@ -3675,9 +3694,13 @@ fn insert_entity(
             .insert((entity.id.clone(), index.id.clone()), module.clone());
     }
     for access in &entity.access_profiles {
+        let origin = match module.as_ref() {
+            Some(module) => AccessProfileOrigin::ModuleRecordType(module.clone()),
+            None => AccessProfileOrigin::ProjectInline,
+        };
         origins
             .access_profiles
-            .insert((entity.id.clone(), access.id.clone()), module.clone());
+            .insert((entity.id.clone(), access.id.clone()), origin);
     }
     for selector in &entity.selector_profiles {
         origins
@@ -3921,9 +3944,13 @@ fn merge_extension(
         errors,
     );
     for access in entity.access_profiles.iter().skip(existing_access_profiles) {
+        let origin = match module.as_ref() {
+            Some(module) => AccessProfileOrigin::ModuleExtension(module.clone()),
+            None => AccessProfileOrigin::ProjectInline,
+        };
         origins
             .access_profiles
-            .insert((entity.id.clone(), access.id.clone()), module.clone());
+            .insert((entity.id.clone(), access.id.clone()), origin);
     }
     let existing_hooks = entity.hooks.len();
     merge_by_id(
@@ -4562,7 +4589,7 @@ fn validate_entities(
     registry_id: &str,
     entities: &BTreeMap<String, EntitySource>,
     project_profiles: &[ProjectAccessProfileSource],
-    hook_paths: &HookPathMap,
+    origins: &CollectedOrigins,
     profile: CompileProfile,
     source_rules: SourceRules,
     errors: &mut Vec<Diagnostic>,
@@ -4635,12 +4662,12 @@ fn validate_entities(
         validate_indexes(entity, errors);
         validate_selector_profiles(entity, errors);
         validate_read_paths(entity, entities, errors);
-        validate_profiles(entity, entities, errors);
+        validate_profiles(entity, entities, &origins.access_profiles, errors);
         disclosure::validate(entity, entities, project_profiles, errors);
         validate_hooks(
             registry_id,
             entity,
-            hook_paths,
+            &origins.hook_paths,
             profile,
             &mut event_ids,
             errors,
@@ -6263,6 +6290,7 @@ fn validate_import_grant(
 fn validate_profiles(
     entity: &EntitySource,
     entities: &BTreeMap<String, EntitySource>,
+    access_profile_origins: &AccessProfileOriginMap,
     errors: &mut Vec<Diagnostic>,
 ) {
     let fields = stored_field_map(entity);
@@ -6528,7 +6556,7 @@ fn validate_profiles(
                 ));
             }
         }
-        validate_lookup_permissions(access, entity, errors);
+        validate_lookup_permissions(access, entity, access_profile_origins, errors);
         validate_read_path_permissions(access, entity, entities, errors);
         if access.allow_count
             && !access.operations.contains(&Operation::List)
@@ -6892,20 +6920,61 @@ fn validate_bbox_span(
     }
 }
 
+fn access_profile_path(
+    entity: &EntitySource,
+    access: &AccessProfileSource,
+    origins: &AccessProfileOriginMap,
+) -> String {
+    match origins.get(&(entity.id.clone(), access.id.clone())) {
+        Some(AccessProfileOrigin::ModuleRecordType(module)) => format!(
+            "modules[id={module}].recordTypes[id={}].accessProfiles[id={}]",
+            entity.id, access.id
+        ),
+        Some(AccessProfileOrigin::ModuleExtension(module)) => format!(
+            "modules[id={module}].extendRecordTypes[recordType={}].accessProfiles[id={}]",
+            entity.id, access.id
+        ),
+        Some(AccessProfileOrigin::ProjectInline) => format!(
+            "project.recordTypes[id={}].accessProfiles[id={}]",
+            entity.id, access.id
+        ),
+        None => format!(
+            "accessProfiles[id={}].permissions.records[recordType={}]",
+            access.id, entity.id
+        ),
+    }
+}
+
 fn validate_lookup_permissions(
     access: &AccessProfileSource,
     entity: &EntitySource,
+    access_profile_origins: &AccessProfileOriginMap,
     errors: &mut Vec<Diagnostic>,
 ) {
+    let grants_lookup = access.operations.contains(&Operation::Lookup);
     if access.lookups.is_empty() {
+        if grants_lookup {
+            let grant_path = access_profile_path(entity, access, access_profile_origins);
+            errors.push(Diagnostic::error(
+                "breg.access-profile.lookup-grants-required",
+                format!("{grant_path}.lookups"),
+                "a lookup operation requires at least one lookup entry under lookups",
+            ));
+        }
         return;
     }
-    if !access.operations.contains(&Operation::Lookup) {
-        errors.push(Diagnostic::error(
+    let mut grant_path: Option<String> = None;
+    let mut push_error = |code: &str, suffix: &str, message: &str| {
+        let root = grant_path
+            .get_or_insert_with(|| access_profile_path(entity, access, access_profile_origins));
+        errors.push(Diagnostic::error(code, format!("{root}.{suffix}"), message));
+    };
+    if !grants_lookup {
+        push_error(
             "breg.access-profile.lookup-operation-required",
-            "recordTypes[].accessProfiles[].lookups",
+            "lookups",
             "lookup permissions require the lookup operation",
-        ));
+        );
     }
     let selectors = entity
         .selector_profiles
@@ -6913,29 +6982,29 @@ fn validate_lookup_permissions(
         .map(|selector| (selector.id.as_str(), selector))
         .collect::<BTreeMap<_, _>>();
     let mut granted = BTreeSet::new();
-    for lookup in &access.lookups {
+    for (index, lookup) in access.lookups.iter().enumerate() {
         if !granted.insert(lookup.selector.as_str()) {
-            errors.push(Diagnostic::error(
+            push_error(
                 "breg.access-profile.lookup-duplicate",
-                "recordTypes[].accessProfiles[].lookups",
+                &format!("lookups[{index}].selector"),
                 "lookup selector permissions must be unique",
-            ));
+            );
         }
         let Some(selector) = selectors.get(lookup.selector.as_str()) else {
-            errors.push(Diagnostic::error(
+            push_error(
                 "breg.access-profile.lookup-selector-unknown",
-                "recordTypes[].accessProfiles[].lookups[].selector",
+                &format!("lookups[{index}].selector"),
                 "a lookup permission refers to an unknown selector profile",
-            ));
+            );
             continue;
         };
         match lookup.value_origin {
             LookupValueOrigin::Request if !lookup.claim_mapping.is_empty() => {
-                errors.push(Diagnostic::error(
+                push_error(
                     "breg.access-profile.lookup-claim-mapping-unavailable",
-                    "recordTypes[].accessProfiles[].lookups[].claimMapping",
+                    &format!("lookups[{index}].claimMapping"),
                     "request-origin lookups must not declare claim mappings",
-                ));
+                );
             }
             LookupValueOrigin::VerifiedClaim => {
                 let expected = selector.fields.iter().cloned().collect::<BTreeSet<_>>();
@@ -6946,11 +7015,11 @@ fn validate_lookup_permissions(
                     .collect::<BTreeSet<_>>();
                 if actual != expected || lookup.claim_mapping.values().any(|claim| claim.is_empty())
                 {
-                    errors.push(Diagnostic::error(
+                    push_error(
                         "breg.access-profile.lookup-claim-mapping-invalid",
-                        "recordTypes[].accessProfiles[].lookups[].claimMapping",
+                        &format!("lookups[{index}].claimMapping"),
                         "claim-origin lookups must map every selector field to one direct claim",
-                    ));
+                    );
                 }
             }
             LookupValueOrigin::Request => {}
@@ -8583,7 +8652,19 @@ fn compile_entities(
             hooks: member_origins_for_entity(&origins.hooks, &source.id),
             derived_relations: member_origins_for_entity(&origins.derived, &source.id),
             indexes: member_origins_for_entity(&origins.indexes, &source.id),
-            access_profiles: member_origins_for_entity(&origins.access_profiles, &source.id),
+            access_profiles: origins
+                .access_profiles
+                .iter()
+                .filter_map(|((owner, member_id), origin)| {
+                    (owner == &source.id)
+                        .then(|| {
+                            origin
+                                .module()
+                                .map(|module| (member_id.clone(), module.to_owned()))
+                        })
+                        .flatten()
+                })
+                .collect(),
             selector_profiles: member_origins_for_entity(&origins.selector_profiles, &source.id),
             timers: member_origins_for_entity(&origins.timers, &source.id),
             read_paths: member_origins_for_entity(&origins.read_paths, &source.id),

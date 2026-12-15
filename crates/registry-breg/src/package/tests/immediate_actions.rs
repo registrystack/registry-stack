@@ -1881,3 +1881,2048 @@ fn oversized_canonical_manifest_is_refused_before_a_package_can_be_left_behind()
         "refused publication does not create a package directory"
     );
 }
+
+fn find_action<'a>(
+    registry: &'a CompiledRegistry,
+    action_id: &str,
+) -> &'a crate::model::CompiledAction {
+    registry
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == action_id)
+        .expect("declared action compiles")
+}
+
+fn rhai_plan_asset(script: &[u8]) -> ModuleAssetSource {
+    ModuleAssetSource {
+        module: None,
+        path: "handlers/rename.rhai".into(),
+        bytes: script.to_vec(),
+    }
+}
+
+fn scripted_immediate_source() -> Value {
+    let mut value = source();
+    value["recordTypes"]["item"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "note",
+            "type": "string",
+            "maximumLength": 40,
+            "classification": "internal"
+        }));
+    value["actionPlans"] = json!({
+        "rename-plan": {
+            "runtime": "rhai",
+            "source": "handlers/rename.rhai",
+            "entrypoint": "plan",
+            "abi": "registry.action-plan/v1",
+            "capabilities": ["evidence"]
+        }
+    });
+    value["evidenceProviders"] = json!({
+        "provider": {
+            "contracts": "evidence/contracts.json",
+            "subjectResolution": "trusted-provider-exact-selector"
+        }
+    });
+    value["actions"]["rename-item"]["plan"] = json!({
+        "type": "scripted",
+        "actionPlan": "rename-plan",
+        "inputs": ["item", "label"],
+        "refusals": [{"code": "rename-refused", "label": "The rename was refused."}],
+        "writes": [{
+            "id": "renamed",
+            "target": {"fromInput": "item"},
+            "operation": "patch",
+            "fields": ["label"]
+        }]
+    });
+    value
+}
+
+fn assert_action_diff_requires_review(
+    before: &CompiledRegistry,
+    after: &CompiledRegistry,
+    action_id: &str,
+    expect_definition_change: bool,
+    context: &str,
+) {
+    let before_action = find_action(before, action_id);
+    let after_action = find_action(after, action_id);
+    assert_ne!(
+        crate::immediate_actions::migration_review_revision(before_action),
+        crate::immediate_actions::migration_review_revision(after_action),
+        "{context}: migration_review_revision must change"
+    );
+    if expect_definition_change {
+        assert_ne!(
+            before_action.definition_revision, after_action.definition_revision,
+            "{context}: definition_revision must change for frozen snapshot safety"
+        );
+    } else {
+        assert_eq!(
+            before_action.definition_revision, after_action.definition_revision,
+            "{context}: permission-only change must leave definition_revision unchanged"
+        );
+    }
+    let changes = compiled_registry_change_set(before, after, "prior-package");
+    assert_eq!(
+        changes.changes.len(),
+        1,
+        "{context}: expected only ActionChanged, got {:?}",
+        changes.changes
+    );
+    let change = &changes.changes[0];
+    assert_eq!(
+        change.code,
+        CompiledRegistryChangeCode::ActionChanged,
+        "{context}"
+    );
+    assert_eq!(
+        change.class,
+        CompiledRegistryChangeClass::AccessOrDisclosureChange,
+        "{context}"
+    );
+    assert_eq!(
+        change.target.kind,
+        CompiledRegistryChangeTargetKind::Action,
+        "{context}"
+    );
+    assert_eq!(change.target.record_type_id, None, "{context}");
+    assert_eq!(
+        change.target.member_id.as_deref(),
+        Some(action_id),
+        "{context}"
+    );
+    assert_eq!(
+        change_set_to_applicable_migration_plan(&changes).err(),
+        Some(PackageError::MigrationPlan),
+        "{context}: ActionChanged must require reviewed migration"
+    );
+    let plan = reviewed_plan(before, after);
+    assert!(
+        change_codes(&plan).contains(&CompiledRegistryChangeCode::ActionChanged),
+        "{context}: reviewed successor plan must include ActionChanged"
+    );
+}
+
+fn assert_action_changed_requires_review(
+    before: &CompiledRegistry,
+    after: &CompiledRegistry,
+    action_id: &str,
+    context: &str,
+) {
+    assert_action_diff_requires_review(before, after, action_id, true, context);
+}
+
+fn assert_display_change_needs_no_review(
+    before: &CompiledRegistry,
+    after: &CompiledRegistry,
+    action_id: &str,
+    context: &str,
+) {
+    let before_action = find_action(before, action_id);
+    let after_action = find_action(after, action_id);
+    assert_ne!(
+        before.revision(),
+        after.revision(),
+        "{context}: display metadata change must enter the compiled registry revision"
+    );
+    assert_eq!(
+        before_action.definition_revision, after_action.definition_revision,
+        "{context}: display-only metadata must leave definition_revision unchanged"
+    );
+    assert_eq!(
+        crate::immediate_actions::migration_review_revision(before_action),
+        crate::immediate_actions::migration_review_revision(after_action),
+        "{context}: display-only metadata must leave migration_review_revision unchanged"
+    );
+    let changes = compiled_registry_change_set(before, after, "prior-package");
+    assert!(
+        changes.changes.is_empty(),
+        "{context}: display-only metadata must emit no migration changes, got {:?}",
+        changes.changes
+    );
+    change_set_to_applicable_migration_plan(&changes)
+        .expect("display-only metadata change applies without migration review");
+}
+
+fn assert_optional_field_needs_no_action_review(
+    before: &CompiledRegistry,
+    after: &CompiledRegistry,
+    action_id: &str,
+    record_type_id: &str,
+    field_id: &str,
+    expect_definition_change: bool,
+    context: &str,
+) {
+    let before_action = find_action(before, action_id);
+    let after_action = find_action(after, action_id);
+    if expect_definition_change {
+        assert_ne!(
+            before_action.definition_revision, after_action.definition_revision,
+            "{context}: frozen definition_revision must track full Create/Patch target schema"
+        );
+    } else {
+        assert_eq!(
+            before_action.definition_revision, after_action.definition_revision,
+            "{context}: read-only target field addition must leave definition_revision unchanged"
+        );
+    }
+    assert_eq!(
+        crate::immediate_actions::migration_review_revision(before_action),
+        crate::immediate_actions::migration_review_revision(after_action),
+        "{context}: unrelated plain optional target field must leave migration_review_revision unchanged"
+    );
+    let changes = compiled_registry_change_set(before, after, "prior-package");
+    assert_eq!(
+        changes.changes.len(),
+        1,
+        "{context}: expected only FieldAddedOptional, got {:?}",
+        changes.changes
+    );
+    let change = &changes.changes[0];
+    assert_eq!(
+        change.class,
+        CompiledRegistryChangeClass::CompatibleAdditive,
+        "{context}"
+    );
+    assert_eq!(
+        change.code,
+        CompiledRegistryChangeCode::FieldAddedOptional,
+        "{context}"
+    );
+    assert_eq!(
+        change.target.kind,
+        CompiledRegistryChangeTargetKind::Field,
+        "{context}"
+    );
+    assert_eq!(
+        change.target.record_type_id.as_deref(),
+        Some(record_type_id),
+        "{context}"
+    );
+    assert_eq!(
+        change.target.member_id.as_deref(),
+        Some(field_id),
+        "{context}"
+    );
+    change_set_to_applicable_migration_plan(&changes)
+        .expect("unrelated plain optional target field applies without Action review");
+}
+
+#[test]
+fn action_plan_and_script_changes_require_migration_review() {
+    let mut fixed_source = source();
+    fixed_source["recordTypes"]["item"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "note",
+            "type": "string",
+            "maximumLength": 40,
+            "classification": "internal"
+        }));
+    let fixed = compile(&fixed_source);
+
+    let scripted_source = scripted_immediate_source();
+    let base_script = b"fn plan(ctx) { #{effects: []} }";
+    let base_assets = vec![rhai_plan_asset(base_script), evidence_contract_asset()];
+    let scripted = compile_with_assets(&scripted_source, &base_assets);
+    assert_action_changed_requires_review(&fixed, &scripted, "rename-item", "fixed to scripted");
+    assert_action_changed_requires_review(&scripted, &fixed, "rename-item", "scripted to fixed");
+
+    let updated_script =
+        br#"fn plan(ctx) { #{effects: [#{id: "renamed", set: #{label: ctx.inputs.label}}]} }"#;
+    let script_changed = compile_with_assets(
+        &scripted_source,
+        &[rhai_plan_asset(updated_script), evidence_contract_asset()],
+    );
+    assert_ne!(
+        find_action(&scripted, "rename-item")
+            .handler
+            .as_ref()
+            .unwrap()
+            .script_sha256,
+        find_action(&script_changed, "rename-item")
+            .handler
+            .as_ref()
+            .unwrap()
+            .script_sha256
+    );
+    assert_action_changed_requires_review(
+        &scripted,
+        &script_changed,
+        "rename-item",
+        "Rhai script body change",
+    );
+
+    let mut writes_widened_source = scripted_source.clone();
+    writes_widened_source["actions"]["rename-item"]["plan"]["writes"][0]["fields"] =
+        json!(["label", "note"]);
+    let writes_widened = compile_with_assets(&writes_widened_source, &base_assets);
+    assert_action_changed_requires_review(
+        &scripted,
+        &writes_widened,
+        "rename-item",
+        "scripted handler writes ceiling change",
+    );
+
+    let mut with_evidence_source = scripted_source;
+    with_evidence_source["actions"]["rename-item"]["evidence"] = json!([{
+        "id": "farmer-status",
+        "provider": "provider",
+        "requirement": "urn:example:farmer:status-v1",
+        "subjects": {"farmer": {"profile": "farmer-number-v1"}},
+        "outputs": ["active"],
+        "maximumObservationAgeSeconds": 60
+    }]);
+    let with_evidence = compile_with_assets(&with_evidence_source, &base_assets);
+    assert_eq!(find_action(&with_evidence, "rename-item").evidence.len(), 1);
+    assert_action_changed_requires_review(
+        &scripted,
+        &with_evidence,
+        "rename-item",
+        "adding plan-time action evidence",
+    );
+
+    let mut evidence_age_source = with_evidence_source.clone();
+    evidence_age_source["actions"]["rename-item"]["evidence"][0]["maximumObservationAgeSeconds"] =
+        json!(120);
+    let evidence_age = compile_with_assets(&evidence_age_source, &base_assets);
+    assert_action_changed_requires_review(
+        &with_evidence,
+        &evidence_age,
+        "rename-item",
+        "changing plan-time action evidence observation age",
+    );
+
+    let mut evidence_requirement_source = with_evidence_source.clone();
+    evidence_requirement_source["actions"]["rename-item"]["evidence"][0]["requirement"] =
+        json!("urn:example:farmer:category-v1");
+    evidence_requirement_source["actions"]["rename-item"]["evidence"][0]["outputs"] =
+        json!(["category"]);
+    let evidence_requirement = compile_with_assets(&evidence_requirement_source, &base_assets);
+    assert_action_changed_requires_review(
+        &with_evidence,
+        &evidence_requirement,
+        "rename-item",
+        "changing plan-time action evidence requirement and output",
+    );
+
+    let mut revised_contracts: Value =
+        serde_json::from_slice(&evidence_contract_asset().bytes).unwrap();
+    revised_contracts["definitions"][0]["configurationRevision"] =
+        json!(format!("sha256:{}", "2".repeat(64)));
+    let evidence_contract_changed = compile_with_assets(
+        &with_evidence_source,
+        &[
+            rhai_plan_asset(base_script),
+            ModuleAssetSource {
+                module: None,
+                path: "evidence/contracts.json".into(),
+                bytes: serde_json::to_vec(&revised_contracts).unwrap(),
+            },
+        ],
+    );
+    assert_action_changed_requires_review(
+        &with_evidence,
+        &evidence_contract_changed,
+        "rename-item",
+        "changing plan-time action evidence contract revision",
+    );
+}
+
+#[test]
+fn action_effect_changes_require_migration_review() {
+    let mut base_source = source_with_record_attachment();
+    base_source["recordTypes"]["item"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({
+                "id": "note",
+                "type": "string",
+                "maximumLength": 40,
+                "classification": "internal"
+            }),
+            json!({
+                "id": "parent",
+                "type": "reference",
+                "target": "item",
+                "classification": "internal"
+            }),
+        ]);
+    let base = compile(&base_source);
+
+    let mut added_effect_source = base_source.clone();
+    added_effect_source["actions"]["rename-item"]["plan"]["effects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "duplicate",
+            "target": {"recordType": "item"},
+            "operation": "create",
+            "set": {"label": {"fromInput": "label"}}
+        }));
+    let added_effect = compile(&added_effect_source);
+    assert_action_changed_requires_review(&base, &added_effect, "rename-item", "adding an effect");
+    assert_action_changed_requires_review(
+        &added_effect,
+        &base,
+        "rename-item",
+        "removing an effect",
+    );
+
+    let mut set_note_source = base_source.clone();
+    set_note_source["actions"]["rename-item"]["plan"]["effects"][0]["set"]["note"] =
+        json!({"fromInput": "label"});
+    let set_note = compile(&set_note_source);
+    assert_action_changed_requires_review(
+        &base,
+        &set_note,
+        "rename-item",
+        "adding a set field on an effect",
+    );
+
+    let mut literal_note_source = set_note_source.clone();
+    literal_note_source["actions"]["rename-item"]["plan"]["effects"][0]["set"]["note"] =
+        json!({"value": "fixed-note"});
+    let literal_note = compile(&literal_note_source);
+    assert_action_changed_requires_review(
+        &set_note,
+        &literal_note,
+        "rename-item",
+        "changing effect mutation value from FromInput to Literal",
+    );
+
+    let mut clear_note_source = base_source.clone();
+    clear_note_source["actions"]["rename-item"]["plan"]["effects"][0]["clear"] = json!(["note"]);
+    let clear_note = compile(&clear_note_source);
+    assert_action_changed_requires_review(
+        &base,
+        &clear_note,
+        "rename-item",
+        "adding a clear field on an effect",
+    );
+    assert_action_changed_requires_review(
+        &set_note,
+        &clear_note,
+        "rename-item",
+        "switching an effect field from set to clear",
+    );
+
+    let mut input_parent_source = base_source;
+    input_parent_source["actions"]["rename-item"]["plan"]["effects"] = json!([
+        {
+            "id": "created",
+            "target": {"recordType": "item"},
+            "operation": "create",
+            "set": {"label": {"fromInput": "label"}}
+        },
+        {
+            "id": "renamed",
+            "target": {"fromInput": "item"},
+            "operation": "patch",
+            "set": {
+                "label": {"fromInput": "label"},
+                "parent": {"fromInput": "item"}
+            }
+        }
+    ]);
+    let input_parent = compile(&input_parent_source);
+
+    let mut from_effect_parent_source = input_parent_source;
+    from_effect_parent_source["actions"]["rename-item"]["plan"]["effects"][1]["set"]["parent"] =
+        json!({"fromEffect": "created"});
+    let from_effect_parent = compile(&from_effect_parent_source);
+    let before_renamed = find_action(&input_parent, "rename-item")
+        .effects
+        .iter()
+        .find(|effect| effect.id == "renamed")
+        .expect("baseline renamed effect compiles");
+    let after_renamed = find_action(&from_effect_parent, "rename-item")
+        .effects
+        .iter()
+        .find(|effect| effect.id == "renamed")
+        .expect("candidate renamed effect compiles");
+    assert!(before_renamed.depends_on.is_empty());
+    assert_eq!(
+        after_renamed.depends_on,
+        BTreeSet::from(["created".to_owned()])
+    );
+    assert_action_changed_requires_review(
+        &input_parent,
+        &from_effect_parent,
+        "rename-item",
+        "changing effect value from FromInput to FromEffect and adding depends_on",
+    );
+
+    let mut with_attachment_source = added_effect_source;
+    with_attachment_source["actions"]["rename-item"]["plan"]["effects"][1]["attachments"] =
+        json!({"evidence": {"fromAttachment": "proof"}});
+    let with_attachment = compile(&with_attachment_source);
+    assert!(find_action(&with_attachment, "rename-item")
+        .attachments
+        .contains_key("proof"));
+    assert_action_changed_requires_review(
+        &added_effect,
+        &with_attachment,
+        "rename-item",
+        "adding an immediate create attachment binding",
+    );
+}
+
+#[test]
+fn action_display_only_metadata_changes_do_not_require_migration_review() {
+    let plain = compile(&source());
+
+    let mut decorated_source = source();
+    decorated_source["actions"]["rename-item"]["label"] = json!("Rename item");
+    decorated_source["actions"]["rename-item"]["description"] =
+        json!("Update the label of an item.");
+    decorated_source["actions"]["rename-item"]["titleField"] = json!("label");
+    decorated_source["actions"]["rename-item"]["presentation"] = json!({
+        "purpose": "domain",
+        "group": "Items"
+    });
+    decorated_source["actions"]["rename-item"]["inputs"][0]["label"] = json!("Item");
+    decorated_source["actions"]["rename-item"]["inputs"][0]["description"] =
+        json!("Target item reference.");
+    decorated_source["actions"]["rename-item"]["inputs"][1]["label"] = json!("New label");
+    decorated_source["actions"]["rename-item"]["inputs"][1]["description"] =
+        json!("Replacement item label.");
+    let decorated = compile(&decorated_source);
+    let decorated_action = find_action(&decorated, "rename-item");
+    assert_eq!(
+        decorated_action.display.label.as_deref(),
+        Some("Rename item")
+    );
+    assert_eq!(
+        decorated_action.display.description.as_deref(),
+        Some("Update the label of an item.")
+    );
+    assert_eq!(
+        decorated_action.display.title_field.as_deref(),
+        Some("label")
+    );
+    assert_eq!(
+        decorated_action.grouping,
+        Some(crate::model::CompiledGrouping {
+            purpose: Some(crate::contract::DisplayPurpose::Domain),
+            group: Some("Items".to_owned()),
+        })
+    );
+    assert_eq!(
+        decorated_action.inputs[0].display.label.as_deref(),
+        Some("Item")
+    );
+    assert_display_change_needs_no_review(
+        &plain,
+        &decorated,
+        "rename-item",
+        "adding Action display, titleField, presentation grouping, and input display",
+    );
+
+    let mut reworded_source = decorated_source;
+    reworded_source["actions"]["rename-item"]["label"] = json!("Update item label");
+    reworded_source["actions"]["rename-item"]["description"] =
+        json!("Reworded operator description.");
+    reworded_source["actions"]["rename-item"]["titleField"] = json!("item");
+    reworded_source["actions"]["rename-item"]["presentation"] = json!({
+        "purpose": "processing",
+        "group": "Catalog"
+    });
+    reworded_source["actions"]["rename-item"]["inputs"][0]["label"] = json!("Target item");
+    reworded_source["actions"]["rename-item"]["inputs"][0]["description"] =
+        json!("Selected item record.");
+    reworded_source["actions"]["rename-item"]["inputs"][1]["label"] = json!("Replacement label");
+    reworded_source["actions"]["rename-item"]["inputs"][1]["description"] =
+        json!("Updated text label.");
+    let reworded = compile(&reworded_source);
+    let reworded_action = find_action(&reworded, "rename-item");
+    assert_eq!(reworded_action.display.title_field.as_deref(), Some("item"));
+    assert_eq!(
+        reworded_action.grouping,
+        Some(crate::model::CompiledGrouping {
+            purpose: Some(crate::contract::DisplayPurpose::Processing),
+            group: Some("Catalog".to_owned()),
+        })
+    );
+    assert_display_change_needs_no_review(
+        &decorated,
+        &reworded,
+        "rename-item",
+        "rewording Action display, titleField, presentation grouping, and input display",
+    );
+
+    let scripted_source = scripted_immediate_source();
+    let assets = vec![
+        rhai_plan_asset(b"fn plan(ctx) { #{effects: []} }"),
+        evidence_contract_asset(),
+    ];
+    let scripted = compile_with_assets(&scripted_source, &assets);
+
+    let mut reworded_refusal_source = scripted_source;
+    reworded_refusal_source["actions"]["rename-item"]["plan"]["refusals"][0]["label"] =
+        json!("Choose a different item label.");
+    let reworded_refusal = compile_with_assets(&reworded_refusal_source, &assets);
+    assert_eq!(
+        find_action(&reworded_refusal, "rename-item")
+            .handler
+            .as_ref()
+            .unwrap()
+            .refusals
+            .get("rename-refused")
+            .map(String::as_str),
+        Some("Choose a different item label.")
+    );
+    assert_display_change_needs_no_review(
+        &scripted,
+        &reworded_refusal,
+        "rename-item",
+        "rewording scripted refusal label",
+    );
+
+    let mut renamed_refusal_code_source = reworded_refusal_source;
+    renamed_refusal_code_source["actions"]["rename-item"]["plan"]["refusals"][0]["code"] =
+        json!("rename-blocked");
+    let renamed_refusal_code = compile_with_assets(&renamed_refusal_code_source, &assets);
+    assert_action_changed_requires_review(
+        &reworded_refusal,
+        &renamed_refusal_code,
+        "rename-item",
+        "changing scripted refusal code",
+    );
+}
+
+#[test]
+fn unrelated_plain_optional_target_fields_keep_strict_definitions_without_action_review() {
+    let optional_note = json!({
+        "id": "note",
+        "type": "string",
+        "maximumLength": 80,
+        "classification": "internal"
+    });
+
+    // Immediate fixed Patch Action: frozen definition tracks full target schema,
+    // while migration review stays additive without ActionChanged.
+    let before_patch = compile(&source());
+    let mut after_patch_source = source();
+    after_patch_source["recordTypes"]["item"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(optional_note.clone());
+    let after_patch = compile(&after_patch_source);
+    assert_optional_field_needs_no_action_review(
+        &before_patch,
+        &after_patch,
+        "rename-item",
+        "item",
+        "note",
+        true,
+        "immediate fixed Patch Action with unrelated plain optional target field",
+    );
+
+    // Immediate scripted Patch Action behaves identically.
+    let scripted_source = scripted_immediate_source();
+    let scripted_assets = vec![
+        rhai_plan_asset(b"fn plan(ctx) { #{effects: []} }"),
+        evidence_contract_asset(),
+    ];
+    let before_scripted = compile_with_assets(&scripted_source, &scripted_assets);
+    let mut after_scripted_source = scripted_source;
+    after_scripted_source["recordTypes"]["item"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "extra",
+            "type": "string",
+            "maximumLength": 80,
+            "classification": "internal"
+        }));
+    let after_scripted = compile_with_assets(&after_scripted_source, &scripted_assets);
+    assert_optional_field_needs_no_action_review(
+        &before_scripted,
+        &after_scripted,
+        "rename-item",
+        "item",
+        "extra",
+        true,
+        "immediate scripted Patch Action with unrelated plain optional target field",
+    );
+
+    // Immediate Create-only Action: full target schema enters definition_revision,
+    // while migration_review_revision stays unchanged.
+    let mut create_immediate_source = source_without_actions();
+    create_immediate_source["actions"] = json!({
+        "create-item": {
+            "execution": {"mode": "immediate"},
+            "inputs": [{
+                "id": "label",
+                "apiName": "label",
+                "type": "string",
+                "maximumLength": 40,
+                "required": true,
+                "classification": "internal"
+            }],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "created",
+                    "target": {"recordType": "item"},
+                    "operation": "create",
+                    "set": {"label": {"fromInput": "label"}}
+                }]
+            }
+        }
+    });
+    create_immediate_source["accessProfiles"] = json!({
+        "operator": {
+            "default": true,
+            "principalClaim": "principal",
+            "requiredScopes": ["item.create"],
+            "permissions": {
+                "actions": [{
+                    "action": "create-item",
+                    "operations": ["invoke"],
+                    "targets": [{"recordType": "item", "rowBoundaries": "unrestricted"}],
+                    "results": ["created"]
+                }]
+            }
+        }
+    });
+    let before_create = compile(&create_immediate_source);
+    let mut after_create_source = create_immediate_source.clone();
+    after_create_source["recordTypes"]["item"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(optional_note.clone());
+    let after_create = compile(&after_create_source);
+    assert_optional_field_needs_no_action_review(
+        &before_create,
+        &after_create,
+        "create-item",
+        "item",
+        "note",
+        true,
+        "immediate Create-only Action with unrelated plain optional target field",
+    );
+
+    // Automatic Proposal Create-only Action: definition_revision and
+    // system_apply_grant hashes advance strictly while migration review remains additive.
+    let mut create_auto_proposal_source = create_immediate_source;
+    create_auto_proposal_source["recordTypes"]["item"]["mutationPolicy"] =
+        json!({"create": "proposal-required"});
+    create_auto_proposal_source["actions"]["create-item"]["execution"] = json!({
+        "mode": "proposal",
+        "proposal": {
+            "review": {"type": "none"},
+            "application": {"mode": "automatic"},
+            "retention": {"mode": "retain"}
+        }
+    });
+    create_auto_proposal_source["accessProfiles"]["operator"]["permissions"]["actions"][0]
+        ["operations"] = json!(["start"]);
+    create_auto_proposal_source["accessProfiles"]["operator"]["permissions"]["actions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("results");
+    create_auto_proposal_source["accessProfiles"]["operator"]["permissions"]["proposals"] = json!([{
+        "action": "create-item",
+        "operations": ["get", "edit", "submit", "cancel"],
+        "readableInputs": ["label"],
+        "targets": [{"recordType": "item", "rowBoundaries": "unrestricted"}]
+    }]);
+    let before_auto = compile(&create_auto_proposal_source);
+    let mut after_auto_source = create_auto_proposal_source;
+    after_auto_source["recordTypes"]["item"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(optional_note.clone());
+    let after_auto = compile(&after_auto_source);
+    let before_auto_action = find_action(&before_auto, "create-item");
+    let after_auto_action = find_action(&after_auto, "create-item");
+    let (
+        crate::model::CompiledActionExecution::Proposal {
+            proposal: before_proposal,
+        },
+        crate::model::CompiledActionExecution::Proposal {
+            proposal: after_proposal,
+        },
+    ) = (&before_auto_action.execution, &after_auto_action.execution)
+    else {
+        panic!("expected automatic Proposal execution");
+    };
+    let before_grant = before_proposal
+        .system_apply_grant
+        .as_ref()
+        .expect("automatic Proposal compiles a system apply grant");
+    let after_grant = after_proposal
+        .system_apply_grant
+        .as_ref()
+        .expect("automatic Proposal compiles a system apply grant");
+    assert_eq!(
+        before_grant.action_revision,
+        before_auto_action.definition_revision
+    );
+    assert_eq!(
+        after_grant.action_revision,
+        after_auto_action.definition_revision
+    );
+    assert_ne!(before_grant.revision, after_grant.revision);
+    assert_eq!(before_grant.targets, after_grant.targets);
+    assert_optional_field_needs_no_action_review(
+        &before_auto,
+        &after_auto,
+        "create-item",
+        "item",
+        "note",
+        true,
+        "automatic Proposal Create-only Action with unrelated plain optional target field",
+    );
+
+    // Read-only link reference target: an unrelated plain optional field changes
+    // neither definition_revision nor migration_review_revision.
+    let mut link_only_source = source();
+    link_only_source["recordTypes"]
+        .as_object_mut()
+        .unwrap()
+        .insert(
+            "group".to_owned(),
+            json!({
+                "primaryDataset": "test-dataset",
+                "route": "groups",
+                "mutationMode": "mutable",
+                "fields": [{
+                    "id": "label",
+                    "type": "string",
+                    "maximumLength": 40,
+                    "required": true,
+                    "classification": "internal"
+                }]
+            }),
+        );
+    link_only_source["recordTypes"]["item"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "group",
+            "type": "reference",
+            "target": "group",
+            "classification": "internal"
+        }));
+    link_only_source["actions"]["rename-item"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "group",
+            "apiName": "groupId",
+            "type": "reference",
+            "target": "group",
+            "required": true,
+            "classification": "internal"
+        }));
+    link_only_source["actions"]["rename-item"]["plan"]["effects"][0]["set"]["group"] =
+        json!({"fromInput": "group"});
+    link_only_source["accessProfiles"]["operator"]["permissions"]["actions"][0]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "recordType": "group",
+            "rowBoundaries": "unrestricted"
+        }));
+    let before_link = compile(&link_only_source);
+    let mut after_link_source = link_only_source;
+    after_link_source["recordTypes"]["group"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(optional_note);
+    let after_link = compile(&after_link_source);
+    assert_optional_field_needs_no_action_review(
+        &before_link,
+        &after_link,
+        "rename-item",
+        "group",
+        "note",
+        false,
+        "read-only link target with unrelated plain optional target field",
+    );
+}
+
+type SourceMutationCase = (&'static str, fn(&mut Value));
+
+#[test]
+fn commit_guard_target_changes_require_migration_review_while_guard_labels_do_not() {
+    let field_guard = json!({
+        "input": "item",
+        "field": "label",
+        "equals": "draft",
+        "reason": "item-not-draft",
+        "label": "Only draft items can be renamed."
+    });
+    let revision_guard = json!({"input": "item", "revision": "unchanged"});
+
+    let unguarded = compile(&source());
+    let mut guarded_source = source();
+    guarded_source["actions"]["rename-item"]["commitGuards"] =
+        json!({"targets": [field_guard.clone()]});
+    let guarded = compile(&guarded_source);
+    assert_action_changed_requires_review(
+        &unguarded,
+        &guarded,
+        "rename-item",
+        "adding commitGuards.targets on immediate Action",
+    );
+    assert_action_changed_requires_review(
+        &guarded,
+        &unguarded,
+        "rename-item",
+        "removing commitGuards.targets on immediate Action",
+    );
+
+    let target_condition_cases: &[SourceMutationCase] = &[
+        ("changing commitGuards.targets equals literal", |s| {
+            s["actions"]["rename-item"]["commitGuards"]["targets"][0]["equals"] = json!("open");
+        }),
+        ("switching commitGuards.targets to equalsFromInput", |s| {
+            let guard = s["actions"]["rename-item"]["commitGuards"]["targets"][0]
+                .as_object_mut()
+                .unwrap();
+            guard.remove("equals");
+            guard.insert("equalsFromInput".to_owned(), json!("label"));
+        }),
+        ("changing commitGuards.targets reason code", |s| {
+            s["actions"]["rename-item"]["commitGuards"]["targets"][0]["reason"] =
+                json!("item-locked");
+        }),
+        (
+            "switching commitGuards.targets field guard to revision unchanged",
+            |s| {
+                s["actions"]["rename-item"]["commitGuards"]["targets"] =
+                    json!([{"input": "item", "revision": "unchanged"}]);
+            },
+        ),
+        ("adding a second commitGuards.targets condition", |s| {
+            s["actions"]["rename-item"]["commitGuards"]["targets"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"input": "item", "revision": "unchanged"}));
+        }),
+    ];
+    for &(context, mutate) in target_condition_cases {
+        let mut variant = guarded_source.clone();
+        mutate(&mut variant);
+        assert_action_changed_requires_review(&guarded, &compile(&variant), "rename-item", context);
+    }
+
+    // Rewording or removing a target guard label keeps both revisions and skips ActionChanged.
+    let mut reworded_label_source = guarded_source.clone();
+    reworded_label_source["actions"]["rename-item"]["commitGuards"]["targets"][0]["label"] =
+        json!("The item must still be in draft.");
+    let reworded_label = compile(&reworded_label_source);
+    assert_eq!(
+        find_action(&reworded_label, "rename-item").requires[0]
+            .label
+            .as_deref(),
+        Some("The item must still be in draft.")
+    );
+    assert_display_change_needs_no_review(
+        &guarded,
+        &reworded_label,
+        "rename-item",
+        "rewording commitGuards.targets label",
+    );
+
+    let mut unlabelled_source = guarded_source;
+    unlabelled_source["actions"]["rename-item"]["commitGuards"]["targets"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("label");
+    let unlabelled = compile(&unlabelled_source);
+    assert_eq!(
+        find_action(&unlabelled, "rename-item").requires[0].label,
+        None
+    );
+    assert_display_change_needs_no_review(
+        &guarded,
+        &unlabelled,
+        "rename-item",
+        "removing commitGuards.targets label while keeping reason",
+    );
+    assert_display_change_needs_no_review(
+        &unlabelled,
+        &guarded,
+        "rename-item",
+        "adding commitGuards.targets label to an existing reason-only guard",
+    );
+
+    // Proposal Actions classify commitGuards.targets add/remove/change and label controls identically.
+    let proposal_base_source = proposal_source(
+        &["get", "edit", "submit", "cancel", "apply"],
+        &["item", "label"],
+    );
+    let proposal_unguarded = compile(&proposal_base_source);
+    let mut proposal_rev_source = proposal_base_source.clone();
+    proposal_rev_source["actions"]["rename-item"]["commitGuards"] =
+        json!({"targets": [revision_guard]});
+    let proposal_rev = compile(&proposal_rev_source);
+    assert_action_changed_requires_review(
+        &proposal_unguarded,
+        &proposal_rev,
+        "rename-item",
+        "adding commitGuards.targets revision guard on Proposal Action",
+    );
+    assert_action_changed_requires_review(
+        &proposal_rev,
+        &proposal_unguarded,
+        "rename-item",
+        "removing commitGuards.targets revision guard on Proposal Action",
+    );
+
+    let mut proposal_field_source = proposal_base_source;
+    proposal_field_source["actions"]["rename-item"]["commitGuards"] =
+        json!({"targets": [field_guard]});
+    let proposal_field = compile(&proposal_field_source);
+    assert_action_changed_requires_review(
+        &proposal_rev,
+        &proposal_field,
+        "rename-item",
+        "changing Proposal commitGuards.targets from revision to field guard",
+    );
+    let mut proposal_reworded_source = proposal_field_source;
+    proposal_reworded_source["actions"]["rename-item"]["commitGuards"]["targets"][0]["label"] =
+        json!("Draft status is required at Apply.");
+    assert_display_change_needs_no_review(
+        &proposal_field,
+        &compile(&proposal_reworded_source),
+        "rename-item",
+        "rewording Proposal commitGuards.targets label",
+    );
+}
+
+#[test]
+fn commit_guard_evidence_changes_require_migration_review() {
+    let assets = [evidence_contract_asset()];
+    let guarded_source = commit_evidence_source();
+    let mut unguarded_source = guarded_source.clone();
+    unguarded_source["actions"]["rename-item"]
+        .as_object_mut()
+        .unwrap()
+        .remove("commitGuards");
+
+    let unguarded = compile_with_assets(&unguarded_source, &assets);
+    let guarded = compile_with_assets(&guarded_source, &assets);
+    assert_action_changed_requires_review(
+        &unguarded,
+        &guarded,
+        "rename-item",
+        "adding commitGuards.evidence on immediate Action",
+    );
+    assert_action_changed_requires_review(
+        &guarded,
+        &unguarded,
+        "rename-item",
+        "removing commitGuards.evidence on immediate Action",
+    );
+
+    let evidence_cases: &[SourceMutationCase] = &[
+        ("changing commitGuards.evidence id", |s| {
+            s["actions"]["rename-item"]["commitGuards"]["evidence"][0]["id"] =
+                json!("commit-farmer-active");
+        }),
+        (
+            "changing commitGuards.evidence predicate expected value",
+            |s| {
+                s["actions"]["rename-item"]["commitGuards"]["evidence"][0]["requires"][0]
+                    ["equals"] = json!(false);
+            },
+        ),
+        ("changing commitGuards.evidence observation age", |s| {
+            s["actions"]["rename-item"]["commitGuards"]["evidence"][0]
+                ["maximumObservationAgeSeconds"] = json!(120);
+        }),
+        (
+            "changing commitGuards.evidence selector from input to target-field",
+            |s| {
+                s["actions"]["rename-item"]["commitGuards"]["evidence"][0]["subjects"]["farmer"]
+                    ["selectors"]["farmer-number"] =
+                    json!({"type": "target-field", "input": "item", "field": "label"});
+            },
+        ),
+        (
+            "changing commitGuards.evidence requirement and predicate",
+            |s| {
+                let guard = &mut s["actions"]["rename-item"]["commitGuards"]["evidence"][0];
+                guard["requirement"] = json!("urn:example:farmer:category-v1");
+                guard["requires"] = json!([{"output": "category", "equals": "smallholder"}]);
+            },
+        ),
+        ("adding a second commitGuards.evidence condition", |s| {
+            s["actions"]["rename-item"]["commitGuards"]["evidence"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "id": "commit-category",
+                    "provider": "provider",
+                    "requirement": "urn:example:farmer:category-v1",
+                    "subjects": {"farmer": {
+                        "profile": "farmer-number-v1",
+                        "selectors": {"farmer-number": {"type": "input", "input": "label"}}
+                    }},
+                    "requires": [{"output": "category", "equals": "smallholder"}],
+                    "maximumObservationAgeSeconds": 60
+                }));
+        }),
+    ];
+    for &(context, mutate) in evidence_cases {
+        let mut variant = guarded_source.clone();
+        mutate(&mut variant);
+        assert_action_changed_requires_review(
+            &guarded,
+            &compile_with_assets(&variant, &assets),
+            "rename-item",
+            context,
+        );
+    }
+
+    let mut revised_contracts: Value =
+        serde_json::from_slice(&evidence_contract_asset().bytes).unwrap();
+    revised_contracts["definitions"][0]["configurationRevision"] =
+        json!(format!("sha256:{}", "2".repeat(64)));
+    let contract_changed = compile_with_assets(
+        &guarded_source,
+        &[ModuleAssetSource {
+            module: None,
+            path: "evidence/contracts.json".into(),
+            bytes: serde_json::to_vec(&revised_contracts).unwrap(),
+        }],
+    );
+    assert_ne!(
+        find_action(&guarded, "rename-item").commit_evidence[0]
+            .capability
+            .contract_fingerprint,
+        find_action(&contract_changed, "rename-item").commit_evidence[0]
+            .capability
+            .contract_fingerprint
+    );
+    assert_action_changed_requires_review(
+        &guarded,
+        &contract_changed,
+        "rename-item",
+        "changing commitGuards.evidence contract revision",
+    );
+
+    // Proposal Actions apply commitGuards.evidence at Apply and require migration review on change.
+    let proposal_assets = [
+        rhai_plan_asset(b"fn plan(ctx) { #{effects: []} }"),
+        evidence_contract_asset(),
+    ];
+    let proposal_guarded_source = proposal_handler_evidence_source();
+    let mut proposal_unguarded_source = proposal_guarded_source.clone();
+    proposal_unguarded_source["actions"]["rename-item"]
+        .as_object_mut()
+        .unwrap()
+        .remove("commitGuards");
+    let proposal_unguarded = compile_with_assets(&proposal_unguarded_source, &proposal_assets);
+    let proposal_guarded = compile_with_assets(&proposal_guarded_source, &proposal_assets);
+    assert_action_changed_requires_review(
+        &proposal_unguarded,
+        &proposal_guarded,
+        "rename-item",
+        "adding commitGuards.evidence on Proposal Action",
+    );
+    assert_action_changed_requires_review(
+        &proposal_guarded,
+        &proposal_unguarded,
+        "rename-item",
+        "removing commitGuards.evidence on Proposal Action",
+    );
+
+    let proposal_cases: &[SourceMutationCase] = &[
+        ("changing Proposal commitGuards.evidence predicate", |s| {
+            s["actions"]["rename-item"]["commitGuards"]["evidence"][0]["requires"][0]["equals"] =
+                json!(false);
+        }),
+        ("changing Proposal commitGuards.evidence selector", |s| {
+            s["actions"]["rename-item"]["commitGuards"]["evidence"][0]["subjects"]["farmer"]
+                ["selectors"]["farmer-number"] =
+                json!({"type": "target-field", "input": "item", "field": "label"});
+        }),
+    ];
+    for &(context, mutate) in proposal_cases {
+        let mut variant = proposal_guarded_source.clone();
+        mutate(&mut variant);
+        assert_action_changed_requires_review(
+            &proposal_guarded,
+            &compile_with_assets(&variant, &proposal_assets),
+            "rename-item",
+            context,
+        );
+    }
+}
+
+fn proposal_grant_matrix_source() -> Value {
+    let mut value = proposal_source(
+        &[
+            "get",
+            "edit",
+            "submit",
+            "cancel",
+            "apply",
+            "add",
+            "get-review-status",
+        ],
+        &["item", "label"],
+    );
+    value["reviewAuthorities"] =
+        json!({"casework": {"protocol": "id.registrystack.org/protocols/review/v1"}});
+    value["actions"]["rename-item"]["execution"]["proposal"]["review"] = json!({
+        "type": "required",
+        "authority": "casework",
+        "source": "registry-proposals",
+        "policy": {"id": "rename-review"}
+    });
+    value["actions"]["rename-item"]["execution"]["proposal"]["reviewContext"] = json!({
+        "id": "rename-context",
+        "fields": {
+            "applicationId": {"type": "input", "input": "label"},
+            "itemRef": {"type": "input", "input": "item"}
+        }
+    });
+    value["actions"]["rename-item"]["execution"]["proposal"]["attachments"] = json!([{
+        "id": "supporting",
+        "required": false,
+        "maximumBytes": 4096,
+        "contentTypes": ["application/pdf"],
+        "classification": "internal"
+    }]);
+    value["actions"]["rename-item"]["execution"]["proposal"]["additionalForms"] = json!({
+        "notes": {
+            "maximumCount": 2,
+            "inputs": [{
+                "id": "comment",
+                "type": "string",
+                "maximumLength": 40,
+                "required": true,
+                "classification": "internal"
+            }]
+        }
+    });
+    value["actions"]["rename-item"]["execution"]["proposal"]["subject"] = json!({"input": "label"});
+    value["accessProfiles"]["operator"]["actorKind"] = json!("human");
+    value["accessProfiles"]["operator"]["requesterClients"] = json!(["portal-client"]);
+    value["accessProfiles"]["operator"]["permissions"]["proposals"][0]["party"] = json!("owner");
+    value["accessProfiles"]["observer"] = json!({
+        "default": false,
+        "actorKind": "service",
+        "requesterClients": ["casework-service"],
+        "principalClaim": "principal",
+        "requiredScopes": ["item.observe"],
+        "permissions": {
+            "proposals": [{
+                "action": "rename-item",
+                "operations": ["get", "list", "get-task-grant-context"],
+                "readableContextFields": ["applicationId"],
+                "readableInputs": ["label"],
+                "targets": [{"recordType": "item", "rowBoundaries": "unrestricted"}]
+            }]
+        }
+    });
+    value
+}
+
+#[test]
+fn meaningful_proposal_grant_changes_require_review_without_changing_frozen_definition() {
+    let base_source = proposal_grant_matrix_source();
+    let base = compile(&base_source);
+
+    let grant_cases: &[SourceMutationCase] = &[
+        ("adding a Proposal access profile grant", |s| {
+            s["accessProfiles"]["auditor"] = json!({
+                "default": false,
+                "principalClaim": "principal",
+                "requiredScopes": ["item.audit"],
+                "permissions": {
+                    "proposals": [{
+                        "action": "rename-item",
+                        "operations": ["list"],
+                        "targets": [{"recordType": "item", "rowBoundaries": "unrestricted"}]
+                    }]
+                }
+            });
+        }),
+        ("removing a Proposal access profile grant", |s| {
+            s["accessProfiles"]
+                .as_object_mut()
+                .unwrap()
+                .remove("observer");
+        }),
+        ("changing Proposal profile default flag", |s| {
+            s["accessProfiles"]["operator"]["default"] = json!(false);
+        }),
+        ("changing Proposal grant operations", |s| {
+            s["accessProfiles"]["observer"]["permissions"]["proposals"][0]["operations"] =
+                json!(["get", "list", "cancel", "get-task-grant-context"]);
+        }),
+        ("adding Action start grant on a Proposal profile", |s| {
+            s["accessProfiles"]["observer"]["permissions"]["actions"] = json!([{
+                "action": "rename-item",
+                "operations": ["start"],
+                "targets": [{"recordType": "item", "rowBoundaries": "unrestricted"}]
+            }]);
+        }),
+        ("changing Proposal grant party scope", |s| {
+            s["accessProfiles"]["operator"]["permissions"]["proposals"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("party");
+        }),
+        ("changing Proposal grant submitsFor authority", |s| {
+            s["accessProfiles"]["operator"]["permissions"]["proposals"][0]["submitsFor"] =
+                json!("anyone");
+        }),
+        ("restricting Proposal grant writableInputs", |s| {
+            s["accessProfiles"]["operator"]["permissions"]["proposals"][0]["writableInputs"] =
+                json!(["label"]);
+        }),
+        ("narrowing Proposal grant readableInputs", |s| {
+            s["accessProfiles"]["observer"]["permissions"]["proposals"][0]["readableInputs"] =
+                json!([]);
+        }),
+        ("changing Proposal grant target rowBoundaries", |s| {
+            s["accessProfiles"]["operator"]["permissions"]["proposals"][0]["targets"][0]
+                ["rowBoundaries"] =
+                json!([{"field": "label", "claim": "itemLabel", "operator": "equals"}]);
+        }),
+        ("widening Proposal grant readableContextFields", |s| {
+            s["accessProfiles"]["observer"]["permissions"]["proposals"][0]
+                ["readableContextFields"] = json!(["applicationId", "itemRef"]);
+        }),
+        (
+            "granting Proposal readableAttachments and writableAttachments",
+            |s| {
+                let grant = &mut s["accessProfiles"]["operator"]["permissions"]["proposals"][0];
+                grant["readableAttachments"] = json!(["supporting"]);
+                grant["writableAttachments"] = json!(["supporting"]);
+            },
+        ),
+        ("granting Proposal readableForms and writableForms", |s| {
+            let grant = &mut s["accessProfiles"]["operator"]["permissions"]["proposals"][0];
+            grant["readableForms"] = json!(["notes"]);
+            grant["writableForms"] = json!(["notes"]);
+        }),
+        ("enabling Proposal grant readableReviewProgress", |s| {
+            s["accessProfiles"]["operator"]["permissions"]["proposals"][0]
+                ["readableReviewProgress"] = json!(true);
+        }),
+        (
+            "adding a named reviewAuthority Proposal status grant",
+            |s| {
+                s["accessProfiles"]["review-status"] = json!({
+                    "default": false,
+                    "actorKind": "service",
+                    "requesterClients": ["casework-service"],
+                    "principalClaim": "principal",
+                    "requiredScopes": ["review.status"],
+                    "permissions": {
+                        "proposals": [{
+                            "action": "rename-item",
+                            "reviewAuthority": "casework",
+                            "operations": ["get-review-status"]
+                        }]
+                    }
+                });
+            },
+        ),
+        ("changing Proposal profile requiredScopes", |s| {
+            s["accessProfiles"]["observer"]["requiredScopes"] = json!(["item.observe.strict"]);
+        }),
+        ("changing Proposal profile requiredPurposes", |s| {
+            s["accessProfiles"]["observer"]["requiredPurposes"] = json!(["case-review"]);
+        }),
+        ("changing Proposal profile requesterClients", |s| {
+            s["accessProfiles"]["observer"]["requesterClients"] = json!(["casework-v2"]);
+        }),
+        (
+            "changing Proposal profile principalClaim and actorKind",
+            |s| {
+                s["accessProfiles"]["operator"]["principalClaim"] = json!("subject");
+                s["accessProfiles"]["operator"]["actorKind"] = json!("service");
+            },
+        ),
+    ];
+    for &(context, mutate) in grant_cases {
+        let mut variant = base_source.clone();
+        mutate(&mut variant);
+        assert_action_diff_requires_review(
+            &base,
+            &compile(&variant),
+            "rename-item",
+            false,
+            context,
+        );
+    }
+
+    // Grant order control 1: reversing authored profile order reverses compiled
+    // proposal.permissions without triggering ActionChanged or changing definition_revision.
+    let mut reordered_project =
+        parse_project_json(&serde_json::to_vec(&base_source).unwrap()).unwrap();
+    reordered_project.access_profiles.reverse();
+    let reordered = compile_project(&reordered_project, &[], CompileProfile::Authoring).unwrap();
+    let base_action = find_action(&base, "rename-item");
+    let reordered_action = find_action(&reordered, "rename-item");
+    let (
+        crate::model::CompiledActionExecution::Proposal {
+            proposal: base_proposal,
+        },
+        crate::model::CompiledActionExecution::Proposal {
+            proposal: reordered_proposal,
+        },
+    ) = (&base_action.execution, &reordered_action.execution)
+    else {
+        panic!("expected Proposal execution");
+    };
+    let base_ids = base_proposal
+        .permissions
+        .iter()
+        .map(|grant| grant.profile_id.as_str())
+        .collect::<Vec<_>>();
+    let reordered_ids = reordered_proposal
+        .permissions
+        .iter()
+        .map(|grant| grant.profile_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(base_ids.len(), 2);
+    assert_ne!(
+        base_ids, reordered_ids,
+        "authored profile reorder must flip compiled proposal.permissions order"
+    );
+    assert_eq!(
+        base_action.definition_revision,
+        reordered_action.definition_revision
+    );
+    assert_eq!(
+        crate::immediate_actions::migration_review_revision(base_action),
+        crate::immediate_actions::migration_review_revision(reordered_action),
+    );
+    let order_changes = compiled_registry_change_set(&base, &reordered, "prior-package");
+    assert!(
+        order_changes.changes.is_empty(),
+        "reordering Proposal grants must emit no migration changes, got {:?}",
+        order_changes.changes
+    );
+    change_set_to_applicable_migration_plan(&order_changes)
+        .expect("grant reorder applies without migration review");
+
+    // Grant order control 2: a predecessor baseline whose action.permissions and
+    // proposal.permissions were serialized in reverse order emits no ActionChanged.
+    let mut both_start_source = base_source;
+    both_start_source["accessProfiles"]["observer"]["permissions"]["actions"] = json!([{
+        "action": "rename-item",
+        "operations": ["start"],
+        "targets": [{"recordType": "item", "rowBoundaries": "unrestricted"}]
+    }]);
+    let both_start = compile(&both_start_source);
+    let mut baseline =
+        CompiledRegistryMigrationBaseline::from_compiled("prior-package", &both_start);
+    let baseline_action = baseline
+        .actions
+        .actions
+        .iter_mut()
+        .find(|action| action.id == "rename-item")
+        .expect("baseline includes rename-item");
+    baseline_action.permissions.reverse();
+    if let crate::model::CompiledActionExecution::Proposal { proposal } =
+        &mut baseline_action.execution
+    {
+        proposal.permissions.reverse();
+    }
+    let current_action = find_action(&both_start, "rename-item");
+    assert_eq!(current_action.permissions.len(), 2);
+    assert_ne!(
+        baseline_action.permissions[0].profile_id,
+        current_action.permissions[0].profile_id
+    );
+    let baseline_changes =
+        compiled_registry_change_set_from_baseline(&baseline, &both_start, "prior-package");
+    assert!(
+        baseline_changes.changes.is_empty(),
+        "reordered predecessor baseline grants must emit no migration changes, got {:?}",
+        baseline_changes.changes
+    );
+    change_set_to_applicable_migration_plan(&baseline_changes)
+        .expect("reordered predecessor baseline grants apply without migration review");
+}
+
+fn proposal_policy_matrix_source() -> Value {
+    let mut value = proposal_source(
+        &["get", "edit", "submit", "cancel", "apply"],
+        &["item", "label"],
+    );
+    value["recordTypes"]["item"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "note",
+            "type": "string",
+            "maximumLength": 40,
+            "classification": "internal"
+        }));
+    value["reviewAuthorities"] = json!({
+        "casework": {"protocol": "id.registrystack.org/protocols/review/v1"},
+        "secondary-casework": {"protocol": "id.registrystack.org/protocols/review/v1"}
+    });
+    value["actions"]["rename-item"]["execution"]["proposal"] = json!({
+        "review": {
+            "type": "required",
+            "authority": "casework",
+            "source": "registry-proposals",
+            "policy": {"id": "rename-review"}
+        },
+        "application": {"mode": "automatic", "maximumAttempts": 3},
+        "retention": {"mode": "retain"},
+        "reviewContext": {
+            "id": "rename-context",
+            "fields": {
+                "newLabel": {"type": "input", "input": "label"}
+            }
+        },
+        "subject": {"input": "label"}
+    });
+    value["accessProfiles"]["operator"]["actorKind"] = json!("human");
+    value
+}
+
+#[test]
+fn proposal_policy_changes_require_migration_review() {
+    let base_source = proposal_policy_matrix_source();
+    let base = compile(&base_source);
+    let pin_digest_v1 = format!("sha256:{}", "1".repeat(64));
+    let pin_digest_v2 = format!("sha256:{}", "2".repeat(64));
+
+    let policy_cases: &[SourceMutationCase] = &[
+        ("switching Proposal review from required to none", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["review"] =
+                json!({"type": "none"});
+        }),
+        ("changing Proposal review authority", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["review"]["authority"] =
+                json!("secondary-casework");
+        }),
+        ("changing Proposal review source", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["review"]["source"] =
+                json!("registry-proposals-v2");
+        }),
+        ("changing Proposal review policy id", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["review"]["policy"]["id"] =
+                json!("rename-review-v2");
+        }),
+        ("pinning Proposal review policy version and digest", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["review"]["policy"] = json!({
+                "id": "rename-review",
+                "version": "1",
+                "digest": format!("sha256:{}", "1".repeat(64))
+            });
+        }),
+        (
+            "switching Proposal application from automatic to manual",
+            |s| {
+                s["actions"]["rename-item"]["execution"]["proposal"]["application"] =
+                    json!({"mode": "manual"});
+            },
+        ),
+        (
+            "changing Proposal automatic application maximumAttempts",
+            |s| {
+                s["actions"]["rename-item"]["execution"]["proposal"]["application"]
+                    ["maximumAttempts"] = json!(5);
+            },
+        ),
+        (
+            "switching Proposal retention from retain to operator-erase",
+            |s| {
+                s["actions"]["rename-item"]["execution"]["proposal"]["retention"]["mode"] =
+                    json!("operator-erase");
+            },
+        ),
+        ("removing Proposal reviewContext", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]
+                .as_object_mut()
+                .unwrap()
+                .remove("reviewContext");
+        }),
+        ("changing Proposal reviewContext id", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["reviewContext"]["id"] =
+                json!("rename-review-context");
+        }),
+        ("adding a Proposal reviewContext record field", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["reviewContext"]["fields"]
+                ["currentLabel"] = json!({"type": "record", "input": "item", "field": "label"});
+        }),
+        ("adding a Proposal reviewContext changes field", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["reviewContext"]["fields"]
+                ["itemChanges"] = json!({
+                "type": "changes",
+                "recordType": "item",
+                "fields": ["label"]
+            });
+        }),
+        (
+            "switching a Proposal reviewContext field from input to record",
+            |s| {
+                s["actions"]["rename-item"]["execution"]["proposal"]["reviewContext"]["fields"]
+                    ["newLabel"] = json!({"type": "record", "input": "item", "field": "label"});
+            },
+        ),
+        ("removing Proposal subject", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]
+                .as_object_mut()
+                .unwrap()
+                .remove("subject");
+        }),
+        (
+            "switching Proposal subject from direct input to referenced record field",
+            |s| {
+                s["actions"]["rename-item"]["execution"]["proposal"]["subject"] =
+                    json!({"input": "item", "field": "label"});
+            },
+        ),
+        ("adding Proposal additions slot", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["additions"] = json!({
+                "id": "extra-docs",
+                "maximumBytes": 4096,
+                "maximumCount": 4,
+                "contentTypes": ["application/pdf"],
+                "classification": "internal"
+            });
+        }),
+    ];
+    for &(context, mutate) in policy_cases {
+        let mut variant = base_source.clone();
+        mutate(&mut variant);
+        assert_action_changed_requires_review(&base, &compile(&variant), "rename-item", context);
+    }
+
+    // Reverse toggles and second-step transitions for policy fields.
+    let mut no_review_source = base_source.clone();
+    no_review_source["actions"]["rename-item"]["execution"]["proposal"]["review"] =
+        json!({"type": "none"});
+    assert_action_changed_requires_review(
+        &compile(&no_review_source),
+        &base,
+        "rename-item",
+        "switching Proposal review from none to required",
+    );
+
+    let mut pinned_v1_source = base_source.clone();
+    pinned_v1_source["actions"]["rename-item"]["execution"]["proposal"]["review"]["policy"] =
+        json!({"id": "rename-review", "version": "1", "digest": pin_digest_v1});
+    let mut pinned_v2_source = base_source.clone();
+    pinned_v2_source["actions"]["rename-item"]["execution"]["proposal"]["review"]["policy"] =
+        json!({"id": "rename-review", "version": "2", "digest": pin_digest_v2});
+    assert_action_changed_requires_review(
+        &compile(&pinned_v1_source),
+        &compile(&pinned_v2_source),
+        "rename-item",
+        "changing pinned Proposal review policy version and digest",
+    );
+
+    let mut manual_source = base_source.clone();
+    manual_source["actions"]["rename-item"]["execution"]["proposal"]["application"] =
+        json!({"mode": "manual"});
+    let manual = compile(&manual_source);
+    let (
+        crate::model::CompiledActionExecution::Proposal {
+            proposal: manual_proposal,
+        },
+        crate::model::CompiledActionExecution::Proposal {
+            proposal: auto_proposal,
+        },
+    ) = (
+        &find_action(&manual, "rename-item").execution,
+        &find_action(&base, "rename-item").execution,
+    )
+    else {
+        panic!("expected Proposal execution");
+    };
+    assert!(manual_proposal.system_apply_grant.is_none());
+    assert!(auto_proposal.system_apply_grant.is_some());
+    assert_action_changed_requires_review(
+        &manual,
+        &base,
+        "rename-item",
+        "switching Proposal application from manual to automatic",
+    );
+
+    let mut erase_source = base_source.clone();
+    erase_source["actions"]["rename-item"]["execution"]["proposal"]["retention"]["mode"] =
+        json!("operator-erase");
+    assert_action_changed_requires_review(
+        &compile(&erase_source),
+        &base,
+        "rename-item",
+        "switching Proposal retention from operator-erase to retain",
+    );
+
+    let mut no_context_source = base_source.clone();
+    no_context_source["actions"]["rename-item"]["execution"]["proposal"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reviewContext");
+    assert_action_changed_requires_review(
+        &compile(&no_context_source),
+        &base,
+        "rename-item",
+        "adding Proposal reviewContext",
+    );
+
+    let mut no_subject_source = base_source.clone();
+    no_subject_source["actions"]["rename-item"]["execution"]["proposal"]
+        .as_object_mut()
+        .unwrap()
+        .remove("subject");
+    assert_action_changed_requires_review(
+        &compile(&no_subject_source),
+        &base,
+        "rename-item",
+        "adding Proposal subject",
+    );
+
+    let mut ref_label_subject = base_source.clone();
+    ref_label_subject["actions"]["rename-item"]["execution"]["proposal"]["subject"] =
+        json!({"input": "item", "field": "label"});
+    let mut ref_note_subject = base_source.clone();
+    ref_note_subject["actions"]["rename-item"]["execution"]["proposal"]["subject"] =
+        json!({"input": "item", "field": "note"});
+    assert_action_changed_requires_review(
+        &compile(&ref_label_subject),
+        &compile(&ref_note_subject),
+        "rename-item",
+        "changing referenced Proposal subject field",
+    );
+
+    let mut additions_v1 = base_source.clone();
+    additions_v1["actions"]["rename-item"]["execution"]["proposal"]["additions"] = json!({
+        "id": "extra-docs",
+        "maximumBytes": 4096,
+        "maximumCount": 4,
+        "contentTypes": ["application/pdf"],
+        "classification": "internal"
+    });
+    let mut additions_v2 = additions_v1.clone();
+    additions_v2["actions"]["rename-item"]["execution"]["proposal"]["additions"]["maximumCount"] =
+        json!(8);
+    assert_action_changed_requires_review(
+        &compile(&additions_v1),
+        &compile(&additions_v2),
+        "rename-item",
+        "changing Proposal additions maximumCount",
+    );
+
+    // Default equivalence control: omitting application compiles identically to automatic(3).
+    let mut omitted_application_source = base_source.clone();
+    omitted_application_source["actions"]["rename-item"]["execution"]["proposal"]
+        .as_object_mut()
+        .unwrap()
+        .remove("application");
+    let omitted_application = compile(&omitted_application_source);
+    assert_eq!(
+        find_action(&base, "rename-item").definition_revision,
+        find_action(&omitted_application, "rename-item").definition_revision,
+    );
+    assert_eq!(
+        crate::immediate_actions::migration_review_revision(find_action(&base, "rename-item")),
+        crate::immediate_actions::migration_review_revision(find_action(
+            &omitted_application,
+            "rename-item"
+        )),
+    );
+    let default_changes =
+        compiled_registry_change_set(&base, &omitted_application, "prior-package");
+    assert!(
+        default_changes.changes.is_empty(),
+        "omitted application default must emit no migration changes, got {:?}",
+        default_changes.changes
+    );
+    change_set_to_applicable_migration_plan(&default_changes)
+        .expect("omitted application default applies without migration review");
+
+    // Permission-only contrast: granting reviewContext disclosure requires migration review
+    // without changing the frozen Action definition_revision.
+    let mut with_observer_source = base_source;
+    with_observer_source["accessProfiles"]["observer"] = json!({
+        "default": false,
+        "actorKind": "service",
+        "requesterClients": ["casework-service"],
+        "principalClaim": "principal",
+        "requiredScopes": ["item.observe"],
+        "permissions": {
+            "proposals": [{
+                "action": "rename-item",
+                "operations": ["get-task-grant-context"],
+                "readableContextFields": ["newLabel"],
+                "targets": [{"recordType": "item", "rowBoundaries": "unrestricted"}]
+            }]
+        }
+    });
+    assert_action_diff_requires_review(
+        &base,
+        &compile(&with_observer_source),
+        "rename-item",
+        false,
+        "granting Proposal reviewContext disclosure without changing policy definition",
+    );
+}
+
+#[test]
+fn action_attachment_and_promotion_changes_require_migration_review() {
+    let record_slots = json!([
+        {
+            "id": "evidence",
+            "maximumBytes": 8192,
+            "contentTypes": ["application/pdf", "image/png"],
+            "classification": "restricted",
+            "writeOnce": true
+        },
+        {
+            "id": "certificate",
+            "maximumBytes": 8192,
+            "contentTypes": ["application/pdf", "image/png"],
+            "classification": "restricted",
+            "writeOnce": true
+        }
+    ]);
+
+    // Part 1: Proposal attachment slots and effect promotions (patch and create).
+    let mut proposal_base_source = proposal_source(
+        &["get", "edit", "submit", "cancel", "apply"],
+        &["item", "label"],
+    );
+    proposal_base_source["recordTypes"]["item"]["attachments"] = record_slots.clone();
+    proposal_base_source["actions"]["rename-item"]["execution"]["proposal"]["attachments"] = json!([
+        {
+            "id": "supporting",
+            "required": false,
+            "maximumBytes": 4096,
+            "contentTypes": ["application/pdf"],
+            "classification": "internal"
+        },
+        {
+            "id": "secondary",
+            "required": false,
+            "maximumBytes": 4096,
+            "contentTypes": ["application/pdf"],
+            "classification": "internal"
+        }
+    ]);
+    proposal_base_source["actions"]["rename-item"]["plan"]["effects"][0]["attachments"] =
+        json!({"evidence": {"fromAttachment": "supporting"}});
+    let proposal_base = compile(&proposal_base_source);
+    let crate::model::CompiledActionExecution::Proposal {
+        proposal: compiled_proposal,
+    } = &find_action(&proposal_base, "rename-item").execution
+    else {
+        panic!("expected Proposal execution");
+    };
+    assert_eq!(compiled_proposal.promotions.len(), 1);
+    assert_eq!(compiled_proposal.promotions[0].effect_id, "renamed");
+    assert_eq!(compiled_proposal.promotions[0].slot_id, "evidence");
+    assert_eq!(
+        compiled_proposal.promotions[0].from_attachment,
+        "supporting"
+    );
+
+    let proposal_attachment_cases: &[SourceMutationCase] = &[
+        ("removing a Proposal patch effect promotion", |s| {
+            s["actions"]["rename-item"]["plan"]["effects"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("attachments");
+        }),
+        (
+            "changing a Proposal promotion source attachment slot",
+            |s| {
+                s["actions"]["rename-item"]["plan"]["effects"][0]["attachments"]["evidence"]
+                    ["fromAttachment"] = json!("secondary");
+            },
+        ),
+        ("changing a Proposal promotion target record slot", |s| {
+            s["actions"]["rename-item"]["plan"]["effects"][0]["attachments"] =
+                json!({"certificate": {"fromAttachment": "supporting"}});
+        }),
+        ("adding a second Proposal patch effect promotion", |s| {
+            s["actions"]["rename-item"]["plan"]["effects"][0]["attachments"]["certificate"] =
+                json!({"fromAttachment": "secondary"});
+        }),
+        ("adding a Proposal attachment slot", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["attachments"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "id": "appendix",
+                    "required": false,
+                    "maximumBytes": 4096,
+                    "contentTypes": ["application/pdf"],
+                    "classification": "internal"
+                }));
+        }),
+        ("removing an unpromoted Proposal attachment slot", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["attachments"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
+        }),
+        ("changing Proposal attachment slot required flag", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["attachments"][0]["required"] =
+                json!(true);
+        }),
+        ("changing Proposal attachment slot maximumBytes", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["attachments"][0]
+                ["maximumBytes"] = json!(8192);
+        }),
+        ("changing Proposal attachment slot contentTypes", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["attachments"][0]
+                ["contentTypes"] = json!(["application/pdf", "image/png"]);
+        }),
+        ("changing Proposal attachment slot classification", |s| {
+            s["actions"]["rename-item"]["execution"]["proposal"]["attachments"][0]
+                ["classification"] = json!("restricted");
+        }),
+    ];
+    for &(context, mutate) in proposal_attachment_cases {
+        let mut variant = proposal_base_source.clone();
+        mutate(&mut variant);
+        assert_action_changed_requires_review(
+            &proposal_base,
+            &compile(&variant),
+            "rename-item",
+            context,
+        );
+    }
+
+    let mut no_promotion_source = proposal_base_source.clone();
+    no_promotion_source["actions"]["rename-item"]["plan"]["effects"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("attachments");
+    assert_action_changed_requires_review(
+        &compile(&no_promotion_source),
+        &proposal_base,
+        "rename-item",
+        "adding a Proposal patch effect promotion",
+    );
+
+    // Isolate a Proposal create-effect promotion without mixing in an effect addition.
+    let mut create_without_promotion_source = proposal_base_source.clone();
+    create_without_promotion_source["actions"]["rename-item"]["plan"]["effects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "duplicate",
+            "target": {"recordType": "item"},
+            "operation": "create",
+            "set": {"label": {"fromInput": "label"}}
+        }));
+    let mut create_with_promotion_source = create_without_promotion_source.clone();
+    create_with_promotion_source["actions"]["rename-item"]["plan"]["effects"][1]["attachments"] =
+        json!({"evidence": {"fromAttachment": "secondary"}});
+    let create_without_promotion = compile(&create_without_promotion_source);
+    let create_with_promotion = compile(&create_with_promotion_source);
+    let crate::model::CompiledActionExecution::Proposal {
+        proposal: promoted_create,
+    } = &find_action(&create_with_promotion, "rename-item").execution
+    else {
+        panic!("expected Proposal execution");
+    };
+    assert_eq!(promoted_create.promotions.len(), 2);
+    assert_eq!(promoted_create.promotions[1].effect_id, "duplicate");
+    assert_action_changed_requires_review(
+        &create_without_promotion,
+        &create_with_promotion,
+        "rename-item",
+        "adding a Proposal create effect promotion",
+    );
+    assert_action_changed_requires_review(
+        &create_with_promotion,
+        &create_without_promotion,
+        "rename-item",
+        "removing a Proposal create effect promotion",
+    );
+
+    // Permission-only contrast: granting Proposal attachment access keeps definition_revision stable.
+    let mut attachment_grant_source = proposal_base_source;
+    attachment_grant_source["accessProfiles"]["operator"]["permissions"]["proposals"][0]
+        ["readableAttachments"] = json!(["supporting"]);
+    attachment_grant_source["accessProfiles"]["operator"]["permissions"]["proposals"][0]
+        ["writableAttachments"] = json!(["supporting"]);
+    assert_action_diff_requires_review(
+        &proposal_base,
+        &compile(&attachment_grant_source),
+        "rename-item",
+        false,
+        "granting Proposal attachment read/write without changing slot or promotion definition",
+    );
+
+    // Part 2: Immediate Action create-effect attachment bindings.
+    let mut immediate_base_source = source_with_record_attachment();
+    immediate_base_source["recordTypes"]["item"]["attachments"] = record_slots;
+    immediate_base_source["actions"]["rename-item"]["plan"]["effects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "duplicate",
+            "target": {"recordType": "item"},
+            "operation": "create",
+            "set": {"label": {"fromInput": "label"}},
+            "attachments": {"evidence": {"fromAttachment": "proof"}}
+        }));
+    let immediate_base = compile(&immediate_base_source);
+    assert_eq!(
+        find_action(&immediate_base, "rename-item").attachments["proof"].slot_id,
+        "evidence"
+    );
+
+    let immediate_attachment_cases: &[SourceMutationCase] = &[
+        (
+            "removing an immediate create effect attachment binding",
+            |s| {
+                s["actions"]["rename-item"]["plan"]["effects"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("attachments");
+            },
+        ),
+        (
+            "changing an immediate create attachment request name",
+            |s| {
+                s["actions"]["rename-item"]["plan"]["effects"][1]["attachments"]["evidence"]
+                    ["fromAttachment"] = json!("upload");
+            },
+        ),
+        (
+            "changing an immediate create attachment target record slot",
+            |s| {
+                s["actions"]["rename-item"]["plan"]["effects"][1]["attachments"] =
+                    json!({"certificate": {"fromAttachment": "proof"}});
+            },
+        ),
+        ("adding a second immediate create attachment binding", |s| {
+            s["actions"]["rename-item"]["plan"]["effects"][1]["attachments"]["certificate"] =
+                json!({"fromAttachment": "cert-file"});
+        }),
+    ];
+    for &(context, mutate) in immediate_attachment_cases {
+        let mut variant = immediate_base_source.clone();
+        mutate(&mut variant);
+        assert_action_changed_requires_review(
+            &immediate_base,
+            &compile(&variant),
+            "rename-item",
+            context,
+        );
+    }
+}

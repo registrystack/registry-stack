@@ -1780,12 +1780,17 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                     || successor_plan == Some(SuccessorPlanContent::LegacyDisplayOnly))
         })
         .map(|archive| {
-            ExpectedManagedCatalog::compiled(
+            let catalog = ExpectedManagedCatalog::compiled(
                 &request
                     .package
                     .registry()
                     .with_migration_baseline_schema(archive.migration_baseline()),
-            )
+            );
+            if archive.predates_hook_retention_function() {
+                catalog.v059_predecessor()
+            } else {
+                catalog
+            }
         });
     let successor_catalog_check = || {
         if upgrades_proposal_store {

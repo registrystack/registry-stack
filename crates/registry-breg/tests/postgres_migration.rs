@@ -2729,6 +2729,7 @@ async fn real_postgres_a_failed_role_change_activation_keeps_the_serving_runtime
     let runtime = database.runtime_role.as_str();
     let granted = retired_role_privileges(&database, runtime).await;
     assert!(granted > 0, "the split runtime role holds its grants");
+    assert_split_hook_acl(&database, runtime).await;
     let table = first_model_table(&database).await;
     // The closed catalog check the activation runs refuses a trigger no
     // compiled migration creates, after the grants are reconciled.
@@ -2761,6 +2762,7 @@ async fn real_postgres_a_failed_role_change_activation_keeps_the_serving_runtime
         granted,
         "the runtime role the ledger still names keeps every grant"
     );
+    assert_split_hook_acl(&database, runtime).await;
     let applied = ledger_roles(&database)
         .await
         .into_iter()
@@ -2769,6 +2771,89 @@ async fn real_postgres_a_failed_role_change_activation_keeps_the_serving_runtime
     assert_eq!(applied.len(), 1);
     assert_eq!(applied[0].5, runtime);
     database.cleanup().await;
+}
+
+async fn assert_split_hook_acl(database: &TestDatabase, runtime_role: &str) {
+    let row = database
+        .admin
+        .query_one(
+            "SELECT
+                 ARRAY(
+                     SELECT privilege_type::text
+                     FROM information_schema.role_table_grants
+                     WHERE table_schema = 'registry_internal'
+                       AND table_name = 'registry_outbox'
+                       AND grantee = $1
+                     ORDER BY privilege_type
+                 ),
+                 ARRAY(
+                     SELECT column_name::text
+                     FROM information_schema.role_column_grants
+                     WHERE table_schema = 'registry_internal'
+                       AND table_name = 'registry_outbox'
+                       AND grantee = $1
+                       AND privilege_type = 'UPDATE'
+                     ORDER BY column_name
+                 ),
+                 ARRAY(
+                     SELECT privilege_type::text
+                     FROM information_schema.role_table_grants
+                     WHERE table_schema = 'registry_internal'
+                       AND table_name = 'registry_webhook_deliveries'
+                       AND grantee = $1
+                     ORDER BY privilege_type
+                 ),
+                 ARRAY(
+                     SELECT privilege_type::text
+                     FROM information_schema.role_table_grants
+                     WHERE table_schema = 'registry_internal'
+                       AND table_name = 'registry_webhook_delivery_state'
+                       AND grantee = $1
+                     ORDER BY privilege_type
+                 ),
+                 pg_catalog.to_regprocedure(
+                     'registry_internal.prune_terminal_hook_deliveries(integer, integer)'
+                 ) IS NOT NULL,
+                 COALESCE(
+                     pg_catalog.has_function_privilege(
+                         $1,
+                         pg_catalog.to_regprocedure(
+                             'registry_internal.prune_terminal_hook_deliveries(integer, integer)'
+                         )::oid,
+                         'EXECUTE'
+                     ),
+                     false
+                 ),
+                 COALESCE(
+                     pg_catalog.has_function_privilege(
+                         'public',
+                         pg_catalog.to_regprocedure(
+                             'registry_internal.prune_terminal_hook_deliveries(integer, integer)'
+                         )::oid,
+                         'EXECUTE'
+                     ),
+                     false
+                 )",
+            &[&runtime_role],
+        )
+        .await
+        .expect("administrator can inspect split hook ACL");
+    assert_eq!(row.get::<_, Vec<String>>(0), ["INSERT", "SELECT"]);
+    assert_eq!(row.get::<_, Vec<String>>(1), ["payload"]);
+    assert_eq!(row.get::<_, Vec<String>>(2), ["INSERT", "SELECT"]);
+    assert_eq!(row.get::<_, Vec<String>>(3), ["INSERT", "SELECT", "UPDATE"]);
+    assert!(
+        row.get::<_, bool>(4),
+        "hook retention function must exist in split state"
+    );
+    assert!(
+        row.get::<_, bool>(5),
+        "split runtime role must hold EXECUTE on hook retention function"
+    );
+    assert!(
+        !row.get::<_, bool>(6),
+        "PUBLIC must not hold EXECUTE on hook retention function"
+    );
 }
 
 /// A role change refused before it enters maintenance leaves the runtime
@@ -4033,12 +4118,17 @@ async fn initial_catalog_verification_precedes_ddl_commit() {
     assert_rehearsal_database_clean(&database).await;
 
     // The sequence counts state-table creations even when the rehearsal rolls
-    // back. Add a redundant check only in the durable begin, before compiler DDL.
+    // back. Add a redundant check only in the durable begin, before compiler DDL,
+    // and record whether the live rolled-back DDL transaction created the hook
+    // retention function.
+    let migration_role = quote(database.migration_role.as_str());
     database
         .admin
         .batch_execute(&format!(
             "CREATE SEQUENCE public.fixture_state_creations;
-             GRANT USAGE ON SEQUENCE public.fixture_state_creations TO {};
+             GRANT USAGE ON SEQUENCE public.fixture_state_creations TO {migration_role};
+             CREATE SEQUENCE public.fixture_hook_function_creations;
+             GRANT USAGE ON SEQUENCE public.fixture_hook_function_creations TO {migration_role};
              CREATE FUNCTION public.fixture_change_initial_catalog() RETURNS event_trigger
                  LANGUAGE plpgsql SET search_path = pg_catalog AS $$
              BEGIN
@@ -4050,13 +4140,24 @@ async fn initial_catalog_verification_precedes_ddl_commit() {
                          ALTER TABLE registry_internal.registry_state
                              ADD CONSTRAINT fixture_epoch_check CHECK (epoch >= 0);
                      END IF;
+                 ELSIF EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_event_trigger_ddl_commands()
+                     WHERE command_tag = 'CREATE FUNCTION'
+                       AND objid = pg_catalog.to_regprocedure(
+                           'registry_internal.prune_terminal_hook_deliveries(integer, integer)'
+                       )::oid
+                 ) AND EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_constraint
+                     WHERE conrelid = pg_catalog.to_regclass('registry_internal.registry_state')
+                       AND conname = 'fixture_epoch_check'
+                 ) THEN
+                     PERFORM pg_catalog.nextval('public.fixture_hook_function_creations');
                  END IF;
              END
              $$;
              CREATE EVENT TRIGGER fixture_change_initial_catalog ON ddl_command_end
-                 WHEN TAG IN ('CREATE TABLE')
+                 WHEN TAG IN ('CREATE TABLE', 'CREATE FUNCTION')
                  EXECUTE FUNCTION public.fixture_change_initial_catalog()",
-            quote(database.migration_role.as_str()),
         ))
         .await
         .expect("administrator installs the isolated catalog change");
@@ -4114,7 +4215,36 @@ async fn initial_catalog_verification_precedes_ddl_commit() {
                     COALESCE(pg_catalog.has_table_privilege(
                         $2, pg_catalog.to_regclass('registry_internal.registry_revisions'), 'SELECT, INSERT'
                     ), false),
-                    pg_catalog.has_table_privilege($2, 'registry_internal.registry_state', 'SELECT')",
+                    pg_catalog.has_table_privilege($2, 'registry_internal.registry_state', 'SELECT'),
+                    (SELECT is_called FROM public.fixture_hook_function_creations),
+                    pg_catalog.to_regprocedure(
+                        'registry_internal.prune_terminal_hook_deliveries(integer, integer)'
+                    )::text,
+                    COALESCE(pg_catalog.has_function_privilege(
+                        $2,
+                        pg_catalog.to_regprocedure(
+                            'registry_internal.prune_terminal_hook_deliveries(integer, integer)'
+                        )::oid,
+                        'EXECUTE'
+                    ), false),
+                    pg_catalog.to_regclass('registry_internal.registry_outbox')::text,
+                    pg_catalog.to_regclass('registry_internal.registry_webhook_deliveries')::text,
+                    pg_catalog.to_regclass('registry_internal.registry_webhook_delivery_state')::text,
+                    COALESCE(pg_catalog.has_table_privilege(
+                        $2,
+                        pg_catalog.to_regclass('registry_internal.registry_outbox'),
+                        'SELECT, INSERT, UPDATE, DELETE'
+                    ), false),
+                    COALESCE(pg_catalog.has_table_privilege(
+                        $2,
+                        pg_catalog.to_regclass('registry_internal.registry_webhook_deliveries'),
+                        'SELECT, INSERT, UPDATE, DELETE'
+                    ), false),
+                    COALESCE(pg_catalog.has_table_privilege(
+                        $2,
+                        pg_catalog.to_regclass('registry_internal.registry_webhook_delivery_state'),
+                        'SELECT, INSERT, UPDATE, DELETE'
+                    ), false)",
             &[&table, &database.runtime_role.as_str()],
         )
         .await
@@ -4144,6 +4274,46 @@ async fn initial_catalog_verification_precedes_ddl_commit() {
     assert!(
         catalog.get::<_, bool>(5),
         "the control-plane grant survives"
+    );
+    assert!(
+        catalog.get::<_, bool>(6),
+        "hook retention function was created inside the rolled-back initial DDL transaction"
+    );
+    assert_eq!(
+        catalog.get::<_, Option<String>>(7),
+        None,
+        "hook retention function rolls back"
+    );
+    assert!(
+        !catalog.get::<_, bool>(8),
+        "hook retention function EXECUTE grant rolls back"
+    );
+    assert_eq!(
+        catalog.get::<_, Option<String>>(9),
+        None,
+        "hook outbox table rolls back"
+    );
+    assert_eq!(
+        catalog.get::<_, Option<String>>(10),
+        None,
+        "hook deliveries table rolls back"
+    );
+    assert_eq!(
+        catalog.get::<_, Option<String>>(11),
+        None,
+        "hook delivery state table rolls back"
+    );
+    assert!(
+        !catalog.get::<_, bool>(12),
+        "hook outbox runtime grants roll back"
+    );
+    assert!(
+        !catalog.get::<_, bool>(13),
+        "hook deliveries runtime grants roll back"
+    );
+    assert!(
+        !catalog.get::<_, bool>(14),
+        "hook delivery state runtime grants roll back"
     );
 }
 

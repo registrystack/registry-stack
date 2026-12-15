@@ -6898,9 +6898,18 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::ActionRefusal(refusal) => {
             crate::correlation::action_refusal_response(refusal)
         }
-        MutationError::ActionEvidenceFailure { capability } => {
-            crate::correlation::action_evidence_failure_response(capability)
-        }
+        MutationError::ActionEvidenceFailure {
+            failure: crate::mutation::EvidenceFailure::UnmetPredicate,
+            ..
+        } => precondition_failed(),
+        MutationError::ActionEvidenceFailure {
+            failure: crate::mutation::EvidenceFailure::Cancelled,
+            ..
+        } => fixed_problem(ProblemCode::ServiceUnavailable),
+        MutationError::ActionEvidenceFailure {
+            capability,
+            failure: crate::mutation::EvidenceFailure::Dependency(_),
+        } => crate::correlation::action_evidence_failure_response(capability),
         MutationError::ActionHandlerFailure(error) => match error {
             crate::action_handler::ActionHandlerError::Input => invalid_request(),
             crate::action_handler::ActionHandlerError::Evidence => {

@@ -29,7 +29,7 @@ ACTION_EXAMPLES_RUNNER = SCRIPT_DIR / "test-immediate-action-examples.sh"
 
 
 class PostgresRunnerTests(unittest.TestCase):
-    def run_lane(self, *arguments: str, database: bool = True, fail: bool = False, fail_build: bool = False, preexisting_python: bool = False, cargo_target_dir: bool = True, runner: Path = RUNNER, shell: Path | None = None):
+    def run_lane(self, *arguments: str, database: bool = True, fail: bool = False, fail_build: bool = False, fail_on: str | None = None, preexisting_python: bool = False, cargo_target_dir: bool = True, runner: Path = RUNNER, shell: Path | None = None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             log = root / "cargo.jsonl"
@@ -60,12 +60,17 @@ class PostgresRunnerTests(unittest.TestCase):
                 "if '--test' in sys.argv and (\n"
                 "    'postgres_record_timer_operator' in sys.argv\n"
                 "    or 'production_hook_replays_through_configured_bregctl' in sys.argv\n"
+                "    or 'history_erase_previews_then_applies_through_configured_bregctl' in sys.argv\n"
+                "    or 'proposal_retention_erase_previews_then_applies_through_configured_bregctl' in sys.argv\n"
+                "    or 'postgres_external_projection' in sys.argv\n"
                 "):\n"
                 "    assert os.environ.get('BREG_TEST_BREGCTL_BINARY') == os.environ['BREG_RUNNER_TEST_BREGCTL_BINARY']\n"
                 "if '--test' in sys.argv and 'postgres_action_evidence' in sys.argv:\n"
                 "    assert os.environ.get('BREG_TEST_EVIDENCE_BINARY') == os.environ['BREG_RUNNER_TEST_EVIDENCE_BINARY']\n"
                 "    assert os.environ.get('BREG_TEST_EVIDENCECTL_BINARY') == os.environ['BREG_RUNNER_TEST_EVIDENCECTL_BINARY']\n"
                 "    assert os.environ.get('BREG_TEST_PYTHON_BINARY') == os.environ['BREG_RUNNER_TEST_PYTHON_BINARY']\n"
+                "if os.environ.get('BREG_RUNNER_TEST_FAIL_ON') and os.environ['BREG_RUNNER_TEST_FAIL_ON'] in sys.argv:\n"
+                "    sys.exit(17)\n"
                 "sys.exit(17 if"
             ))
             cargo.chmod(0o755)
@@ -124,10 +129,12 @@ class PostgresRunnerTests(unittest.TestCase):
                 BREG_RUNNER_TEST_BREGCTL_BINARY=str(bregctl),
                 BREG_RUNNER_TEST_FAIL="1" if fail else "0",
                 BREG_RUNNER_TEST_FAIL_BUILD="1" if fail_build else "0",
+                BREG_RUNNER_TEST_FAIL_ON=fail_on or "",
             )
             if not cargo_target_dir:
                 environment.pop("CARGO_TARGET_DIR")
             environment.pop("BREG_TEST_DATABASE_URL", None)
+            environment.pop("BREG_TEST_BREGCTL_BINARY", None)
             if database:
                 environment["BREG_TEST_DATABASE_URL"] = "postgresql://fixture.invalid/test"
             result = subprocess.run(
@@ -238,8 +245,8 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertEqual(default, explicit)
         self.assertEqual(expected, self.inventory(ordinary) + self.inventory(actions))
         self.assertFalse(self.inventory(ordinary) & self.inventory(actions))
-        self.assertEqual(13, len(ordinary))
-        self.assertEqual(14, len(default))
+        self.assertEqual(16, len(ordinary))
+        self.assertEqual(17, len(default))
         self.assertEqual([shlex.split(
             "test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_immediate_actions"
         )], actions)
@@ -250,9 +257,33 @@ class PostgresRunnerTests(unittest.TestCase):
         builds = [index for index, call in enumerate(calls) if call[0] == "build"]
         self.assertEqual(3, len(builds))
         operator = next(index for index, call in enumerate(calls) if "postgres_record_timer_operator" in call)
+        webhook_replay = next(
+            index
+            for index, call in enumerate(calls)
+            if "production_hook_replays_through_configured_bregctl" in call
+        )
+        history_erasure = next(
+            index
+            for index, call in enumerate(calls)
+            if "history_erase_previews_then_applies_through_configured_bregctl" in call
+        )
+        proposal_retention = next(
+            index
+            for index, call in enumerate(calls)
+            if "proposal_retention_erase_previews_then_applies_through_configured_bregctl" in call
+        )
+        external_projection = next(
+            index
+            for index, call in enumerate(calls)
+            if "postgres_external_projection" in call
+        )
         proof = next(index for index, call in enumerate(calls) if "postgres_action_evidence" in call)
         fixture_regression = next(index for index, call in enumerate(calls) if call[0] == "python")
         self.assertLess(builds[0], operator)
+        self.assertLess(builds[0], webhook_replay)
+        self.assertLess(builds[0], history_erasure)
+        self.assertLess(builds[0], proposal_retention)
+        self.assertLess(builds[0], external_projection)
         self.assertLess(builds[0], proof)
         self.assertLess(builds[1], proof)
         self.assertLess(builds[2], proof)
@@ -263,6 +294,55 @@ class PostgresRunnerTests(unittest.TestCase):
         result, calls = self.run_lane("--lane", "immediate-actions")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertFalse(any(call[0] == "build" for call in calls))
+
+    def assert_configured_bregctl_proof_runs_once_on_shard_one_and_propagates_failure(
+        self, expected_call: list[str], fail_on: str
+    ) -> None:
+        for arguments in ((), ("--lane", "all"), ("--lane", "postgres"), ("--lane", "postgres:1/4")):
+            with self.subTest(selected=arguments):
+                result, calls = self.run_lane(*arguments)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(1, calls.count(expected_call))
+        for lane in ("postgres:2/4", "postgres:3/4", "postgres:4/4", "immediate-actions"):
+            with self.subTest(skipped=lane):
+                result, calls = self.run_lane("--lane", lane)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(0, calls.count(expected_call))
+        for lane in ("postgres", "postgres:1/4"):
+            with self.subTest(failed=lane):
+                result, calls = self.run_lane("--lane", lane, fail_on=fail_on)
+                self.assertEqual(17, result.returncode)
+                self.assertEqual(expected_call, calls[-1])
+                self.assertFalse(any("postgres_action_evidence" in call for call in calls))
+
+    def test_configured_bregctl_history_erasure_proof_runs_once_on_shard_one_and_propagates_failure(self):
+        self.assert_configured_bregctl_proof_runs_once_on_shard_one_and_propagates_failure(
+            shlex.split(
+                "test --locked -p registry-breg --features postgres-test,tooling,schema "
+                "--test postgres_history_erasure -- --ignored --exact "
+                "history_erase_previews_then_applies_through_configured_bregctl"
+            ),
+            "history_erase_previews_then_applies_through_configured_bregctl",
+        )
+
+    def test_configured_bregctl_proposal_retention_proof_runs_once_on_shard_one_and_propagates_failure(self):
+        self.assert_configured_bregctl_proof_runs_once_on_shard_one_and_propagates_failure(
+            shlex.split(
+                "test --locked -p registry-breg --features postgres-test,tooling,schema "
+                "--test postgres_native_retention -- --ignored --exact "
+                "proposal_retention_erase_previews_then_applies_through_configured_bregctl"
+            ),
+            "proposal_retention_erase_previews_then_applies_through_configured_bregctl",
+        )
+
+    def test_configured_bregctl_external_projection_proof_runs_once_on_shard_one_and_propagates_failure(self):
+        self.assert_configured_bregctl_proof_runs_once_on_shard_one_and_propagates_failure(
+            shlex.split(
+                "test --locked -p registry-breg --features postgres-test,tooling,schema "
+                "--test postgres_external_projection"
+            ),
+            "postgres_external_projection",
+        )
 
     def test_valid_python_environment_is_reused_without_uv_reprovision(self):
         result, calls = self.run_lane("--lane", "postgres", preexisting_python=True)
@@ -307,9 +387,12 @@ class PostgresRunnerTests(unittest.TestCase):
                 self.assertEqual(3, len(builds))
                 self.assertEqual(3, sum(evidence.values()))
                 self.assertTrue(any("postgres_record_timer_operator" in command for command in inventory))
+                self.assertTrue(any("postgres_external_projection" in command for command in inventory))
             else:
                 self.assertEqual([], builds)
                 self.assertFalse(evidence)
+                self.assertFalse(any("postgres_record_timer_operator" in command for command in inventory))
+                self.assertFalse(any("postgres_external_projection" in command for command in inventory))
         self.assertEqual(expected, union)
         for index, inventory in enumerate(inventories):
             for other in inventories[index + 1:]:
@@ -432,9 +515,37 @@ class PostgresRunnerTests(unittest.TestCase):
                 '  run_sharded_targets runtime,tooling,schema "${runtime_targets[@]}"\n' * 2,
             ),
             source.replace("      posture_tests::\n", "      posture_tests::other_posture -- --exact\n"),
+            source.replace(
+                "    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \\\n"
+                "      --test postgres_history_erasure -- --ignored --exact history_erase_previews_then_applies_through_configured_bregctl\n",
+                "",
+            ),
+            source.replace(
+                "history_erase_previews_then_applies_through_configured_bregctl",
+                "other_history_erasure_proof",
+            ),
+            source.replace(
+                "    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \\\n"
+                "      --test postgres_native_retention -- --ignored --exact proposal_retention_erase_previews_then_applies_through_configured_bregctl\n",
+                "",
+            ),
+            source.replace(
+                "proposal_retention_erase_previews_then_applies_through_configured_bregctl",
+                "other_proposal_retention_proof",
+            ),
+            source.replace(
+                "    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \\\n"
+                "      --test postgres_external_projection\n",
+                "",
+            ),
+            source.replace(
+                "postgres_external_projection",
+                "other_external_projection_proof",
+            ),
             source.replace(' -- --test-threads=2\n', '\n'),
         )):
             with self.subTest(mutation=index), tempfile.TemporaryDirectory() as directory:
+                self.assertNotEqual(source, changed)
                 candidate = Path(directory) / "runner.sh"
                 candidate.write_text(changed, encoding="utf-8")
                 candidate.chmod(0o755)

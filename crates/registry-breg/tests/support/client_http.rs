@@ -127,6 +127,25 @@ impl ClientFixture {
         .await
     }
 
+    /// Serve the same ordinary HTTP services over an already activated
+    /// database and real package identity.
+    pub async fn from_activated(
+        database: TestDatabase,
+        registry: registry_breg::CompiledRegistry,
+        identity: ExpectedRegistryIdentity,
+        claims: VerifiedRequestClaims,
+    ) -> Self {
+        Self::from_activated_with_services(
+            database,
+            Arc::new(registry),
+            identity,
+            claims,
+            registry_breg::attachment_storage::AttachmentStorage::Database,
+            |mutations| mutations,
+        )
+        .await
+    }
+
     async fn start_with_services(
         registry: registry_breg::CompiledRegistry,
         claims: VerifiedRequestClaims,
@@ -165,6 +184,25 @@ impl ClientFixture {
         .unwrap();
         drop(migration);
         migration_task.abort();
+        Self::from_activated_with_services(
+            database,
+            registry,
+            identity,
+            claims,
+            read_storage,
+            configure,
+        )
+        .await
+    }
+
+    async fn from_activated_with_services(
+        database: TestDatabase,
+        registry: Arc<registry_breg::CompiledRegistry>,
+        identity: ExpectedRegistryIdentity,
+        claims: VerifiedRequestClaims,
+        read_storage: registry_breg::attachment_storage::AttachmentStorage,
+        configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
+    ) -> Self {
         let pool = database.runtime_config.build_pool().unwrap();
         let lock_key = RegistryLockKey::derive(registry.registry_id()).unwrap();
         let (audit, audit_capture) = registry_breg::audit::test_support::capturing(

@@ -326,13 +326,41 @@ lookup_dispatch, authorize_profile_claims, resolve_select, parse_lookup_body,
 resolve_lookup_selector, lookup_unresolved, concealed, audited_read_concealment;
 crates/registry-breg/src/api/service.rs, RecordReadRefusal. */}
 
-A profile that grants `lookup` with no `lookups` entry passes `bregctl check`, yet every lookup
-answers `lookup.unresolved`.
-Because both `404` codes look alike, a grant mistake reads as an unknown citizen.
-When every sign-in is denied, compare a decoded token with the `bregctl explain access` output
-before you suspect the data.
+`bregctl check` refuses a Record permission that grants `lookup` when `lookups` is omitted or empty
+(`[]`), with `breg.access-profile.lookup-grants-required`.
+The diagnostic points to the exact authored permission in `registry.yaml` or
+`modules/<id>/module.yaml`, either the empty `lookups` key or its enclosing Record permission.
+To fix that refusal, list only the intended selector or selectors under `lookups`, or remove
+`lookup` from `operations` when unused.
+A profile still answers `lookup.unresolved` if the provider requests a selector not listed in
+`lookups`.
+Because both `404` codes look alike, a grant mismatch still reads as an unknown citizen.
+
+Leaving a selector field out of `readableFields` can be intentional, such as a Record-ID-only
+lookup that withholds the selector field from `domainData`.
+`bregctl check` emits no warning for unreadable selector fields and requires no suppression or
+acceptance entry.
+Instead, `bregctl explain access` reports them as informational notes only, under
+`unreadableLookupSelectorFields` in JSON and `unreadable lookup fields` in plain text.
+See [bregctl explain output](../../reference/bregctl-explain/#access) for the exact v2 note fields
+and project versus package source behaviour.
+When every sign-in is denied, compare a decoded token and your provider settings with the
+`bregctl explain access` output before you suspect the data.
 The audit journal records each refused lookup with its principal and selected profile, but not
 which check failed.
+
+{/* Evidence: crates/registry-breg/src/compiler.rs, validate_lookup_permissions,
+access_profile_path; crates/registry-breg/src/access.rs, inspect_record_profile,
+UnreadableLookupSelectorFieldNote; crates/registry-bregctl/src/check.rs, action_for,
+attach_access_lookup_sources; crates/registry-bregctl/src/lib.rs,
+format_unreadable_lookup_selector_note;
+crates/registry-breg/tests/access_configuration.rs,
+lookup_operation_without_lookups_is_refused_for_omitted_and_empty_grants,
+valid_lookup_grants_compile_including_verified_claim_and_unreadable_selector_fields;
+crates/registry-bregctl/tests/cli.rs,
+check_places_lookup_permission_errors_at_exact_authored_pointers_lines_and_columns,
+check_places_module_lookup_errors_in_module_even_when_project_shares_profile_id,
+explain_access_reports_unreadable_lookup_selector_fields_for_projects_modules_and_packages. */}
 
 Timeouts, redirects, and oversized responses also report `registry_auth_unavailable`.
 The provider's other codes never involve your registry.

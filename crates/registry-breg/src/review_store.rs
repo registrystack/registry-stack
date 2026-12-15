@@ -2359,7 +2359,7 @@ pub(crate) async fn enqueue_automatic_application(
         .map_err(|_| MutationError::Unavailable)?;
     let row = transaction
         .query_one(
-            "SELECT proposal_digest,maximum_attempts,system_grant_revision
+            "SELECT proposal_digest,maximum_attempts,system_grant_revision,state,attempt_count
         FROM registry_internal.registry_proposal_application_jobs
         WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3",
             &[&action_id, &proposal_id, &version],
@@ -2367,32 +2367,72 @@ pub(crate) async fn enqueue_automatic_application(
         .await
         .map_err(|_| MutationError::Unavailable)?;
     if row.get::<_, String>(0) != proposal.effect_digest().as_str()
-        || row.get::<_, i32>(1) != maximum
         || row.get::<_, String>(2) != grant
+        || !crate::mutation::application_budget_matches(
+            proposal.application_policy().maximum_attempts(),
+            row.get(3),
+            row.get(4),
+            row.get(1),
+        )
     {
         return Err(MutationError::IdempotencyConflict);
     }
     Ok(())
 }
 
-/// Retry retained work without changing its immutable plan, job key, or budget.
+// Only an outage permits an explicit Retry beyond the automatic budget.
+// Both persisted counters must stay within the job table's limit.
+const RETRYABLE_APPLICATION_JOB: &str = "j.state='blocked' AND (
+    (j.attempt_count<=j.maximum_attempts AND j.attempt_count<1000
+        AND j.last_error_code IN ('dependency-outage','source-unavailable','executor-unavailable'))
+    OR (j.attempt_count<j.maximum_attempts AND j.last_error_code='lease-expired'))";
+
+/// Retry retained work without changing its immutable plan, job key, or consumed attempts.
 pub(crate) async fn submission_work_is_retryable(
     client: &impl GenericClient,
     action_id: &str,
     proposal_id: Uuid,
     version: i64,
 ) -> Result<bool, MutationError> {
-    client.query_one("SELECT EXISTS (
-        SELECT 1 FROM registry_internal.registry_proposal_application_jobs
-        WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND state='blocked'
-          AND attempt_count<maximum_attempts AND last_error_code IN
-            ('dependency-outage','source-unavailable','executor-unavailable','lease-expired')
-        UNION ALL SELECT 1 FROM registry_internal.registry_proposal_review_submissions s
-        WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND NOT withdrawn
-          AND state IN ('pending','uncertain','accepted') AND lease_until IS NULL
-          AND NOT EXISTS (SELECT 1 FROM registry_internal.registry_proposal_review_results r
-            WHERE (r.action_id,r.proposal_id,r.submission_version)=(s.action_id,s.proposal_id,s.submission_version)))",
-        &[&action_id,&proposal_id,&version]).await.map(|row|row.get(0)).map_err(|_|MutationError::Unavailable)
+    let sql = format!(
+        "SELECT EXISTS (
+            SELECT 1 FROM registry_internal.registry_proposal_application_jobs j
+            WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
+              AND {RETRYABLE_APPLICATION_JOB}
+            UNION ALL SELECT 1 FROM registry_internal.registry_proposal_review_submissions s
+            WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND NOT withdrawn
+              AND state IN ('pending','uncertain','accepted') AND lease_until IS NULL
+              AND NOT EXISTS (SELECT 1 FROM registry_internal.registry_proposal_review_results r
+                WHERE (r.action_id,r.proposal_id,r.submission_version)=(s.action_id,s.proposal_id,s.submission_version)))"
+    );
+    client
+        .query_one(&sql, &[&action_id, &proposal_id, &version])
+        .await
+        .map(|row| row.get(0))
+        .map_err(|_| MutationError::Unavailable)
+}
+
+/// Human and operator Retry release the same blocked job. The state change
+/// and single extra attempt at exhaustion are atomic, so retries cannot stack.
+pub(crate) async fn requeue_application(
+    transaction: &Transaction<'_>,
+    action_id: &str,
+    proposal_id: Uuid,
+    version: i64,
+) -> Result<u64, tokio_postgres::Error> {
+    transaction
+        .execute(
+            &format!(
+                "UPDATE registry_internal.registry_proposal_application_jobs j
+                    SET state='queued',claim_token=NULL,last_error_code=NULL,
+                        maximum_attempts=GREATEST(j.maximum_attempts,j.attempt_count+1),
+                        next_attempt_at=transaction_timestamp(),updated_at=transaction_timestamp()
+                  WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
+                    AND {RETRYABLE_APPLICATION_JOB}"
+            ),
+            &[&action_id, &proposal_id, &version],
+        )
+        .await
 }
 
 pub(crate) async fn retry_submission_work(
@@ -2402,13 +2442,9 @@ pub(crate) async fn retry_submission_work(
     proposal: &ProposalSnapshot,
 ) -> Result<(), MutationError> {
     let version = i64::from(proposal.version().get());
-    let application=transaction.execute("UPDATE registry_internal.registry_proposal_application_jobs
-        SET state='queued',claim_token=NULL,last_error_code=NULL,next_attempt_at=transaction_timestamp(),
-            updated_at=transaction_timestamp()
-        WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND state='blocked'
-          AND attempt_count<maximum_attempts AND last_error_code IN
-            ('dependency-outage','source-unavailable','executor-unavailable','lease-expired')",
-        &[&action_id,&proposal_id,&version]).await.map_err(|_|MutationError::Unavailable)?;
+    let application = requeue_application(transaction, action_id, proposal_id, version)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
     let review=transaction.execute("UPDATE registry_internal.registry_proposal_review_submissions s
         SET next_attempt_at=transaction_timestamp(),next_result_poll_at=transaction_timestamp(),
             last_error_code=NULL,updated_at=transaction_timestamp()

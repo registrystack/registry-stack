@@ -279,29 +279,38 @@ those files.
 
 `registry_internal.registry_revisions` holds the retained revisions of a record and `registry_data`
 holds its current row. `bregctl history erase` is the only command that removes retained revisions.
-It erases them for one record up to a revision number, scrubs the affected correction context and
-retained outbox payloads, and replaces the affected cached idempotency responses with refusal
-tombstones, so a retried mutation key cannot replay an erased body. It leaves the current record,
-every later revision, and the audit journal in place. Snapshot references at or after the earliest
-erased commit become unavailable until `bregctl history rebaseline` writes a new baseline commit.
+It previews by default in a rolled-back transaction without writing an audit entry, and removes
+retained revisions only when you pass `--apply`. With `--apply`, it erases them for one record up to
+a revision number, scrubs the affected correction context and retained outbox payloads, and replaces
+the affected cached idempotency responses with refusal tombstones, so a retried mutation key cannot
+replay an erased body. It leaves the current record, every later revision, and the audit journal in
+place. Snapshot references at or after the earliest erased commit become unavailable until
+`bregctl history rebaseline` writes a new baseline commit.
+[Erase retained history](../breg-retention/#erase-retained-history) gives the preview notice, lock
+and audit behaviour, and report fields.
 
 Proposal detail has separate retention from record history. An Action's
-`execution.proposal.retention.mode: operator-erase` permits eligible detail erasure;
-the default, `retain`, refuses it. Use `bregctl proposal-retention dry-run` to inspect one
-exact Action, Proposal, and submission version before running `bregctl proposal-retention erase`.
+`execution.proposal.retention.mode: operator-erase` permits eligible detail erasure.
+The default, `retain`, refuses `--apply`. Run `bregctl proposal-retention erase` without `--apply`
+to preview one exact Action, Proposal, and submission version without writing an audit entry or
+retrying external deletions, then run `bregctl proposal-retention erase --apply` once you confirm
+eligibility and counts.
 Erasure removes its eligible frozen snapshots, draft input, application reasons, Review payloads,
 held idempotency responses, and attachment references while preserving value-free lifecycle and
 spent-key evidence. Active detail remains pinned. Unresolved remote Review recovery retains the
-request and acceptance it still needs; external attachment deletion can remain pending separately.
-[Erase Proposal detail](../breg-retention/#erase-proposal-detail) gives the commands and scope.
+request and acceptance it still needs, and external attachment deletion can remain pending
+separately (`bregctl proposal-retention cleanup-attachments` acts immediately without `--apply`).
+[Erase Proposal detail](../breg-retention/#erase-proposal-detail) gives the commands, preview
+notice, and applied-only external-storage counts.
 
 Spent idempotency keys live in `registry_internal.registry_idempotency`, one row per key, found by
 a digest of the verified issuer, principal value, and key. Until its receipt is dropped, the row
 also holds those raw values. Neither erasure removes that row or its raw values: both drop or
 tombstone only the held response, so a retry answers `409 idempotency.key-reused`. A held response
-stays replayable for `retention.receiptRetentionDays`, 7 days by default, and
-`bregctl idempotency-retention erase-expired` drops the ones past that horizon, together with the
-raw issuer, principal value, and key, while the digest keeps the key spent. The digest row is kept
+stays replayable for `retention.receiptRetentionDays`, 7 days by default.
+`bregctl idempotency-retention erase-expired` previews eligible rows by default, and with `--apply`
+it drops the ones past that horizon, together with the raw issuer, principal value, and key, while
+the digest keeps the key spent. The digest row is kept
 indefinitely, because the results and application of an immediate action hang off it and revision
 history reads its provenance from them.
 [Drop expired idempotency responses](../breg-retention/#drop-expired-idempotency-responses) gives
@@ -348,8 +357,8 @@ these rows.
 Ingestion runs live in `registry_internal.registry_ingestion_runs`, with their chunks and chunk
 receipts beside them. A run row holds the verified issuer and principal value of the caller that
 created it, which decide who may list, read, continue, or cancel the run, and runs have no
-retention horizon: no command removes a run or its creator values. `bregctl history erase` erases
-the chunk receipts that describe the erased revisions and leaves the run and its counts.
+retention horizon: no command removes a run or its creator values. `bregctl history erase --apply`
+erases the chunk receipts that describe the erased revisions and leaves the run and its counts.
 
 Import and export checkpoints live on the operator host, not in the database. `bregctl data import`
 writes a checkpoint file beside a `.state` sidecar it owns, and `bregctl data export` writes its
@@ -363,11 +372,13 @@ sources, module locks, generated files, test receipt, signature documents, and r
 every activation, and store secrets separately.
 
 {/* Evidence: crates/registry-breg/src/postgres/schema.rs;
-    crates/registry-breg/src/history_erasure.rs;
-    crates/registry-breg/src/proposal_retention.rs;
+    crates/registry-breg/src/history_erasure.rs, preview_record_history_with_connection,
+    erase_record_history_with_connection;
+    crates/registry-breg/src/proposal_retention.rs, dry_run_loaded_config;
     crates/registry-breg/src/idempotency.rs, lock_and_load(), tombstone_erased_cached_responses(),
     and drop_expired_receipts();
-    crates/registry-bregctl/src/lib.rs, IdempotencyRetentionEraseArgs;
+    crates/registry-bregctl/src/lib.rs, HistoryEraseArgs, ProposalRetentionCommand, and
+    IdempotencyRetentionEraseArgs;
     crates/registry-breg/src/audit.rs;
     crates/registry-breg/src/hooks.rs;
     crates/registry-breg/src/subject_access_log.rs, run_retention() and expire_tick();
@@ -387,8 +398,8 @@ fresh key. Each product refuses it by the same rule: the same request is `410 id
 and a different request is a `409` idempotency conflict, as it is inside the horizon. Messaging
 keeps the request hash with the message record, so once it deletes the record after
 `retention.recordRetentionDays` any request under the key is `410`. Base Registry Engine clears the raw
-caller and key when the operator runs `bregctl idempotency-retention erase-expired`; Messaging and
-Scheduling clear them in their retention sweeps.
+caller and key when the operator runs `bregctl idempotency-retention erase-expired --apply`.
+Messaging and Scheduling clear them in their retention sweeps.
 
 ## What remains outside the product
 

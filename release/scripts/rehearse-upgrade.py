@@ -1452,6 +1452,16 @@ BREG_DISPLAY_CONVERTER = ROOT / "products/breg/scripts/convert-display.py"
 BREG_KID = "upgrade-rehearsal-breg-issuer"
 BREG_PREDECESSOR_SUCCESSOR_REQUIRED = "verify.package.predecessor-successor-required"
 BREG_KEEP_DATABASE = re.compile(r"\b(keep|retain)\b[^.]*\bdatabase\b", re.IGNORECASE)
+BREG_HOOK_RETENTION_FIRST_RELEASE = (0, 60, 0)
+BREG_RUNTIME_ROLE = "breg_runtime"
+BREG_HOOK_TABLES = (
+    "registry_internal.registry_outbox",
+    "registry_internal.registry_webhook_deliveries",
+    "registry_internal.registry_webhook_delivery_state",
+)
+BREG_HOOK_RETENTION_FUNCTION = (
+    "registry_internal.prune_terminal_hook_deliveries(integer, integer)"
+)
 
 
 def prepare_breg_predecessor(project: Path, release: tuple[int, int, int] | None) -> bool:
@@ -1529,6 +1539,65 @@ def check_breg_release_only_plan(previous_tool: str, candidate_tool: str,
     if (previous_tool, candidate_tool.removesuffix("-dev")) == ("bregctl 0.54.0", "bregctl 0.55.0"):
         if migration_statements:
             raise RehearsalError("BReg v0.54.0 to v0.55.0 release-only successor emitted migration statements")
+
+
+def breg_requires_hook_retention_privileges(candidate_tool: str) -> bool:
+    """Whether a candidate release must narrow BReg runtime hook DELETE to the bounded function."""
+    parts = candidate_tool.split()
+    if len(parts) < 2:
+        raise RehearsalError("candidate bregctl version output is missing a version")
+    return parse_version(parts[-1].removesuffix("-dev")) >= BREG_HOOK_RETENTION_FIRST_RELEASE
+
+
+def breg_hook_privilege_query() -> str:
+    """Return the PostgreSQL admin query verifying BReg runtime hook privileges."""
+    checks = [
+        f"SELECT 'table', '{table}', has_table_privilege('{BREG_RUNTIME_ROLE}', '{table}', 'DELETE')"
+        for table in BREG_HOOK_TABLES
+    ]
+    checks.append(
+        f"SELECT 'function', '{BREG_HOOK_RETENTION_FUNCTION}', "
+        f"has_function_privilege('{BREG_RUNTIME_ROLE}', '{BREG_HOOK_RETENTION_FUNCTION}', 'EXECUTE')"
+    )
+    return "\nUNION ALL\n".join(checks) + ";\n"
+
+
+def check_breg_hook_privileges(output: str) -> None:
+    """Verify breg_runtime lacks DELETE on all three hook tables and has EXECUTE on the prune function."""
+    if not isinstance(output, str):
+        raise RehearsalError("BReg post-apply hook privilege check returned a non-text result")
+    expected = {("table", table): "f" for table in BREG_HOOK_TABLES}
+    expected[("function", BREG_HOOK_RETENTION_FUNCTION)] = "t"
+    lines = output.splitlines()
+    if not lines:
+        raise RehearsalError("BReg post-apply hook privilege check returned no rows")
+    observed: dict[tuple[str, str], str] = {}
+    for line_number, line in enumerate(lines, start=1):
+        parts = line.split("|")
+        if len(parts) != 3:
+            raise RehearsalError(
+                f"BReg post-apply hook privilege check returned a malformed row at line {line_number}")
+        kind, target, raw_value = parts
+        key = (kind, target)
+        if key not in expected:
+            raise RehearsalError(
+                f"BReg post-apply hook privilege check returned an unexpected entry at line {line_number}")
+        if key in observed:
+            raise RehearsalError(
+                f"BReg post-apply hook privilege check returned a duplicate entry for {kind} {target}")
+        if raw_value not in ("t", "f"):
+            raise RehearsalError(
+                f"BReg post-apply hook privilege check returned an unexpected boolean for {kind} {target}")
+        observed[key] = raw_value
+    failures = [
+        f"missing {kind} privilege check result for {target}" if (kind, target) not in observed
+        else (f"{BREG_RUNTIME_ROLE} still holds DELETE on {target}" if kind == "table"
+              else f"{BREG_RUNTIME_ROLE} lacks EXECUTE on {target}")
+        for (kind, target), wanted in expected.items()
+        if observed.get((kind, target)) != wanted
+    ]
+    if failures:
+        raise RehearsalError("BReg post-apply hook privilege check failed: " + "; ".join(failures))
 
 
 def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
@@ -1695,6 +1764,9 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
             or plan["activation"] != "successor" or plan["pending"] is not True):
         raise RehearsalError("BReg plan did not name the active predecessor and pending successor")
     new.run("bregctl", "apply", *old_runtime, *target)
+    hook_retention_privileges_verified = breg_requires_hook_retention_privileges(candidate_tool)
+    if hook_retention_privileges_verified:
+        check_breg_hook_privileges(postgres.sql("breg_rehearsal", breg_hook_privilege_query()))
     # The retained jurisdiction continues its sequence while the new jurisdiction starts independently.
     expected_allocations = (("zone-b", first_number), (retained_jurisdiction, "SEQ-0002"),
                             ("zone-b", "SEQ-0002"))
@@ -1718,11 +1790,16 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
                 raise RehearsalError(f"BReg successor did not allocate {number} in {jurisdiction}")
     finally:
         service.stop()
-    report["breg"] = {"predecessorPackageDigest": old_digest, "activePackageDigest": digest,
-                      "recordsRetained": 1, "releaseOnly": release_only,
-                      "successorVerified": True, "predecessorVerifyRefusal": predecessor_refusal,
-                      "scopedSequenceAllocations": len(expected_allocations),
-                      "modelChanges": model_changes, "migrationStatements": migration_statements}
+    breg_report: dict[str, Any] = {
+        "predecessorPackageDigest": old_digest, "activePackageDigest": digest,
+        "recordsRetained": 1, "releaseOnly": release_only,
+        "successorVerified": True, "predecessorVerifyRefusal": predecessor_refusal,
+        "scopedSequenceAllocations": len(expected_allocations),
+        "modelChanges": model_changes, "migrationStatements": migration_statements,
+    }
+    if hook_retention_privileges_verified:
+        breg_report["hookRetentionPrivilegesVerified"] = True
+    report["breg"] = breg_report
 
 
 # ---------------------------------------------------------------------------

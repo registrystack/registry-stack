@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-`bregctl init <DEST> --from publicschema`, given neither `--starter` nor `--selection`, asks
+`bregctl init <DEST> --from publicschema`, given neither `--selection-preset` nor `--selection`, asks
 questions at a terminal. Your answers become the same `BRegModelSelection` document a starter ships
 or `--selection` reads, and the derivation treats all three alike.
 
@@ -284,9 +284,9 @@ reference needs a Record the journey can create first. Use the ordinary mode for
 | --- | --- |
 | Esc or `Ctrl+C` at any prompt, or no at the review | `init.selection.cancelled`: `cancelled at a prompt; nothing was written` |
 | A prompt cannot be raised for any other reason | `init.selection.prompt`: `a question could not be asked`, followed by the library's own message |
-| No terminal on standard input or standard error | `init.selection.missing`: `` `init --from publicschema` asks its questions at a terminal; without one, pass `--selection <FILE>` or `--starter <NAME>` (one of `household`) `` |
+| No terminal on standard input or standard error | `init.selection.missing`: `` `init --from publicschema` asks its questions at a terminal; without one, pass `--selection <FILE>` or `--selection-preset <NAME>` (one of `household`) `` |
 
-Nothing is written in any of the three cases. Pass `--starter` or `--selection` to derive without a
+Nothing is written in any of the three cases. Pass `--selection-preset` or `--selection` to derive without a
 terminal.
 
 {/* Evidence: crates/registry-bregctl/src/init_from_model/wizard.rs, prompt_error() and cancelled();

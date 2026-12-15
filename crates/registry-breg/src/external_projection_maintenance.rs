@@ -142,6 +142,32 @@ enum Change {
     },
 }
 
+/// Whether operator construction opens the companion audit writer or only
+/// checks the configured audit profile for read-only inspection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CompanionAuditMode {
+    ValidateProfileOnly,
+    OpenWriter,
+}
+
+async fn prepare_companion_audit(
+    config: &crate::runtime_config::RuntimeConfig,
+    mode: CompanionAuditMode,
+) -> Result<Option<RegistryAudit>> {
+    match mode {
+        CompanionAuditMode::ValidateProfileOnly => {
+            config
+                .audit_profile()
+                .map_err(|_| Error::AuditUnavailable)?;
+            Ok(None)
+        }
+        CompanionAuditMode::OpenWriter => RegistryAudit::open_companion(config)
+            .await
+            .map(Some)
+            .map_err(|_| Error::AuditUnavailable),
+    }
+}
+
 /// Package-bound authority over the indexed external projection scopes. The
 /// migration identity, actual target catalog and registry interlock are checked
 /// again in the same transaction that changes a scope.
@@ -155,13 +181,21 @@ pub struct ExternalProjectionOperatorService {
     runtime_role: SqlIdentifier,
     lock_timeout: Duration,
     statement_timeout: Duration,
-    audit: RegistryAudit,
+    audit: Option<RegistryAudit>,
 }
 
 impl ExternalProjectionOperatorService {
     pub async fn from_runtime_config(
         path: &Path,
         posture: registry_platform_config::DeclaredPosture,
+    ) -> Result<Self> {
+        Self::from_runtime_config_with_audit(path, posture, CompanionAuditMode::OpenWriter).await
+    }
+
+    async fn from_runtime_config_with_audit(
+        path: &Path,
+        posture: registry_platform_config::DeclaredPosture,
+        audit_mode: CompanionAuditMode,
     ) -> Result<Self> {
         if !path.is_absolute() {
             return Err(Error::RuntimeConfigPath);
@@ -198,21 +232,21 @@ impl ExternalProjectionOperatorService {
             _ => Error::NotReady,
         })?;
         let registry = startup.package().registry().clone();
+        let migration_connection = config
+            .migration_database_connection_config()
+            .map_err(|_| Error::DatabaseConfiguration)?;
+        let audit = prepare_companion_audit(&config, audit_mode).await?;
         let service = Self {
             indexed: indexed_projections(&registry),
             expected: startup.expected_identity().clone(),
             expected_catalog: startup.expected_catalog().clone(),
             lock_key: startup.lock_key(),
-            migration_connection: config
-                .migration_database_connection_config()
-                .map_err(|_| Error::DatabaseConfiguration)?,
+            migration_connection,
             migration_role: config.database().roles().migration().clone(),
             runtime_role: config.database().roles().runtime().clone(),
             lock_timeout: config.operational_timeouts().migration_lock,
             statement_timeout: config.operational_timeouts().migration_statement,
-            audit: RegistryAudit::open_companion(&config)
-                .await
-                .map_err(|_| Error::AuditUnavailable)?,
+            audit,
         };
         Ok(service)
     }
@@ -238,7 +272,7 @@ impl ExternalProjectionOperatorService {
             runtime_role,
             lock_timeout: Duration::from_secs(5),
             statement_timeout: Duration::from_secs(10),
-            audit,
+            audit: Some(audit),
         }
     }
 
@@ -289,6 +323,7 @@ impl ExternalProjectionOperatorService {
     /// audit outage changes nothing. Its response records the outcome the
     /// database holds.
     async fn audited(&self, action: Action, projection: &str) -> Result<Value> {
+        let audit = self.audit.as_ref().ok_or(Error::AuditUnavailable)?;
         let correlation = Uuid::new_v4().to_string();
         let record = |phase: &str, outcome: &str| -> Value {
             json!({
@@ -302,8 +337,7 @@ impl ExternalProjectionOperatorService {
                 "correlation": correlation,
             })
         };
-        let mut attempt = self
-            .audit
+        let mut attempt = audit
             .begin(
                 AuditEntry::request(
                     EXTERNAL_PROJECTION_AUDIT_SCHEMA,
@@ -511,10 +545,14 @@ pub async fn inspect(
     projection: &str,
     posture: registry_platform_config::DeclaredPosture,
 ) -> Result<Value> {
-    ExternalProjectionOperatorService::from_runtime_config(path, posture)
-        .await?
-        .inspect(projection)
-        .await
+    ExternalProjectionOperatorService::from_runtime_config_with_audit(
+        path,
+        posture,
+        CompanionAuditMode::ValidateProfileOnly,
+    )
+    .await?
+    .inspect(projection)
+    .await
 }
 
 /// Purge one indexed projection's scope and delete its cached rows.
@@ -527,6 +565,140 @@ pub async fn purge(
         .await?
         .purge(projection)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime_config::test_support::{directory_entries, SyntheticConfigFixture};
+
+    #[tokio::test]
+    async fn preview_audit_preparation_validates_profile_without_creating_companion_files_or_lock()
+    {
+        let fixture = SyntheticConfigFixture::new();
+        fixture.write_secret("audit-key", &[0x5a; 32]);
+
+        let writable_audit_dir = fixture.dir("writable-audit");
+        let writable_config = fixture.runtime_config(&writable_audit_dir);
+        let companion_journal = writable_audit_dir.join("audit.bregctl.jsonl");
+        let companion_lock = writable_audit_dir.join("audit.bregctl.jsonl.lock");
+
+        let prepared =
+            prepare_companion_audit(&writable_config, CompanionAuditMode::ValidateProfileOnly)
+                .await
+                .expect("preview validates audit profile without opening writer");
+        assert!(prepared.is_none());
+        assert!(!companion_journal.exists());
+        assert!(!companion_lock.exists());
+        assert!(
+            directory_entries(&writable_audit_dir).is_empty(),
+            "preview must create no companion files or locks"
+        );
+
+        let absent_audit_dir = fixture.absent_dir("absent-audit");
+        let absent_config = fixture.runtime_config(&absent_audit_dir);
+        let absent_prepared =
+            prepare_companion_audit(&absent_config, CompanionAuditMode::ValidateProfileOnly)
+                .await
+                .expect("preview succeeds when audit directory does not exist");
+        assert!(absent_prepared.is_none());
+        assert!(
+            !absent_audit_dir.exists(),
+            "preview must not create a missing audit directory"
+        );
+        let created_by_apply =
+            prepare_companion_audit(&absent_config, CompanionAuditMode::OpenWriter)
+                .await
+                .expect("apply path creates the missing audit directory and companion writer")
+                .expect("apply path returns an open audit writer");
+        assert!(absent_audit_dir.exists());
+        assert!(absent_audit_dir.join("audit.bregctl.jsonl").exists());
+        assert!(absent_audit_dir.join("audit.bregctl.jsonl.lock").exists());
+        drop(created_by_apply);
+
+        let held_writer = prepare_companion_audit(&writable_config, CompanionAuditMode::OpenWriter)
+            .await
+            .expect("apply path opens the companion writer")
+            .expect("apply path returns an open audit writer");
+        assert!(companion_journal.exists());
+        assert!(companion_lock.exists());
+        assert!(matches!(
+            prepare_companion_audit(&writable_config, CompanionAuditMode::OpenWriter).await,
+            Err(Error::AuditUnavailable)
+        ));
+        let while_locked =
+            prepare_companion_audit(&writable_config, CompanionAuditMode::ValidateProfileOnly)
+                .await
+                .expect("preview does not take the companion writer lock");
+        assert!(while_locked.is_none());
+        drop(held_writer);
+    }
+
+    #[tokio::test]
+    async fn preview_audit_preparation_refuses_invalid_or_missing_audit_profile() {
+        let fixture = SyntheticConfigFixture::new();
+        let audit_dir = fixture.dir("audit");
+        let config = fixture.runtime_config(&audit_dir);
+
+        assert!(matches!(
+            prepare_companion_audit(&config, CompanionAuditMode::ValidateProfileOnly).await,
+            Err(Error::AuditUnavailable)
+        ));
+        assert!(directory_entries(&audit_dir).is_empty());
+
+        fixture.write_secret("audit-key", b"too-short");
+        assert!(matches!(
+            prepare_companion_audit(&config, CompanionAuditMode::ValidateProfileOnly).await,
+            Err(Error::AuditUnavailable)
+        ));
+        assert!(directory_entries(&audit_dir).is_empty());
+    }
+
+    #[tokio::test]
+    async fn purge_fails_closed_when_service_has_no_audit_writer() {
+        let fixture = SyntheticConfigFixture::new();
+        fixture.write_secret(
+            "migration-database-url",
+            b"postgresql://breg_migration:unused@migration.invalid/registry?sslmode=require",
+        );
+        let config = fixture.runtime_config(&fixture.absent_dir("absent-audit"));
+        let source = registry_platform_yaml::Reader::new("registry.yaml")
+            .scan(include_bytes!(
+                "../../../products/breg/examples/minimal/registry.yaml"
+            ))
+            .expect("minimal registry yaml scans")
+            .expect("minimal registry yaml has document")
+            .to_json_value();
+        let project =
+            crate::parse_project_json(&serde_json::to_vec(&source).expect("project json"))
+                .expect("minimal project parses");
+        let registry = crate::compile_project(&project, &[], crate::CompileProfile::Authoring)
+            .expect("minimal project compiles");
+        let service = ExternalProjectionOperatorService {
+            indexed: BTreeSet::from(["projection".to_owned()]),
+            expected: ExpectedRegistryIdentity {
+                package_id: "projection-package".to_owned(),
+                database_id: "projection-database".to_owned(),
+                package_digest: format!("sha256:{}", "a".repeat(64)),
+                activation_id: Uuid::new_v4().to_string(),
+                schema_fingerprint: format!("sha256:{}", "b".repeat(64)),
+            },
+            expected_catalog: ExpectedManagedCatalog::compiled(&registry),
+            lock_key: RegistryLockKey::derive(registry.registry_id()).expect("lock key derives"),
+            migration_connection: config
+                .migration_database_connection_config()
+                .expect("migration connection config parses"),
+            migration_role: config.database().roles().migration().clone(),
+            runtime_role: config.database().roles().runtime().clone(),
+            lock_timeout: Duration::from_secs(1),
+            statement_timeout: Duration::from_secs(1),
+            audit: None,
+        };
+        assert!(matches!(
+            service.purge("projection").await,
+            Err(Error::AuditUnavailable)
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -558,23 +730,69 @@ mod postgres_tests {
         )
     }
 
+    fn inspect_only_operator(
+        registry: &CompiledRegistry,
+        fixture: &Activated,
+    ) -> ExternalProjectionOperatorService {
+        let mut service = operator(registry, fixture);
+        service.audit = None;
+        service
+    }
+
+    fn external_projection_audit_responses(fixture: &Activated) -> Vec<(String, String)> {
+        fixture
+            .database
+            .audit_entries()
+            .into_iter()
+            .filter(|entry| {
+                entry["schema"] == EXTERNAL_PROJECTION_AUDIT_SCHEMA && entry["phase"] == "response"
+            })
+            .map(|entry| {
+                (
+                    entry["record"]["action"].as_str().unwrap().to_owned(),
+                    entry["record"]["outcome"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
     #[tokio::test]
     async fn operators_inspect_and_purge_one_projection_under_audit() {
         let registry = compile_project(&two_projection_project());
         let fixture = Activated::new(&registry).await;
         let operator = operator(&registry, &fixture);
+        let preview = inspect_only_operator(&registry, &fixture);
 
+        let audit_count_before_unbound = fixture.database.audit_entries().len();
+        let unbound_preview = preview.inspect("projection").await.unwrap();
+        assert!(unbound_preview["epoch"].is_null());
+        assert_eq!(unbound_preview["active"], false);
         let unbound = operator.inspect("projection").await.unwrap();
-        assert!(unbound["epoch"].is_null());
-        assert_eq!(unbound["active"], false);
+        assert_eq!(unbound_preview, unbound);
+        assert!(matches!(
+            preview.inspect("missing").await,
+            Err(Error::UnknownProjection(id)) if id == "missing"
+        ));
         assert!(matches!(
             operator.inspect("missing").await,
             Err(Error::UnknownProjection(id)) if id == "missing"
         ));
         assert!(matches!(
+            preview.purge("projection").await,
+            Err(Error::AuditUnavailable)
+        ));
+        assert_eq!(
+            fixture.database.audit_entries().len(),
+            audit_count_before_unbound
+        );
+        assert!(matches!(
             operator.purge("projection").await,
             Err(Error::NotBound(id)) if id == "projection"
         ));
+        assert_eq!(
+            external_projection_audit_responses(&fixture),
+            [("purge".to_owned(), "failed".to_owned())]
+        );
 
         let first = fixture
             .bind(&registry, "projection", "binding", "grant", 60)
@@ -586,12 +804,42 @@ mod postgres_tests {
             .unwrap();
         fixture.cache(&first).await;
         fixture.cache(&other).await;
+        let audit_count_before_bound = fixture.database.audit_entries().len();
+        let preview_inspected = preview.inspect("projection").await.unwrap();
+        assert_eq!(preview_inspected["epoch"], first.epoch.to_string());
+        assert_eq!(preview_inspected["active"], true);
+        assert_eq!(preview_inspected["bindingDigest"], "binding");
+        assert_eq!(preview_inspected["snapshotCounts"]["fresh"], 1);
+        assert_eq!(
+            preview_inspected["packageDigest"],
+            fixture.expected.package_digest
+        );
         let inspected = operator.inspect("projection").await.unwrap();
-        assert_eq!(inspected["epoch"], first.epoch.to_string());
-        assert_eq!(inspected["active"], true);
-        assert_eq!(inspected["bindingDigest"], "binding");
-        assert_eq!(inspected["snapshotCounts"]["fresh"], 1);
-        assert_eq!(inspected["packageDigest"], fixture.expected.package_digest);
+        assert_eq!(preview_inspected, inspected);
+        assert!(matches!(
+            preview.purge("projection").await,
+            Err(Error::AuditUnavailable)
+        ));
+        assert_eq!(
+            preview.inspect("projection").await.unwrap(),
+            preview_inspected
+        );
+        assert_eq!(fixture.cached("projection", first.epoch).await, 1);
+        assert!(
+            fixture
+                .serves(&registry, "projection", "binding", "grant")
+                .await
+        );
+        assert_eq!(fixture.cached("other", other.epoch).await, 1);
+        assert!(
+            fixture
+                .serves(&registry, "other", "other-binding", "other-grant")
+                .await
+        );
+        assert_eq!(
+            fixture.database.audit_entries().len(),
+            audit_count_before_bound
+        );
 
         let purged = operator.purge("projection").await.unwrap();
         assert_eq!(purged["epoch"], first.epoch.to_string());
@@ -609,22 +857,8 @@ mod postgres_tests {
                 .await
         );
 
-        let responses = fixture
-            .database
-            .audit_entries()
-            .into_iter()
-            .filter(|entry| {
-                entry["schema"] == EXTERNAL_PROJECTION_AUDIT_SCHEMA && entry["phase"] == "response"
-            })
-            .map(|entry| {
-                (
-                    entry["record"]["action"].as_str().unwrap().to_owned(),
-                    entry["record"]["outcome"].as_str().unwrap().to_owned(),
-                )
-            })
-            .collect::<Vec<_>>();
         assert_eq!(
-            responses,
+            external_projection_audit_responses(&fixture),
             [
                 ("purge".to_owned(), "failed".to_owned()),
                 ("purge".to_owned(), "purged".to_owned()),
@@ -642,7 +876,7 @@ mod postgres_tests {
             .bind(&registry, "projection", "binding", "grant", 60)
             .await
             .unwrap();
-        let runtime = ExternalProjectionOperatorService::new_for_test(
+        let mut runtime = ExternalProjectionOperatorService::new_for_test(
             &registry,
             fixture.expected.clone(),
             fixture.database.runtime_config.clone(),
@@ -654,6 +888,11 @@ mod postgres_tests {
             runtime.purge("projection").await,
             Err(Error::MigrationAuthority)
         ));
+        assert!(matches!(
+            runtime.inspect("projection").await,
+            Err(Error::MigrationAuthority)
+        ));
+        runtime.audit = None;
         assert!(matches!(
             runtime.inspect("projection").await,
             Err(Error::MigrationAuthority)
@@ -685,7 +924,7 @@ mod postgres_tests {
             .unwrap();
         let mut moved = fixture.expected.clone();
         moved.activation_id = Uuid::new_v4().to_string();
-        let stale = ExternalProjectionOperatorService::new_for_test(
+        let mut stale = ExternalProjectionOperatorService::new_for_test(
             &registry,
             moved,
             fixture.database.migration_config.clone(),
@@ -699,6 +938,11 @@ mod postgres_tests {
         ));
         assert!(matches!(
             stale.purge("projection").await,
+            Err(Error::NotReady)
+        ));
+        stale.audit = None;
+        assert!(matches!(
+            stale.inspect("projection").await,
             Err(Error::NotReady)
         ));
         assert!(

@@ -234,6 +234,9 @@ async fn runtime_dependency_failure_carries_the_verified_alias_only() {
         )
         .await;
     assert!(matches!(result.outcome,
-        Err(MutationError::ActionEvidenceFailure { capability: Some(ref id) }) if id == "farmer-status"));
+        Err(MutationError::ActionEvidenceFailure {
+            capability: Some(ref id),
+            failure: EvidenceFailure::Dependency(EvidenceRecoveryClass::NotAccepted),
+        }) if id == "farmer-status"));
     assert!(result.acquisitions.is_empty());
 }

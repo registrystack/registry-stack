@@ -1353,3 +1353,374 @@ fn a_profile_missing_scopes_or_purposes_is_reported_as_unrestricted() {
         "{codes:?}"
     );
 }
+
+fn lookup_source() -> Value {
+    let mut value = source();
+    value["package"] = json!({"sourceRevision": "lookup-test-rev"});
+    let entry = value["recordTypes"]["entry"].as_object_mut().unwrap();
+    entry.remove("accessRequirements");
+    entry.insert(
+        "lookups".to_owned(),
+        json!([
+            {"id": "by-code", "fields": ["code"]},
+            {"id": "by-code-and-district", "fields": ["code", "district"]}
+        ]),
+    );
+    let grant = &mut value["accessProfiles"]["reader"]["permissions"]["records"][0];
+    *grant = json!({
+        "recordType": "entry",
+        "operations": ["lookup"],
+        "readableFields": ["code", "district"],
+        "rowBoundaries": "unrestricted",
+        "lookups": [{"selector": "by-code", "valueOrigin": "request"}]
+    });
+    value["accessProfiles"]["writer"] = json!({
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["entry:write"],
+        "requiredPurposes": ["administration"],
+        "permissions": {"records": [{
+            "recordType": "entry",
+            "operations": ["create"],
+            "writableFields": ["code", "district"],
+            "rowBoundaries": "unrestricted"
+        }]}
+    });
+    value
+}
+
+#[test]
+fn valid_lookup_grants_compile_including_verified_claim_and_unreadable_selector_fields() {
+    // Valid controls: request origin, verified-claim origin, and intentional
+    // unreadable lookup fields (withheld or omitted readableFields).
+    let verified_claim = json!([{
+        "selector": "by-code-and-district",
+        "valueOrigin": "verified-claim",
+        "claimMapping": {"code": "caller_code", "district": "caller_district"}
+    }]);
+    for (label, readable, lookups) in [
+        ("request origin", Some(json!(["code", "district"])), None),
+        (
+            "verified-claim origin",
+            Some(json!(["code", "district"])),
+            Some(verified_claim),
+        ),
+        ("unreadable selector field", Some(json!(["district"])), None),
+        ("omitted readableFields", None, None),
+    ] {
+        let mut value = lookup_source();
+        let grant = value["accessProfiles"]["reader"]["permissions"]["records"][0]
+            .as_object_mut()
+            .unwrap();
+        match readable {
+            Some(fields) => {
+                grant.insert("readableFields".to_owned(), fields);
+            }
+            None => {
+                grant.remove("readableFields");
+            }
+        }
+        if let Some(lookups) = lookups {
+            grant.insert("lookups".to_owned(), lookups);
+        }
+        let compiled = compile(&value).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        assert!(
+            compiled.findings().is_empty(),
+            "{label}: {:?}",
+            compiled.findings()
+        );
+    }
+}
+
+#[test]
+fn lookup_operation_without_lookups_is_refused_for_omitted_and_empty_grants() {
+    let grant_with_lookup = |lookups: Option<Value>| {
+        let mut grant = json!({
+            "principalClaim": "registry_principal",
+            "requiredScopes": ["entry:read"],
+            "requiredPurposes": ["administration"],
+            "operations": ["lookup"],
+            "readableFields": ["code"],
+            "rowBoundaries": "unrestricted"
+        });
+        if let Some(lookups) = lookups {
+            grant["lookups"] = lookups;
+        }
+        grant
+    };
+
+    for (label, lookups) in [("omitted", None), ("empty", Some(json!([])))] {
+        let mut value = lookup_source();
+        let grant = value["accessProfiles"]["reader"]["permissions"]["records"][0]
+            .as_object_mut()
+            .unwrap();
+        match lookups {
+            Some(list) => {
+                grant.insert("lookups".to_owned(), list);
+            }
+            None => {
+                grant.remove("lookups");
+            }
+        }
+        let failure = compile(&value).expect_err(&format!("{label} lookups must fail"));
+        let paths = failure
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "breg.access-profile.lookup-grants-required")
+            .map(|d| d.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            ["accessProfiles[id=reader].permissions.records[recordType=entry].lookups"],
+            "{label}: {failure:?}"
+        );
+    }
+
+    // Exercise inline project, module recordTypes, same-module extendRecordTypes,
+    // and cross-module extendRecordTypes origins together (with shared profile id).
+    let mut project_value = lookup_source();
+    project_value["modules"] = json!({"ext": {"version": "1"}});
+    project_value["recordTypes"]["entry"]["accessProfiles"] =
+        json!({"inline-reader": grant_with_lookup(Some(json!([])))});
+    let module_value = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1",
+        "kind": "BRegModule",
+        "id": "ext",
+        "version": "1",
+        "recordTypes": {
+            "mod-entry": {
+                "primaryDataset": "test-dataset",
+                "route": "mod-entries",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [{"id": "code", "type": "string", "maximumLength": 32, "classification": "internal"}],
+                "lookups": [{"id": "by-code", "fields": ["code"]}],
+                "accessProfiles": {"reader": grant_with_lookup(None)}
+            }
+        },
+        "extendRecordTypes": {
+            "mod-entry": {"accessProfiles": {"ext-same": grant_with_lookup(None)}},
+            "entry": {"accessProfiles": {"ext-reader": grant_with_lookup(Some(json!([])))}}
+        }
+    });
+    let project = parse_project_json(&serde_json::to_vec(&project_value).unwrap()).unwrap();
+    let module =
+        registry_breg::parse_module_json(&serde_json::to_vec(&module_value).unwrap()).unwrap();
+    let failure = compile_project(&project, &[module], CompileProfile::Authoring)
+        .expect_err("inline and module grants without lookups are refused");
+    let mut paths = failure
+        .diagnostics()
+        .iter()
+        .filter(|d| d.code == "breg.access-profile.lookup-grants-required")
+        .map(|d| d.path.as_str())
+        .collect::<Vec<_>>();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "modules[id=ext].extendRecordTypes[recordType=entry].accessProfiles[id=ext-reader].lookups",
+            "modules[id=ext].extendRecordTypes[recordType=mod-entry].accessProfiles[id=ext-same].lookups",
+            "modules[id=ext].recordTypes[id=mod-entry].accessProfiles[id=reader].lookups",
+            "project.recordTypes[id=entry].accessProfiles[id=inline-reader].lookups",
+        ],
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn lookup_permission_diagnostics_locate_exact_profile_grant_selector_occurrence_and_submember() {
+    let prefix = "accessProfiles[id=reader].permissions.records[recordType=entry]";
+    let mut missing_op = lookup_source();
+    missing_op["accessProfiles"]["reader"]["permissions"]["records"][0]["operations"] =
+        json!(["get"]);
+    let failure = compile(&missing_op).expect_err("lookups without lookup operation is refused");
+    assert_eq!(
+        failure
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "breg.access-profile.lookup-operation-required")
+            .map(|d| d.path.as_str())
+            .collect::<Vec<_>>(),
+        [format!("{prefix}.lookups")],
+        "{failure:?}"
+    );
+
+    let mut combined = lookup_source();
+    combined["accessProfiles"]["reader"]["permissions"]["records"][0]["lookups"] = json!([
+        {"selector": "by-code", "valueOrigin": "request"},
+        {"selector": "by-code", "valueOrigin": "request"},
+        {"selector": "missing-selector", "valueOrigin": "request"},
+        {"selector": "by-code", "valueOrigin": "request", "claimMapping": {"code": "caller_code"}},
+        {"selector": "by-code-and-district", "valueOrigin": "verified-claim", "claimMapping": {"code": "caller_code"}},
+        {"selector": "by-code", "valueOrigin": "verified-claim", "claimMapping": {"code": ""}},
+        {"selector": "by-code", "valueOrigin": "verified-claim"}
+    ]);
+    let failure = compile(&combined).expect_err("invalid lookup entries fail compilation");
+    let mut actual = failure
+        .diagnostics()
+        .iter()
+        .filter(|d| d.code.starts_with("breg.access-profile.lookup-"))
+        .map(|d| (d.code.as_str(), d.path.as_str()))
+        .collect::<Vec<_>>();
+    actual.sort();
+    let expected = [
+        (
+            "breg.access-profile.lookup-claim-mapping-invalid",
+            format!("{prefix}.lookups[4].claimMapping"),
+        ),
+        (
+            "breg.access-profile.lookup-claim-mapping-invalid",
+            format!("{prefix}.lookups[5].claimMapping"),
+        ),
+        (
+            "breg.access-profile.lookup-claim-mapping-invalid",
+            format!("{prefix}.lookups[6].claimMapping"),
+        ),
+        (
+            "breg.access-profile.lookup-claim-mapping-unavailable",
+            format!("{prefix}.lookups[3].claimMapping"),
+        ),
+        (
+            "breg.access-profile.lookup-duplicate",
+            format!("{prefix}.lookups[1].selector"),
+        ),
+        (
+            "breg.access-profile.lookup-duplicate",
+            format!("{prefix}.lookups[3].selector"),
+        ),
+        (
+            "breg.access-profile.lookup-duplicate",
+            format!("{prefix}.lookups[5].selector"),
+        ),
+        (
+            "breg.access-profile.lookup-duplicate",
+            format!("{prefix}.lookups[6].selector"),
+        ),
+        (
+            "breg.access-profile.lookup-selector-unknown",
+            format!("{prefix}.lookups[2].selector"),
+        ),
+    ];
+    assert_eq!(
+        actual,
+        expected
+            .iter()
+            .map(|(code, path)| (*code, path.as_str()))
+            .collect::<Vec<_>>(),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn explain_access_reports_unreadable_lookup_selector_fields_without_inventing_source() {
+    let reader_profile = |value: &Value| {
+        let compiled = compile(value).expect("lookup configuration compiles");
+        assert!(
+            compiled.findings().is_empty(),
+            "intentional unreadable lookup fields emit no warnings: {:?}",
+            compiled.findings()
+        );
+        let explanation = serde_json::to_value(registry_breg::access::explain_access(&compiled))
+            .expect("access explanation serializes");
+        explanation["recordTypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entity| entity["recordType"] == "entry")
+            .unwrap()["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|profile| profile["id"] == "reader")
+            .unwrap()
+            .clone()
+    };
+
+    // Positive readable controls (explicit list, verified-claim, classification ceiling):
+    // optional sibling is omitted.
+    let mut readable_request = lookup_source();
+    readable_request["accessProfiles"]["reader"]["permissions"]["records"][0]["lookups"] = json!([
+        {"selector": "by-code", "valueOrigin": "request"},
+        {
+            "selector": "by-code-and-district",
+            "valueOrigin": "verified-claim",
+            "claimMapping": {"code": "caller_code", "district": "caller_district"}
+        }
+    ]);
+    let profile = reader_profile(&readable_request);
+    assert!(
+        profile.get("unreadableLookupSelectorFields").is_none(),
+        "readable lookups must omit unreadableLookupSelectorFields: {profile:#?}"
+    );
+
+    let mut readable_ceiling = readable_request.clone();
+    readable_ceiling["accessProfiles"]["reader"]["permissions"]["records"][0]["readableFields"] =
+        json!({"upToClassification": "internal"});
+    assert!(
+        reader_profile(&readable_ceiling)
+            .get("unreadableLookupSelectorFields")
+            .is_none(),
+        "ceiling-readable lookups must omit unreadableLookupSelectorFields"
+    );
+
+    // Mixed fields + specific lookup entry: entry 0 is readable (by-district),
+    // entry 1 (verified-claim) has one unreadable field (code) and one readable (district).
+    let mut mixed = lookup_source();
+    mixed["recordTypes"]["entry"]["lookups"] = json!([
+        {"id": "by-district", "fields": ["district"]},
+        {"id": "by-code-and-district", "fields": ["code", "district"]}
+    ]);
+    let expected_lookups = json!([
+        {"selector": "by-district", "valueOrigin": "request", "claimMapping": {}},
+        {
+            "selector": "by-code-and-district",
+            "valueOrigin": "verified-claim",
+            "claimMapping": {"code": "caller_code", "district": "caller_district"}
+        }
+    ]);
+    mixed["accessProfiles"]["reader"]["permissions"]["records"][0]["readableFields"] =
+        json!(["district"]);
+    mixed["accessProfiles"]["reader"]["permissions"]["records"][0]["lookups"] =
+        expected_lookups.clone();
+    let mixed_profile = reader_profile(&mixed);
+    assert_eq!(mixed_profile["lookups"], expected_lookups);
+    assert_eq!(
+        mixed_profile["unreadableLookupSelectorFields"],
+        json!([{
+            "recordType": "entry",
+            "profile": "reader",
+            "selector": "by-code-and-district",
+            "lookupIndex": 1,
+            "valueOrigin": "verified-claim",
+            "unreadableFields": ["code"]
+        }])
+    );
+    assert!(
+        mixed_profile["unreadableLookupSelectorFields"][0]
+            .get("source")
+            .is_none(),
+        "compiled-only explain_access must not invent authored source paths"
+    );
+
+    // Omitted readableFields defaults to empty, so every selector field is unreadable.
+    let mut omitted = lookup_source();
+    let grant = omitted["accessProfiles"]["reader"]["permissions"]["records"][0]
+        .as_object_mut()
+        .unwrap();
+    grant.remove("readableFields");
+    grant.insert(
+        "lookups".to_owned(),
+        json!([{"selector": "by-code-and-district", "valueOrigin": "request"}]),
+    );
+    let omitted_profile = reader_profile(&omitted);
+    assert_eq!(
+        omitted_profile["unreadableLookupSelectorFields"],
+        json!([{
+            "recordType": "entry",
+            "profile": "reader",
+            "selector": "by-code-and-district",
+            "lookupIndex": 0,
+            "valueOrigin": "request",
+            "unreadableFields": ["code", "district"]
+        }])
+    );
+}

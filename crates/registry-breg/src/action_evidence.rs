@@ -2,17 +2,20 @@
 //! Bounded bridge between synchronous governed handlers and asynchronous Evidence.
 
 use crate::{
-    action_evidence_client::{EvidenceActionClient, VerifiedAcquisition},
+    action_evidence_client::{
+        EvidenceAcquisitionFailure, EvidenceActionClient, EvidenceRecoveryClass,
+        VerifiedAcquisition,
+    },
     action_handler::{ActionHandlerError, ActionHandlerOutcome},
     model::CompiledAction,
-    mutation::MutationError,
+    mutation::{EvidenceFailure, MutationError},
 };
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::Instant,
 };
@@ -72,6 +75,10 @@ impl ActionEvidenceEvaluator {
             let _permit = permit;
             let acquisitions = Arc::new(Mutex::new(Vec::<VerifiedAcquisition>::new()));
             let acquired = acquisitions.clone();
+            // The handler sees only its static diagnostic. Keep the first
+            // acquisition failure alongside it, outside the script engine.
+            let failure = Arc::new(OnceLock::new());
+            let resolver_failure = failure.clone();
             let helper_cancelled = cancelled.clone();
             let capabilities = action.evidence.clone();
             let resolver = move |alias: &str,
@@ -90,7 +97,10 @@ impl ActionEvidenceEvaluator {
                         deadline,
                         helper_cancelled.clone(),
                     ))
-                    .map_err(|_| ActionHandlerError::Evidence)?;
+                    .map_err(|error| {
+                        resolver_failure.get_or_init(|| EvidenceFailure::from(error));
+                        ActionHandlerError::Evidence
+                    })?;
                 if helper_cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
                     return Err(ActionHandlerError::Deadline);
                 }
@@ -130,6 +140,12 @@ impl ActionEvidenceEvaluator {
                 } else if diagnostic.kind == ActionHandlerError::Evidence {
                     MutationError::ActionEvidenceFailure {
                         capability: diagnostic.evidence_capability,
+                        failure: failure
+                            .get()
+                            .copied()
+                            .unwrap_or(EvidenceFailure::Dependency(
+                                EvidenceRecoveryClass::NotAccepted,
+                            )),
                     }
                 } else {
                     MutationError::ActionHandlerFailure(diagnostic.kind)
@@ -166,7 +182,7 @@ impl ActionEvidenceEvaluator {
         let permit =
             tokio::time::timeout_at(deadline.into(), self.capacity.clone().acquire_owned())
                 .await
-                .map_err(|_| MutationError::Unavailable)?
+                .map_err(|_| EvidenceAcquisitionFailure::Cancelled)?
                 .map_err(|_| MutationError::Unavailable)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let _cancel_on_drop = CancelOnDrop(cancelled.clone());
@@ -185,23 +201,28 @@ impl ActionEvidenceEvaluator {
                         .retained_bytes_for("registry.breg.request-application-evidence-use/v1")
                         .map_err(MutationError::from)?,
                 )
-                .ok_or(MutationError::Unavailable)?;
-            if retained_bytes > MAXIMUM_RETAINED_EVIDENCE_BYTES {
-                return Err(MutationError::ActionEvidenceFailure { capability: None });
-            }
+                .filter(|total| *total <= MAXIMUM_RETAINED_EVIDENCE_BYTES)
+                .ok_or(EvidenceAcquisitionFailure::BudgetExceeded)?;
             acquisitions.push(acquisition);
         }
         Ok(acquisitions)
     }
 }
 
-impl From<crate::action_evidence_client::EvidenceAcquisitionFailure> for MutationError {
-    fn from(error: crate::action_evidence_client::EvidenceAcquisitionFailure) -> Self {
+impl From<EvidenceAcquisitionFailure> for EvidenceFailure {
+    fn from(error: EvidenceAcquisitionFailure) -> Self {
         match error {
-            crate::action_evidence_client::EvidenceAcquisitionFailure::Cancelled => {
-                Self::Unavailable
-            }
-            _ => Self::ActionEvidenceFailure { capability: None },
+            EvidenceAcquisitionFailure::Cancelled => Self::Cancelled,
+            _ => Self::Dependency(error.recovery_class()),
+        }
+    }
+}
+
+impl From<EvidenceAcquisitionFailure> for MutationError {
+    fn from(error: EvidenceAcquisitionFailure) -> Self {
+        Self::ActionEvidenceFailure {
+            capability: None,
+            failure: error.into(),
         }
     }
 }

@@ -54,7 +54,12 @@ remain mandatory even for omitted write slots. Receipt replay performs no calls.
 Retention and real Evidence/PostgreSQL integration are host responsibilities and
 require their separate executable acceptance checks.
 
-Erase expired protected assertion material using the configured migration role:
+Preview or erase expired protected assertion material using the configured
+migration role. Without `--apply`, the command previews the eligible count
+without taking the migration lock or erasing anything and exits `0`. In text
+format, it prints `Preview only. Nothing was erased. Pass --apply to erase.` as
+the last line on standard error. In `--format json`, standard error stays empty
+and the report sets `"applied": false`:
 
 ```sh
 bregctl evidence-retention erase-expired \
@@ -62,9 +67,20 @@ bregctl evidence-retention erase-expired \
   --before 2026-01-01T00:00:00Z
 ```
 
+Pass `--apply` to erase expired assertions, which sets `"applied": true` in
+`--format json` output:
+
+```sh
+bregctl evidence-retention erase-expired \
+  --runtime-config /absolute/operator/runtime.yaml \
+  --before 2026-01-01T00:00:00Z \
+  --apply
+```
+
 The cutoff must be no later than the current time. The command reports a count,
 keeps receipt replay intact, and never returns assertion bytes. Runtime database
-credentials cannot delete this protected material.
+credentials cannot delete this protected material. Scheduled jobs must pass
+`--apply`, or they preview and exit `0` without erasing anything.
 
 The trial supports Evidence declarations on project-level actions, selected
 scalar outputs, request-origin selectors and audience-scoped signed JWS only.

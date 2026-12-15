@@ -31,7 +31,7 @@ PLACEHOLDER = re.compile(r"\b(?:TODO|TBD|FIXME|placeholder)\b", re.IGNORECASE)
 CONTRACT_STATES = {"enforced", "partial", "planned"}
 V1_REQUIREMENT_IDS = tuple(f"BREG-V1-{index:02d}" for index in range(1, 45))
 ACCEPTANCE_JOURNEY_IDS = tuple(f"BREG-J{index:02d}" for index in range(1, 25))
-SECURITY_INVARIANT_IDS = tuple(f"BREG-SEC-{index:02d}" for index in range(1, 307) if index not in {61, 62})
+SECURITY_INVARIANT_IDS = tuple(f"BREG-SEC-{index:02d}" for index in range(1, 309) if index not in {61, 62})
 ACCEPTANCE_FIXTURES = {
     "BREG-J01": ("asset-site-placement", "acceptance/asset-site-placement"),
     "BREG-J02": ("asset-site-placement", "acceptance/asset-site-placement"),
@@ -91,6 +91,10 @@ POSTGRES_FILTERED_COMMANDS = (
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --lib postgres_posture_",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
     "--test postgres_webhook_delivery -- --ignored --exact production_hook_replays_through_configured_bregctl",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+    "--test postgres_history_erasure -- --ignored --exact history_erase_previews_then_applies_through_configured_bregctl",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+    "--test postgres_native_retention -- --ignored --exact proposal_retention_erase_previews_then_applies_through_configured_bregctl",
 )
 POSTGRES_TEST_COMMANDS = (
     *POSTGRES_FILTERED_COMMANDS,
@@ -207,6 +211,7 @@ POSTGRES_TEST_COMMANDS = (
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_logical_sql_names",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test schema_fingerprint_rehearsal",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_startup",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_external_projection",
 )
 POSTGRES_TLS_ENTRYPOINT = PRODUCT_ROOT / "scripts/test-postgres-tls.sh"
 POSTGRES_TLS_TEST_COMMAND = "cargo test --locked -p registry-breg --features postgres-tls-test --lib --test postgres_tls"

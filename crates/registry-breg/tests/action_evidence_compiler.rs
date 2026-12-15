@@ -6,6 +6,7 @@
 use registry_breg::{
     compiler::{compile_project_with_assets, CompileProfile},
     contract::{parse_project_json, read_module_yaml, read_project_yaml, ModuleAssetSource},
+    diagnostics::{Diagnostic, DiagnosticSeverity},
     model::CompiledRegistry,
 };
 use serde_json::{json, Value};
@@ -41,24 +42,86 @@ fn configured() -> Value {
     source["actions"]["register-person"]["evidence"] = json!([{"id":"status","provider":"provider","requirement":"urn:example:client:requirement:status:v1","subjects":{"subject":{"profile":"record-lookup-v1"}},"outputs":["status-holds"],"maximumObservationAgeSeconds":60}]);
     source
 }
+const MINIMAL_WASM_PLAN_WAT: &str = r#"
+    (module
+      (memory (export "memory") 1)
+      (func (export "alloc") (param i32) (result i32) i32.const 0)
+      (func (export "handle") (param i32 i32) (result i32) i32.const 0)
+      (func (export "result_ptr") (result i32) i32.const 0)
+      (func (export "result_len") (result i32) i32.const 0)
+    )
+"#;
+
+fn contract_asset(contract: &Value) -> ModuleAssetSource {
+    ModuleAssetSource {
+        module: None,
+        path: "evidence/contracts.json".into(),
+        bytes: serde_json::to_vec(contract).unwrap(),
+    }
+}
+
+fn compile_with_assets(
+    source: Value,
+    assets: Vec<ModuleAssetSource>,
+) -> Result<CompiledRegistry, registry_breg::CompileFailure> {
+    let source = parse_project_json(&serde_json::to_vec(&source).unwrap())
+        .expect("fixture parses without earlier schema or syntax errors");
+    compile_project_with_assets(&source, &[], &assets, CompileProfile::Authoring)
+}
+
 fn compile(
     source: Value,
     contract: Option<Value>,
 ) -> Result<CompiledRegistry, registry_breg::CompileFailure> {
-    let source = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
     let mut assets = vec![ModuleAssetSource {
         module: None,
         path: "handlers/register.rhai".into(),
         bytes: b"fn plan(ctx) { #{effects: []} }".to_vec(),
     }];
     if let Some(contract) = contract {
-        assets.push(ModuleAssetSource {
-            module: None,
-            path: "evidence/contracts.json".into(),
-            bytes: serde_json::to_vec(&contract).unwrap(),
-        });
+        assets.push(contract_asset(&contract));
     }
-    compile_project_with_assets(&source, &[], &assets, CompileProfile::Authoring)
+    compile_with_assets(source, assets)
+}
+
+fn compile_errors(failure: &registry_breg::CompileFailure) -> Vec<&Diagnostic> {
+    failure
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        .collect()
+}
+
+fn proposal_with_commit_evidence() -> (Value, Value) {
+    let mut source = configured();
+    let action = &mut source["actions"]["register-person"];
+    action.as_object_mut().unwrap().remove("evidence");
+    action["execution"] = json!({"mode":"proposal","proposal":{
+        "review":{"type":"none"},"application":{"mode":"manual"},"retention":{"mode":"operator-erase"}
+    }});
+    action["inputs"][0]["minimumLength"] = json!(1);
+    action["commitGuards"] = json!({
+        "targets":[{"input":"person","revision":"unchanged"}],
+        "evidence":[{
+            "id":"commit-status","provider":"provider","requirement":"urn:example:client:requirement:status:v1",
+            "subjects":{"subject":{"profile":"record-lookup-v1","selectors":{"record_reference":{"type":"input","input":"given-name"}}}},
+            "requires":[{"output":"status-holds","equals":true}],"maximumObservationAgeSeconds":60
+        }]
+    });
+    source["actionPlans"]["register-plan"]["capabilities"] = json!([]);
+    let permissions = &mut source["accessProfiles"]["registrar"]["permissions"];
+    permissions["actions"][0]["operations"] = json!(["start"]);
+    permissions["actions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("results");
+    permissions["proposals"] = json!([{"action":"register-person","operations":["get","submit","apply"],
+        "party":"owner","readableInputs":["given-name","family-name","person"],
+        "targets":[{"recordType":"person","rowBoundaries":"unrestricted"}]}]);
+    let mut contract = contracts();
+    contract["definitions"][0]["subjects"][0]["selector"]["fields"] =
+        json!([{"type":"string","name":"record_reference","minimumBytes":1,"maximumBytes":200}]);
+    (source, contract)
 }
 #[test]
 fn offline_contract_is_exact_and_fingerprinted() {
@@ -136,34 +199,7 @@ fn commit_evidence_binds_typed_selectors_predicates_and_final_revision() {
 
 #[test]
 fn proposal_apply_declares_commit_evidence_failure_but_submit_does_not() {
-    let mut source = configured();
-    let action = &mut source["actions"]["register-person"];
-    action.as_object_mut().unwrap().remove("evidence");
-    action["execution"] = json!({"mode":"proposal","proposal":{
-        "review":{"type":"none"},"application":{"mode":"manual"},"retention":{"mode":"operator-erase"}
-    }});
-    action["inputs"][0]["minimumLength"] = json!(1);
-    action["commitGuards"] = json!({
-        "targets":[{"input":"person","revision":"unchanged"}],
-        "evidence":[{
-            "id":"commit-status","provider":"provider","requirement":"urn:example:client:requirement:status:v1",
-            "subjects":{"subject":{"profile":"record-lookup-v1","selectors":{"record_reference":{"type":"input","input":"given-name"}}}},
-            "requires":[{"output":"status-holds","equals":true}],"maximumObservationAgeSeconds":60
-        }]
-    });
-    source["actionPlans"]["register-plan"]["capabilities"] = json!([]);
-    let permissions = &mut source["accessProfiles"]["registrar"]["permissions"];
-    permissions["actions"][0]["operations"] = json!(["start"]);
-    permissions["actions"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("results");
-    permissions["proposals"] = json!([{"action":"register-person","operations":["get","submit","apply"],
-        "party":"owner","readableInputs":["given-name","family-name","person"],
-        "targets":[{"recordType":"person","rowBoundaries":"unrestricted"}]}]);
-    let mut contract = contracts();
-    contract["definitions"][0]["subjects"][0]["selector"]["fields"] =
-        json!([{"type":"string","name":"record_reference","minimumBytes":1,"maximumBytes":200}]);
+    let (source, contract) = proposal_with_commit_evidence();
     let registry = compile(source, Some(contract)).unwrap();
     let api: Value =
         serde_json::from_slice(&registry.artifacts().entries()["generated/openapi.json"].bytes)
@@ -179,6 +215,121 @@ fn proposal_apply_declares_commit_evidence_failure_but_submit_does_not() {
             .get("action.evidence-failed")
             .is_none()
     );
+}
+
+#[test]
+fn proposal_planning_is_input_only_and_keeps_commit_evidence_at_apply() {
+    let (base_proposal, contract) = proposal_with_commit_evidence();
+    let plan_evidence = configured()["actions"]["register-person"]["evidence"].clone();
+
+    // Valid control: an input-only scripted Rhai Proposal with commitGuards.evidence compiles.
+    let scripted_control = compile(base_proposal.clone(), Some(contract.clone()))
+        .expect("input-only Rhai Proposal with Apply commitGuards.evidence compiles");
+    let control_action = &scripted_control.actions().actions[0];
+    assert!(control_action.handler.is_some());
+    assert!(control_action.evidence.is_empty());
+    assert_eq!(control_action.commit_evidence.len(), 1);
+
+    // Scripted Rhai Proposal declaring plan-time Evidence is refused at actions[].plan.
+    let mut rhai_with_evidence = base_proposal.clone();
+    rhai_with_evidence["actionPlans"]["register-plan"]["capabilities"] = json!(["evidence"]);
+    rhai_with_evidence["actions"]["register-person"]["evidence"] = plan_evidence.clone();
+    let failure = compile(rhai_with_evidence, Some(contract.clone()))
+        .expect_err("scripted Rhai Proposal declaring plan-time Evidence must be refused");
+    let errors = compile_errors(&failure);
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected only the Proposal capability refusal: {errors:?}"
+    );
+    assert_eq!(
+        errors[0].code,
+        "breg.action.proposal-capability-unsupported"
+    );
+    assert_eq!(errors[0].path, "actions[register-person].plan");
+    assert!(errors[0].message.contains("input-only Rhai"));
+
+    // Scripted Proposal declaring a WASM Action Plan is refused at actions[].plan.
+    let mut wasm_proposal = base_proposal.clone();
+    wasm_proposal["actionPlans"]["register-plan"] = json!({
+        "runtime": "wasm",
+        "source": "handlers/register.wasm",
+        "entrypoint": "handle",
+        "abi": "registry.action-plan/v1",
+        "capabilities": []
+    });
+    let wasm_assets = vec![
+        ModuleAssetSource {
+            module: None,
+            path: "handlers/register.wasm".into(),
+            bytes: wat::parse_str(MINIMAL_WASM_PLAN_WAT).expect("minimal ABI wat assembles"),
+        },
+        contract_asset(&contract),
+    ];
+    let failure = compile_with_assets(wasm_proposal, wasm_assets)
+        .expect_err("Proposal declaring a WASM Action Plan must be refused");
+    let errors = compile_errors(&failure);
+    let wasm_refusal = errors
+        .iter()
+        .find(|diagnostic| diagnostic.code == "breg.action.proposal-capability-unsupported")
+        .unwrap_or_else(|| panic!("expected the Proposal WASM refusal: {errors:?}"));
+    assert_eq!(wasm_refusal.path, "actions[register-person].plan");
+    assert!(wasm_refusal.message.contains("input-only Rhai"));
+    #[cfg(feature = "wasm")]
+    assert_eq!(
+        errors.len(),
+        1,
+        "valid minimal WASM module avoids unrelated admission errors: {errors:?}"
+    );
+    #[cfg(not(feature = "wasm"))]
+    {
+        assert_eq!(
+            errors.len(),
+            2,
+            "expected Proposal capability and build-support refusals without wasm feature: {errors:?}"
+        );
+        assert!(errors.iter().any(|diagnostic| {
+            diagnostic.code == "breg.action.handler-wasm-build-unsupported"
+                && diagnostic.path == "actionPlans[id=register-plan].runtime"
+        }));
+    }
+
+    // Valid fixed-plan Proposal control compiles with Apply commitGuards.evidence;
+    // declaring plan-time Evidence on that fixed plan is refused at actions[].evidence.
+    let mut fixed_proposal = base_proposal;
+    fixed_proposal
+        .as_object_mut()
+        .unwrap()
+        .remove("actionPlans");
+    fixed_proposal["actions"]["register-person"]["plan"] = json!({
+        "type": "fixed",
+        "effects": [{
+            "id": "existing",
+            "target": {"fromInput": "person"},
+            "operation": "patch",
+            "set": {"name": {"value": "Updated Name"}}
+        }]
+    });
+    let fixed_control =
+        compile_with_assets(fixed_proposal.clone(), vec![contract_asset(&contract)])
+            .expect("fixed-plan Proposal with Apply commitGuards.evidence compiles");
+    let fixed_action = &fixed_control.actions().actions[0];
+    assert!(fixed_action.handler.is_none());
+    assert!(fixed_action.evidence.is_empty());
+    assert_eq!(fixed_action.commit_evidence.len(), 1);
+
+    fixed_proposal["actions"]["register-person"]["evidence"] = plan_evidence;
+    let failure = compile_with_assets(fixed_proposal, vec![contract_asset(&contract)])
+        .expect_err("fixed-plan Proposal declaring plan-time Evidence must be refused");
+    let errors = compile_errors(&failure);
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected only the fixed-plan Evidence ceiling refusal: {errors:?}"
+    );
+    assert_eq!(errors[0].code, "breg.action.evidence-ceiling-invalid");
+    assert_eq!(errors[0].path, "actions[register-person].evidence");
+    assert!(errors[0].message.contains("Rhai action handler"));
 }
 #[test]
 fn refuses_origin_profile_output_ambiguity_and_budget_widening() {

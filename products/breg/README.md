@@ -110,7 +110,7 @@ journey file that its `dev.yaml` names, and `rstack dev start` sends them once
 the registry is running. `bregctl init <destination> --from publicschema` derives
 a new project from the PublicSchema reference model snapshot pinned in
 `crates/registry-linkml`, either from the shipped `household` starter
-selection (`--starter household`) or from an authored selection document
+selection (`--selection-preset household`) or from an authored selection document
 (`--selection <file>`); without either flag the command asks which concepts
 and properties to select at the terminal. [Register and transfer a
 facility](https://docs.registrystack.org/configure/breg/#register-and-transfer-a-facility), [Native persisted field

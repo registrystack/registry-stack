@@ -740,6 +740,201 @@ fn native_proposal_inputs_do_not_accept_persisted_record_encryption_members() {
 }
 
 #[test]
+fn proposal_effects_refuse_writing_encrypted_fields_at_check_time() {
+    let assert_refusal = |failure: &CompileFailure, expected_path: &str| {
+        let errors = failure
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            errors.len(),
+            1,
+            "expected one focused error, got {errors:?}"
+        );
+        let diagnostic = errors[0];
+        assert_eq!(diagnostic.code, "breg.proposal.effect-field-encrypted");
+        assert_eq!(diagnostic.path, expected_path);
+        assert!(
+            diagnostic.message.contains("correct-case")
+                && diagnostic.message.contains("secret")
+                && diagnostic.message.contains("case")
+                && diagnostic.message.contains("immediate Action"),
+            "expected Action, field, record type, and repair in message: {}",
+            diagnostic.message
+        );
+        let lowercase_message = diagnostic.message.to_ascii_lowercase();
+        assert!(
+            !lowercase_message.contains("without `encrypted: true`")
+                && !lowercase_message.contains("without encrypted")
+                && !lowercase_message.contains("plaintext")
+                && !lowercase_message.contains("disable encryption")
+                && !lowercase_message.contains("remove encryption")
+                && !lowercase_message.contains("unencrypted"),
+            "repair advice must preserve encryption rather than proposing disabling it: {}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.message.contains("keep `secret` encrypted")
+                && diagnostic
+                    .message
+                    .contains("when the operation does not require a Proposal or review"),
+            "expected repair advice to preserve encryption and avoid recommending review bypass: {}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic
+                .related
+                .iter()
+                .any(|related| related.path == "recordTypes[id=case].fields[id=secret].encrypted"),
+            "expected related encrypted field declaration, got {:?}",
+            diagnostic.related
+        );
+    };
+
+    // Baseline plaintext-only Proposal over a Record type with an encrypted
+    // field stays supported.
+    let baseline = proposal_project();
+    compile_value(&baseline)
+        .expect("plaintext-only Proposal coexists with untouched encrypted fields");
+
+    // 1. Fixed-plan Proposal patching an encrypted field via `set`.
+    let mut fixed_patch_set = proposal_project();
+    fixed_patch_set["actions"]["correct-case"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "secret",
+            "type": "string",
+            "maximumLength": 256,
+            "required": true,
+            "classification": "restricted"
+        }));
+    fixed_patch_set["actions"]["correct-case"]["plan"]["effects"][0]["set"]["secret"] =
+        json!({"fromInput": "secret"});
+    fixed_patch_set["accessProfiles"]["caseworker"]["permissions"]["proposals"][0]
+        ["readableInputs"] = json!(["case", "label", "secret"]);
+    let failure = compile_value(&fixed_patch_set)
+        .expect_err("Proposal setting an encrypted field must be refused at check time");
+    assert_refusal(
+        &failure,
+        "actions[id=correct-case].plan.effects[id=case].set.secret",
+    );
+
+    // Unnamed fixed patch effect locates by index.
+    let mut unnamed_patch_set = fixed_patch_set.clone();
+    unnamed_patch_set["actions"]["correct-case"]["plan"]["effects"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("id");
+    let failure = compile_value(&unnamed_patch_set)
+        .expect_err("unnamed Proposal effect setting an encrypted field must be refused");
+    assert_refusal(
+        &failure,
+        "actions[id=correct-case].plan.effects[0].set.secret",
+    );
+
+    // 2. Fixed-plan Proposal clearing an encrypted field via `clear`.
+    let mut fixed_patch_clear = proposal_project();
+    fixed_patch_clear["actions"]["correct-case"]["plan"]["effects"][0]["clear"] = json!(["secret"]);
+    let failure = compile_value(&fixed_patch_clear)
+        .expect_err("Proposal clearing an encrypted field must be refused at check time");
+    assert_refusal(
+        &failure,
+        "actions[id=correct-case].plan.effects[id=case].clear[field=secret]",
+    );
+
+    // 3. Fixed-plan Proposal creating a Record with a required encrypted field.
+    let mut fixed_create_set = proposal_project();
+    fixed_create_set["recordTypes"]["case"]["fields"][1]["required"] = json!(true);
+    fixed_create_set["recordTypes"]["case"]["mutationPolicy"] =
+        json!({"create": "proposal-required"});
+    fixed_create_set["actions"]["correct-case"]["execution"]["proposal"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reviewContext");
+    fixed_create_set["actions"]["correct-case"]["inputs"] = json!([
+        {"id": "label", "type": "string", "maximumLength": 64, "required": true, "classification": "internal"},
+        {"id": "secret", "type": "string", "maximumLength": 256, "required": true, "classification": "restricted"}
+    ]);
+    fixed_create_set["actions"]["correct-case"]["plan"] = json!({
+        "type": "fixed",
+        "effects": [{
+            "id": "create-case",
+            "target": {"recordType": "case"},
+            "operation": "create",
+            "set": {
+                "label": {"fromInput": "label"},
+                "secret": {"fromInput": "secret"}
+            }
+        }]
+    });
+    fixed_create_set["accessProfiles"]["caseworker"]["permissions"]["proposals"][0]
+        ["readableInputs"] = json!(["label", "secret"]);
+    let failure = compile_value(&fixed_create_set)
+        .expect_err("Proposal create writing an encrypted field must be refused at check time");
+    assert_refusal(
+        &failure,
+        "actions[id=correct-case].plan.effects[id=create-case].set.secret",
+    );
+
+    // 4. Scripted-plan (Rhai) Proposal declaring an encrypted field in `writes`.
+    let mut scripted_patch = fixed_patch_set.clone();
+    scripted_patch["actionPlans"] = json!({
+        "write-secret": {
+            "runtime": "rhai",
+            "source": "plans/write-secret.rhai",
+            "entrypoint": "plan",
+            "abi": "registry.action-plan/v1",
+            "capabilities": []
+        }
+    });
+    scripted_patch["actions"]["correct-case"]["plan"] = json!({
+        "type": "scripted",
+        "actionPlan": "write-secret",
+        "inputs": ["case", "secret"],
+        "writes": [{
+            "id": "case",
+            "target": {"fromInput": "case"},
+            "operation": "patch",
+            "fields": ["secret"]
+        }]
+    });
+    let rhai_asset = vec![ModuleAssetSource {
+        module: None,
+        path: "plans/write-secret.rhai".into(),
+        bytes: br#"fn plan(ctx) { #{effects:[#{id:"case",set:#{secret:ctx.inputs.secret}}]} }"#
+            .to_vec(),
+    }];
+    let failure = compile_with_assets(&scripted_patch, rhai_asset.clone())
+        .expect_err("scripted Proposal writing an encrypted field must be refused at check time");
+    assert_refusal(
+        &failure,
+        "actions[id=correct-case].plan.writes[id=case].fields[field=secret]",
+    );
+
+    // 5. The same fixed and scripted plans as immediate Actions remain supported.
+    let to_immediate = |mut source: Value| {
+        source["recordTypes"]["case"]
+            .as_object_mut()
+            .unwrap()
+            .remove("mutationPolicy");
+        source["actions"]["correct-case"]["execution"] = json!({"mode": "immediate"});
+        source["accessProfiles"]["caseworker"]["permissions"]["actions"][0]["operations"] =
+            json!(["invoke"]);
+        source["accessProfiles"]["caseworker"]["permissions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("proposals");
+        source
+    };
+    compile_value(&to_immediate(fixed_patch_set))
+        .expect("immediate fixed Action writing an encrypted field compiles");
+    compile_with_assets(&to_immediate(scripted_patch), rhai_asset)
+        .expect("immediate scripted Action writing an encrypted field compiles");
+}
+
+#[test]
 fn membership_principal_field_cannot_be_encrypted() {
     let mut source = membership_fixture::source("facility");
     source["recordTypes"]["membership"]["fields"][1]["encrypted"] = json!(true);

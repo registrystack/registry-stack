@@ -1660,12 +1660,152 @@ async fn real_postgres_row_boundary_refusals_reveal_no_hidden_row_and_batches_wr
     // see answers the same precondition refusal as a row that does not exist.
     assert_eq!(hidden_patch.0, StatusCode::PRECONDITION_FAILED);
     assert_identical_problems(&hidden_patch, &absent_patch);
+    let hidden_patch_body: Value = serde_json::from_slice(&hidden_patch.1).unwrap();
+    assert_eq!(hidden_patch_body["code"], "precondition.failed");
+    assert_eq!(
+        hidden_patch_body["detail"],
+        "The mutation precondition failed."
+    );
+    assert_fixed_problem_members(&hidden_patch_body);
+    let hidden_patch_text = String::from_utf8(hidden_patch.1.clone()).unwrap();
+    for concealed in ["zone-a", "zone-b", "hidden-unique-label"] {
+        assert!(
+            !hidden_patch_text.contains(concealed),
+            "{hidden_patch_text}"
+        );
+    }
     assert_eq!(
         durable_counts(&database, &table).await,
         DurableCounts {
             audit: before_hidden_patch.audit + 4,
             ..before_hidden_patch
         }
+    );
+
+    // Contrast a genuine stale revision precondition on a visible row against
+    // a visible out-of-jurisdiction patch and the concealed cases above.
+    let visible = response_parts(
+        send(
+            &app,
+            Method::POST,
+            "/v1/records/widgets",
+            Some(zone_a.clone()),
+            &json_headers("oracle-visible-seed"),
+            br#"{"data":{"jurisdiction":"zone-a","label":"visible-initial-label","quantity":1}}"#
+                .to_vec(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(visible.status, StatusCode::CREATED);
+    let visible_id = visible.body["data"]["recordId"]
+        .as_str()
+        .expect("created visible record id")
+        .to_owned();
+    let advanced = response_parts(
+        send(
+            &app,
+            Method::PATCH,
+            &format!("/v1/records/widgets/{visible_id}"),
+            Some(zone_a.clone()),
+            &[
+                ("content-type", "application/json-patch+json"),
+                ("idempotency-key", "oracle-visible-advance"),
+                ("if-match", &visible.etag),
+            ],
+            br#"[{"op":"replace","path":"/data/label","value":"visible-advanced-label"}]"#.to_vec(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(advanced.status, StatusCode::OK);
+    assert_eq!(advanced.body["data"]["revisionId"], "2");
+
+    let before_contrast = durable_counts(&database, &table).await;
+    let genuine_stale_patch = problem(
+        send(
+            &app,
+            Method::PATCH,
+            &format!("/v1/records/widgets/{visible_id}"),
+            Some(zone_a.clone()),
+            &[
+                ("content-type", "application/json-patch+json"),
+                ("idempotency-key", "oracle-genuine-stale-patch"),
+                ("if-match", &visible.etag),
+            ],
+            br#"[{"op":"replace","path":"/data/label","value":"stale-revision-canary"}]"#.to_vec(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(genuine_stale_patch.0, StatusCode::PRECONDITION_FAILED);
+    assert_identical_problems(&genuine_stale_patch, &hidden_patch);
+
+    let visible_out_of_boundary_patch = problem(
+        send(
+            &app,
+            Method::PATCH,
+            &format!("/v1/records/widgets/{visible_id}"),
+            Some(zone_a.clone()),
+            &[
+                ("content-type", "application/json-patch+json"),
+                ("idempotency-key", "oracle-visible-boundary-patch"),
+                ("if-match", &advanced.etag),
+            ],
+            br#"[{"op":"replace","path":"/data/jurisdiction","value":"zone-b"}]"#.to_vec(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(visible_out_of_boundary_patch.0, StatusCode::FORBIDDEN);
+    let visible_out_of_boundary_body: Value =
+        serde_json::from_slice(&visible_out_of_boundary_patch.1).unwrap();
+    assert_eq!(
+        visible_out_of_boundary_body["code"],
+        "write.outside-boundary"
+    );
+    assert_eq!(
+        visible_out_of_boundary_body["detail"],
+        "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition."
+    );
+    assert_fixed_problem_members(&visible_out_of_boundary_body);
+    let visible_out_of_boundary_text =
+        String::from_utf8(visible_out_of_boundary_patch.1.clone()).unwrap();
+    for concealed in ["zone-b", "visible-advanced-label", "stale-revision-canary"] {
+        assert!(
+            !visible_out_of_boundary_text.contains(concealed),
+            "{visible_out_of_boundary_text}"
+        );
+    }
+    assert_eq!(
+        durable_counts(&database, &table).await,
+        DurableCounts {
+            audit: before_contrast.audit + 4,
+            ..before_contrast
+        }
+    );
+    let visible_after = response_parts(
+        send(
+            &app,
+            Method::GET,
+            &format!("/v1/records/widgets/{visible_id}"),
+            Some(zone_a.clone()),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(visible_after.status, StatusCode::OK);
+    assert_eq!(visible_after.etag, advanced.etag);
+    assert_eq!(visible_after.body["data"]["revisionId"], "2");
+    assert_eq!(
+        visible_after.body["data"]["domainData"]["jurisdiction"],
+        "zone-a"
+    );
+    assert_eq!(
+        visible_after.body["data"]["domainData"]["label"],
+        "visible-advanced-label"
     );
     let read = |record_id: String| {
         let app = app.clone();
@@ -1768,6 +1908,7 @@ async fn real_postgres_row_boundary_refusals_reveal_no_hidden_row_and_batches_wr
     .await;
     assert_eq!(listed.status, StatusCode::OK);
     assert_eq!(listed.etag, hidden.etag);
+    assert_eq!(listed.body["data"]["revisionId"], "1");
     assert_eq!(listed.body["data"]["domainData"]["jurisdiction"], "zone-b");
 
     drop(app);

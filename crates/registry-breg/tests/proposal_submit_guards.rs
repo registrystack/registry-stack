@@ -4,7 +4,14 @@
 //! Action's submit guard and the grants allowed to Submit it.
 
 use registry_breg::contract::read_project_yaml;
+use registry_breg::immediate_actions::migration_review_revision;
 use registry_breg::model::CompiledActionExecution;
+#[cfg(feature = "runtime")]
+use registry_breg::package::{
+    change_set_to_applicable_migration_plan, compiled_registry_change_set,
+    CompiledRegistryChangeClass, CompiledRegistryChangeCode, CompiledRegistryChangeTargetKind,
+    PackageError,
+};
 use registry_breg::{compile_project, parse_project_json, CompileFailure, CompileProfile};
 use serde_json::{json, Value};
 
@@ -102,30 +109,52 @@ fn refused(value: &Value, code: &str) -> registry_breg::Diagnostic {
         .unwrap_or_else(|| panic!("expected {code}: {:?}", failure.diagnostics()))
 }
 
-fn proposal_policy(
+fn compiled_action(
     registry: &registry_breg::CompiledRegistry,
-) -> &registry_breg::model::CompiledProposalPolicy {
-    let action = registry
-        .actions()
-        .actions
-        .iter()
-        .find(|action| action.id == "file-application")
-        .expect("action compiled");
-    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
-        panic!("proposal execution")
-    };
-    proposal
-}
-
-fn revision(registry: &registry_breg::CompiledRegistry) -> &str {
+) -> &registry_breg::model::CompiledAction {
     registry
         .actions()
         .actions
         .iter()
         .find(|action| action.id == "file-application")
         .expect("action compiled")
-        .definition_revision
-        .as_str()
+}
+
+fn proposal_policy(
+    registry: &registry_breg::CompiledRegistry,
+) -> &registry_breg::model::CompiledProposalPolicy {
+    let CompiledActionExecution::Proposal { proposal } = &compiled_action(registry).execution
+    else {
+        panic!("proposal execution")
+    };
+    proposal
+}
+
+fn revision(registry: &registry_breg::CompiledRegistry) -> &str {
+    compiled_action(registry).definition_revision.as_str()
+}
+
+#[cfg(feature = "runtime")]
+fn assert_no_action_change(
+    previous: &registry_breg::CompiledRegistry,
+    candidate: &registry_breg::CompiledRegistry,
+) {
+    let change_set = compiled_registry_change_set(previous, candidate, "previous");
+    assert!(
+        !change_set
+            .changes
+            .iter()
+            .any(|change| change.code == CompiledRegistryChangeCode::ActionChanged),
+        "display-only change must not emit ActionChanged: {:?}",
+        change_set.changes
+    );
+    assert!(
+        change_set.changes.is_empty(),
+        "display-only change must emit no migration changes: {:?}",
+        change_set.changes
+    );
+    change_set_to_applicable_migration_plan(&change_set)
+        .expect("display-only change applies without migration review");
 }
 
 #[test]
@@ -189,9 +218,11 @@ fn rewording_a_guard_label_leaves_the_action_revision_unchanged() {
     );
     assert_eq!(revision(&original), revision(&reworded));
     assert_eq!(
-        registry_breg::immediate_actions::migration_review_revision(&original.actions().actions[0]),
-        registry_breg::immediate_actions::migration_review_revision(&reworded.actions().actions[0]),
+        migration_review_revision(compiled_action(&original)),
+        migration_review_revision(compiled_action(&reworded)),
     );
+    #[cfg(feature = "runtime")]
+    assert_no_action_change(&original, &reworded);
 
     let mut renamed_source = project();
     renamed_source["actions"]["file-application"]["execution"]["proposal"]["submitGuards"]
@@ -200,6 +231,60 @@ fn rewording_a_guard_label_leaves_the_action_revision_unchanged() {
         ["guard"] = json!("filer-identity");
     let renamed = compile(&renamed_source).expect("renamed guard compiles");
     assert_ne!(revision(&original), revision(&renamed));
+    assert_ne!(
+        migration_review_revision(compiled_action(&original)),
+        migration_review_revision(compiled_action(&renamed)),
+    );
+    #[cfg(feature = "runtime")]
+    {
+        let change_set = compiled_registry_change_set(&original, &renamed, "previous");
+        assert_eq!(
+            change_set.changes.len(),
+            1,
+            "expected only ActionChanged, got {:?}",
+            change_set.changes
+        );
+        let change = &change_set.changes[0];
+        assert_eq!(change.code, CompiledRegistryChangeCode::ActionChanged);
+        assert_eq!(
+            change.class,
+            CompiledRegistryChangeClass::AccessOrDisclosureChange
+        );
+        assert_eq!(change.target.kind, CompiledRegistryChangeTargetKind::Action);
+        assert_eq!(change.target.record_type_id, None);
+        assert_eq!(change.target.member_id.as_deref(), Some("file-application"));
+        assert_eq!(
+            change_set_to_applicable_migration_plan(&change_set).err(),
+            Some(PackageError::MigrationPlan),
+            "changing a guard id and matching attestation must require migration review"
+        );
+    }
+}
+
+#[test]
+fn rewording_an_attestation_source_label_leaves_revisions_and_migration_unchanged() {
+    let original = compile(&project()).expect("guarded filing compiles");
+    let mut reworded_source = project();
+    reworded_source["accessProfiles"]["portal"]["permissions"]["proposals"][0]["attests"][0]
+        ["sourceLabel"] = json!("Institutional portal sign-in");
+    let reworded = compile(&reworded_source).expect("reworded attestation compiles");
+
+    assert_eq!(
+        proposal_policy(&reworded).permissions[0].attests[0].source_label,
+        "Institutional portal sign-in"
+    );
+    assert_eq!(
+        proposal_policy(&reworded).permissions[0].attests[0].guard,
+        "applicant-identity"
+    );
+    assert_ne!(original.revision(), reworded.revision());
+    assert_eq!(revision(&original), revision(&reworded));
+    assert_eq!(
+        migration_review_revision(compiled_action(&original)),
+        migration_review_revision(compiled_action(&reworded)),
+    );
+    #[cfg(feature = "runtime")]
+    assert_no_action_change(&original, &reworded);
 }
 
 #[test]

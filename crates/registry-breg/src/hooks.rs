@@ -506,12 +506,9 @@ impl BregDeliverySeams {
 
     async fn prune_terminal_batch(&self) -> Result<u64, RetentionFailureReason> {
         // Keep metadata for at least the receipt horizon and the payload replay
-        // window. The platform primitive also requires completed payload expiry
-        // for dead letters and never removes active or uncertain delivery work.
-        let horizon = Duration::from_secs(
-            u64::from(self.idempotency.receipt_retention_days()) * 24 * 60 * 60,
-        )
-        .max(self.destinations.payload_retention());
+        // window. The installed retention function enforces both horizon bounds
+        // on the transaction clock, requires completed payload expiry for dead
+        // letters, and never removes active or uncertain delivery work.
         let client = self
             .pool
             .get()
@@ -531,24 +528,12 @@ impl BregDeliverySeams {
             .set_statement_budget(Duration::from_secs(10))
             .await
             .map_err(|_| RetentionFailureReason::Database)?;
-        let now: std::time::SystemTime = transaction
-            .transaction()
-            .query_one("SELECT transaction_timestamp()", &[])
-            .await
-            .map_err(|error| {
-                RetentionFailureReason::sqlstate(error.code().map(|code| code.code()))
-            })?
-            .get(0);
-        let before = now
-            .checked_sub(horizon)
-            .ok_or(RetentionFailureReason::Database)?;
-        let removed = registry_platform_hooks::delivery::prune_terminal_deliveries(
-            transaction.transaction(),
-            DELIVERY_SCHEMA,
-            before,
+        let removed = crate::postgres::prune_terminal_hook_deliveries(
+            &transaction,
+            self.idempotency.receipt_retention_days(),
+            self.destinations.payload_retention(),
         )
-        .await
-        .map_err(|error| RetentionFailureReason::sqlstate(error.sqlstate()))?;
+        .await?;
         transaction
             .commit()
             .await

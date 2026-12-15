@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Offline, governed Evidence capabilities for immediate actions.
+//! Offline, governed Evidence contracts for immediate Rhai Action plans and
+//! `commitGuards.evidence` checks at commit for immediate Actions and at
+//! Apply (manual or automatic) for Proposal Actions.
 use crate::{
     contract::{CommitEvidenceSource, FieldTypeSource, ModuleAssetSource, RegistryProject},
     diagnostics::Diagnostic,
