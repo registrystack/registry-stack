@@ -6392,6 +6392,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_credential_issued_before_this_change_still_verifies() {
+        // Captured once from issued_holder_bound_credential before wallet display metadata.
+        // Keep the issuer signature and disclosures fixed across changes to the mapper.
+        const ISSUED: &str = "eyJhbGciOiJFUzI1NiIsImtpZCI6Il9Ra1B3ZVJqTVp4bUlIbno3djh0ajNjb1RLeC05MEwyTFJzWmJrZVBfQm8iLCJ0eXAiOiJkYytzZC1qd3QifQ.eyJfc2QiOlsiaGdYNXVNZVQwb0V5X0VqUUVPYlNxUVp6Mklqd0NNN09zTGVVanNxRDZGayJdLCJfc2RfYWxnIjoic2hhLTI1NiIsImFzc3VyYW5jZVByb2ZpbGUiOiJldmlkZW5jZS1ncmFkZSIsImNuZiI6eyJqd2siOnsiYWxnIjoiRVMyNTYiLCJjcnYiOiJQLTI1NiIsImt0eSI6IkVDIiwieCI6ImF4ZlI4dUVzUWtmNHZPYmxZNlJBOG5jRGZZRXQ2ek9nOUtFNVJkaVl3cFkiLCJ5IjoiVC1OQzR2NGFmNXVPNS10S2ZBLWVGaXZPTTFkck1WN095N1pBYURlX1VmVSJ9fSwiY29uZmlndXJhdGlvblJldmlzaW9uIjoic2hhMjU2OjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJleHAiOjE3ODU3MTUyMDAsImlhdCI6MTc4NTYyODgwMCwiaWQiOiJ1cm46dWxpZDowMUsxRVhBTVBMRTAwMDAwMDAwMDAwMDAwMDAiLCJpc3MiOiJ1cm46ZXhhbXBsZTpwcm92aWRlciIsImlzc3VlZEJ5IjoidXJuOmV4YW1wbGU6aXNzdWVyIiwianRpIjoidXJuOnVsaWQ6MDFLMUVYQU1QTEUwMDAwMDAwMDAwMDAwMDAwIiwib2JzZXJ2ZWRBdCI6IjIwMjYtMDgtMDJUMDA6MDA6MDBaIiwicHJvdmlkZWRCeSI6InVybjpleGFtcGxlOnByb3ZpZGVyIiwicHVycG9zZSI6ImNhc2V3b3JrIiwic3ViIjoidXJuOmV2aWRlbmNlOnN1YmplY3Q6djFfQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsInN1YmplY3RCaW5kaW5nIjoiaG9sZGVyLWJvdW5kIiwic3ViamVjdHMiOlt7ImJpbmRpbmciOiJ1cm46ZXZpZGVuY2U6c3ViamVjdDp2MV9BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBIiwicm9sZSI6InN1YmplY3QifV0sInN1cHBvcnRzUmVxdWlyZW1lbnQiOiJ1cm46ZXhhbXBsZTpyZXF1aXJlbWVudDp2MSIsInZjdCI6InVybjpleGFtcGxlOnR5cGU6djEifQ.6iEl50g6zS32foL_ZL7XZ28fuFeXlc3tuMLft8kjGUtuS3pdT8SQHMk7P6AZfBMiVCaIqHdxD0rWg7qXF77qjA~WyJIaVNLS2ZqZW9VcjBmalpkR2dOeUJBIiwidXJuOmV4YW1wbGU6Y29uY2VwdCIsZmFsc2Vd~";
+        let jwks = jwks_document(fixture_signer().await.public_jwk(), []).expect("JWKS builds");
+        let presentation = valid_presentation(ISSUED).await;
+        let evidence =
+            verify_sd_jwt_vc_presentation(presentation.as_bytes(), &jwks, &holder_bound_policy())
+                .expect("the stored credential verifies with a fresh holder proof");
+        assert_eq!(evidence, holder_bound_evidence());
+    }
+
+    #[tokio::test]
     async fn a_holder_bound_presentation_verifies_under_its_own_policy() {
         let (issued, jwks) = issued_holder_bound_credential().await;
         let presentation = valid_presentation(&issued).await;
