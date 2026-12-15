@@ -46,10 +46,15 @@ function stripUntilStable(text, strip) {
 }
 
 function pageBody(source) {
-  const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
-  return stripUntilStable(body, (text) => text
-    .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
-    .replace(/<!--[\s\S]*?-->/g, ''));
+  let body = source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+  let previous;
+  do {
+    previous = body;
+    body = body
+      .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
+      .replace(/<!--[\s\S]*?-->/g, '');
+  } while (body !== previous);
+  return body;
 }
 
 // Count printed examples, including skipped blocks. These are source markers,
