@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{bail, ensure, Context, Result};
 use clap::Args;
-use registry_platform_yaml::Reader;
+use registry_platform_yaml::{LocalId, Reader};
 use registry_rstack_dev::BregRun;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -74,6 +74,20 @@ pub(super) struct PrepareSourceArgs {
 }
 
 impl PrepareSourceArgs {
+    fn grant_fields(&self, selector: &str) -> Result<Vec<String>> {
+        let mut fields = self.readable_fields.clone();
+        if fields.is_empty()
+            || fields.len() > 16
+            || fields.iter().collect::<BTreeSet<_>>().len() != fields.len()
+        {
+            bail!("select 1..16 distinct --readable-fields explicitly");
+        }
+        if !fields.iter().any(|id| id == selector) {
+            fields.push(selector.to_owned());
+        }
+        Ok(fields)
+    }
+
     fn row_scope(&self) -> Option<Value> {
         match (
             self.all_records,
@@ -87,6 +101,56 @@ impl PrepareSourceArgs {
             }
             _ => None,
         }
+    }
+
+    fn row_value(&self) -> Result<Value> {
+        let path = self
+            .row_value_file
+            .as_ref()
+            .context("row value file missing")?;
+        let value: Value = serde_json::from_slice(&private::read(path, 4096)?)
+            .map_err(|_| anyhow::anyhow!("row value file must contain one JSON string"))?;
+        if !value
+            .as_str()
+            .is_some_and(|value| !value.is_empty() && value.len() <= 512)
+        {
+            bail!("local row value must be a JSON string of 1..512 bytes");
+        }
+        Ok(value)
+    }
+
+    fn row_boundaries(&self) -> Value {
+        // A row reach that binds no row is written as the keyword, never as an
+        // empty list.
+        if self.all_records {
+            json!("unrestricted")
+        } else {
+            json!([{"field":self.row_field,"claim":self.row_claim,"operator":"equals"}])
+        }
+    }
+
+    fn client_available(&self, people: &serde_json::Map<String, Value>) -> bool {
+        !people.contains_key(&self.client)
+            && people
+                .values()
+                .all(|person| person["client"] != self.client)
+    }
+
+    fn role_and_person(&self, row_value: Option<Value>) -> (Value, Value) {
+        let mut role = json!({
+            "actorKind": "service",
+            "accessProfiles": {"breg": [self.access_profile]},
+        });
+        let mut person = json!({
+            "subject": self.client,
+            "client": self.client,
+            "roles": [self.access_profile],
+        });
+        if let (Some(claim), Some(value)) = (&self.row_claim, row_value) {
+            role["claims"] = json!([claim]);
+            person["claims"] = json!({"breg": {claim: value}});
+        }
+        (role, person)
     }
 }
 
@@ -241,10 +305,6 @@ pub(super) fn run(args: PrepareSourceArgs) -> Result<Value> {
         .transpose()?;
     let journal = run.state.join("source-preparation.json");
     if journal.try_exists()? {
-        ensure!(
-            args.apply,
-            "An interrupted apply must be completed first. Rerun prepare-source with the original selection and --apply."
-        );
         let pending = Pending::decode(&private::read(&journal, 13 * MAX_BYTES)?)?;
         pending.check_recovery(&args)?;
         return pending.finish(&run, &journal);
@@ -342,7 +402,7 @@ fn prepare_successor(
     let compiled = baseline.registry;
     let entity_id = args.entity.as_ref().context("select --record-type")?;
     for value in [&args.client, &args.access_profile, &args.lookup] {
-        if registry_platform_yaml::LocalId::new(value.as_str()).is_err() {
+        if LocalId::new(value.as_str()).is_err() {
             bail!("client, access profile and lookup IDs must be bounded local identifiers");
         }
     }
@@ -350,12 +410,7 @@ fn prepare_successor(
         .selector_field
         .as_ref()
         .context("select --selector-field")?;
-    if args.readable_fields.is_empty()
-        || args.readable_fields.len() > 16
-        || args.readable_fields.iter().collect::<BTreeSet<_>>().len() != args.readable_fields.len()
-    {
-        bail!("select 1..16 distinct --readable-fields explicitly");
-    }
+    let grant_fields = args.grant_fields(selector)?;
     let row_scope = args.row_scope().context(
         "select --all-records or an explicit --row-field, --row-claim and --row-value-file binding",
     )?;
@@ -396,9 +451,7 @@ fn prepare_successor(
             bail!("readable fields must name existing bounded scalar facts");
         }
     }
-    let mut row_boundaries = vec![];
-    let mut claims = BTreeMap::<String, Value>::new();
-    if let Some(field) = &args.row_field {
+    let row_value = if let Some(field) = &args.row_field {
         let claim = args.row_claim.as_ref().context("row claim missing")?;
         if !row_claim_name(claim) {
             bail!("row claim must be a bounded nonreserved direct authority name");
@@ -406,19 +459,7 @@ fn prepare_successor(
         if !fields.iter().any(|f| f["id"] == *field && row_field(f)) {
             bail!("local row scope requires an existing string, text or vocabulary-code field");
         }
-        let value: Value = serde_json::from_slice(&private::read(
-            args.row_value_file
-                .as_ref()
-                .context("row value file missing")?,
-            4096,
-        )?)
-        .map_err(|_| anyhow::anyhow!("row value file must contain one JSON string"))?;
-        if !value
-            .as_str()
-            .is_some_and(|value| !value.is_empty() && value.len() <= 512)
-        {
-            bail!("local row value must be a JSON string of 1..512 bytes");
-        }
+        let value = args.row_value()?;
         let logical = compiled
             .entities()
             .get(entity_id)
@@ -432,9 +473,10 @@ fn prepare_successor(
         if !registry_breg::auth::valid_direct_scalar_claim(&value, &logical.logical.field_type) {
             bail!("local row value does not satisfy the selected field type and bounds");
         }
-        claims.insert(claim.clone(), value);
-        row_boundaries.push(json!({"field":field,"claim":claim,"operator":"equals"}));
-    }
+        Some(value)
+    } else {
+        None
+    };
     if entity["lookups"].is_null() {
         entity["lookups"] = json!([]);
     }
@@ -449,33 +491,19 @@ fn prepare_successor(
         .get_mut("registry.yaml")
         .context("registry document missing")?;
     let scope = format!("registry:{}:lookup", args.client);
-    let mut grant_fields = args.readable_fields.clone();
-    if !grant_fields.contains(selector) {
-        grant_fields.push(selector.clone());
-    }
     if registry["accessProfiles"].is_null() {
         registry["accessProfiles"] = json!({});
     }
-    // A row reach that binds no row is written as the keyword, never as an
-    // empty list.
-    let row_boundaries = if row_boundaries.is_empty() {
-        json!("unrestricted")
-    } else {
-        Value::Array(row_boundaries)
-    };
     registry["accessProfiles"].as_object_mut().context("access profiles missing")?.insert(args.access_profile.clone(), json!({
         "principalClaim":baseline.principal_claim,"requiredScopes":[scope],"requesterClients":[args.client],"requiredPurposes":["evidence-source-read"],
         "permissions":{"records":[{"recordType":entity_id,"operations":["lookup"],"readableFields":grant_fields,
-            "lookups":[{"selector":args.lookup,"valueOrigin":"request"}],"rowBoundaries":row_boundaries}]}}));
+            "lookups":[{"selector":args.lookup,"valueOrigin":"request"}],"rowBoundaries":args.row_boundaries()}]}}));
 
     let people = plan["people"]
         .as_object_mut()
         .context("The development plan has no people.")?;
     ensure!(
-        !people.contains_key(&args.client)
-            && people
-                .values()
-                .all(|person| person["client"] != args.client),
+        args.client_available(people),
         "The development client already exists. Choose a fresh client."
     );
     let mut service = authored_mapping("service.yaml", authored_service)?;
@@ -486,19 +514,7 @@ fn prepare_successor(
         !roles.contains_key(&args.access_profile),
         "The service role already exists. Choose a fresh access profile ID."
     );
-    let mut role = json!({
-        "actorKind": "service",
-        "accessProfiles": {"breg": [args.access_profile]},
-    });
-    let mut person = json!({
-        "subject": args.client,
-        "client": args.client,
-        "roles": [args.access_profile],
-    });
-    if !claims.is_empty() {
-        role["claims"] = json!(claims.keys().collect::<Vec<_>>());
-        person["claims"] = json!({"breg": claims});
-    }
+    let (role, person) = args.role_and_person(row_value);
     roles.insert(args.access_profile.clone(), role);
     people.insert(args.client.clone(), person);
     let registry_after = yaml_with_comments(registry, &files["registry.yaml"])?;
@@ -607,27 +623,116 @@ impl Pending {
     }
 
     fn check_recovery(&self, args: &PrepareSourceArgs) -> Result<()> {
+        // Only validated identifiers may appear in a recovery refusal. The row
+        // value belongs to the plan edit and is never part of the hint.
+        let invalid = "Cannot read the selection from the interrupted apply journal.";
+        let id = |value: &Value| {
+            value
+                .as_str()
+                .and_then(|s| LocalId::new(s).ok())
+                .context(invalid)
+        };
+        let lookup = id(&self.report["lookup"])?;
+        let client = id(&self.report["client"])?;
+        let profile = id(&self.report["accessProfile"])?;
+        let scope = &self.report["rowScope"];
+        let rows = match scope["kind"].as_str() {
+            Some("all-records") => "--all-records".to_owned(),
+            Some("claim") => {
+                let field = id(&scope["field"])?;
+                let claim = scope["claim"]
+                    .as_str()
+                    .filter(|s| row_claim_name(s))
+                    .context(invalid)?;
+                format!("--row-field {field} and --row-claim {claim} with the original row value")
+            }
+            _ => bail!(invalid),
+        };
+        let retry = format!(
+            "To finish the interrupted apply, repeat the original selection with --apply. The recorded selection uses --lookup {lookup}, --client {client}, --access-profile {profile} and {rows}."
+        );
         ensure!(
-            args.entity.as_ref().is_some_and(|id| !id.is_empty())
-                && args.selector_field.as_ref().is_some_and(|id| !id.is_empty())
-                && !args.readable_fields.is_empty()
-                && args.readable_fields.iter().all(|id| !id.is_empty())
-                && self.report["lookup"] == args.lookup
-                && self.report["client"] == args.client
-                && self.report["accessProfile"] == args.access_profile
-                && args.row_scope().is_some_and(|scope| self.report["rowScope"] == scope),
-            "The selection is incomplete or differs from the interrupted apply. Rerun prepare-source with the original selection and --apply."
+            args.apply
+                && lookup.as_str() == args.lookup
+                && client.as_str() == args.client
+                && profile.as_str() == args.access_profile
+                && args.row_scope().as_ref() == Some(scope),
+            retry
+        );
+        ensure!(
+            self.matches_edits(args).with_context(|| retry.clone())?,
+            retry
         );
         Ok(())
+    }
+
+    // The report names the dedicated profile and client. The edits hold the
+    // actual grant, the lookup on its Record type and the fixed claim value.
+    fn matches_edits(&self, args: &PrepareSourceArgs) -> Result<bool> {
+        let (Some(entity), Some(selector)) = (&args.entity, &args.selector_field) else {
+            return Ok(false);
+        };
+        let fields = args.grant_fields(selector)?;
+        if entity.is_empty() || fields.iter().any(String::is_empty) {
+            return Ok(false);
+        }
+        let registry = authored_mapping("registry.yaml", &self.registry.after)?;
+        let profile = &registry["accessProfiles"][&args.access_profile];
+        let Some([grant]) = profile["permissions"]["records"]
+            .as_array()
+            .map(Vec::as_slice)
+        else {
+            return Ok(false);
+        };
+        if profile["requesterClients"] != json!([args.client])
+            || grant["recordType"] != *entity
+            || grant["operations"] != json!(["lookup"])
+            || grant["lookups"] != json!([{"selector":args.lookup,"valueOrigin":"request"}])
+            || grant["rowBoundaries"] != args.row_boundaries()
+            || !grant["readableFields"].as_array().is_some_and(|recorded| {
+                recorded.len() == fields.len()
+                    && fields
+                        .iter()
+                        .all(|id| recorded.iter().any(|field| field == id))
+            })
+        {
+            return Ok(false);
+        }
+        let mut lookups = registry["recordTypes"][entity]["lookups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|lookup| lookup["id"] == args.lookup);
+        if !lookups
+            .next()
+            .is_some_and(|lookup| lookup["fields"] == json!([selector]))
+            || lookups.next().is_some()
+        {
+            return Ok(false);
+        }
+        let service = authored_mapping("service.yaml", &self.service_edit()?.after)?;
+        let mut plan = authored_mapping("dev.yaml", &self.plan.after)?;
+        let people = plan
+            .get_mut("people")
+            .and_then(Value::as_object_mut)
+            .context("The development plan has no people.")?;
+        let value = (!args.all_records).then(|| args.row_value()).transpose()?;
+        let (role, person) = args.role_and_person(value);
+        Ok(service["roles"][&args.access_profile] == role
+            && people.remove(&args.client) == Some(person)
+            && args.client_available(people))
+    }
+
+    fn service_edit(&self) -> Result<&Edit> {
+        self.service
+            .as_ref()
+            .context("The pending source preparation has no service role edit.")
     }
 
     fn finish(mut self, run: &BregRun, journal: &Path) -> Result<Value> {
         let registry = run.project.join("registry.yaml");
         let service_path = run.dev_yaml.with_file_name("service.yaml");
-        let service = self
-            .service
-            .as_ref()
-            .context("The pending source preparation has no service role edit.")?;
+        let service = self.service_edit()?;
         let registry_pending = self.registry.pending(&registry)?;
         let service_pending = service.pending(&service_path)?;
         let plan_pending = self.plan.pending(&run.dev_yaml)?;
