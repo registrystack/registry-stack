@@ -2113,7 +2113,13 @@ The original target stays unchanged. Stopping the run stops the register too.
 To use your own register, [remove the mock before changing the endpoint](../../tutorials/connect-an-institution-source/#read-the-operation-from-its-openapi-description).
 
 `askOnStart` asks the named question about the test subject as the person listed under `people`.
+The startup check requires one `yes` or `no` answer.
 The startup report shows the verified answer and the command to repeat the request.
+For other values, such as [a residence region](../../tutorials/control-who-can-request-evidence/#check-the-allowed-regions),
+run `rstack evidence ask` after startup.
+
+{/* Evidence: crates/registry-rstack-dev/src/products.rs, ask_on_start;
+    crates/registry-evidencectl/tests/request_verify.rs, ask_preserves_non_boolean_values_without_a_yes_or_no_answer. */}
 
 With `issuer: run`, the run signs each test token with a throwaway key and serves its public key set on its own loopback origin.
 An Evidence plan may not declare an application. To provide your own issuer, follow the [external issuer requirements](#use-an-issuer-you-run).
