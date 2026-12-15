@@ -1651,7 +1651,7 @@ pub async fn run() -> std::process::ExitCode {
                 .any(|pair| pair == ["--format", "json"])
                 || arguments.iter().any(|argument| argument == "--format=json");
             if json {
-                return usage_report("usage", &error);
+                return usage_report("usage", &error, None);
             }
             eprint!("{}", error.report().render_human());
             return std::process::ExitCode::from(2);
@@ -1681,7 +1681,7 @@ pub async fn run() -> std::process::ExitCode {
             .with_exit(2);
         match cli.format {
             Format::Human => eprint!("{}", error.report().render_human()),
-            Format::Json => return usage_report(cli.command.name(), &error),
+            Format::Json => return usage_report(cli.command.name(), &error, None),
         }
         std::process::ExitCode::from(2)
     };
@@ -1888,7 +1888,7 @@ fn serve(
         )
         .suggest("Remove --format and retry.");
         match cli.format {
-            Format::Json => return usage_report("usage", &error),
+            Format::Json => return usage_report("usage", &error, Some(declared)),
             Format::Human => eprint!("{}", error.report().render_human()),
         }
         return std::process::ExitCode::from(2);
@@ -2202,13 +2202,17 @@ fn failure_value(error: &CoordinatorError, exit: u8) -> Value {
     })
 }
 
-fn usage_report(command: &str, error: &CoordinatorError) -> std::process::ExitCode {
+fn usage_report(
+    command: &str,
+    error: &CoordinatorError,
+    declared: Option<DeclaredPosture>,
+) -> std::process::ExitCode {
     let written = write_report(
         std::io::stdout().lock(),
         false,
         command,
         failure_value(error, 2),
-        None,
+        declared,
         None,
     );
     report_exit(written, 2)
