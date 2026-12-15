@@ -212,6 +212,53 @@ fn sqlite_extract_requires_the_explicit_local_profile_before_writing() {
     assert!(!project.exists());
 }
 
+fn assert_managed_init_hints(source: [&str; 2], steps: &[&str]) {
+    let workspace = TempDir::new().expect("temporary directory");
+    let generation = TempDir::new().expect("temporary generation");
+    let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
+        .current_dir(workspace.path())
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .env("RSTACK_GENERATION_DIR", generation.path())
+        .args(["init", "registry-status"])
+        .args(source)
+        .args(["--profile", "local"])
+        .output()
+        .expect("running managed evidencectl init");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    let printed = stdout(&output);
+    for step in steps {
+        let command = format!("`rstack evidence {step} registry-status`");
+        assert!(printed.contains(&command), "missing {command} in {printed}");
+    }
+    assert!(!printed.contains("evidencectl "), "{printed}");
+}
+
+#[test]
+fn managed_init_sqlite_extract_names_check_and_test() {
+    assert_managed_init_hints(["--transport", "sqlite-extract"], &["check", "test"]);
+}
+
+#[test]
+fn managed_init_starter_with_a_source_names_check_and_test() {
+    let starter = standalone_example();
+    assert_managed_init_hints(["--starter", path(&starter)], &["check", "test"]);
+}
+
+#[test]
+fn managed_init_starter_without_a_source_names_check_and_test() {
+    let workspace = TempDir::new().expect("temporary directory");
+    let starter = write_sourceless_starter(workspace.path());
+    assert_managed_init_hints(["--starter", path(&starter)], &["check", "test"]);
+}
+
+#[test]
+fn managed_init_openapi_names_source_suggest() {
+    let workspace = TempDir::new().expect("temporary directory");
+    let spec = write_spec(workspace.path(), OPENAPI.as_bytes());
+    assert_managed_init_hints(["--openapi", path(&spec)], &["source suggest"]);
+}
+
 #[test]
 fn local_sqlite_extract_creates_a_runnable_synthetic_starter() {
     let workspace = TempDir::new().expect("temporary directory");
