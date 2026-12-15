@@ -95,6 +95,10 @@ POSTGRES_FILTERED_COMMANDS = (
     "--test postgres_history_erasure -- --ignored --exact history_erase_previews_then_applies_through_configured_bregctl",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
     "--test postgres_native_retention -- --ignored --exact proposal_retention_erase_previews_then_applies_through_configured_bregctl",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
+    "--test postgres_action_evidence_retention -- --ignored --exact "
+    "evidence_retention_previews_then_applies_through_configured_bregctl "
+    "idempotency_retention_previews_then_applies_through_configured_bregctl",
 )
 POSTGRES_TEST_COMMANDS = (
     *POSTGRES_FILTERED_COMMANDS,

@@ -263,6 +263,10 @@ print(binaries[0])
     cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
       --test postgres_native_retention -- --ignored --exact proposal_retention_erase_previews_then_applies_through_configured_bregctl
     cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+      --test postgres_action_evidence_retention -- --ignored --exact \
+      evidence_retention_previews_then_applies_through_configured_bregctl \
+      idempotency_retention_previews_then_applies_through_configured_bregctl
+    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
       --test postgres_external_projection
 
     # Use Cargo's reported executable so configured target directories work too.

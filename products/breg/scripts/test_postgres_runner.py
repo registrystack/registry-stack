@@ -62,6 +62,8 @@ class PostgresRunnerTests(unittest.TestCase):
                 "    or 'production_hook_replays_through_configured_bregctl' in sys.argv\n"
                 "    or 'history_erase_previews_then_applies_through_configured_bregctl' in sys.argv\n"
                 "    or 'proposal_retention_erase_previews_then_applies_through_configured_bregctl' in sys.argv\n"
+                "    or 'evidence_retention_previews_then_applies_through_configured_bregctl' in sys.argv\n"
+                "    or 'idempotency_retention_previews_then_applies_through_configured_bregctl' in sys.argv\n"
                 "    or 'postgres_external_projection' in sys.argv\n"
                 "):\n"
                 "    assert os.environ.get('BREG_TEST_BREGCTL_BINARY') == os.environ['BREG_RUNNER_TEST_BREGCTL_BINARY']\n"
@@ -245,8 +247,8 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertEqual(default, explicit)
         self.assertEqual(expected, self.inventory(ordinary) + self.inventory(actions))
         self.assertFalse(self.inventory(ordinary) & self.inventory(actions))
-        self.assertEqual(16, len(ordinary))
-        self.assertEqual(17, len(default))
+        self.assertEqual(17, len(ordinary))
+        self.assertEqual(18, len(default))
         self.assertEqual([shlex.split(
             "test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_immediate_actions"
         )], actions)
@@ -379,7 +381,8 @@ class PostgresRunnerTests(unittest.TestCase):
             # shard; the others neither build nor run them.
             builds = [call for call in calls if call[0] == "build"]
             evidence = Counter(
-                command for command in inventory if "postgres_action_evidence" in command
+                command for command in inventory
+                if "postgres_action_evidence" in command and command not in VALIDATOR.POSTGRES_FILTERED_COMMANDS
             )
             for command in VALIDATOR.POSTGRES_FILTERED_COMMANDS:
                 self.assertEqual(int(lane == shard_lanes[0]), inventory[command])

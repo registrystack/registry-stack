@@ -11840,20 +11840,26 @@ fn import_authority_names_both_digests_when_the_active_package_misses_its_pin() 
 
 #[test]
 fn evidence_retention_names_both_digests_when_the_active_package_misses_its_pin() {
-    assert_operator_command_names_both_digests_of_a_package_pin_mismatch(
-        &["evidence-retention", "erase-expired"],
-        &["--before", "2020-01-01T00:00:00Z"],
-        "evidence-retention.package.refused",
-    );
+    assert_retention_pin_mismatch("evidence-retention");
 }
 
 #[test]
 fn idempotency_retention_names_both_digests_when_the_active_package_misses_its_pin() {
-    assert_operator_command_names_both_digests_of_a_package_pin_mismatch(
-        &["idempotency-retention", "erase-expired"],
-        &["--before", "2020-01-01T00:00:00Z"],
-        "idempotency-retention.package.refused",
-    );
+    assert_retention_pin_mismatch("idempotency-retention");
+}
+
+fn assert_retention_pin_mismatch(command: &str) {
+    for apply in [false, true] {
+        let mut arguments = vec!["--before", "2020-01-01T00:00:00Z"];
+        if apply {
+            arguments.push("--apply");
+        }
+        assert_operator_command_names_both_digests_of_a_package_pin_mismatch(
+            &[command, "erase-expired"],
+            &arguments,
+            &format!("{command}.package.refused"),
+        );
+    }
 }
 
 #[test]

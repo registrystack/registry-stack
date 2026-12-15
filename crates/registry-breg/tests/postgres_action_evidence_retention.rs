@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(all(feature = "postgres-test", feature = "tooling"))]
 
+#[path = "support/maintenance_cli.rs"]
+mod maintenance_cli;
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
@@ -18,6 +20,7 @@ use registry_breg::{
     },
     CompiledRegistry,
 };
+use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
 const PACKAGE: &str = "farmer-landholding-evidence";
@@ -261,6 +264,183 @@ async fn expired_proposal_evidence_erases_only_retained_uses() {
 }
 fn cutoff() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now() - chrono::Duration::seconds(1)
+}
+
+async fn retained_rows(database: &TestDatabase) -> Value {
+    database
+        .admin
+        .query_one(
+            "SELECT jsonb_build_object(
+                'actions', (SELECT jsonb_agg(a ORDER BY ordinal)
+                              FROM registry_internal.registry_action_evidence_uses a),
+                'proposals', (SELECT jsonb_agg(p ORDER BY ordinal)
+                                FROM registry_internal.registry_proposal_evidence_uses p),
+                'receipts', (SELECT jsonb_object_agg(key_reference, r)
+                               FROM registry_internal.registry_idempotency r))",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn preview_then_apply(group: &str, audit_schema: &str, erased: u64) -> (Value, Value) {
+    use maintenance_cli::{
+        assert_applied_matches_preview, assert_json_fields, ConfiguredBregctl,
+        MaintenanceCliFixture, MaintenanceCommand, ORDINARY_PREVIEW_NOTICE,
+    };
+    use std::ffi::OsStr;
+
+    let configured = ConfiguredBregctl::from_env();
+    let database = TestDatabase::create(2).await;
+    let cli = MaintenanceCliFixture::new(group, configured, &database);
+    let source = include_bytes!("../../../products/breg/examples/minimal/registry.yaml");
+    let project = parse_project_yaml(source).unwrap();
+    let compiled =
+        registry_breg::compile_project(&project, &[], CompileProfile::Production).unwrap();
+    let (migration, task) = database.connect_migration().await;
+    let expected = cli
+        .activate_package(
+            &migration,
+            &compiled,
+            &project.package.as_ref().unwrap().source_revision,
+            source,
+        )
+        .await;
+    drop(migration);
+    task.abort();
+
+    sentinel(&database).await;
+    proposal_sentinel(&database).await;
+    // Both commands must include the exact cutoff. The Action's receipt and
+    // the second Proposal use are still inside their retention windows.
+    let boundary: chrono::DateTime<chrono::Utc> = database
+        .admin
+        .query_one(
+            "INSERT INTO registry_internal.registry_idempotency
+                (key_reference, binding_reference, result_kind, result_count, response_status,
+                 response_body, response_headers, caller_issuer, caller_subject, key_scope,
+                 idempotency_key, created_at, receipt_expires_at)
+             SELECT 'expired-reference', 'expired-binding', 'immediate_action', 0, 200,
+                    '{}', '{}', 'urn:test:issuer', 'test-subject', 'mutation',
+                    'expired-key', expires_at - INTERVAL '7 days', expires_at
+               FROM registry_internal.registry_proposal_evidence_uses WHERE ordinal = 0
+             RETURNING receipt_expires_at",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let cutoff = boundary.to_rfc3339();
+    let before = retained_rows(&database).await;
+    let absent_dir = cli.absent_path("absent-audit");
+    let config = cli.write_runtime_config("preview.yaml", &expected.package_digest, &absent_dir);
+    let command = MaintenanceCommand {
+        subcommand: &[group, "erase-expired"],
+        runtime_config: &config,
+        extra_args: &[OsStr::new("--before"), OsStr::new(&cutoff)],
+        forbidden: &["retained-sentinel", "test-subject", "expired-key"],
+    };
+    let preview = cli.run_json_ok(&command, false, group).await;
+    assert_json_fields(group, &preview, &[("erased", json!(erased))]);
+    assert!(
+        !absent_dir.exists(),
+        "{group} JSON preview created an audit directory"
+    );
+    assert!(
+        retained_rows(&database).await == before,
+        "{group} JSON preview changed rows"
+    );
+
+    let (config, mut companion) = cli
+        .prepare_occupied_companion(
+            "audit",
+            "runtime.yaml",
+            &expected.package_digest,
+            "breg-test-prior-audit/v1",
+            "prior-companion-entry",
+        )
+        .await;
+    let command = MaintenanceCommand {
+        runtime_config: &config,
+        ..command
+    };
+    let text = cli
+        .run_text_preview(&command, ORDINARY_PREVIEW_NOTICE, group)
+        .await;
+    let count = erased.to_string();
+    assert!(text.split_whitespace().any(|word| word == count));
+    assert!(!text.starts_with("Erased") && !text.starts_with("Dropped"));
+    companion.assert_unchanged(group);
+    assert!(
+        retained_rows(&database).await == before,
+        "{group} human preview changed rows"
+    );
+
+    companion.unlock();
+    let applied = cli.run_json_ok(&command, true, group).await;
+    assert_applied_matches_preview(group, &preview, &applied);
+    let (_, response) = companion.read_appended_pair(&cli, group, audit_schema, command.forbidden);
+    assert_json_fields(
+        group,
+        &response,
+        &[("outcome", json!("erased")), ("erased", json!(erased))],
+    );
+    let after = retained_rows(&database).await;
+    database.cleanup().await;
+    (before, after)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the source-built BREG_TEST_BREGCTL_BINARY supplied by the PostgreSQL runner"]
+async fn evidence_retention_previews_then_applies_through_configured_bregctl() {
+    let (before, after) = preview_then_apply(
+        "evidence-retention",
+        registry_breg::action_evidence_maintenance::EVIDENCE_RETENTION_AUDIT_SCHEMA,
+        2,
+    )
+    .await;
+    assert!(after["actions"].is_null());
+    assert!(after["proposals"] == json!([before["proposals"][1]]));
+    assert!(
+        after["receipts"] == before["receipts"],
+        "Evidence erasure changed receipts"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the source-built BREG_TEST_BREGCTL_BINARY supplied by the PostgreSQL runner"]
+async fn idempotency_retention_previews_then_applies_through_configured_bregctl() {
+    let (before, after) = preview_then_apply(
+        "idempotency-retention",
+        registry_breg::idempotency_retention::IDEMPOTENCY_RETENTION_AUDIT_SCHEMA,
+        1,
+    )
+    .await;
+    assert!(after["actions"] == before["actions"] && after["proposals"] == before["proposals"]);
+    assert!(after["receipts"]["retention-test"] == before["receipts"]["retention-test"]);
+    let spent = &after["receipts"]["expired-reference"];
+    assert!(spent["receipt_dropped_at"].is_string());
+    for field in [
+        "response_body",
+        "caller_issuer",
+        "caller_subject",
+        "idempotency_key",
+    ] {
+        assert!(spent[field].is_null(), "expired receipt retained {field}");
+    }
+    for field in [
+        "binding_reference",
+        "key_scope",
+        "result_kind",
+        "created_at",
+        "receipt_expires_at",
+    ] {
+        assert!(
+            spent[field] == before["receipts"]["expired-reference"][field],
+            "spent key changed {field}"
+        );
+    }
 }
 
 #[tokio::test]
