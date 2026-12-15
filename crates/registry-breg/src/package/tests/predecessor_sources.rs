@@ -1368,7 +1368,7 @@ fn predecessor_sources_still_refuse_an_unrelated_retired_key() {
     assert!(error.diagnostics()[0].path.ends_with(".changeControl"));
 }
 
-fn v058_membership_project(fixture: &str) -> (VerifiedPredecessorPackage, Value) {
+fn v058_membership_successor(fixture: &str) -> (VerifiedPredecessorPackage, PreparedPackage) {
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(fixture)
@@ -1383,49 +1383,7 @@ fn v058_membership_project(fixture: &str) -> (VerifiedPredecessorPackage, Value)
         .unwrap()
         .to_json_value();
     project["recordTypes"]["membership"]["membership"]["profiles"] = json!(["clerk"]);
-    (seal, project)
-}
 
-#[test]
-fn v058_membership_plans_install_the_candidate_lock_from_the_sealed_baseline() {
-    for (fixture, had_lock) in [
-        ("v0.58.0-membership-predecessor", false),
-        ("v0.58.0-membership-apply-predecessor", true),
-    ] {
-        let (seal, project) = v058_membership_project(fixture);
-        let candidate = prepare_membership_candidate(&project).registry;
-        let changes = compiled_registry_change_set_from_baseline(
-            seal.migration_baseline(),
-            &candidate,
-            seal.package_digest(),
-        );
-        let plan = change_set_to_applicable_migration_plan(&changes).unwrap();
-        let lock = crate::membership::lock_function_name("clerk", "membership");
-        let id = format!("registry_context.{lock}");
-        let helper = candidate
-            .ddl()
-            .statements
-            .iter()
-            .find(|statement| statement.id == id)
-            .unwrap();
-        assert!(helper
-            .sql
-            .contains("RETURNS TABLE(record_id uuid, record_revision bigint)"));
-        let install = plan
-            .statements
-            .iter()
-            .position(|statement| statement == helper)
-            .unwrap();
-        if had_lock {
-            assert!(plan.statements[..install]
-                .iter()
-                .any(|statement| statement.id == format!("{id}.drop")));
-        }
-    }
-}
-
-fn v058_membership_successor(fixture: &str) -> (VerifiedPredecessorPackage, PreparedPackage) {
-    let (seal, project) = v058_membership_project(fixture);
     let successor = prepare_package(PackageBuildRequest {
         from_package_digest: Some(seal.package_digest().to_owned()),
         migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
@@ -1444,37 +1402,37 @@ fn membership_lock_statements(statements: &[DdlStatement]) -> Vec<&DdlStatement>
         .collect()
 }
 
-fn generated_membership_lock(successor: &PreparedPackage) -> &DdlStatement {
+fn assert_v058_membership_refresh(successor: &PreparedPackage) -> &DdlStatement {
+    let plan = &successor.manifest().migration_plan;
+    for statement in &plan.statements {
+        if statement.sql.starts_with("DROP FUNCTION ") {
+            assert!(
+                statement.sql.starts_with("DROP FUNCTION IF EXISTS "),
+                "unguarded function drop: {}",
+                statement.id
+            );
+        }
+    }
+
+    let rebuilt = expected_migration_plan(successor.manifest(), successor.registry()).unwrap();
+    assert_eq!(
+        canonicalize_json(&json!(rebuilt)).unwrap(),
+        successor.file_bytes()["database/migration-plan.json"]
+    );
+
+    let lock = crate::membership::lock_function_name("clerk", "membership");
     let generated = membership_lock_statements(&successor.registry().ddl().statements);
     assert_eq!(generated.len(), 1);
-    assert!(generated[0]
+    let generated = generated[0];
+    assert_eq!(generated.id, format!("registry_context.{lock}"));
+    assert!(generated
         .sql
         .contains("RETURNS TABLE(record_id uuid, record_revision bigint)"));
-    generated[0]
-}
 
-#[test]
-fn v058_without_apply_creates_the_missing_membership_lock_without_a_drop() {
-    let (seal, successor) = v058_membership_successor("v0.58.0-membership-predecessor");
-    assert!(membership_lock_statements(&seal.manifest.migration_plan.statements).is_empty());
-    let planned = membership_lock_statements(&successor.manifest().migration_plan.statements);
-    assert_eq!(planned.len(), 1);
-    assert_eq!(planned[0], generated_membership_lock(&successor));
-}
-
-#[test]
-fn v058_with_apply_drops_the_boolean_membership_lock_before_creating_its_replacement() {
-    let (seal, successor) = v058_membership_successor("v0.58.0-membership-apply-predecessor");
-    let archived = membership_lock_statements(&seal.manifest.migration_plan.statements);
-    assert_eq!(archived.len(), 1);
-    assert!(archived[0].sql.contains("(uuid) RETURNS boolean"));
-    let generated = generated_membership_lock(&successor);
-    assert_eq!(generated.id, archived[0].id);
-    let planned = membership_lock_statements(&successor.manifest().migration_plan.statements);
+    let planned = membership_lock_statements(&plan.statements);
     assert_eq!(planned.len(), 2);
-    assert_eq!(planned[0].id, format!("{}.drop", archived[0].id));
+    assert_eq!(planned[0].id, format!("{}.drop", generated.id));
     assert_eq!(planned[0].kind, DdlStatementKind::Function);
-    let lock = crate::membership::lock_function_name("clerk", "membership");
     assert_eq!(
         planned[0].sql,
         format!(
@@ -1483,6 +1441,24 @@ fn v058_with_apply_drops_the_boolean_membership_lock_before_creating_its_replace
         )
     );
     assert_eq!(planned[1], generated);
+    generated
+}
+
+#[test]
+fn v058_without_apply_drops_if_exists_before_creating_the_missing_membership_lock() {
+    let (seal, successor) = v058_membership_successor("v0.58.0-membership-predecessor");
+    assert!(membership_lock_statements(&seal.manifest.migration_plan.statements).is_empty());
+    assert_v058_membership_refresh(&successor);
+}
+
+#[test]
+fn v058_with_apply_drops_the_boolean_membership_lock_before_creating_its_replacement() {
+    let (seal, successor) = v058_membership_successor("v0.58.0-membership-apply-predecessor");
+    let archived = membership_lock_statements(&seal.manifest.migration_plan.statements);
+    assert_eq!(archived.len(), 1);
+    assert!(archived[0].sql.contains("(uuid) RETURNS boolean"));
+    let generated = assert_v058_membership_refresh(&successor);
+    assert_eq!(generated.id, archived[0].id);
 }
 
 #[test]
