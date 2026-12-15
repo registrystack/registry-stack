@@ -61,6 +61,16 @@ PASS same-command-after-response-loss
 6 passed, 0 failed
 ```
 
+With `--format json`, `coordinatorctl` prints a `CoordinatorCtlReport` that carries the `coordinatorctl` version in `version`.
+When you check or explain a workflow, the report gives its authored version in `workflowVersion`.
+Exit 3 means an unavailable resource or an internal error.
+
+{/* Evidence: crates/registry-coordinator/src/cli.rs CoordinatorCtlReport;
+    crates/registry-coordinator/tests/cli_authoring.rs the_report_version_is_the_displayed_binary_version,
+    check_and_explain_report_the_authored_version_as_workflow_version,
+    the_coordinatorctl_entry_installs_the_shared_panic_hook;
+    crates/registry-cli-report/tests/panic_hook.rs examplectl.internal-error. */}
+
 {/* Evidence: crates/registry-coordinator/src/project.rs init;
     crates/registry-coordinator/src/cli.rs render_human;
     crates/registry-coordinator/src/scenarios.rs. */}

@@ -103,7 +103,8 @@ Do not assume a client identifier is also its token subject.
 Write the actual bill input to a private file. Write a unique logical request
 key and each access token to separate regular files with mode `0600`; never put
 tokens on the command line. Discover the active revision, then pass that exact
-revision to `start`:
+revision to `start`. For `status`, use `run.runId` from the `start` report
+as the value of `--run`.
 
 ```sh
 coordinatorctl --format json workflow \
