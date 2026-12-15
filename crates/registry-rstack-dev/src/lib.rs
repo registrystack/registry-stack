@@ -4700,6 +4700,204 @@ mod tests {
         assert!(!text.contains("Scenario"), "{text}");
     }
 
+    fn evidence_start_input(project: &Path, subject: Option<&str>) -> RunInput {
+        let ask = subject.map(
+            |subject| json!({"definition": "adult-status", "subject": subject, "as": "caller"}),
+        );
+        serde_json::from_value(json!({
+            "run_id": RUN_ID, "project": project, "ttl_seconds": 300,
+            "plan": {
+                "issuer": format!("http://{}:41000", Ipv4Addr::LOCALHOST),
+                "products": [{"product": "evidence", "project": ".", "audience": "urn:dev:evidence"}],
+                "people": {"caller": {
+                    "subject": "service", "client": "example-caller",
+                    "grants": {"evidence": {"profile": "standalone-service", "scopes": []}}
+                }},
+                "journeyFile": "dev-journeys.yaml", "askOnStart": ask
+            },
+            "schema_people": [], "casework_principals": {},
+            "binaries": {"evidence": {
+                "tool": project.parent().unwrap().join("evidencectl"),
+                "runtime": project.parent().unwrap().join("evidence")
+            }}
+        }))
+        .unwrap()
+    }
+
+    fn ready_start(subject: Option<&str>, journey: &str, mut reply: Value) -> (Value, String, u8) {
+        let scratch = tempfile::tempdir().unwrap();
+        let project = scratch.path().join("project");
+        private_directory(&project).unwrap();
+        let input = evidence_start_input(&project.canonicalize().unwrap(), subject);
+        let tool = &input.binaries[&Product::Evidence].tool;
+        reply["apiVersion"] = json!("id.registrystack.org/formats/evidence/ctl-report/v1alpha1");
+        reply["kind"] = json!("EvidenceCtlReport");
+        reply["command"] = json!("ask");
+        let exit = u8::from(reply["ok"] != true);
+        write_private(&tool.with_extension("json"), reply.to_string().as_bytes()).unwrap();
+        write_executable_fixture(
+            tool,
+            &format!(
+                r#"#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$PWD" "$@" >> "$0.calls"
+cat "$0.json"
+exit {exit}
+"#
+            ),
+        )
+        .unwrap();
+        let ready = json!({
+            "run_id": RUN_ID, "status": "ready",
+            "scenarios": [{"id": "ask-adult-status", "result": journey}],
+            "products": {"evidence": format!("http://{}:42000", Ipv4Addr::LOCALHOST)},
+            "people": ["caller"]
+        });
+        let (report, code) = finish_start(&input, ready, &AtomicBool::new(false));
+        let calls = tool.with_extension("calls");
+        if let Some(subject) = subject.filter(|_| journey == "passed") {
+            assert_eq!(
+                fs::read_to_string(calls).unwrap(),
+                format!(
+                    "{}\n--format\njson\nask\nadult-status\n--subject\n{subject}\n--as\ncaller\n",
+                    input.project.display()
+                )
+            );
+        } else {
+            assert!(!calls.exists(), "Evidence ask must not run");
+        }
+        let mut machine = Vec::new();
+        let mut human = Vec::new();
+        emit(&mut machine, &report, true).unwrap();
+        emit(&mut human, &report, false).unwrap();
+        (
+            serde_json::from_slice(&machine).unwrap(),
+            String::from_utf8(human).unwrap(),
+            code,
+        )
+    }
+
+    #[test]
+    fn ask_on_start_reports_verified_yes_and_no_and_the_repeat_command() {
+        for (subject, answer) in [("adult", "yes"), ("minor", "no")] {
+            let (report, human, exit) = ready_start(
+                Some(subject),
+                "passed",
+                json!({
+                    "ok": true, "status": "complete", "outcome": "verified",
+                    "answer": answer, "value": answer == "yes", "purpose": "age-check",
+                    "diagnostics": []
+                }),
+            );
+            assert_eq!(exit, 0);
+            let command =
+                format!("rstack evidence ask adult-status --subject {subject} --as caller");
+            assert_eq!(
+                report["askOnStart"],
+                json!({"command": command, "ok": true, "answer": answer, "purpose": "age-check"})
+            );
+            assert!(report.get("recovery").is_none());
+            assert_eq!(
+                human,
+                format!(
+                    "Run {RUN_ID} ready
+  evidence http://{host}:42000
+  Asked adult-status about {subject} as caller: {answer} (purpose age-check, signature and request binding verified)
+  Repeat it with {command}
+  Journey ask-adult-status passed
+  rstack dev token {RUN_ID} --as caller
+",
+                    host = Ipv4Addr::LOCALHOST
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn start_exit_one_with_a_ready_run_prints_the_recovery_line() {
+        let diagnostics = json!([{
+            "severity": "error", "code": "evidencectl.domain-refusal", "artifact": "ask", "path": "$",
+            "message": "Evidence unavailable. This says nothing about the subject.",
+            "suggestedAction": "Check the test subject before asking again."
+        }]);
+        let recovery = format!(
+            "Run {RUN_ID} is still running. Inspect it with rstack dev status {RUN_ID}, stop it with rstack dev stop {RUN_ID}, then fix the problem and run rstack dev start."
+        );
+        for (journey, expected_diagnostics, lines) in [
+            (
+                "passed",
+                diagnostics.clone(),
+                "  Asked adult-status about missing as caller: no verified answer
+    Evidence unavailable. This says nothing about the subject. Check the test subject before asking again.",
+            ),
+            ("failed", json!([]), "  Skipped askOnStart because a journey failed."),
+        ] {
+            let (report, human, exit) = ready_start(
+                Some("missing"),
+                journey,
+                json!({
+                    "ok": false, "status": "domain-refusal", "outcome": "not-available",
+                    "purpose": "age-check", "diagnostics": diagnostics
+                }),
+            );
+            assert_eq!(exit, 1);
+            assert_eq!(report["status"], "ready");
+            assert_eq!(report["recovery"], recovery);
+            assert_eq!(
+                report["askOnStart"],
+                json!({
+                    "command": "rstack evidence ask adult-status --subject missing --as caller",
+                    "ok": false, "diagnostics": expected_diagnostics
+                })
+            );
+            assert_eq!(
+                human,
+                format!(
+                    "Run {RUN_ID} ready
+  evidence http://{host}:42000
+{lines}
+  Journey ask-adult-status {journey}
+  rstack dev token {RUN_ID} --as caller
+  {recovery}
+",
+                    host = Ipv4Addr::LOCALHOST
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn ask_on_start_does_not_infer_an_answer_from_a_verified_value() {
+        let (report, human, exit) = ready_start(
+            Some("multiple"),
+            "passed",
+            json!({
+                "ok": true, "status": "complete", "outcome": "verified", "purpose": "age-check",
+                "value": [{"value": true}, {"value": false}], "diagnostics": []
+            }),
+        );
+        assert_eq!(exit, 1);
+        assert_eq!(report["askOnStart"]["ok"], false);
+        assert!(report["askOnStart"].get("answer").is_none());
+        assert!(report["askOnStart"].get("value").is_none());
+        assert!(
+            human.contains("  Asked adult-status about multiple as caller: no verified answer\n")
+        );
+        assert!(!human.contains("signature and request binding verified"));
+    }
+
+    #[test]
+    fn ask_on_start_is_absent_unless_configured() {
+        for (journey, exit) in [("passed", 0), ("failed", 1)] {
+            let (report, human, code) = ready_start(None, journey, json!({}));
+            assert_eq!(code, exit);
+            assert!(report.get("askOnStart").is_none());
+            assert!(!human.contains("Asked ") && !human.contains("Skipped askOnStart"));
+            assert!(!human.contains("rstack evidence ask"));
+            assert_eq!(report.get("recovery").is_some(), exit == 1);
+        }
+    }
+
     fn fake_run(root: &Path, products: Value, postgis: bool) {
         let input = json!({
             "run_id": RUN_ID, "project": "/project", "ttl_seconds": 60,
@@ -5121,6 +5319,26 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with("headers-")));
+    }
+
+    #[test]
+    fn failed_ask_on_start_still_allows_the_caller_to_ask_again() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (project, state, _locks) = project_runs(scratch.path(), 1);
+        let root = state.join("1".repeat(32));
+        Issuer::create(&root).unwrap();
+        let mut input = evidence_start_input(&project, Some("missing"));
+        let mut report = local_product_report(&root, "evidence", "evidence-candidate/runtime.yaml");
+        input.run_id = report["run_id"].as_str().unwrap().to_owned();
+        report["scenarios"] = json!([{"id": "ask-adult-status", "result": "passed"}]);
+        report["askOnStart"] = json!({
+            "command": "rstack evidence ask adult-status --subject missing --as caller",
+            "ok": false, "diagnostics": []
+        });
+        write_private(&root.join("input.json"), &capture_input(&input).unwrap()).unwrap();
+        write_private(&root.join(REPORT), &capture_report(&report).unwrap()).unwrap();
+        let identity = LocalIdentity::at(&project, &state, Product::Evidence, "caller").unwrap();
+        assert_eq!(identity.profile, "standalone-service");
     }
 
     #[test]
