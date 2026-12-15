@@ -7448,16 +7448,24 @@ dependencies = [
 name = "registry-manifest-cli"
 version = "0.60.0"
 dependencies = [
+ "base64 0.23.1",
  "clap",
  "jsonschema",
+ "rcgen",
  "registry-cli-report",
  "registry-manifest-core",
  "registry-platform-buildinfo",
+ "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-yaml",
+ "reqwest 0.12.28",
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "zeroize",
 ]
 
 [[package]]
@@ -8703,7 +8711,9 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",

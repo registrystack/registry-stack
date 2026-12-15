@@ -25,6 +25,8 @@ use registry_manifest_core::{
 use registry_platform_yaml::{Diagnostic, Report, Source};
 use serde::Serialize;
 
+mod xroad;
+
 /// The command line was incomplete, conflicting, or unsupported.
 const USAGE_EXIT: u8 = 2;
 /// A file or directory the command reads could not be read.
@@ -122,6 +124,7 @@ fn run(args: &[String]) -> u8 {
         Some(("validate-profiles", matches)) => validate_profiles_command(matches),
         Some(("validate-dcat", matches)) => validate_dcat_command(matches),
         Some(("select-openapi", matches)) => select_openapi_command(matches).map(|()| 0),
+        Some(("xroad", matches)) => xroad::run(matches).map(|()| 0),
         Some(("render", matches)) => render_command(matches).map(|()| 0),
         Some(("publish", matches)) => publish_command(matches).map(|()| 0),
         _ => Err(Failure::Usage("registry-manifest needs a command")),
@@ -645,12 +648,14 @@ fn read_bounded_local_file(
     {
         return Err(Failure::Usage(match command {
             "validate-dcat" => "validate-dcat requires a local file path.",
+            "xroad" => "X-Road inputs must be local files.",
             _ => "select-openapi requires a local file path.",
         }));
     }
     if !fs::metadata(path)?.is_file() {
         return Err(Failure::Usage(match command {
             "validate-dcat" => "validate-dcat requires a regular local file.",
+            "xroad" => "X-Road inputs must be regular local files.",
             _ => "select-openapi requires a regular local file.",
         }));
     }

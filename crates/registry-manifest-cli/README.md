@@ -1,7 +1,10 @@
 # registry-manifest-cli
 
 Command-line validation, rendering, static publication, and profile fixture
-validation for Registry Manifest.
+validation for Registry Manifest. The optional
+[X-Road commands](../../products/manifest/docs/reference.md#x-road-8-connector-registration-experimental)
+plan offline and use a separately configured HTTPS admin connection for live comparison
+and approved additions. They never activate services or grant access.
 
 The binary name is `registry-manifest`.
 Run the commands below from the monorepo root.
