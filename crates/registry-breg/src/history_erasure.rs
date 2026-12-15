@@ -1003,8 +1003,10 @@ mod tests {
             Err(HistoryErasureError::InvalidInput)
         );
 
-        let keyed = AuditProfile::production_from_secret_bytes(vec![0x71; 32].into())
-            .expect("keyed audit profile");
+        let mut key = vec![0; 32];
+        getrandom::fill(&mut key).expect("the test host supplies randomness");
+        let keyed =
+            AuditProfile::production_from_secret_bytes(key.into()).expect("keyed audit profile");
         let keyed_request = HistoryErasureRequest {
             audit: &keyed,
             ..unkeyed_request
