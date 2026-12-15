@@ -411,6 +411,7 @@ impl ReviewedContracts {
             audience: self.audience,
             issued_by: self.issued_by,
             provided_by: self.provided_by,
+            issuer_display: None,
             maximum_holder_bound_batch_size: 1,
             definitions: self.definitions,
         }

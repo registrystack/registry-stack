@@ -20,7 +20,7 @@ use registry_evidence_verifier::{
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
-use registry_platform_yaml::tagged_union;
+use registry_platform_yaml::{tagged_union, LocalizedText};
 use serde::{
     de::{Error as _, IgnoredAny},
     ser::SerializeMap as _,
@@ -65,6 +65,8 @@ pub struct EvidenceDefinitionsDocument {
     pub audience: String,
     pub issued_by: String,
     pub provided_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer_display: Option<IssuerDisplay>,
     /// Effective holder-bound batch ceiling published by the deployment.
     ///
     /// A missing member is read as one for compatibility with a deployment
@@ -87,6 +89,7 @@ struct EvidenceDefinitionsDocumentWire {
     audience: String,
     issued_by: String,
     provided_by: String,
+    issuer_display: Option<IssuerDisplay>,
     #[serde(
         default = "default_maximum_holder_bound_batch_size",
         deserialize_with = "deserialize_maximum_holder_bound_batch_size"
@@ -109,6 +112,7 @@ impl<'de> Deserialize<'de> for EvidenceDefinitionsDocument {
                     "audience",
                     "issuedBy",
                     "providedBy",
+                    "issuerDisplay",
                     "maximumHolderBoundBatchSize",
                     "definitions",
                 ],
@@ -120,6 +124,7 @@ impl<'de> Deserialize<'de> for EvidenceDefinitionsDocument {
             audience: wire.audience,
             issued_by: wire.issued_by,
             provided_by: wire.provided_by,
+            issuer_display: wire.issuer_display,
             maximum_holder_bound_batch_size: wire.maximum_holder_bound_batch_size,
             definitions: wire.definitions,
         })
@@ -131,9 +136,9 @@ impl EvidenceDefinitionsDocument {
     /// to prepare a request.
     ///
     /// Deserialization preserves every known member's type while ignoring
-    /// additive response members. This method closes the relationships JSON
-    /// types cannot express: handle and role
-    /// uniqueness, ordered bounds, effective format compatibility, and the
+    /// additive response members outside the closed display objects. This
+    /// method checks relationships JSON types cannot express, including
+    /// handle and role uniqueness, ordered bounds, format compatibility and the
     /// list uniqueness invariant. Progressive selection and protocol adapters
     /// use this same check before turning catalog entries into requests.
     pub fn validate_for_request(&self) -> Result<(), EvidenceClientError> {
@@ -189,10 +194,46 @@ impl EvidenceDefinitionsDocument {
     }
 }
 
+/// The issuing organisation's wallet name and optional logo.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssuerDisplay {
+    pub label: LocalizedText,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<DisplayLogo>,
+}
+
+/// Wallet presentation of one definition. Order entries are output handles.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DefinitionDisplay {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<DisplayLogo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<String>,
+}
+
+/// A logo for the issuer or an individual credential.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DisplayLogo {
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<LocalizedText>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceDefinition {
     pub handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<LocalizedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<DefinitionDisplay>,
     pub requirement: String,
     /// The revision an assertion for this requirement carries. It covers this
     /// requirement's own configuration and artifact closure, so pinning it does
@@ -681,7 +722,12 @@ fn valid_concepts(concepts: &[DefinitionConcept]) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct DefinitionConcept {
     pub handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<LocalizedText>,
     pub concept: String,
+    /// Claim name when a structured value is projected into an SD-JWT VC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sd_jwt_vc_claim: Option<String>,
     pub required: bool,
     pub form: DefinitionConceptForm,
 }
@@ -1047,8 +1093,7 @@ mod tests {
         assert!(concept.get("sdJwtVcClaim").is_none());
     }
 
-    #[test]
-    fn display_members_round_trip() {
+    fn document_with_display() -> serde_json::Value {
         use serde_json::json;
 
         let mut wire: serde_json::Value = serde_json::from_str(DOCUMENT).expect("valid fixture");
@@ -1079,13 +1124,38 @@ mod tests {
             "label": "Status details",
             "sdJwtVcClaim": "status_details"
         }));
+        wire
+    }
 
+    #[test]
+    fn display_members_round_trip() {
+        let wire = document_with_display();
         let parsed: EvidenceDefinitionsDocument =
             serde_json::from_value(wire.clone()).expect("the document with display parses");
         assert_eq!(
             serde_json::to_value(&parsed).expect("the discovery document serializes"),
             wire
         );
+    }
+
+    #[test]
+    fn display_objects_reject_unknown_members() {
+        for path in [
+            "/issuerDisplay",
+            "/issuerDisplay/logo",
+            "/definitions/0/display",
+            "/definitions/0/display/logo",
+        ] {
+            let mut wire = document_with_display();
+            wire.pointer_mut(path).expect("display object")["unexpected"] = true.into();
+            let Err(error) = serde_json::from_value::<EvidenceDefinitionsDocument>(wire) else {
+                panic!("{path} accepted an unknown member");
+            };
+            assert!(
+                error.to_string().contains("unknown field `unexpected`"),
+                "{path}"
+            );
+        }
     }
 
     fn valid_selector_values() -> BTreeMap<String, SelectorValue> {
@@ -1688,7 +1758,9 @@ mod tests {
         for (form, expected) in cases {
             let concept = DefinitionConcept {
                 handle: "one".to_owned(),
+                label: None,
                 concept: "urn:example:client:concept:one".to_owned(),
+                sd_jwt_vc_claim: None,
                 required: true,
                 form: DefinitionConceptForm::Scalar(form),
             };
@@ -1714,7 +1786,9 @@ mod tests {
         ] {
             let concept = DefinitionConcept {
                 handle: "many".to_owned(),
+                label: None,
                 concept: "urn:example:client:concept:many".to_owned(),
+                sd_jwt_vc_claim: None,
                 required: true,
                 form: DefinitionConceptForm::List(DefinitionListForm {
                     list: DefinitionList {
