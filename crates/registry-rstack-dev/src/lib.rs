@@ -1129,6 +1129,14 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
             }
         }
     }
+    for (connection, mock) in report["sourceMocks"].as_object().into_iter().flatten() {
+        let config = mock["configFile"].as_str().expect("source mock config file");
+        let origin = mock["origin"].as_str().expect("source mock origin");
+        writeln!(
+            output,
+            "  Evidence connection {connection} calls the source mock in {config} at {origin}"
+        )?;
+    }
     if let Some(received) = report["bregHookSink"]["receivedUrl"].as_str() {
         writeln!(output, "  BReg hook deliveries at {received}")?;
     }
@@ -2480,6 +2488,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         if sinks.as_object().is_some_and(|sinks| !sinks.is_empty()) {
             report["sinks"] = sinks;
         }
+        products.report_source_mocks(&mut report);
         if let Some(hook_sink) = products.breg_hook_report() {
             report["bregHookSink"] = hook_sink;
         }
@@ -4640,6 +4649,37 @@ mod tests {
                 "sms-gateway sends to the mock gateway (messages at http://127.0.0.1:9000/sent)"
             ),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn human_run_report_lists_source_mocks_after_messaging_sinks() {
+        let mut output = Vec::new();
+        let host = Ipv4Addr::LOCALHOST;
+        emit(
+            &mut output,
+            &json!({
+                "run_id": RUN_ID, "status": "ready",
+                "sinks": {"sms": {"type": "http", "url": format!("http://{host}:9000/sent")}},
+                "sourceMocks": {
+                    "first": {"configFile": "project/mocks/a.yaml", "origin": format!("http://{host}:53817")},
+                    "second": {"configFile": "project/mocks/b.yaml", "origin": format!("http://{host}:53818")}
+                },
+                "bregHookSink": {"receivedUrl": format!("http://{host}:9001/received")}
+            }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!(
+                "Run {RUN_ID} ready
+  Messaging provider sms sends to the mock gateway (messages at http://{host}:9000/sent)
+  Evidence connection first calls the source mock in project/mocks/a.yaml at http://{host}:53817
+  Evidence connection second calls the source mock in project/mocks/b.yaml at http://{host}:53818
+  BReg hook deliveries at http://{host}:9001/received
+"
+            )
         );
     }
 
