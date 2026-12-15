@@ -18,6 +18,8 @@ use registry_breg::artifacts::REGISTRY_METADATA_ARTIFACT_PATH;
 use registry_breg::contract::{ModuleAssetSource, Operation};
 use registry_breg::cursor::CursorCodec;
 use registry_breg::cursor::{CursorAdapter, CursorRepresentation};
+use registry_breg::problem::ProblemCode;
+use registry_breg::query;
 use registry_breg::runtime_config::PublicOrigin;
 use registry_breg::{
     compile_project, compile_project_with_assets, parse_project_yaml, CompileProfile,
@@ -29,6 +31,13 @@ use zeroize::Zeroizing;
 
 #[path = "../src/query.rs"]
 mod strict_query;
+
+// Exercise the crate-private ingestion and task-context enumerations without
+// exposing them through the library's public API.
+#[path = "../src/logical_names.rs"]
+pub mod logical_names;
+#[path = "../src/problem_location.rs"]
+pub mod problem_location;
 
 #[path = "support/required_filters.rs"]
 mod required_filters_support;
@@ -2825,6 +2834,179 @@ async fn required_filters_shape_matches_across_problem_metadata_and_query_profil
             panic!("{name} failed Problem schema validation: {errors:?}\n{body}");
         }
     }
+}
+
+#[tokio::test]
+async fn real_client_preserves_every_fixed_problem_location() {
+    use axum::routing::get;
+    use registry_breg::problem::ProblemCode::{QueryCursorInvalid, RequestInvalid};
+    use registry_breg_client::{
+        BRegProposalMessageTarget, BaseRegistryClient, BaseRegistryClientConfig,
+    };
+
+    // The thread-list parser needs a real message link bound to this client.
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../registry-breg-client/tests/fixtures/proposal-response-tolerance.json"
+    ))
+    .unwrap();
+    let id = fixture["id"].as_str().unwrap();
+    let metadata = fixture["metadata"].to_string();
+    let proposal = fixture["heldProposal"].as_str().unwrap().to_owned();
+    let headers = [
+        ("cache-control", "no-store"),
+        ("vary", "authorization, accept"),
+        (
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        ),
+    ];
+    let json_headers = [("content-type", "application/json")];
+    let next = Arc::new(Mutex::new(None::<(ProblemCode, String)>));
+    let pending = Arc::clone(&next);
+    let problem = get(move || async move {
+        let (code, path) = pending.lock().unwrap().take().expect("scripted Problem");
+        (
+            StatusCode::from_u16(code.status()).unwrap(),
+            headers,
+            [("content-type", "application/problem+json")],
+            json!({
+                "type": code.type_uri(), "title": code.title(), "status": code.status(),
+                "detail": code.description(), "code": code.code(), "fieldPath": path,
+                "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+            })
+            .to_string(),
+        )
+    });
+    let app = axum::Router::new()
+        .route(
+            "/v1/registry",
+            get(move || async move { (headers, json_headers, metadata) }),
+        )
+        .route(
+            &format!("/v1/proposals/{id}"),
+            get(move || async move { (headers, json_headers, proposal) }),
+        )
+        .route("/v1/records/cases", problem.clone())
+        .route(&format!("/v1/proposals/{id}/messages"), problem);
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client =
+        BaseRegistryClient::new(BaseRegistryClientConfig::new_without_peer_policy(url)).unwrap();
+    let contract = client
+        .registry_contract(Some("reader"))
+        .await
+        .unwrap()
+        .value;
+    let binding = contract.select_proposal_get("reader").unwrap();
+    let held = client.get_proposal(&binding, id).await.unwrap().value;
+
+    // All operations share the default Problem parser except thread lists,
+    // which also admit these three code and parameter pairs.
+    let thread = BTreeSet::from([
+        (RequestInvalid, "limit".to_owned()),
+        (RequestInvalid, "cursor".to_owned()),
+        (QueryCursorInvalid, "cursor".to_owned()),
+    ]);
+    for (thread_list, cases) in [(false, fixed_problem_locations()), (true, thread)] {
+        for (code, path) in cases {
+            *next.lock().unwrap() = Some((code, path.clone()));
+            let error = if thread_list {
+                client
+                    .list_proposal_messages(BRegProposalMessageTarget::Proposal(&held), None, 2)
+                    .await
+                    .map(|_| ())
+                    .expect_err("thread Problem")
+            } else {
+                client
+                    .list_records("cases", &Default::default())
+                    .await
+                    .expect_err("default Problem")
+            };
+            assert_eq!(
+                error.problem_code().map(|value| value.code()),
+                Some(code.code()),
+                "{path:?}: {error:?}"
+            );
+            assert_eq!(
+                error.field_path().map(|value| value.as_str()),
+                Some(path.as_str()),
+                "{code:?}"
+            );
+        }
+    }
+    task.abort();
+}
+
+fn fixed_problem_locations() -> BTreeSet<(ProblemCode, String)> {
+    use problem_location::*;
+    use registry_breg::problem::ProblemCode::{QueryInvalid, RequestInvalid};
+
+    fn task_members(parent: Option<&RequestLocation>, body: &mut Vec<RequestLocation>) {
+        for key in RequestLocation::task_context_members(parent) {
+            let child = RequestLocation::task_context_member(parent, key).unwrap();
+            task_members(Some(&child), body);
+            body.push(child);
+        }
+    }
+
+    let mut cases = BTreeSet::new();
+    for parameters in [
+        QUERY_PARAMETERS.as_slice(),
+        STATISTICS_QUERY_PARAMETERS,
+        PROPOSAL_LIST_QUERY_PARAMETERS,
+        INGESTION_LIST_QUERY_PARAMETERS,
+        GIS_QUERY_PARAMETERS,
+        &[QUERY_CONTAINER],
+    ] {
+        for &name in parameters {
+            cases.insert((QueryInvalid, name.to_owned()));
+        }
+    }
+    for path in [
+        IDEMPOTENCY_KEY_HEADER,
+        IF_MATCH_HEADER,
+        CONTENT_TYPE_HEADER,
+        QUERY_CONTAINER, // Source-change requests refuse the whole query.
+        // Fixed Action envelope pointers emitted directly by api/actions.rs.
+        "",
+        "/preconditions",
+        "/targetInput",
+        "/attachments",
+    ] {
+        cases.insert((RequestInvalid, path.to_owned()));
+    }
+    let mut body = vec![
+        RequestLocation::data(),
+        RequestLocation::input(),
+        RequestLocation::batch_ids(),
+        RequestLocation::batch_items(),
+        RequestLocation::batch_change_context(),
+        RequestLocation::lookup_selector(),
+        RequestLocation::lookup_values(),
+        RequestLocation::statistics_release_status(),
+        RequestLocation::statistics_withdrawal_reason(),
+        RequestLocation::external_source_change_projection(),
+        RequestLocation::external_source_change_selector(),
+        RequestLocation::proposal_answer_text(),
+        RequestLocation::proposal_answer_additions(),
+        RequestLocation::proposal_answer_form_entries(),
+        RequestLocation::proposal_message_text(),
+        RequestLocation::proposal_message_through(),
+    ];
+    body.extend(ProposalApplyMember::ALL.map(RequestLocation::proposal_apply));
+    body.extend(ReviewCompletionMember::ALL.map(RequestLocation::review_completion));
+    body.extend(IngestionMember::RUN.map(IngestionMember::location));
+    body.extend(IngestionMember::CHUNK.map(IngestionMember::location));
+    task_members(None, &mut body);
+    for location in body {
+        cases.insert((RequestInvalid, location.as_str().to_owned()));
+    }
+    cases
 }
 
 #[tokio::test]
