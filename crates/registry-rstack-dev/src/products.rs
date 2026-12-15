@@ -121,6 +121,7 @@ enum RuntimeKind {
     SourceMock {
         connection: LocalId,
         authenticated: bool,
+        address: SocketAddr,
     },
     Application,
     ApplicationUi,
@@ -1164,6 +1165,22 @@ impl<'a> ProductRunner<'a> {
     /// ID. It is empty unless the run started Messaging.
     pub(super) fn sinks(&self) -> Value {
         json!(self.sinks)
+    }
+
+    pub(super) fn report_source_mocks(&self, report: &mut Value) {
+        for (kind, _) in &self.children {
+            if let RuntimeKind::SourceMock {
+                connection,
+                address,
+                ..
+            } = kind
+            {
+                report["sourceMocks"][connection.as_str()] = json!({
+                    "configFile": self.input.plan.source_mocks[connection].config_file,
+                    "origin": format!("http://{address}"),
+                });
+            }
+        }
     }
 
     /// The absolute path of the runtime configuration the run wrote for each
@@ -9976,12 +9993,59 @@ mod tests {
     }
 
     #[test]
+    fn source_mock_report_pairs_bound_addresses_with_declared_config_files() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut input = breg_input(false);
+        input.plan = serde_json::from_value(json!({
+            "issuer": "https://issuer.example.invalid",
+            "products": [{"product": "evidence", "project": "project", "audience": "registry"}],
+            "people": {},
+            "journeyFile": "dev-journeys.yaml",
+            "sourceMocks": {
+                "first": {"configFile": "project/mocks/a.yaml"},
+                "second": {"configFile": "project/mocks/b.yaml"}
+            }
+        }))
+        .unwrap();
+        let terminate = AtomicBool::new(false);
+        let mut runner = ProductRunner::new(Arc::new(input), scratch.path(), &terminate).unwrap();
+        let mut report = json!({});
+        runner.report_source_mocks(&mut report);
+        assert!(report.get("sourceMocks").is_none());
+
+        let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let second = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        for (name, listener) in [("second", &second), ("first", &first)] {
+            let kind = RuntimeKind::SourceMock {
+                connection: LocalId::new(name).unwrap(),
+                authenticated: name == "first",
+                address: listener.local_addr().unwrap(),
+            };
+            let child = guard::Command::new(scratch.path(), &kind.name(), Path::new("/bin/sleep"))
+                .unwrap()
+                .arg("30")
+                .spawn()
+                .unwrap();
+            runner.children.push((kind, child));
+        }
+        runner.report_source_mocks(&mut report);
+        assert_eq!(
+            report,
+            json!({"sourceMocks": {
+                "first": {"configFile": "project/mocks/a.yaml", "origin": format!("http://{}", first.local_addr().unwrap())},
+                "second": {"configFile": "project/mocks/b.yaml", "origin": format!("http://{}", second.local_addr().unwrap())}
+            }})
+        );
+    }
+
+    #[test]
     fn source_mock_readiness_requires_the_expected_unauthenticated_response() {
         use reqwest::StatusCode;
 
         let mock = |authenticated| RuntimeKind::SourceMock {
             connection: LocalId::new("register").unwrap(),
             authenticated,
+            address: (Ipv4Addr::LOCALHOST, 8081).into(),
         };
         for status in [
             StatusCode::OK,
@@ -10018,6 +10082,7 @@ mod tests {
                     RuntimeKind::SourceMock {
                         connection: LocalId::new("register").unwrap(),
                         authenticated: true,
+                        address: (Ipv4Addr::LOCALHOST, 8081).into(),
                     },
                     4545,
                 ),

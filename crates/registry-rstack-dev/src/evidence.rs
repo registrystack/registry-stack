@@ -269,9 +269,11 @@ impl ProductRunner<'_> {
         let config = self.input.plan.source_mocks[&mock.connection]
             .project_config(project)
             .context("the source mock configuration must be inside the Evidence project")?;
+        let address = mock.listener.local_addr()?;
         let kind = RuntimeKind::SourceMock {
             connection: mock.connection,
             authenticated: mock.token_file.is_some(),
+            address,
         };
         let mut command = guard::Command::isolated(
             self.root,
@@ -285,7 +287,7 @@ impl ProductRunner<'_> {
             .args(["source", "mock", "serve", "--config"])
             .arg(config)
             .arg("--http-addr")
-            .arg(mock.listener.local_addr()?.to_string());
+            .arg(address.to_string());
         if let Some(path) = mock.token_file {
             command.arg("--bearer-token-file").arg(path);
         }
