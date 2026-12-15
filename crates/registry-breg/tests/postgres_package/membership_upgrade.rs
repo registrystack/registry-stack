@@ -2,35 +2,132 @@
 
 use super::*;
 use registry_breg::generated_ddl::DdlStatement;
+use registry_breg::migration::ActivationPlan;
 use registry_breg::package::{
     load_predecessor_rehearsal_baseline, VerifiedPackage, VerifiedPredecessorPackage,
 };
 use registry_breg::postgres::{
-    initialize_compiled_registry_state_for_test, RegistryStateTestIdentity,
+    initialize_compiled_registry_state_for_test, RegistryStateTestIdentity, MANAGED_SCHEMAS,
 };
 use registry_breg::CompiledRegistry;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn empty_v058_proposal_membership_upgrades_directly() {
-    upgrade_membership(
+async fn empty_membership() -> MembershipUpgrade {
+    prepare_upgrade(
         "v0.58.0-membership-predecessor",
         "sha256:88a57d0530d2c204e2c09be1a60e380ec638cbe9e624225e41d0d0e97006adb3",
         None,
     )
-    .await;
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn empty_v058_proposal_membership_upgrades_directly() {
+    upgrade_membership(empty_membership().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v058_proposal_membership_refuses_a_changed_owner() {
+    let upgrade = empty_membership().await;
+    let database = &upgrade.database;
+    database
+        .admin
+        .batch_execute(&format!(
+            "ALTER VIEW registry_source.membership OWNER TO {}",
+            quote_identifier(database.intruder_role.as_str())
+        ))
+        .await
+        .unwrap();
+    assert_drift_refused(upgrade).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v058_proposal_membership_refuses_an_unexpected_object() {
+    let upgrade = empty_membership().await;
+    let (migration, task) = upgrade.database.connect_migration().await;
+    migration
+        .batch_execute("CREATE TABLE registry_data.unexpected (id uuid)")
+        .await
+        .unwrap();
+    task.abort();
+    assert_drift_refused(upgrade).await;
+}
+
+async fn assert_drift_refused(upgrade: MembershipUpgrade) {
+    let database = &upgrade.database;
+    let snapshot = || async {
+        (
+            registry_state_snapshot(&database.admin).await,
+            migration_ledger_snapshot(&database.admin).await,
+            managed_row_counts(database).await,
+            membership_lock_result(database).await,
+        )
+    };
+    let before = snapshot().await;
+    let refusal =
+        MigrationError::CatalogRefused("managed object ownership differs from the closed catalog");
+    assert_eq!(upgrade.plan().await.unwrap_err(), refusal);
+    assert_eq!(
+        snapshot().await,
+        before,
+        "refused plan changed the predecessor"
+    );
+    assert_eq!(upgrade.apply().await.unwrap_err(), refusal);
+    assert_eq!(
+        snapshot().await,
+        before,
+        "refused apply changed the predecessor"
+    );
+    upgrade.database.cleanup().await;
+}
+
+async fn managed_row_counts(database: &TestDatabase) -> BTreeMap<String, i64> {
+    let tables = database
+        .admin
+        .query(
+            "SELECT format('%I.%I', schemaname, tablename)
+             FROM pg_catalog.pg_tables WHERE schemaname = ANY($1::text[])",
+            &[&MANAGED_SCHEMAS],
+        )
+        .await
+        .unwrap();
+    let mut counts = BTreeMap::new();
+    for row in tables {
+        let table: String = row.get(0);
+        let count = database
+            .admin
+            .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+            .await
+            .unwrap();
+        counts.insert(table, count.get(0));
+    }
+    counts
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v058_proposal_membership_with_apply_replaces_the_boolean_lock() {
-    upgrade_membership(
+    let upgrade = prepare_upgrade(
         "v0.58.0-membership-apply-predecessor",
         "sha256:e98ec942236adbba0b6b88160f022fb6a2852298c597da777d798e268d4f01a7",
         Some("boolean"),
     )
     .await;
+    upgrade_membership(upgrade).await;
 }
 
-async fn upgrade_membership(fixture: &str, fingerprint: &str, lock_result: Option<&str>) {
+struct MembershipUpgrade {
+    database: TestDatabase,
+    predecessor: VerifiedPredecessorPackage,
+    target_archive: PackageFixture,
+    target: VerifiedPackage,
+    current: ExpectedRegistryIdentity,
+    timeouts: ApplyTimeouts,
+}
+
+async fn prepare_upgrade(
+    fixture: &str,
+    fingerprint: &str,
+    lock_result: Option<&str>,
+) -> MembershipUpgrade {
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(fixture)
@@ -58,43 +155,79 @@ async fn upgrade_membership(fixture: &str, fingerprint: &str, lock_result: Optio
     .await
     .unwrap()
     .expect("the predecessor is active");
-    let current = &recorded.identity;
+    let current = recorded.identity;
     assert_eq!(current.package_digest, predecessor.package_digest());
     assert_eq!(current.schema_fingerprint, predecessor.schema_fingerprint());
 
-    let deployment = ActivationDeployment::new("local", INSTANCE, DATABASE);
-    let roles = ApplyRoles::new(&database.migration_role, &database.runtime_role);
-    let history = predecessor.history_schema_descriptor();
-    let plan = plan_verified_package(
-        ApplyVerifiedPackageRequest::plan(
-            &database.migration_config,
-            &target,
-            deployment,
-            ApplyPrecondition::Successor { current },
-            roles,
-            timeouts,
+    MembershipUpgrade {
+        database,
+        predecessor,
+        target_archive,
+        target,
+        current,
+        timeouts,
+    }
+}
+
+impl MembershipUpgrade {
+    async fn plan(&self) -> Result<ActivationPlan, MigrationError> {
+        let database = &self.database;
+        let history = self.predecessor.history_schema_descriptor();
+        plan_verified_package(
+            ApplyVerifiedPackageRequest::plan(
+                &database.migration_config,
+                &self.target,
+                ActivationDeployment::new("local", INSTANCE, DATABASE),
+                ApplyPrecondition::Successor {
+                    current: &self.current,
+                },
+                ApplyRoles::new(&database.migration_role, &database.runtime_role),
+                self.timeouts,
+            )
+            .with_verified_predecessor(&self.predecessor)
+            .with_predecessor_history_descriptor(&history),
         )
-        .with_verified_predecessor(&predecessor)
-        .with_predecessor_history_descriptor(&history),
-    )
-    .await
-    .expect("plan accepts the exact v0.58.0 catalog and fingerprint");
+        .await
+    }
+
+    async fn apply(&self) -> Result<ExpectedRegistryIdentity, MigrationError> {
+        let database = &self.database;
+        let history = self.predecessor.history_schema_descriptor();
+        apply_verified_package(
+            ApplyVerifiedPackageRequest::new(
+                &database.migration_config,
+                &self.target,
+                ActivationDeployment::new("local", INSTANCE, DATABASE),
+                ApplyPrecondition::Successor {
+                    current: &self.current,
+                },
+                ApplyRoles::new(&database.migration_role, &database.runtime_role),
+                self.timeouts,
+                database.activation_audit(),
+            )
+            .with_verified_predecessor(&self.predecessor)
+            .with_predecessor_history_descriptor(&history),
+        )
+        .await
+    }
+}
+
+async fn upgrade_membership(upgrade: MembershipUpgrade) {
+    let plan = upgrade
+        .plan()
+        .await
+        .expect("plan accepts the exact v0.58.0 catalog and fingerprint");
     assert_eq!(plan.activation, PlannedActivation::Successor);
-    let activated = apply_verified_package(
-        ApplyVerifiedPackageRequest::new(
-            &database.migration_config,
-            &target,
-            deployment,
-            ApplyPrecondition::Successor { current },
-            roles,
-            timeouts,
-            database.activation_audit(),
-        )
-        .with_verified_predecessor(&predecessor)
-        .with_predecessor_history_descriptor(&history),
-    )
-    .await
-    .expect("one activation upgrades the membership catalog");
+    let activated = upgrade
+        .apply()
+        .await
+        .expect("one activation upgrades the membership catalog");
+    let MembershipUpgrade {
+        database,
+        target_archive,
+        target,
+        ..
+    } = upgrade;
     assert_eq!(activated.package_digest, target.package_digest());
     assert_eq!(
         activated.schema_fingerprint,
