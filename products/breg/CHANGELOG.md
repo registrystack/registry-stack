@@ -35,8 +35,11 @@
   and lets pages behind Registry Session read the list through the Session
   module and send `PUT /session/acting-for` with the returned `register` and
   chosen `party` without a manual audience string. Existing permission limits
-  are unchanged, and no committed generated client covers
-  `GET /v1/acting-for/parties`.
+  are unchanged. The generated TypeScript clients for `minimal` and `facility`
+  both expose `acting-for.parties.list`. If a registry has no membership sources,
+  a valid request with a verified non-delegated token returns `200` with
+  `register`, `parties: []` and `pageInfo`. BReg sends the same
+  `WWW-Authenticate: Bearer` challenge on every `401` for this operation.
 
 - BREAKING: `400 query.filter-required` Problem responses, OpenAPI Problem
   examples and schemas, and `x-registry-queryProfiles` /
