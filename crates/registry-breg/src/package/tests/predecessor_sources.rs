@@ -466,6 +466,10 @@ fn marked_predecessors_follow_the_forward_release_policy() {
         ("0.55.2", "0.55.3"),
         ("0.55.1", "0.56.0"),
         ("0.56.1", "0.56.2"),
+        ("0.58.7", "0.60.0"),
+        ("0.58.0", "0.60.0"),
+        ("0.59.1", "0.60.0"),
+        ("0.60.0", "0.60.0"),
     ] {
         compiler.release = Some(producer.to_owned());
         assert_eq!(
@@ -483,6 +487,9 @@ fn marked_predecessors_follow_the_forward_release_policy() {
         ("0.56.0", "0.56.2"),
         ("0.55.1", "0.55.0"),
         ("0.56.0", "0.55.0"),
+        ("0.57.7", "0.60.0"),
+        ("0.58.0", "0.60.1"),
+        ("0.58.0", "0.61.0"),
         ("0.99.0", "1.0.0"),
     ] {
         compiler.release = Some(producer.to_owned());
@@ -549,13 +556,13 @@ fn package_sealed_by(
     root
 }
 
-/// A release this one reads only when it reproduces the package: two minor
+/// A release this one reads only when it reproduces the package: three minor
 /// lines back, or the previous major line.
 fn release_outside_the_window() -> String {
     let major: u64 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap();
     let minor: u64 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap();
-    let release = if minor >= 2 {
-        format!("{major}.{}.0", minor - 2)
+    let release = if minor >= 3 {
+        format!("{major}.{}.0", minor - 3)
     } else {
         format!("{}.0.0", major - 1)
     };
@@ -1446,8 +1453,8 @@ fn v058_locked_membership_declaration_rehearses_only_with_its_original_digest() 
         let seal = package.publish_to_directory(&root).unwrap();
         assert!(load_package(&root, &context).is_err());
         let result = load_predecessor_rehearsal_baseline(&root, &context);
-        // The previous minor is eligible only at the next minor's .0 release.
-        if env!("CARGO_PKG_VERSION") != "0.59.0" {
+        // Both v0.59.0 and v0.60.0 read the original v0.58 module lock.
+        if !matches!(env!("CARGO_PKG_VERSION"), "0.59.0" | "0.60.0") {
             assert!(matches!(
                 result,
                 Err(PackageError::PredecessorReleaseUnsupported { .. })

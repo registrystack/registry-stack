@@ -5189,7 +5189,9 @@ fn validate_predecessor_compiler_release(
     // v0.55 patches, such as moving from v0.55.0 to v0.55.1.
     let v055_initial_predecessor =
         producer == [0, 55, 0] && reader_major == 0 && reader_minor == 55 && reader_patch >= 2;
-    if producer == reader || immediate_predecessor || v055_initial_predecessor {
+    // v0.60.0 reads v0.58.x directly because v0.59.0 can refuse a valid membership catalog.
+    let v058_predecessor = reader == [0, 60, 0] && matches!(producer, [0, 58, _]);
+    if producer == reader || immediate_predecessor || v055_initial_predecessor || v058_predecessor {
         Ok(())
     } else {
         Err(PackageError::PredecessorReleaseUnsupported {
