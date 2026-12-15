@@ -1034,6 +1034,60 @@ mod tests {
             .is_none());
     }
 
+    #[test]
+    fn a_definitions_document_without_display_still_parses() {
+        let parsed = document();
+        let wire = serde_json::to_value(&parsed).expect("the discovery document serializes");
+        let definition = &wire["definitions"][0];
+        let concept = &definition["concepts"][0];
+        assert!(wire.get("issuerDisplay").is_none());
+        assert!(definition.get("label").is_none());
+        assert!(definition.get("display").is_none());
+        assert!(concept.get("label").is_none());
+        assert!(concept.get("sdJwtVcClaim").is_none());
+    }
+
+    #[test]
+    fn display_members_round_trip() {
+        use serde_json::json;
+
+        let mut wire: serde_json::Value = serde_json::from_str(DOCUMENT).expect("valid fixture");
+        wire["issuerDisplay"] = json!({
+            "label": {"en": "Registry", "fr": "Registre"},
+            "logo": {"uri": "https://example.org/seal.png", "altText": "Seal"}
+        });
+        let definition = &mut wire["definitions"][0];
+        definition["label"] = json!({"en": "Status certificate", "fr": "Attestation de statut"});
+        definition["display"] = json!({
+            "order": ["status-record", "status-holds"],
+            "logo": {
+                "uri": "https://example.org/card.png?v=3",
+                "altText": {"en": "Certificate", "fr": "Attestation"}
+            },
+            "backgroundColor": "#12107C",
+            "textColor": "#FFFFFF"
+        });
+        let concepts = definition["concepts"]
+            .as_array_mut()
+            .expect("the definition lists its concepts");
+        concepts[0]["label"] = json!({"en": "Active", "fr": "Actif"});
+        concepts.push(json!({
+            "handle": "status-record",
+            "concept": "urn:example:client:concept:status-record",
+            "required": true,
+            "form": {"type": "structured"},
+            "label": "Status details",
+            "sdJwtVcClaim": "status_details"
+        }));
+
+        let parsed: EvidenceDefinitionsDocument =
+            serde_json::from_value(wire.clone()).expect("the document with display parses");
+        assert_eq!(
+            serde_json::to_value(&parsed).expect("the discovery document serializes"),
+            wire
+        );
+    }
+
     fn valid_selector_values() -> BTreeMap<String, SelectorValue> {
         BTreeMap::from([
             (
