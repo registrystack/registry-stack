@@ -118,8 +118,10 @@ claims:
         names the algorithm a key-binding JWT is verified under. The stated
         algorithm is outside the RFC 7638 required members, so the holder
         thumbprint and the subject binding derived from it are unchanged.
-        Evidence never validates a presentation. Key-binding JWT verification is
-        the relying party's responsibility.
+        The Evidence HTTP service and this audience-scoped profile never
+        validate a presentation. Key-binding JWT verification belongs to the
+        relying party (see holder-bound-profile.yaml for holder-bound
+        presentation verification via evidence verify-presentation).
       constraints:
         key_type: EC P-256 public JWK
         required_members: [kty, crv, x, y]
@@ -169,15 +171,15 @@ key_discovery:
     enabling this format requires service.providerId to be the stable HTTPS
     origin of the deployment.
 profile_non_goals:
-  rule: None of the following is implemented, stubbed, feature-flagged, or left as an extension seam.
+  rule: None of the following is implemented, stubbed, feature-flagged, or left as an extension seam in this audience-scoped Version 1 profile.
   items:
     - OID4VCI in any part of the Evidence runtime or of this response format, including credential offers, pre-authorized codes, authorization or token endpoints, c_nonce, proof-of-possession challenges, credential endpoints, and deferred issuance; wallet delivery is the separate evidence-oid4vci adapter described by oid4vci-profile.yaml, which Evidence does not depend on and which never changes this format
-    - persistent issuance state, an application database, or any store beyond the stateless request-nonce echo
-    - status lists, revocation, suspension, or a credential-status endpoint
-    - presentation-side verification or key-binding JWT validation
+    - persistent issuance state, an application database, or any store beyond the stateless request-nonce echo in this audience-scoped Version 1 profile (credential status storage belongs only to the separate version 2 credential status profile, which is not yet published as a contract and does not change this profile)
+    - status lists, revocation, suspension, or a credential-status endpoint in this audience-scoped Version 1 profile (credential status is defined separately under the version 2 credential status profile, which is not yet published as a contract)
+    - presentation-side verification or key-binding JWT validation in this audience-scoped mode (holder-bound presentation verification and key-binding JWT validation are defined separately in holder-bound-profile.yaml and provided offline through evidence verify-presentation and registry-evidence-verifier)
     - wallet onboarding, wallet attestation, or trust-list membership
-    - holder-scoped or otherwise cross-verifier subject identifiers
-    - reissuance, refresh, batch issuance, or persistent credential identifiers
+    - holder-scoped or otherwise cross-verifier subject identifiers in this audience-scoped binding mode (holder-derived subject binding is declared separately per requirement under holder-bound-profile.yaml)
+    - reissuance, refresh, persistent credential identifiers, or batch issuance in this audience-scoped mode (holder-bound batch issuance through sd-jwt-vc-batch and application/vnd.registrystack.evidence.batch+json is defined separately in holder-bound-profile.yaml for holder-bound requirements only)
 verifier_rules:
   - Split the compact serialization on tilde with strict rejection of an empty issuer-signed segment.
   - Reject any protected member outside the exact allowlist and require the allowlisted algorithm.

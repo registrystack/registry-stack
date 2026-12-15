@@ -11,7 +11,7 @@ use std::{
 use chrono::{DateTime, Duration, Utc};
 use jsonschema::{Draft, JSONSchema, SchemaResolver, SchemaResolverError};
 use registry_platform_config::sha256_uri;
-use registry_platform_yaml::Document;
+use registry_platform_yaml::{Document, LocalId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -1731,8 +1731,16 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
             &format!("Set start to one of the declared steps: {steps}."),
         ));
     }
-    if flow.api_version != API_VERSION || flow.kind != "Workflow" || !valid_name(&flow.id) {
+    if flow.api_version != API_VERSION || flow.kind != "Workflow" {
         findings.push(fail("definition.shape"));
+    }
+    if LocalId::new(flow.id.as_str()).is_err() {
+        findings.push(authored(
+            "definition.shape",
+            "project.id",
+            "workflow id is not a valid local identifier (expected a lowercase letter followed by up to 63 lowercase letters, digits, hyphens or underscores)",
+            "Change project.id to a valid local identifier, rerun coordinatorctl check, repackage the workflow, and pin the new digest.",
+        ));
     }
     match parse_duration(&flow.deadline) {
         Err(error) => findings.push(error.at("workflow.yaml", "deadline")),
@@ -2296,19 +2304,44 @@ fn graph_findings<'a>(flow: &'a Workflow, incoming: &Incoming<'a>) -> Vec<Coordi
                 findings.push(error);
             }
         }
-        if let Step::WaitFor { wait_for, .. } = &flow.steps[*name] {
-            if correlates(flow, wait_for)
-                && outputs.get(&wait_for.step) != Some(&OutputRoute::CallSuccess)
-            {
-                findings.push(authored(
-                    "definition.wait",
-                    &format!("steps.{name}.completion.step"),
-                    &format!(
-                        "the review request of step {} is not submitted on every route to this step",
-                        wait_for.step
-                    ),
-                    "Move the submitting call before the branch, so every route to the wait submits the request it waits for.",
-                ));
+        if let Step::WaitFor {
+            wait_for,
+            on_cancel,
+            ..
+        } = &flow.steps[*name]
+        {
+            if correlates(flow, wait_for) {
+                if outputs.get(&wait_for.step) != Some(&OutputRoute::CallSuccess) {
+                    findings.push(authored(
+                        "definition.wait",
+                        &format!("steps.{name}.completion.step"),
+                        &format!(
+                            "the review request of step {} is not submitted on every route to this step",
+                            wait_for.step
+                        ),
+                        "Move the submitting call before the branch, so every route to the wait submits the request it waits for.",
+                    ));
+                }
+                let direct = flow.start != *name
+                    && flow
+                        .service_deadline
+                        .as_ref()
+                        .is_none_or(|deadline| deadline.next != *name)
+                    && matches!(
+                        incoming.get(*name).map(Vec::as_slice),
+                        Some([(source, "next")]) if *source == wait_for.step.as_str()
+                    );
+                if on_cancel.is_some() && !direct {
+                    findings.push(authored(
+                        "definition.wait",
+                        &format!("steps.{name}.onCancel"),
+                        &format!(
+                            "wait {name} declares onCancel, so its only incoming transition must be next of step {}",
+                            wait_for.step
+                        ),
+                        "Place the wait directly after the call it observes, or remove onCancel.",
+                    ));
+                }
             }
         }
     }

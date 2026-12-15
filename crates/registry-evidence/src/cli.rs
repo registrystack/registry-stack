@@ -380,6 +380,19 @@ pub enum Command {
         )]
         posture: Option<String>,
     },
+    /// Internal Evidencectl seam for read-only package and target-authority status.
+    #[command(hide = true)]
+    RuntimeStatus {
+        /// Runtime configuration file.
+        #[arg(long = "runtime-config", value_name = "FILE")]
+        runtime_config: PathBuf,
+        #[arg(
+            long = "posture",
+            value_name = "POSTURE",
+            help = "Declared posture: development or production. Unset means production."
+        )]
+        posture: Option<String>,
+    },
 }
 
 /// Who a check report is rendered for.
@@ -467,6 +480,7 @@ mod tests {
             "render-discovery-description",
             "prepare-local-relying-procedure",
             "local-audit-last-operation",
+            "runtime-status",
         ] {
             assert!(
                 command
@@ -477,12 +491,13 @@ mod tests {
         }
     }
 
-    const RUNTIME_COMMANDS: [&str; 5] = [
+    const RUNTIME_COMMANDS: [&str; 6] = [
         "check",
         "evaluate",
         "serve",
         "prepare-local-relying-procedure",
         "local-audit-last-operation",
+        "runtime-status",
     ];
 
     #[test]

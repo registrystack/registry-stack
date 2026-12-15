@@ -56,7 +56,7 @@ headers_for() {
 ```
 
 ```sh test-cwd="first-evidence-assertion/adult-status"
-rstack evidence request prepare residence-region \
+rstack evidence request prepare --definition residence-region \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \

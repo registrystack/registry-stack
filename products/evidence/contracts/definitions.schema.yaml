@@ -132,11 +132,19 @@ $defs:
   selector:
     type: object
     additionalProperties: false
-    required: [profile, valueOrigin, fields]
+    required: [profile, valueOrigin, maximumAggregateBytes, fields]
     properties:
       profile: {type: string, pattern: '^[a-z][a-z0-9._-]{0,127}$'}
       valueOrigin:
         enum: [request, authenticated-context, authenticated-grant]
+      maximumAggregateBytes:
+        description: >-
+          The most bytes this selector's values may take together. Each string,
+          date, uuid or controlled-code value counts its UTF-8 bytes, an integer
+          its decimal digits and any minus sign, a boolean 1.
+        type: integer
+        minimum: 1
+        maximum: 8192
       fields:
         type: array
         minItems: 1

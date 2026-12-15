@@ -10,8 +10,8 @@ fixtures and runtime template form one complete project. The project has no
 From the repository root, run the offline authoring commands:
 
 ```sh
-coordinatorctl check --project products/coordinator/examples/approved-record-check --explain
-coordinatorctl test --project products/coordinator/examples/approved-record-check
+coordinatorctl check products/coordinator/examples/approved-record-check --explain
+coordinatorctl test products/coordinator/examples/approved-record-check
 ```
 
 The start input carries `collection`, `recordId`, `notBefore` and a `grant`

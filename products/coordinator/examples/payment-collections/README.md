@@ -38,10 +38,10 @@ run for it.
 From the repository root, use binaries built from this checkout:
 
 ```sh
-coordinatorctl check --project products/coordinator/examples/payment-collections --explain
-coordinatorctl test --project products/coordinator/examples/payment-collections
+coordinatorctl check products/coordinator/examples/payment-collections --explain
+coordinatorctl test products/coordinator/examples/payment-collections
 coordinatorctl package \
-  --project products/coordinator/examples/payment-collections \
+  products/coordinator/examples/payment-collections \
   --output /absolute/private/payment-collections-package
 ```
 

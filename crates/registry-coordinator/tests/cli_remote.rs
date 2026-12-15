@@ -1099,3 +1099,607 @@ async fn a_development_mutation_answer_warns_the_request_may_already_be_applied(
         .contains("Inspect the run before repeating"));
     server.verify().await;
 }
+
+const RETAIN_BEFORE: &str = "2026-07-01T00:00:00Z";
+const RETAIN_APPLY_BODY: &[u8] = br#"{"before":"2026-07-01T00:00:00Z","limit":10}"#;
+const RETAIN_PREVIEW_NOTICE: &str = "Preview only. Nothing was erased. Pass --apply to erase.";
+const RETAIN_PREVIEW_UNSUPPORTED_ADVICE: &str =
+    "This Coordinator does not support a retention preview. Nothing was erased. Upgrade the server, or pass --apply to erase.";
+
+fn retain_request_body(apply: bool) -> Value {
+    if apply {
+        json!({"before": RETAIN_BEFORE, "limit": 10})
+    } else {
+        json!({"before": RETAIN_BEFORE, "limit": 10, "dryRun": true})
+    }
+}
+
+fn retain_success_fixture(apply: bool) -> (Value, &'static str, &'static str) {
+    if apply {
+        (json!({"erased": 3}), "erased", "eligible")
+    } else {
+        (json!({"dryRun": true, "eligible": 3}), "eligible", "erased")
+    }
+}
+
+async fn retain_as(
+    server: &MockServer,
+    root: &Path,
+    json_format: bool,
+    apply: bool,
+) -> std::process::Output {
+    let token = root.join("token");
+    fs::write(&token, TOKEN).unwrap();
+    let origin = server.uri();
+    tokio::task::spawn_blocking(move || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"));
+        command.env_remove("REGISTRY_STACK_POSTURE");
+        if json_format {
+            command.args(["--format", "json"]);
+        }
+        command.args(["retain", "--before", RETAIN_BEFORE, "--limit", "10"]);
+        if apply {
+            command.arg("--apply");
+        }
+        command
+            .args(["--url", &origin, "--token-file"])
+            .arg(token)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+async fn retain_receiver(server: &MockServer, apply: bool, response: ResponseTemplate) {
+    production_probe(server).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/retention"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .and(body_json(retain_request_body(apply)))
+        .respond_with(response)
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+async fn assert_single_retention_after_probe(server: &MockServer, apply: bool) {
+    server.verify().await;
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2, "expected probe then one retention POST");
+    assert_eq!(requests[0].method.as_str(), "GET");
+    assert_eq!(requests[0].url.path(), "/v1/doctor");
+    assert!(!requests[0].headers.contains_key("authorization"));
+    assert_eq!(requests[1].method.as_str(), "POST");
+    assert_eq!(requests[1].url.path(), "/v1/retention");
+    let sent: Value =
+        serde_json::from_slice(&requests[1].body).expect("retention POST body must be valid JSON");
+    if apply {
+        assert!(
+            requests[1].body.as_slice() == RETAIN_APPLY_BODY,
+            "apply=true request body must match exact bytes"
+        );
+        assert!(
+            sent.get("dryRun").is_none(),
+            "apply=true request body must omit dryRun"
+        );
+    } else {
+        assert!(
+            sent == retain_request_body(false),
+            "apply=false request body must match preview payload"
+        );
+    }
+}
+
+fn assert_retain_envelope(report: &Value, ok: bool, status: &str, context: &str) {
+    assert_eq!(
+        report["apiVersion"], "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1",
+        "{context}"
+    );
+    assert_eq!(report["kind"], "CoordinatorCtlReport", "{context}");
+    assert_eq!(report["command"], "retain", "{context}");
+    assert_eq!(report["ok"], ok, "{context}");
+    assert_eq!(report["status"], status, "{context}");
+    assert_eq!(report["posture"]["value"], "production", "{context}");
+}
+
+struct RetainFailureCheck<'a> {
+    json_format: bool,
+    expected_exit: i32,
+    expected_status: &'a str,
+    expected_code: &'a str,
+    forbidden: &'a [&'a str],
+}
+
+fn assert_retain_failure(
+    output: &std::process::Output,
+    check: &RetainFailureCheck<'_>,
+    context: &str,
+) -> (String, String, Option<Value>) {
+    assert_eq!(output.status.code(), Some(check.expected_exit), "{context}");
+    let stdout = String::from_utf8(output.stdout.clone()).expect(context);
+    let stderr = String::from_utf8(output.stderr.clone()).expect(context);
+    for forbidden in [TOKEN, RETAIN_PREVIEW_NOTICE]
+        .into_iter()
+        .chain(check.forbidden.iter().copied())
+    {
+        assert!(
+            !stdout.contains(forbidden),
+            "{context}: unexpected forbidden text on stdout"
+        );
+        assert!(
+            !stderr.contains(forbidden),
+            "{context}: unexpected forbidden text on stderr"
+        );
+    }
+    if check.json_format {
+        assert!(
+            stderr.is_empty(),
+            "{context}: expected empty stderr in json mode"
+        );
+        let report: Value = serde_json::from_str(&stdout).expect(context);
+        assert_retain_envelope(&report, false, check.expected_status, context);
+        assert!(
+            report.get("applied").is_none(),
+            "{context}: failure report must omit applied"
+        );
+        assert!(
+            report.get("eligible").is_none(),
+            "{context}: failure report must omit eligible"
+        );
+        assert!(
+            report.get("erased").is_none(),
+            "{context}: failure report must omit erased"
+        );
+        let finding = report["diagnostics"][0].clone();
+        assert_eq!(finding["code"], check.expected_code, "{context}");
+        (stdout, stderr, Some(finding))
+    } else {
+        assert!(
+            stdout.is_empty(),
+            "{context}: expected empty stdout on human failure"
+        );
+        (stdout, stderr, None)
+    }
+}
+
+#[tokio::test]
+async fn retain_previews_by_default_and_applies_with_exact_body_in_json() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for apply in [false, true] {
+        let context = format!("apply={apply}");
+        let (response_body, count_field, absent_count_field) = retain_success_fixture(apply);
+        retain_receiver(
+            &server,
+            apply,
+            ResponseTemplate::new(200).set_body_json(response_body),
+        )
+        .await;
+        let output = retain_as(&server, root.path(), true, apply).await;
+        assert_eq!(output.status.code(), Some(0), "{context}");
+        assert!(
+            output.stderr.is_empty(),
+            "{context}: expected empty stderr in json mode"
+        );
+        let stdout = String::from_utf8(output.stdout).expect(&context);
+        assert!(!stdout.contains(TOKEN), "{context}: token leaked");
+        let report: Value = serde_json::from_str(&stdout).expect(&context);
+        assert_retain_envelope(&report, true, "completed", &context);
+        assert_eq!(report["diagnostics"], json!([]), "{context}");
+        assert_eq!(report["applied"], json!(apply), "{context}");
+        assert_eq!(report[count_field], json!(3), "{context}");
+        assert!(
+            report.get(absent_count_field).is_none(),
+            "{context}: unexpected {absent_count_field} field"
+        );
+        if apply {
+            assert!(
+                report.get("dryRun").is_none(),
+                "{context}: apply report must omit dryRun"
+            );
+        } else {
+            assert_eq!(report["dryRun"], json!(true), "{context}");
+        }
+        assert_single_retention_after_probe(&server, apply).await;
+        server.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn retain_human_format_prints_preview_notice_only_without_apply() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for apply in [false, true] {
+        let context = format!("apply={apply}");
+        let (response_body, keyword, _) = retain_success_fixture(apply);
+        retain_receiver(
+            &server,
+            apply,
+            ResponseTemplate::new(200).set_body_json(response_body),
+        )
+        .await;
+        let output = retain_as(&server, root.path(), false, apply).await;
+        assert_eq!(output.status.code(), Some(0), "{context}");
+        let stdout = String::from_utf8(output.stdout).expect(&context);
+        let stderr = String::from_utf8(output.stderr).expect(&context);
+        assert!(
+            !stdout.trim_start().starts_with('{'),
+            "{context}: human output must not be JSON"
+        );
+        assert!(stdout.contains('3'), "{context}: missing count on stdout");
+        assert!(
+            stdout.to_ascii_lowercase().contains(keyword),
+            "{context}: missing {keyword} label on stdout"
+        );
+        assert!(
+            !stdout.contains(TOKEN) && !stderr.contains(TOKEN),
+            "{context}: token leaked"
+        );
+        assert!(
+            !stdout.contains(RETAIN_PREVIEW_NOTICE),
+            "{context}: preview notice must never appear on stdout"
+        );
+        if apply {
+            assert!(
+                stderr.is_empty(),
+                "{context}: expected empty stderr for apply"
+            );
+        } else {
+            assert_eq!(
+                stderr.lines().last(),
+                Some(RETAIN_PREVIEW_NOTICE),
+                "{context}: missing exact final preview notice line on stderr"
+            );
+        }
+        assert_single_retention_after_probe(&server, apply).await;
+        server.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn retain_preview_refusal_on_older_server_keeps_verbatim_advice_without_retry_or_raw_text() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let raw_title = "raw-older-server-title-marker";
+    let raw_detail = "raw-older-server-detail-marker";
+    let raw_action = "service-supplied-advice-marker";
+    let response_body = json!({
+        "title": raw_title,
+        "detail": raw_detail,
+        "code": "request.invalid",
+        "suggestedAction": raw_action
+    });
+    for json_format in [true, false] {
+        let context = format!("json={json_format}");
+        retain_receiver(
+            &server,
+            false,
+            ResponseTemplate::new(400).set_body_json(&response_body),
+        )
+        .await;
+        let output = retain_as(&server, root.path(), json_format, false).await;
+        let (_, stderr, finding) = assert_retain_failure(
+            &output,
+            &RetainFailureCheck {
+                json_format,
+                expected_exit: 1,
+                expected_status: "domain-refusal",
+                expected_code: "coordinator.command.service-refused",
+                forbidden: &[raw_title, raw_detail, raw_action],
+            },
+            &context,
+        );
+        if let Some(finding) = finding {
+            let message = finding["message"].as_str().unwrap_or_default();
+            let action = finding["suggestedAction"].as_str().unwrap_or_default();
+            assert!(
+                message == RETAIN_PREVIEW_UNSUPPORTED_ADVICE
+                    || action == RETAIN_PREVIEW_UNSUPPORTED_ADVICE,
+                "{context}: missing verbatim older-server advice"
+            );
+        } else {
+            assert!(
+                stderr.contains(RETAIN_PREVIEW_UNSUPPORTED_ADVICE),
+                "{context}: missing verbatim older-server advice on stderr"
+            );
+        }
+        assert_single_retention_after_probe(&server, false).await;
+        server.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn retain_refusals_preserve_retention_invalid_hint_and_never_mix_refusal_with_preview() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let raw_action = "service-supplied-advice-marker";
+    let retention_hint = "Choose a --before cutoff in the past.";
+    for (apply, json_format, http_status, problem_code, expected_hint) in [
+        (
+            false,
+            true,
+            400,
+            Some("request.retention-invalid"),
+            Some(retention_hint),
+        ),
+        (
+            false,
+            false,
+            400,
+            Some("request.retention-invalid"),
+            Some(retention_hint),
+        ),
+        (
+            true,
+            true,
+            400,
+            Some("request.retention-invalid"),
+            Some(retention_hint),
+        ),
+        (true, true, 400, Some("request.invalid"), None),
+        (false, true, 409, Some("request.invalid"), None),
+        (false, true, 400, None, None),
+        (
+            false,
+            true,
+            403,
+            Some("operation.not-authorized"),
+            Some("recoveryProfiles"),
+        ),
+        (
+            false,
+            true,
+            503,
+            Some("service.unavailable"),
+            Some("database connectivity"),
+        ),
+    ] {
+        let context = format!(
+            "apply={apply} json={json_format} http={http_status} problem={}",
+            problem_code.unwrap_or("none")
+        );
+        let (expected_exit, expected_status, expected_code) = if http_status >= 500 {
+            (
+                3,
+                "operational-failure",
+                "coordinator.command.service-unavailable",
+            )
+        } else {
+            (1, "domain-refusal", "coordinator.command.service-refused")
+        };
+        let mut body = json!({
+            "detail": "the requested operation could not complete",
+            "suggestedAction": raw_action
+        });
+        if let Some(code) = problem_code {
+            body["code"] = json!(code);
+        }
+        retain_receiver(
+            &server,
+            apply,
+            ResponseTemplate::new(http_status).set_body_json(body),
+        )
+        .await;
+        let output = retain_as(&server, root.path(), json_format, apply).await;
+        let (_, stderr, finding) = assert_retain_failure(
+            &output,
+            &RetainFailureCheck {
+                json_format,
+                expected_exit,
+                expected_status,
+                expected_code,
+                forbidden: &[raw_action, "does not support a retention preview"],
+            },
+            &context,
+        );
+        if let Some(finding) = finding {
+            if let Some(code) = problem_code {
+                assert!(
+                    finding["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains(code),
+                    "{context}: missing problem code in message"
+                );
+            }
+            if let Some(hint) = expected_hint {
+                assert!(
+                    finding["suggestedAction"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains(hint),
+                    "{context}: missing expected suggestedAction"
+                );
+            }
+        } else {
+            if let Some(code) = problem_code {
+                assert!(
+                    stderr.contains(code),
+                    "{context}: missing problem code on stderr"
+                );
+            }
+            if let Some(hint) = expected_hint {
+                assert!(stderr.contains(hint), "{context}: missing hint on stderr");
+            }
+        }
+        assert_single_retention_after_probe(&server, apply).await;
+        server.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn retain_rejects_mismatched_or_malformed_success_responses_without_claiming_erasure() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for (case, apply, json_format, response_body) in [
+        ("preview-got-apply-json", false, true, json!({"erased": 3})),
+        (
+            "preview-got-apply-human",
+            false,
+            false,
+            json!({"erased": 3}),
+        ),
+        (
+            "preview-dry-run-false",
+            false,
+            true,
+            json!({"dryRun": false, "eligible": 3}),
+        ),
+        (
+            "preview-mixed-fields",
+            false,
+            true,
+            json!({"dryRun": true, "eligible": 3, "erased": 3}),
+        ),
+        (
+            "preview-missing-dry-run",
+            false,
+            true,
+            json!({"eligible": 3}),
+        ),
+        (
+            "preview-missing-eligible",
+            false,
+            true,
+            json!({"dryRun": true}),
+        ),
+        (
+            "preview-non-integer-eligible",
+            false,
+            true,
+            json!({"dryRun": true, "eligible": "3"}),
+        ),
+        (
+            "preview-float-eligible",
+            false,
+            true,
+            json!({"dryRun": true, "eligible": 3.5}),
+        ),
+        (
+            "preview-negative-eligible",
+            false,
+            true,
+            json!({"dryRun": true, "eligible": -1}),
+        ),
+        (
+            "preview-extra-field",
+            false,
+            true,
+            json!({"dryRun": true, "eligible": 3, "extra": "raw-response-marker"}),
+        ),
+        ("preview-non-object", false, true, json!([3])),
+        (
+            "apply-got-preview-json",
+            true,
+            true,
+            json!({"dryRun": true, "eligible": 3}),
+        ),
+        (
+            "apply-got-preview-human",
+            true,
+            false,
+            json!({"dryRun": true, "eligible": 3}),
+        ),
+        (
+            "apply-mixed-eligible",
+            true,
+            true,
+            json!({"erased": 3, "eligible": 3}),
+        ),
+        (
+            "apply-mixed-dry-run",
+            true,
+            true,
+            json!({"erased": 3, "dryRun": false}),
+        ),
+        ("apply-missing-erased", true, true, json!({})),
+        (
+            "apply-non-integer-erased",
+            true,
+            true,
+            json!({"erased": "3"}),
+        ),
+        ("apply-negative-erased", true, true, json!({"erased": -1})),
+    ] {
+        retain_receiver(
+            &server,
+            apply,
+            ResponseTemplate::new(200).set_body_json(response_body),
+        )
+        .await;
+        let output = retain_as(&server, root.path(), json_format, apply).await;
+        let _ = assert_retain_failure(
+            &output,
+            &RetainFailureCheck {
+                json_format,
+                expected_exit: 3,
+                expected_status: "operational-failure",
+                expected_code: "coordinator.command.service-unavailable",
+                forbidden: &[
+                    "Nothing was erased",
+                    "raw-response-marker",
+                    "does not support a retention preview",
+                ],
+            },
+            case,
+        );
+        assert_single_retention_after_probe(&server, apply).await;
+        server.reset().await;
+    }
+}
+
+#[tokio::test]
+async fn retain_preview_refuses_development_peer_at_posture_probe_before_posting() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    Mock::given(method("GET"))
+        .and(path("/v1/doctor"))
+        .respond_with(ResponseTemplate::new(200).insert_header("Registry-Posture", "development"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/retention"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"dryRun": true, "eligible": 0})),
+        )
+        .expect(0)
+        .mount(&server)
+        .await;
+    let output = retain_as(&server, root.path(), true, false).await;
+    let _ = assert_retain_failure(
+        &output,
+        &RetainFailureCheck {
+            json_format: true,
+            expected_exit: 1,
+            expected_status: "domain-refusal",
+            expected_code: "coordinator.command.development-peer",
+            forbidden: &["does not support a retention preview"],
+        },
+        "retain-preview-development-peer",
+    );
+    server.verify().await;
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1, "production preview must stop at probe");
+    assert_eq!(requests[0].url.path(), "/v1/doctor");
+    assert!(!requests[0].headers.contains_key("authorization"));
+}
+
+#[test]
+fn retain_help_describes_preview_default_and_apply_flag() {
+    let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+        .args(["retain", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("--before"), "help must document --before");
+    assert!(help.contains("--limit"), "help must document --limit");
+    assert!(help.contains("--apply"), "help must document --apply");
+    assert!(
+        help.to_ascii_lowercase().contains("preview"),
+        "help must describe preview-by-default behavior"
+    );
+}

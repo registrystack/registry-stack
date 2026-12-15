@@ -1,6 +1,6 @@
 # Evidence authoring starter
 
-`evidencectl init <destination> --starter <starter-dir> --profile local` copied bounded starter assets from `functions/`, `queries/`, `fixtures/`, and `codelists/`. It also created the one normalized project and a disposable local target. Starter input cannot add a second authored grammar.
+`evidencectl init <destination> --template-dir <template-dir> --profile local` copied bounded starter assets from `functions/`, `queries/`, `fixtures/`, and `codelists/`. It also created the one normalized project and a disposable local target. Starter input cannot add a second authored grammar.
 
 ## Files
 

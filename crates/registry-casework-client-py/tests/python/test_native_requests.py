@@ -117,6 +117,13 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if (
             parts.path == "/tenant/v1/review-tasks/supervision"
+            and query.get("state") == ["decided"]
+            and "cursor" not in query
+        ):
+            self.respond({"items": [], "status": "budget-exhausted", "nextCursor": SUPERVISORY_CURSOR})
+            return
+        if (
+            parts.path == "/tenant/v1/review-tasks/supervision"
             and query.get("queue") == ["reviews"]
             and query.get("requestId") in ([OTHER_ITEM_ID], [ITEM_ID])
             and query.get("cursor") == [SUPERVISORY_CURSOR]
@@ -690,6 +697,32 @@ class NativeRequestTests(unittest.TestCase):
             self.client.own_review_decisions("staff-token", "staff", {"queue": "another"})
         self.assertEqual(raised.exception.kind, "protocol")
         self.assertEqual(raised.exception.protocol_failure, "body")
+
+    def test_supervision_preserves_state_across_an_empty_partial_page(self) -> None:
+        query = {"queue": "reviews", "requestId": OTHER_ITEM_ID, "state": "decided", "limit": 10}
+        first = self.client.supervisory_review_tasks("supervisor-token", "supervisor", query, "source-one")
+        self.assertEqual(first["value"], {
+            "items": [], "status": "budget-exhausted", "nextCursor": SUPERVISORY_CURSOR,
+        })
+        continued = self.client.supervisory_review_tasks(
+            "supervisor-token", "supervisor", {**query, "cursor": first["value"]["nextCursor"]}, "source-one",
+        )
+        self.assertEqual(continued["value"]["items"][0]["state"], "decided")
+        self.assertEqual(len(_Handler.observations), 2)
+        expected = {
+            "queue": ["reviews"], "requestId": [OTHER_ITEM_ID], "state": ["decided"],
+            "limit": ["10"], "accessProfile": ["supervisor"],
+        }
+        for observation, params in zip(_Handler.observations, (expected, {**expected, "cursor": [SUPERVISORY_CURSOR]})):
+            self.assertEqual(observation["route"], "/tenant/v1/review-tasks/supervision")
+            self.assertEqual(parse_qs(urlsplit(observation["path"]).query), params)
+            self.assertEqual(observation["source_profile"], "source-one")
+
+    def test_supervision_rejects_reviewer_ownership_as_state_before_http(self) -> None:
+        with self.assertRaises(CaseworkClientError) as raised:
+            self.client.supervisory_review_tasks("supervisor-token", "supervisor", {"state": "unclaimed"})
+        self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertEqual(_Handler.observations, [])
 
     def test_supervisory_review_tasks_refuse_rows_for_another_request(self) -> None:
         with self.assertRaises(CaseworkClientError) as raised:

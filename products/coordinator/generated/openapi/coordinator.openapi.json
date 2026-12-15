@@ -228,6 +228,7 @@
         "type": "object"
       },
       "Erased": {
+        "additionalProperties": false,
         "properties": {
           "erased": {
             "minimum": 0,
@@ -782,6 +783,11 @@
             "format": "date-time",
             "type": "string"
           },
+          "dryRun": {
+            "default": false,
+            "description": "When true, counts the terminal runs eligible under the same before and limit without erasing payloads or taking write locks. The returned eligible count is a snapshot taken at one moment, so a later erase can differ if runs settle in between.",
+            "type": "boolean"
+          },
           "limit": {
             "maximum": 100,
             "minimum": 1,
@@ -793,6 +799,54 @@
           "limit"
         ],
         "type": "object"
+      },
+      "RetentionPreview": {
+        "additionalProperties": false,
+        "description": "Read-only snapshot count of terminal runs eligible for payload erasure under the request cutoff and limit. A later erase can differ if runs settle in between.",
+        "properties": {
+          "dryRun": {
+            "const": true
+          },
+          "eligible": {
+            "description": "Snapshot count taken at one moment of eligible terminal runs up to the request limit. A later erase can differ if runs settle in between.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dryRun",
+          "eligible"
+        ],
+        "type": "object"
+      },
+      "RetentionResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Erased",
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "dryRun"
+                  ]
+                },
+                {
+                  "required": [
+                    "eligible"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "$ref": "#/components/schemas/RetentionPreview",
+            "not": {
+              "required": [
+                "erased"
+              ]
+            }
+          }
+        ]
       },
       "RetryScheduled": {
         "properties": {
@@ -1065,7 +1119,7 @@
             "type": "string"
           },
           "authoredCancelRequested": {
-            "description": "An authorized cancellation took a parked wait's authored onCancel path; cleanup on that path remains runnable.",
+            "description": "An authorized cancellation took an adjacent completion wait's authored onCancel path, or recorded deferred intent on the directly preceding call after dispatch intent was recorded. Settlement of that call and dispatch of the cleanup path remain runnable, including automatic uncertain-busy retries, supported reconcile, and authorized retry-same with the original key while unknown or after a refusal following an unknown outcome (subject to receiver receipt expiry). Repeated cancellation preserves this intent, and the Coordinator operate guide covers full recovery details.",
             "type": "boolean"
           },
           "bindingDigest": {
@@ -3004,6 +3058,7 @@
     },
     "/v1/retention": {
       "post": {
+        "description": "Erases retained payloads of terminal runs completed before the requested cutoff up to the requested limit, or returns a read-only snapshot count of eligible runs when dryRun is true without taking write locks. A preview count reflects eligibility at one moment, so a later erase can differ if runs settle in between.",
         "operationId": "retainTerminal",
         "requestBody": {
           "content": {
@@ -3020,7 +3075,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Erased"
+                  "$ref": "#/components/schemas/RetentionResult"
                 }
               }
             },
@@ -4241,7 +4296,7 @@
     },
     "/v1/runs/{runId}/cancel": {
       "post": {
-        "description": "An authorized cancellation of a parked review wait with onCancel records durable intent and takes that authored path. A leased result read settles or expires before cleanup advances. Repeating cancellation preserves cleanup, reported by authoredCancelRequested. Other cancellation stops future calls where possible; it never reverses an accepted product effect.",
+        "description": "An authorized cancellation of a parked completion wait with onCancel records durable intent and takes that authored path, after any leased read settles or expires. On a live call whose direct next step is an observing wait-for with onCancel, cancellation before dispatch sends nothing: pending ends cancelled, while leased before the dispatch fence first answers attention with cancelRequested true and ends cancelled after settlement or lease expiry. After dispatch intent is recorded, cancellation records deferred intent (authoredCancelRequested true, cancelRequested false), and repeating cancellation preserves it. Accepted correlated settlement, through worker settlement or supported reconcile, takes onCancel in the same transaction without leaving a wait or reading its result. A definite first refusal, a definite retryable failure without prior uncertainty, or a route completed without effect ends ordinary cancelled with no cleanup. Any other non-wait or uncorrelatable settlement with dispatch risk ends cancelled-after-effect. While an automatic uncertain-busy retry is runnable, the run stays running with authoredCancelRequested true. Any other unknown outcome, or a refusal after an earlier unknown outcome, keeps attention, cleanup intent, and replay available for authorized retry-same with the frozen command and original idempotency key or supported reconcile, so a later accepted replay takes onCancel (withdrawing exactly once in the review example). If the receiver's idempotency receipt has expired, the run stays held unresolved. Other cancellation stops future calls where possible and never implicitly reverses an accepted product effect. See the Coordinator operate guide for recovery details.",
         "operationId": "cancelRun",
         "parameters": [
           {

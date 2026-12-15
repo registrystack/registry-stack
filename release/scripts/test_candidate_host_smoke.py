@@ -282,7 +282,7 @@ class CandidateHostSmokeTest(TestCase):
             receipt.write_text(json.dumps(proof))
             inputs.verify_coordinator_receipt(stage, receipt)
             self.assertEqual(check.call_args.args[0], [
-                str(tool), "--format", "json", "check", "--project", str(project), "--deny-warnings",
+                str(tool), "--format", "json", "check", str(project), "--deny-warnings",
             ])
             self.assertEqual(check.call_args.kwargs["env"], {"LC_ALL": "C"})
             for path, replacement in (
@@ -387,6 +387,19 @@ class CandidateHostSmokeTest(TestCase):
                  'node --test "$recipe/tests/coordinator.test.mjs"')
         self.assertEqual(runner.count("coordinator.test.mjs"), 1)
         self.assertIn('if [[ "$profile" == coordinator ]]; then\n    ' + check + '\n  fi', candidate)
+
+    def test_reference_runner_packages_coordinator_workflow_positionally(self):
+        logical_lines = RUNNER.read_text().replace("\\\n", " ").splitlines()
+        invocations = [
+            " ".join(line.split())
+            for line in logical_lines
+            if '"$REFERENCE_ARTIFACTS/coordinatorctl" ' in line
+        ]
+        self.assertEqual(invocations, [
+            '"$REFERENCE_ARTIFACTS/coordinatorctl" --format json package '
+            '"$recipe/coordinator/workflow" --output "$REFERENCE_CONFIG/coordinator/package" '
+            '>"$scratch/coordinator-package.json"',
+        ])
 
     def test_current_run_verification_rejects_external_context_before_gh(self):
         source = "2" * 40

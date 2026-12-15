@@ -244,10 +244,10 @@ is the one that runs.
 
 ### Lookups
 
-Each `lookups.<id>` declares `maximumAggregateBytes` and one exact
-`fields` map of 1 through 16 deployment-defined fields. Field names are opaque
-to Rust. A profile is not an identity type and possession of its values is not
-authority.
+Each `lookups.<id>` declares `maximumAggregateBytes` (`1` through `8192`) and
+one exact `fields` map of 1 through 16 deployment-defined fields. Field names
+are opaque to Rust. A profile is not an identity type and possession of its
+values is not authority.
 
 | Field type | Required declaration |
 |---|---|
@@ -257,6 +257,32 @@ authority.
 | `integer` | Inclusive `minimum`, `maximum` within the safe integer bound |
 | `boolean` | No additional keys |
 | `controlled-code` | `codelist`, `codelistVersion`, `maximumBytes` |
+
+Keep published selector metadata separate from actual request values:
+
+- **Published metadata.** Bundle validation requires `maximumAggregateBytes` in
+  `1` through `8192`, every `string` and `controlled-code` field's
+  `maximumBytes` at most `maximumAggregateBytes`, and `maximumAggregateBytes`
+  at least `36` whenever a lookup includes a `uuid` field. `GET
+  /v1/evidence-definitions` (`registry.evidence-definitions/v1`) publishes
+  `maximumAggregateBytes` as a required member on every selector, covering both
+  primary selectors (`definitions[].subjects[].selector`) and channel
+  alternatives (`definitions[].alternatives[].subjects[].selector`), for every
+  `valueOrigin` (`request`, `authenticated-context`, and `authenticated-grant`).
+  Evidence clients, `evidence-oid4vci`, and signed Evidence sources enforce the
+  same metadata limits with no default and refuse any document that omits
+  `maximumAggregateBytes` or breaks those field-to-ceiling bounds.
+- **Actual request values.** When a request supplies values for a
+  `request`-origin selector, Evidence sums the values across all fields of the
+  selector using exact byte accounting: UTF-8 byte length for `string`, `date`
+  (`10` bytes), `uuid` (`36` ASCII bytes), and `controlled-code` values, signed
+  decimal digit length including any leading `-` for `integer` values, and `1`
+  for `boolean` values. A combined size equal to `maximumAggregateBytes` is
+  accepted. A combined size strictly above `maximumAggregateBytes` is refused,
+  even when every individual field satisfies its own `maximumBytes`. The
+  Evidence runtime remains the authority and enforces this check unchanged,
+  while clients, `evidence-oid4vci`, and signed Evidence sources run the same
+  accounting earlier during preflight.
 
 Alternative sufficient field sets and sets with an extra disambiguator are
 different named profiles. Rust does no case folding, Unicode normalization,
@@ -515,6 +541,78 @@ The protocol refuses an endpoint whose authentication kind is `none`.
 Upstream failure, unavailable evidence, signature failure, expiry, nonce or
 audience mismatch, and schema failure remain dependency failures. They never
 become `no-match`, and no unverified value reaches derivation.
+
+Every selector in the pinned single-definition contract (both
+`definitions[].subjects[].selector` and any
+`definitions[].alternatives[].subjects[].selector`) must carry
+`maximumAggregateBytes` (`1` through `8192`) and satisfy the field-to-ceiling
+rules under [Lookups](#lookups). A pinned contract missing
+`maximumAggregateBytes` fails closed at configuration validation before
+packaging or startup. At request time, Rust preflights the route's
+request-origin selector values against the pinned field set, per-field bounds,
+and `maximumAggregateBytes` before acquiring an upstream token or sending
+`POST /v1/evidence`. Values whose combined size equals `maximumAggregateBytes`
+pass preflight. Values whose combined size exceeds `maximumAggregateBytes` fail
+closed as `InvalidPlan` (`503 source.unavailable`, audit category
+`source-protocol`) with zero token or upstream calls and no selector values in
+responses or audit records.
+
+To repair or re-pin a signed Evidence source contract that predates
+`maximumAggregateBytes`, fetch the single-definition contract from the upgraded
+upstream deployment's `GET /v1/evidence-definitions` (or add each selector's
+`maximumAggregateBytes` matching the upstream lookup profile):
+
+Before:
+
+```json
+{
+  "profile": "residence-record-v1",
+  "valueOrigin": "request",
+  "fields": [
+    { "type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 96 }
+  ]
+}
+```
+
+After:
+
+```json
+{
+  "profile": "residence-record-v1",
+  "valueOrigin": "request",
+  "maximumAggregateBytes": 96,
+  "fields": [
+    { "type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 96 }
+  ]
+}
+```
+
+Update the pinned pack's artifact digest and the source's `pack.digest` and
+`pack.artifactPrefix` in `evidence.yaml`, then run the project checks, package
+a fresh candidate, activate `compiled-authority.yaml`, and verify the installed
+runtime before restarting:
+
+```sh
+evidencectl check '<editable-project>' \
+  --target '<deployment-target>/target.yaml' \
+  --production \
+  --deny-warnings
+evidencectl test '<editable-project>' \
+  --target '<deployment-target>/target.yaml' \
+  --deny-warnings
+evidencectl package '<editable-project>' \
+  --target '<deployment-target>/target.yaml' \
+  --output '<new-candidate-directory>'
+evidence check \
+  --runtime-config '/absolute/path/to/<new-candidate-directory>/runtime.yaml' \
+  --require-runtime-dependencies
+```
+
+If a deployed signed source returns `503 source.unavailable` with audit
+category `source-protocol` and zero upstream requests, verify that the
+downstream route's prepared selector values fit within the upstream selector's
+published `maximumAggregateBytes` or shorten the downstream lookup bounds so
+mapped values cannot exceed the upstream ceiling.
 
 ### Adapter pack source example
 
@@ -1210,7 +1308,8 @@ endpoint-trust, and verifier guidance for each approved consumer class using
 the workflow in
 [`OPERATOR-CONTRACT.md`](../../../OPERATOR-CONTRACT.md#discovery-of-available-evidence).
 The consumer then calls authenticated `GET /v1/evidence-definitions` and uses
-one returned complete requirement, purpose, concept, role, selector, and value
+one returned complete requirement, purpose, concept, role, selector (including
+`maximumAggregateBytes` on every primary and alternative selector), and value
 origin shape. The endpoint does not publish the whole bundle, source internals,
 authority tags, secrets, selector values, or unrelated definitions. A change
 to an offered contract changes that definition's returned

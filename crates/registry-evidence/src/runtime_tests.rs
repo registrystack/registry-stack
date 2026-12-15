@@ -15457,6 +15457,7 @@ fn signed_evidence_metric_protocol_config() -> Vec<u8> {
                     "selector": {
                         "profile": "residence-record-v1",
                         "valueOrigin": "request",
+                        "maximumAggregateBytes": 200,
                         "fields": [{
                             "type": "string",
                             "name": "record_reference",

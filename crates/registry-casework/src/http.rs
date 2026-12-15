@@ -971,6 +971,7 @@ async fn own_review_decisions(
 struct SupervisoryReviewTaskQuery {
     queue: Option<String>,
     request_id: Option<Uuid>,
+    state: Option<SupervisoryReviewTaskState>,
     cursor: Option<Uuid>,
     limit: Option<usize>,
 }
@@ -988,12 +989,13 @@ async fn supervisory_review_tasks(
     Ok(Json(
         state
             .service
-            .supervisory_review_tasks(
+            .supervisory_review_tasks_with_state(
                 &actor,
                 source_profile_id,
                 "",
                 query.queue.as_deref(),
                 query.request_id,
+                query.state,
                 query.cursor,
                 page_limit(&state, query.limit)?,
             )
@@ -2580,7 +2582,16 @@ fn build_problem_response(
         ),
         title: problem.title(),
         status: status.as_u16(),
-        detail: problem.detail(),
+        detail: match validation {
+            Some(error)
+                if problem == ProblemCode::RequestInvalid
+                    && error.path == crate::task_grants::TASK_ASSERTION_PATH
+                    && error.reason == ReviewValidationReason::MaximumBytesExceeded =>
+            {
+                "The task grant assertion exceeds the 32768-byte exchange limit. Choose a template with fewer permissions, scopes or subject fields."
+            }
+            _ => problem.detail(),
+        },
         code: problem.code(),
         trace_id: trace.trace_id.clone(),
     };

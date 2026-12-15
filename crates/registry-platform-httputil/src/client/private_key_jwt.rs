@@ -731,7 +731,7 @@ impl PrivateKeyJwt {
         actor_token: Option<&BearerToken>,
     ) -> Result<AcquiredToken, TokenError> {
         if subject_token.is_empty()
-            || subject_token.len() > 32 * 1024
+            || subject_token.len() > super::MAX_ASSERTION_BYTES
             || !subject_token.bytes().all(|byte| byte.is_ascii_graphic())
         {
             return Err(TokenError::Invalid {

@@ -388,7 +388,7 @@ taskTemplates:
         .expect("read runtime.yaml")
         .replace(
             "allowedClients: [casework-test]",
-            "allowedClients: [summary-client]",
+            "allowedClients: [summary-client, breg-status]",
         )
         .replace(
             "contextProviders: {}\n",
@@ -410,7 +410,8 @@ taskAuthority:
   issuer: https://casework.example.test
   exchangeAudience: urn:example:exchange
   signingKeyRef: secret:file/task-signer
-  statusClients: {}
+  statusClients:
+    breg-status: urn:breg:facility-registry
 ",
         );
     std::fs::write(&runtime, text).expect("write runtime.yaml");

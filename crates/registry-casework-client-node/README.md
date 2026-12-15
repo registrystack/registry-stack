@@ -33,11 +33,17 @@ independent accountability retention, including after result erasure. Own histor
 and single-task receipts end at result expiry or erasure.
 
 Pass `{ requestId: canonicalRequestUuid, queue: 'review', limit: 25 }` to
-`supervisoryReviewTasks` to select a shared request before pagination. Keep
-`requestId` unchanged when following `nextCursor`. The UUID is validated before
-I/O, and every response row must match it. Unknown or inaccessible requests
+`supervisoryReviewTasks` to select a shared request before pagination.
+Add `state: 'open'` to find only open tasks. The optional exact `state` filter
+accepts `open`, `held`, or `decided`, alone or with `queue` and `requestId`.
+The binding validates the UUID before I/O and checks each row against the
+requested UUID and state. Unknown or inaccessible requests
 produce a neutral empty page under current list semantics. The reference
 grants no decision, content, or accountability authority.
+
+A partial page can be empty. While `page.value.nextCursor` is present,
+pass that opaque value as `cursor` on the next call with the same profiles
+and filters. Start without a cursor if you change any filter.
 
 Task grants use the current human profile for template previews, grant
 approval, listing, and revocation. Approval accepts only the template ID and

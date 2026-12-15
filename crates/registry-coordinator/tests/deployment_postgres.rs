@@ -5,6 +5,8 @@
 mod failed_fixture;
 #[path = "support/refused_snapshot.rs"]
 mod refused_snapshot;
+#[path = "support/upgrade_rehearsal.rs"]
+mod upgrade_rehearsal;
 use chrono::Utc;
 use registry_coordinator::{
     adapters::HttpAdapters,
@@ -398,7 +400,18 @@ fn next_service_port() -> u16 {
     port
 }
 fn spawn_service(path: &std::path::Path, recovery_only: bool) -> ServiceProcess {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_coordinator"));
+    spawn_service_with(
+        std::path::Path::new(env!("CARGO_BIN_EXE_coordinator")),
+        path,
+        recovery_only,
+    )
+}
+fn spawn_service_with(
+    bin: &std::path::Path,
+    path: &std::path::Path,
+    recovery_only: bool,
+) -> ServiceProcess {
+    let mut command = std::process::Command::new(bin);
     command.arg("--runtime-config").arg(path);
     if recovery_only {
         command.arg("--recovery-only");
@@ -615,26 +628,27 @@ async fn assert_reapply_preserves_schema_and_work(
 // Listener polling is cheap, but readiness performs the complete database and
 // audit checks. Its deadline is the overall budget, not a 200ms health-probe
 // assumption. Retain only fixed transport categories and numeric statuses.
-async fn probe_service_readiness(
+async fn probe_service(
     http: &reqwest::Client,
     origin: &str,
     budget: std::time::Duration,
+    require_ready: bool,
 ) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + budget;
-    let mut stage = "listener";
+    let mut stage = if require_ready { "listener" } else { "health" };
     let mut last_status = None;
     let mut last_failure = "none";
     let result = tokio::time::timeout_at(deadline, async {
         loop {
             let mut request = http.get(format!(
                 "{origin}/{}",
-                if stage == "listener" {
-                    "health"
-                } else {
+                if stage == "readiness" {
                     "ready"
+                } else {
+                    "health"
                 }
             ));
-            if stage == "listener" {
+            if stage != "readiness" {
                 request = request.timeout(std::time::Duration::from_millis(200));
             }
             match request.send().await {
@@ -642,7 +656,7 @@ async fn probe_service_readiness(
                     last_status = Some(response.status().as_u16());
                     last_failure = "none";
                     if response.status() == 200 {
-                        if stage == "readiness" {
+                        if !require_ready || stage == "readiness" {
                             return;
                         }
                         stage = "readiness";
@@ -665,6 +679,22 @@ async fn probe_service_readiness(
     })
     .await;
     result.map_err(|_| format!("stage={stage}, last_status={last_status:?}, last_transport_failure={last_failure}, overall_budget_elapsed=true"))
+}
+
+async fn probe_service_readiness(
+    http: &reqwest::Client,
+    origin: &str,
+    budget: std::time::Duration,
+) -> Result<(), String> {
+    probe_service(http, origin, budget, true).await
+}
+
+async fn probe_service_health(
+    http: &reqwest::Client,
+    origin: &str,
+    budget: std::time::Duration,
+) -> Result<(), String> {
+    probe_service(http, origin, budget, false).await
 }
 
 #[tokio::test]
@@ -3210,33 +3240,19 @@ impl TwoFlowFixture {
             .join(GOVERNED)
     }
 
-    /// Write one runtime document listing `packages` under `deployment.workflows`
-    /// and load it with its workflows.
-    fn runtime(
-        &self,
-        name: &str,
-        packages: Value,
-    ) -> (
-        std::path::PathBuf,
-        Arc<RuntimeConfig>,
-        Arc<deployment::Workflows>,
-    ) {
+    /// Write one runtime document listing `(workflow_id, pin)` entries under
+    /// `deployment.workflows` without restoring packages in the current process.
+    fn write_runtime_file(&self, name: &str, entries: &[(&str, &Value)]) -> std::path::PathBuf {
         let mut doc = self.doc.clone();
         doc["deployment"]
             .as_object_mut()
             .unwrap()
             .remove("packages");
         let mut workflows_map = serde_json::Map::new();
-        for pin in packages.as_array().unwrap() {
-            let pkg = PackageConfig {
-                root: std::path::PathBuf::from(pin["root"].as_str().unwrap()),
-                expected_digest: pin["expectedDigest"].as_str().map(ToOwned::to_owned),
-            };
-            let loaded = deployment::load_package(&pkg).unwrap();
-            let workflow_id = loaded.definition.workflow.id.clone();
+        for (workflow_id, pin) in entries {
             let (starting, operators, recovery) = self
                 .workflow_profiles
-                .get(&workflow_id)
+                .get(*workflow_id)
                 .cloned()
                 .unwrap_or_else(|| {
                     (
@@ -3246,7 +3262,7 @@ impl TwoFlowFixture {
                     )
                 });
             workflows_map.insert(
-                workflow_id,
+                (*workflow_id).to_owned(),
                 json!({
                     "package": pin,
                     "startingProfiles": starting,
@@ -3258,6 +3274,42 @@ impl TwoFlowFixture {
         doc["deployment"]["workflows"] = Value::Object(workflows_map);
         let path = self.root_path.join(name);
         fs::write(&path, serde_norway::to_string(&doc).unwrap()).unwrap();
+        path
+    }
+
+    /// Write one runtime document listing `packages` under `deployment.workflows`
+    /// and load it with its workflows.
+    fn runtime(
+        &self,
+        name: &str,
+        packages: Value,
+    ) -> (
+        std::path::PathBuf,
+        Arc<RuntimeConfig>,
+        Arc<deployment::Workflows>,
+    ) {
+        let packages = packages.as_array().unwrap();
+        let workflow_ids: Vec<String> = packages
+            .iter()
+            .map(|pin| {
+                let pkg = PackageConfig {
+                    root: std::path::PathBuf::from(pin["root"].as_str().unwrap()),
+                    expected_digest: pin["expectedDigest"].as_str().map(ToOwned::to_owned),
+                };
+                deployment::load_package(&pkg)
+                    .unwrap()
+                    .definition
+                    .workflow
+                    .id
+                    .clone()
+            })
+            .collect();
+        let entries: Vec<(&str, &Value)> = workflow_ids
+            .iter()
+            .zip(packages.iter())
+            .map(|(workflow_id, pin)| (workflow_id.as_str(), pin))
+            .collect();
+        let path = self.write_runtime_file(name, &entries);
         let runtime = Arc::new(RuntimeConfig::load(&path).unwrap());
         let workflows =
             Arc::new(deployment::load_workflows(deployment::config(&runtime).unwrap()).unwrap());
@@ -3422,6 +3474,21 @@ impl TwoFlowFixture {
             row.get(5),
             row.get(6),
         )
+    }
+
+    async fn run_cancellation_state(&self, run: Uuid) -> (bool, bool) {
+        let row = self
+            .admin
+            .query_one(
+                &format!(
+                    "SELECT completed_at IS NOT NULL,cancel_requested FROM {}.runs WHERE run_id=$1",
+                    self.namespace
+                ),
+                &[&run],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
     }
 
     async fn reconnect_runtime_role(&self) {
@@ -6221,30 +6288,58 @@ def job_id(value: Outcome) -> str:
     }
 }
 
+/// Read JSONL audit entries for one action. When `allow_absent` is true, only
+/// `NotFound` maps to an empty list; other I/O or JSON parse errors fail
+/// without exposing raw file contents.
+fn audit_entries_for_action(
+    path: &std::path::Path,
+    action: &str,
+    allow_absent: bool,
+) -> std::result::Result<Vec<Value>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if allow_absent && error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(error) => {
+            return Err(format!(
+                "failed to read {action} audit file (io kind={:?})",
+                error.kind()
+            ));
+        }
+    };
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let entry: Value = serde_json::from_str(line)
+            .map_err(|_| format!("{action} audit file contained invalid JSON"))?;
+        if entry["record"]["action"].as_str() == Some(action) {
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
+}
+
 /// The hold audit entries for runs whose retained definition does not restore.
 fn definition_refused_audit(path: &std::path::Path) -> Vec<Value> {
-    fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|entry| entry["record"]["action"] == "definition-refused")
-        .collect()
+    audit_entries_for_action(path, "definition-refused", true)
+        .unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// One reported held run names the run, its workflow and revision, the
 /// original finding and operator advice, never the authoring suggestion.
-fn assert_held_run(entry: &Value, run: Uuid, revision: &str) {
+fn assert_held_run_with_finding(entry: &Value, run: Uuid, revision: &str, finding_code: &str) {
     assert_eq!(entry["runId"], run.to_string(), "{entry}");
     assert_eq!(entry["workflow"], DELAYED, "{entry}");
     assert_eq!(entry["workflowRevision"], revision, "{entry}");
     assert_eq!(entry["reason"], "definition-refused", "{entry}");
-    assert_eq!(entry["findingCode"], refused_snapshot::FINDING, "{entry}");
+    assert_eq!(entry["findingCode"], finding_code, "{entry}");
     let advice = entry["advice"].as_str().unwrap();
     assert!(
         advice.contains("https://docs.registrystack.org/operate/coordinator/#apply-and-start"),
         "{advice}"
     );
     assert!(!advice.contains("Map request"), "{advice}");
+    assert!(!advice.contains("Change project.id"), "{advice}");
     assert!(
         advice.contains("nothing will run for it")
             && advice.contains("Only a release that accepts that definition can end the run"),
@@ -6256,12 +6351,172 @@ fn assert_held_run(entry: &Value, run: Uuid, revision: &str) {
     }
 }
 
-/// A retained run whose definition this version no longer restores is held
-/// on its own. The deployment keeps serving, admitting and progressing every
-/// other run, nothing runs for the held run, and operators find it with its
-/// reason before and after the upgrade.
-#[tokio::test]
-async fn a_run_whose_retained_definition_does_not_restore_is_held_alone() {
+fn assert_held_runs_reported(entries: &[Value], expected: &[(Uuid, &str, &str)]) {
+    assert_eq!(
+        entries.len(),
+        expected.len(),
+        "expected {} reported held runs",
+        expected.len()
+    );
+    for &(run, revision, finding_code) in expected {
+        let run_id = run.to_string();
+        let entry = entries
+            .iter()
+            .find(|entry| entry["runId"].as_str() == Some(run_id.as_str()))
+            .unwrap_or_else(|| panic!("expected held run {run_id} in reported heldRuns"));
+        assert_held_run_with_finding(entry, run, revision, finding_code);
+    }
+}
+
+fn assert_definition_refused_audit_for(
+    audit_path: &std::path::Path,
+    held_runs: &[Uuid],
+    finding_code: &str,
+) {
+    let audited = definition_refused_audit(audit_path);
+    assert_eq!(
+        audited.len(),
+        held_runs.len() * 2,
+        "expected one request/response audit pair per held run"
+    );
+    for pair in audited.chunks_exact(2) {
+        assert_eq!(pair[0]["phase"], "request");
+        assert_eq!(pair[1]["phase"], "response");
+        assert_eq!(pair[0]["correlation"], pair[1]["correlation"]);
+        assert_eq!(pair[0]["record"]["findingCode"], finding_code);
+        assert_eq!(pair[1]["record"]["outcome"], "held");
+    }
+    for entry in &audited {
+        let rendered = entry.to_string();
+        for held in held_runs {
+            assert!(
+                !rendered.contains(&held.to_string()),
+                "definition-refused audit entry leaked a raw run id"
+            );
+        }
+    }
+}
+
+fn assert_definition_refused_audit(audit_path: &std::path::Path, held: Uuid, finding_code: &str) {
+    assert_definition_refused_audit_for(audit_path, &[held], finding_code);
+}
+
+async fn assert_held_runs_operator_views(
+    http: &reqwest::Client,
+    origin: &str,
+    operator: &str,
+    expected: &[(Uuid, &str, &str)],
+) {
+    for &(held, revision, _) in expected {
+        let status: Value = http
+            .get(format!("{origin}/v1/runs/{held}"))
+            .bearer_auth(operator)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                status["state"].as_str(),
+                status["failureCode"].as_str(),
+                status["workflowRevision"].as_str(),
+            ),
+            (
+                Some("attention"),
+                Some("definition-refused"),
+                Some(revision),
+            ),
+            "held run status mismatch"
+        );
+        let response = http
+            .get(format!("{origin}/v1/runs/{held}/inspect"))
+            .bearer_auth(operator)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let inspection: Value = response.json().await.unwrap();
+        assert_eq!(inspection["recovery"]["retryAllowed"], false);
+        assert_eq!(inspection["recovery"]["reason"], "snapshot-incompatible");
+    }
+
+    let page: Value = http
+        .get(format!("{origin}/v1/runs?limit=10&attention=true"))
+        .bearer_auth(operator)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let attention: std::collections::BTreeSet<String> = page["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["runId"].as_str().unwrap().to_owned())
+        .collect();
+    let expected_ids: std::collections::BTreeSet<String> = expected
+        .iter()
+        .map(|(held, _, _)| held.to_string())
+        .collect();
+    assert_eq!(attention, expected_ids, "attention list mismatch");
+
+    let doctor: Value = http
+        .get(format!("{origin}/v1/doctor"))
+        .bearer_auth(operator)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(doctor["activationReady"], true);
+    assert_eq!(doctor["state"]["heldRunCount"], expected.len());
+    let reported = doctor["state"]["heldRuns"].as_array().unwrap();
+    assert_held_runs_reported(reported, expected);
+}
+
+async fn assert_held_run_operator_views(
+    http: &reqwest::Client,
+    origin: &str,
+    operator: &str,
+    held: Uuid,
+    revision: &str,
+    finding_code: &str,
+) {
+    assert_held_runs_operator_views(http, origin, operator, &[(held, revision, finding_code)])
+        .await;
+}
+
+async fn assert_held_run_recovery_refused(
+    http: &reqwest::Client,
+    origin: &str,
+    operator: &str,
+    held: Uuid,
+) {
+    for action in ["retry-same", "reconcile", "cancel"] {
+        let response = http
+            .post(format!("{origin}/v1/runs/{held}/{action}"))
+            .bearer_auth(operator)
+            .json(&json!({"reasonCode":"incident","operatorReference":"HELD-1"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 409, "{action}");
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["code"],
+            "run.definition-incompatible",
+            "{action}"
+        );
+    }
+}
+
+async fn assert_retained_definition_refusal_holds_run_alone(
+    refused_snapshot: &str,
+    expected_finding: &str,
+) {
     let f = TwoFlowFixture::start().await;
     let delayed_v1 = f.pin(&f.delayed_project, "held-delayed-v1");
     let (path, runtime, workflows) = f.runtime("held.yaml", json!([delayed_v1]));
@@ -6270,8 +6525,8 @@ async fn a_run_whose_retained_definition_does_not_restore_is_held_alone() {
         .await
         .unwrap();
 
-    // Two due runs. The earlier one stands for a run admitted under a package
-    // that an earlier version accepted and this version refuses.
+    // Two due runs. The earlier one receives a retained snapshot that this
+    // version refuses to restore.
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
     let http = reqwest::Client::new();
     let producer = f.token("producer-a", "owner-a", "coordinator:start");
@@ -6286,8 +6541,7 @@ async fn a_run_whose_retained_definition_does_not_restore_is_held_alone() {
     let healthy = Uuid::parse_str(body["runId"].as_str().unwrap()).unwrap();
     server.abort();
     let _ = server.await;
-    f.replace_snapshot(held, &refused_snapshot::not_run_owned(), &[81; 32])
-        .await;
+    f.replace_snapshot(held, refused_snapshot, &[81; 32]).await;
     let before = f.run_progress(held).await;
     assert_eq!(
         (
@@ -6305,7 +6559,7 @@ async fn a_run_whose_retained_definition_does_not_restore_is_held_alone() {
     let checked = local_cli(&path, "deployment-status", true);
     let reported = checked["heldRuns"].as_array().expect("heldRuns");
     assert_eq!(reported.len(), 1, "{checked}");
-    assert_held_run(&reported[0], held, &revision);
+    assert_held_run_with_finding(&reported[0], held, &revision, expected_finding);
     assert_eq!(
         f.run_progress(held).await,
         before,
@@ -6352,19 +6606,7 @@ async fn a_run_whose_retained_definition_does_not_restore_is_held_alone() {
         )
     );
     assert_eq!(f.run_progress(healthy).await.1, None);
-    let audited = definition_refused_audit(&audit_path);
-    assert_eq!(audited.len(), 2, "{audited:?}");
-    assert_eq!(audited[0]["phase"], "request");
-    assert_eq!(audited[1]["phase"], "response");
-    assert_eq!(audited[0]["correlation"], audited[1]["correlation"]);
-    assert_eq!(
-        audited[0]["record"]["findingCode"],
-        refused_snapshot::FINDING
-    );
-    assert_eq!(audited[1]["record"]["outcome"], "held");
-    for entry in &audited {
-        assert!(!entry.to_string().contains(&held.to_string()), "{entry}");
-    }
+    assert_definition_refused_audit(&audit_path, held, expected_finding);
     deployment::check_serving(&store, &runtime, workflows.digest())
         .await
         .unwrap();
@@ -6392,84 +6634,12 @@ async fn a_run_whose_retained_definition_does_not_restore_is_held_alone() {
 
     // Operators see the held run and its reason in status, the attention
     // list, inspection and doctor.
-    let status: Value = http
-        .get(format!("{origin}/v1/runs/{held}"))
-        .bearer_auth(&operator)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        (status["state"].as_str(), status["failureCode"].as_str()),
-        (Some("attention"), Some("definition-refused")),
-        "{status}"
-    );
-    let page: Value = http
-        .get(format!("{origin}/v1/runs?limit=10&attention=true"))
-        .bearer_auth(&operator)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let attention = page["runs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|run| run["runId"].as_str().unwrap().to_owned())
-        .collect::<Vec<_>>();
-    assert_eq!(attention, vec![held.to_string()], "{page}");
-    let response = http
-        .get(format!("{origin}/v1/runs/{held}/inspect"))
-        .bearer_auth(&operator)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let inspection: Value = response.json().await.unwrap();
-    assert_eq!(
-        inspection["recovery"]["retryAllowed"], false,
-        "{inspection}"
-    );
-    assert_eq!(
-        inspection["recovery"]["reason"], "snapshot-incompatible",
-        "{inspection}"
-    );
-    let doctor: Value = http
-        .get(format!("{origin}/v1/doctor"))
-        .bearer_auth(&operator)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(doctor["activationReady"], true, "{doctor}");
-    assert_eq!(doctor["state"]["heldRunCount"], 1, "{doctor}");
-    let reported = doctor["state"]["heldRuns"].as_array().unwrap();
-    assert_eq!(reported.len(), 1, "{doctor}");
-    assert_held_run(&reported[0], held, &revision);
+    assert_held_run_operator_views(&http, &origin, &operator, held, &revision, expected_finding)
+        .await;
 
     // Retry, reconcile and cancel refuse the held run with its reason; the
     // refused definition's cleanup never runs.
-    for action in ["retry-same", "reconcile", "cancel"] {
-        let response = http
-            .post(format!("{origin}/v1/runs/{held}/{action}"))
-            .bearer_auth(&operator)
-            .json(&json!({"reasonCode":"incident","operatorReference":"HELD-1"}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 409, "{action}");
-        assert_eq!(
-            response.json::<Value>().await.unwrap()["code"],
-            "run.definition-incompatible",
-            "{action}"
-        );
-    }
+    assert_held_run_recovery_refused(&http, &origin, &operator, held).await;
     assert_eq!(f.run_progress(held).await, held_state);
     server.abort();
     let _ = server.await;
@@ -6497,6 +6667,1094 @@ async fn a_run_whose_retained_definition_does_not_restore_is_held_alone() {
     assert_eq!(changes(&applied), pairs(&[(DELAYED, "replace")]));
     assert_eq!(f.run_progress(held).await, held_state);
     f.stop().await;
+}
+
+/// A retained run whose definition this version no longer restores is held
+/// on its own. The deployment keeps serving, admitting and progressing every
+/// other run, nothing runs for the held run, and operators find it with its
+/// reason before and after the upgrade.
+#[tokio::test]
+async fn a_run_whose_retained_definition_does_not_restore_is_held_alone() {
+    assert_retained_definition_refusal_holds_run_alone(
+        &refused_snapshot::not_run_owned(),
+        refused_snapshot::FINDING,
+    )
+    .await;
+}
+
+/// A synthetic retained current-ABI snapshot whose `workflow.id` is not a
+/// `LocalId` (`Upper_Flow`) fails restore with `definition.shape` and is held
+/// on its own without blocking healthy runs or releasing the hold on package
+/// replacement. v0.59.0 did not serve non-`LocalId` workflow IDs; this pins
+/// the retained-snapshot hold path for `definition.shape`.
+#[tokio::test]
+async fn a_run_whose_retained_definition_has_non_local_workflow_id_is_held_alone() {
+    let refused = refused_snapshot::non_local_workflow_id();
+    assert_retained_definition_refusal_holds_run_alone(&refused, refused_snapshot::SHAPE_FINDING)
+        .await;
+}
+
+#[test]
+fn v059_binary_pair_requires_both_executables() {
+    use std::os::unix::fs::PermissionsExt;
+    use upgrade_rehearsal::{CoordinatorBinaries, V059_BIN_DIR_ENV};
+
+    let missing = CoordinatorBinaries::resolve_dir(None, V059_BIN_DIR_ENV)
+        .err()
+        .expect("absent COORDINATOR_V059_BIN_DIR must fail");
+    assert!(missing.contains(V059_BIN_DIR_ENV), "{missing}");
+
+    let empty = CoordinatorBinaries::resolve_dir(Some(std::ffi::OsStr::new("")), V059_BIN_DIR_ENV)
+        .err()
+        .expect("empty COORDINATOR_V059_BIN_DIR must fail");
+    assert!(empty.contains(V059_BIN_DIR_ENV), "{empty}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let nonexistent = dir.path().join("absent");
+    assert!(
+        CoordinatorBinaries::resolve_dir(Some(nonexistent.as_os_str()), V059_BIN_DIR_ENV).is_err()
+    );
+
+    let coord = dir.path().join("coordinator");
+    fs::write(&coord, b"").unwrap();
+    fs::set_permissions(&coord, fs::Permissions::from_mode(0o700)).unwrap();
+    let missing_ctl =
+        CoordinatorBinaries::resolve_dir(Some(dir.path().as_os_str()), V059_BIN_DIR_ENV)
+            .err()
+            .expect("missing coordinatorctl must fail");
+    assert!(missing_ctl.contains("coordinatorctl"), "{missing_ctl}");
+
+    let ctl = dir.path().join("coordinatorctl");
+    fs::write(&ctl, b"").unwrap();
+    fs::set_permissions(&ctl, fs::Permissions::from_mode(0o600)).unwrap();
+    let non_exec = CoordinatorBinaries::resolve_dir(Some(dir.path().as_os_str()), V059_BIN_DIR_ENV)
+        .err()
+        .expect("non-executable coordinatorctl must fail");
+    assert!(non_exec.contains("executable"), "{non_exec}");
+
+    fs::set_permissions(&ctl, fs::Permissions::from_mode(0o700)).unwrap();
+    let resolved = CoordinatorBinaries::resolve_dir(Some(dir.path().as_os_str()), V059_BIN_DIR_ENV)
+        .expect("directory with both executables resolves");
+    assert_eq!(resolved.coordinator, coord);
+    assert_eq!(resolved.coordinatorctl, ctl);
+    assert_eq!(
+        resolved.package_args(
+            std::path::Path::new("project"),
+            std::path::Path::new("output"),
+        ),
+        vec![
+            std::ffi::OsStr::new("package"),
+            std::ffi::OsStr::new("--project"),
+            std::ffi::OsStr::new("project"),
+            std::ffi::OsStr::new("--output"),
+            std::ffi::OsStr::new("output"),
+        ]
+    );
+    assert_eq!(
+        CoordinatorBinaries::current().package_args(
+            std::path::Path::new("project"),
+            std::path::Path::new("output"),
+        ),
+        vec![
+            std::ffi::OsStr::new("package"),
+            std::ffi::OsStr::new("project"),
+            std::ffi::OsStr::new("--output"),
+            std::ffi::OsStr::new("output"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rehearsal_helpers_omit_raw_cli_output_and_service_stderr_on_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    use upgrade_rehearsal::{CoordinatorBinaries, PackageProjectGrammar, RunningService};
+
+    let dir = tempfile::tempdir().unwrap();
+    let sentinel = "SYNTHETIC_SENSITIVE_MARKER_DO_NOT_PRINT";
+    let failing_script = format!(
+        "#!/usr/bin/env sh\nprintf '%s\\n' '{sentinel}'\nprintf '%s\\n' '{sentinel}' >&2\nexit 1\n"
+    );
+    let invalid_json_script = format!(
+        "#!/usr/bin/env sh\nprintf '%s\\n' '{sentinel}'\nprintf '%s\\n' '{sentinel}' >&2\nexit 0\n"
+    );
+    let fake_ctl = dir.path().join("coordinatorctl");
+    let fake_bad_json_ctl = dir.path().join("coordinatorctl-bad-json");
+    let fake_coord = dir.path().join("coordinator");
+    for (path, body) in [
+        (&fake_ctl, &failing_script),
+        (&fake_bad_json_ctl, &invalid_json_script),
+        (&fake_coord, &failing_script),
+    ] {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let bins = CoordinatorBinaries {
+        coordinator: fake_coord.clone(),
+        coordinatorctl: fake_ctl,
+        package_project_grammar: PackageProjectGrammar::CurrentPositional,
+    };
+    let bad_json_bins = CoordinatorBinaries {
+        coordinator: fake_coord,
+        coordinatorctl: fake_bad_json_ctl,
+        package_project_grammar: PackageProjectGrammar::CurrentPositional,
+    };
+    let runtime = dir.path().join("runtime.yaml");
+    let project = dir.path().join("project");
+    let output = dir.path().join("package");
+
+    let panic_text = |payload: Box<dyn std::any::Any + Send>| {
+        if let Some(text) = payload.downcast_ref::<String>() {
+            text.clone()
+        } else if let Some(text) = payload.downcast_ref::<&'static str>() {
+            (*text).to_owned()
+        } else {
+            String::new()
+        }
+    };
+
+    let cli_panic = panic_text(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = bins.cli(&runtime, "plan", true);
+        }))
+        .expect_err("failing CLI must panic"),
+    );
+    assert!(
+        !cli_panic.contains(sentinel),
+        "CLI failure diagnostic printed raw output"
+    );
+
+    let invalid_json_panic = panic_text(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = bad_json_bins.cli(&runtime, "plan", true);
+        }))
+        .expect_err("non-JSON CLI stdout must panic"),
+    );
+    assert!(
+        !invalid_json_panic.contains(sentinel),
+        "JSON parse failure diagnostic printed raw output"
+    );
+
+    let pkg_panic = panic_text(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = bins.package(&project, &output);
+        }))
+        .expect_err("failing package must panic"),
+    );
+    assert!(
+        !pkg_panic.contains(sentinel),
+        "package failure diagnostic printed raw output"
+    );
+
+    let bind = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, next_service_port()));
+    let origin = format!("http://{bind}");
+    let join_err = tokio::spawn(async move {
+        let http = reqwest::Client::new();
+        let _ = RunningService::start(&bins, &runtime, &http, &origin, true).await;
+    })
+    .await
+    .expect_err("failing service startup must panic");
+    let service_panic = panic_text(join_err.into_panic());
+    assert!(
+        !service_panic.contains(sentinel),
+        "service startup diagnostic printed raw stderr"
+    );
+}
+
+#[tokio::test]
+async fn rehearsal_health_probe_accepts_health_even_when_ready_is_unavailable() {
+    use wiremock::{
+        matchers::{method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+    let service = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&service)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/ready"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(0)
+        .mount(&service)
+        .await;
+    probe_service_health(
+        &reqwest::Client::new(),
+        &service.uri(),
+        std::time::Duration::from_secs(2),
+    )
+    .await
+    .expect("recovery-only health probe succeeds on /health 200");
+
+    let failing = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/health"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&failing)
+        .await;
+    let error = probe_service_health(
+        &reqwest::Client::new(),
+        &failing.uri(),
+        std::time::Duration::from_millis(200),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("stage=health"));
+    assert!(error.contains("last_status=Some(503)"));
+    assert!(error.contains("overall_budget_elapsed=true"));
+}
+
+#[tokio::test]
+async fn rehearsal_await_run_state_accepts_target_and_fails_on_unexpected_state() {
+    use wiremock::{
+        matchers::{method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    let server = MockServer::start().await;
+    let http = reqwest::Client::new();
+    let attention_run = Uuid::new_v4();
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/runs/{attention_run}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "runId": attention_run,
+            "state": "running",
+            "failureCode": null,
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/runs/{attention_run}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "runId": attention_run,
+            "state": "attention",
+            "failureCode": "transport-uncertain",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let reached_attention = upgrade_rehearsal::await_run_state(
+        &http,
+        &server.uri(),
+        "synthetic-operator-token",
+        attention_run,
+        "attention",
+    )
+    .await;
+    assert_eq!(reached_attention["state"], "attention");
+    assert_eq!(reached_attention["failureCode"], "transport-uncertain");
+
+    let finished_run = Uuid::new_v4();
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/runs/{finished_run}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "runId": finished_run,
+            "state": "finished",
+            "failureCode": null,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let reached_finished = upgrade_rehearsal::await_run_state(
+        &http,
+        &server.uri(),
+        "synthetic-operator-token",
+        finished_run,
+        "finished",
+    )
+    .await;
+    assert_eq!(reached_finished["state"], "finished");
+
+    let unexpected_run = Uuid::new_v4();
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/runs/{unexpected_run}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "runId": unexpected_run,
+            "state": "failed",
+            "failureCode": "product-refused",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let origin = server.uri();
+    let join_err = tokio::spawn(async move {
+        let _ = upgrade_rehearsal::await_run_state(
+            &reqwest::Client::new(),
+            &origin,
+            "synthetic-operator-token",
+            unexpected_run,
+            "attention",
+        )
+        .await;
+    })
+    .await
+    .expect_err("unexpected terminal state must panic");
+    let panic_payload = join_err.into_panic();
+    let panic_message = panic_payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic_payload.downcast_ref::<&'static str>().copied())
+        .unwrap_or("");
+    assert!(panic_message.contains("unexpected state=failed"));
+    assert!(panic_message.contains("target=attention"));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn rehearsal_messaging_mock_contract_and_multi_run_held_assertions() {
+    use registry_messaging_core::{MessageReceipt, MessageStatus, SubmitMessageRequest};
+
+    let app_id = Uuid::new_v4().to_string();
+    let submit_body = upgrade_rehearsal::expected_submit_message_body(&app_id);
+    let parsed_submit: SubmitMessageRequest = serde_json::from_value(submit_body.clone())
+        .expect("submit body must satisfy SubmitMessageRequest");
+    assert!(parsed_submit.content().is_ok());
+
+    let msg_id = Uuid::new_v4().to_string();
+    let receipt_body = upgrade_rehearsal::synthetic_message_receipt(&msg_id);
+    let parsed_receipt: MessageReceipt =
+        serde_json::from_value(receipt_body).expect("receipt body must satisfy MessageReceipt");
+    assert_eq!(parsed_receipt.id, msg_id);
+    assert_eq!(parsed_receipt.status, MessageStatus::Queued);
+    assert_eq!(
+        parsed_receipt.links.self_link,
+        format!("/v1/messages/{msg_id}")
+    );
+    assert_eq!(
+        parsed_receipt.links.cancel,
+        format!("/v1/messages/{msg_id}/cancel")
+    );
+
+    let mocks = upgrade_rehearsal::OutboundMocks::start().await;
+    mocks.mount_messaging_uncertain_submit(&app_id).await;
+    let http = reqwest::Client::new();
+    let synthetic_key = "rehearsal-synthetic-submit-key";
+    let submit_response = http
+        .post(format!("{}/v1/messages", mocks.messaging.uri()))
+        .header("idempotency-key", synthetic_key)
+        .json(&submit_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(submit_response.status(), 500);
+    let captured_key = mocks.capture_single_uncertain_submit(&app_id).await;
+    assert_eq!(captured_key, synthetic_key);
+    mocks
+        .assert_messaging_request_counts(1, 0, "after single uncertain submit")
+        .await;
+
+    mocks
+        .mount_messaging_confirmed_receipt(&captured_key, &app_id, &msg_id)
+        .await;
+    let receipt_response = http
+        .post(format!("{}/v1/messages/receipt", mocks.messaging.uri()))
+        .header("idempotency-key", &captured_key)
+        .json(&submit_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(receipt_response.status(), 200);
+    let answered_receipt: MessageReceipt = receipt_response.json().await.unwrap();
+    assert_eq!(answered_receipt, parsed_receipt);
+    mocks.messaging.verify().await;
+    mocks
+        .assert_messaging_request_counts(1, 1, "after single confirmed receipt lookup")
+        .await;
+    mocks.stop().await;
+
+    // Multi-run heldRuns and definition-refused audit assertions.
+    let run_a = Uuid::new_v4();
+    let run_b = Uuid::new_v4();
+    let advice = "The run is held and nothing will run for it. Only a release that accepts that definition can end the run. See https://docs.registrystack.org/operate/coordinator/#apply-and-start";
+    let reported = vec![
+        json!({
+            "runId": run_b,
+            "workflow": DELAYED,
+            "workflowRevision": "rev-v3",
+            "reason": "definition-refused",
+            "findingCode": "definition.abi",
+            "advice": advice,
+        }),
+        json!({
+            "runId": run_a,
+            "workflow": DELAYED,
+            "workflowRevision": "rev-v3",
+            "reason": "definition-refused",
+            "findingCode": "definition.abi",
+            "advice": advice,
+        }),
+    ];
+    assert_held_runs_reported(
+        &reported,
+        &[
+            (run_a, "rev-v3", "definition.abi"),
+            (run_b, "rev-v3", "definition.abi"),
+        ],
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let audit_path = dir.path().join("audit.jsonl");
+    let entries = [
+        json!({"phase":"request","correlation":"c1","record":{"action":"definition-refused","findingCode":"definition.abi"}}),
+        json!({"phase":"response","correlation":"c1","record":{"action":"definition-refused","outcome":"held"}}),
+        json!({"phase":"request","correlation":"c2","record":{"action":"definition-refused","findingCode":"definition.abi"}}),
+        json!({"phase":"response","correlation":"c2","record":{"action":"definition-refused","outcome":"held"}}),
+    ];
+    let body = entries
+        .iter()
+        .map(|entry| entry.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&audit_path, format!("{body}\n")).unwrap();
+    assert_definition_refused_audit_for(&audit_path, &[run_a, run_b], "definition.abi");
+
+    let leaked_path = dir.path().join("audit-leaked.jsonl");
+    fs::write(
+        &leaked_path,
+        format!(
+            "{}\n{}\n",
+            json!({"phase":"request","correlation":"c1","record":{"action":"definition-refused","findingCode":"definition.abi","leaked":run_a}}),
+            json!({"phase":"response","correlation":"c1","record":{"action":"definition-refused","outcome":"held"}}),
+        ),
+    )
+    .unwrap();
+    let leaked_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_definition_refused_audit_for(&leaked_path, &[run_a], "definition.abi");
+    }));
+    assert!(
+        leaked_panic.is_err(),
+        "leaked run id in definition-refused audit must fail"
+    );
+}
+
+#[tokio::test]
+async fn rehearsal_v059_retention_dry_run_refusal_contract_and_redaction() {
+    use std::io::Write;
+    use wiremock::{
+        matchers::{body_json, header, method, path},
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+    };
+
+    struct AuditReply {
+        audit_path: std::path::PathBuf,
+        lines: Vec<Value>,
+        template: ResponseTemplate,
+    }
+    impl Respond for AuditReply {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            if !self.lines.is_empty() {
+                let mut f = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.audit_path)
+                    .unwrap();
+                for line in &self.lines {
+                    writeln!(f, "{line}").unwrap();
+                }
+            }
+            self.template.clone()
+        }
+    }
+    async fn mount(
+        server: &MockServer,
+        audit_path: &std::path::Path,
+        auth: &str,
+        body: Value,
+        template: ResponseTemplate,
+        lines: Vec<Value>,
+    ) {
+        Mock::given(method("POST"))
+            .and(path("/v1/retention"))
+            .and(header("authorization", auth))
+            .and(body_json(body))
+            .respond_with(AuditReply {
+                audit_path: audit_path.to_path_buf(),
+                lines,
+                template,
+            })
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    let cutoff = chrono::DateTime::parse_from_rfc3339("2026-07-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let cutoff_str = cutoff.to_rfc3339();
+    let dry_body = json!({"before": cutoff_str, "limit": 100, "dryRun": true});
+    let ctrl_body = json!({"before": cutoff_str, "limit": 100});
+    let http = reqwest::Client::new();
+    let tok = "SYNTHETIC_TOKEN_SECRET_DO_NOT_PRINT";
+    let body_sec = "SYNTHETIC_BODY_SECRET_DO_NOT_PRINT";
+    let auth = format!("Bearer {tok}");
+    let prob = |body: Value| {
+        ResponseTemplate::new(400).set_body_raw(
+            serde_json::to_vec(&body).unwrap(),
+            "application/problem+json",
+        )
+    };
+    let ok_refusal = || prob(json!({"status": 400, "code": "request.invalid"}));
+    let ok_zero = || ResponseTemplate::new(200).set_body_json(json!({"erased": 0}));
+
+    // Shared reader allows only an absent pre-start file and fails on directories or bad JSON.
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        audit_entries_for_action(&dir.path().join("absent.jsonl"), "definition-refused", true)
+            .unwrap()
+            .is_empty()
+    );
+    let def_err = audit_entries_for_action(dir.path(), "definition-refused", true).unwrap_err();
+    assert!(def_err.contains("failed to read definition-refused audit file"));
+    let bad_path = dir.path().join("bad.jsonl");
+    fs::write(&bad_path, format!("not-json-{body_sec}\n")).unwrap();
+    let bad_err = audit_entries_for_action(&bad_path, "retention", true).unwrap_err();
+    assert!(bad_err.contains("retention audit file contained invalid JSON"));
+    assert!(!bad_err.contains(body_sec));
+
+    // Directory at audit_path fails before sending any HTTP request.
+    let untouched = MockServer::start().await;
+    let dir_err = upgrade_rehearsal::verify_v059_retention_dry_run_refusal(
+        &http,
+        &untouched.uri(),
+        tok,
+        cutoff,
+        100,
+        dir.path(),
+    )
+    .await
+    .unwrap_err();
+    assert!(dir_err.contains("failed to read retention audit file"));
+    assert!(!dir_err.contains(tok));
+    assert!(untouched.received_requests().await.unwrap().is_empty());
+
+    // Positive contract + negative refusal and redaction cases.
+    let audit_ok = vec![
+        json!({"phase": "request", "correlation": "c1", "record": {"action": "retention"}}),
+        json!({"phase": "response", "correlation": "c1", "record": {"action": "retention", "outcome": "accepted"}}),
+    ];
+    let audit_mismatch = vec![
+        json!({"phase": "request", "correlation": "c1", "record": {"action": "retention"}}),
+        json!({"phase": "response", "correlation": "c2", "record": {"action": "retention", "outcome": "accepted"}}),
+    ];
+    let cases = [
+        (None, (ok_refusal(), vec![]), Some((ok_zero(), audit_ok)), None),
+        (
+            None,
+            (ok_refusal(), vec![json!({"phase": "request", "correlation": "c", "record": {"action": "retention", "detail": body_sec}})]),
+            None,
+            Some("dryRun refusal wrote retention audit"),
+        ),
+        (
+            None,
+            (ResponseTemplate::new(200).set_body_json(json!({"erased": 0, "leaked": body_sec})), vec![]),
+            None,
+            Some("dryRun refusal expected HTTP 400, got 200"),
+        ),
+        (
+            None,
+            (ResponseTemplate::new(400).set_body_json(json!({"status": 400, "code": "request.invalid"})), vec![]),
+            None,
+            Some("dryRun refusal expected application/problem+json"),
+        ),
+        (
+            None,
+            (prob(json!({"status": 400, "code": body_sec, "detail": body_sec})), vec![]),
+            None,
+            Some("dryRun refusal expected code request.invalid"),
+        ),
+        (
+            None,
+            (ResponseTemplate::new(400).set_body_raw(body_sec.as_bytes().to_vec(), "application/problem+json"), vec![]),
+            None,
+            Some("dryRun refusal body was not valid JSON"),
+        ),
+        (
+            None,
+            (ok_refusal(), vec![]),
+            Some((ResponseTemplate::new(200).set_body_json(json!({"erased": 1, "leaked": body_sec})), vec![])),
+            Some("retention control on empty state expected exact"),
+        ),
+        (
+            None,
+            (ok_refusal(), vec![]),
+            Some((ok_zero(), vec![])),
+            Some("failed to read retention audit file (io kind=NotFound)"),
+        ),
+        (
+            Some("{\"phase\":\"request\",\"correlation\":\"x\",\"record\":{\"action\":\"status\"}}\n"),
+            (ok_refusal(), vec![]),
+            Some((ok_zero(), vec![])),
+            Some("retention control expected 2 retention audit entries, got 0"),
+        ),
+        (
+            None,
+            (ok_refusal(), vec![]),
+            Some((ok_zero(), audit_mismatch)),
+            Some("retention control audit pair did not record accepted request/response with shared correlation"),
+        ),
+    ];
+
+    for (seed, (dry_tpl, dry_lines), ctrl, expected_err) in cases {
+        let case_dir = tempfile::tempdir().unwrap();
+        let audit_path = case_dir.path().join("audit.jsonl");
+        if let Some(seed) = seed {
+            fs::write(&audit_path, seed).unwrap();
+        }
+        let server = MockServer::start().await;
+        mount(
+            &server,
+            &audit_path,
+            &auth,
+            dry_body.clone(),
+            dry_tpl,
+            dry_lines,
+        )
+        .await;
+        if let Some((ctrl_tpl, ctrl_lines)) = ctrl {
+            mount(
+                &server,
+                &audit_path,
+                &auth,
+                ctrl_body.clone(),
+                ctrl_tpl,
+                ctrl_lines,
+            )
+            .await;
+        }
+        let result = upgrade_rehearsal::verify_v059_retention_dry_run_refusal(
+            &http,
+            &server.uri(),
+            tok,
+            cutoff,
+            100,
+            &audit_path,
+        )
+        .await;
+        match expected_err {
+            None => result.expect("exact v0.59.0 refusal plus empty-state control must succeed"),
+            Some(needle) => {
+                let err = result.expect_err("malformed refusal or audit mismatch must fail");
+                assert!(err.contains(needle), "expected {needle:?}, got {err:?}");
+                assert!(!err.contains(tok) && !err.contains(body_sec));
+            }
+        }
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn rehearsal_cli_retention_compatibility_contract_and_redaction() {
+    use std::io::Write;
+    use upgrade_rehearsal::{
+        CoordinatorBinaries, RetainCliOutput, RetainCliTarget, RetainExpectation,
+        RetentionAuditCounts,
+    };
+    use wiremock::{
+        matchers::{body_json, header, method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    fn append_audit(path: &std::path::Path, lines: &[Value]) {
+        if lines.is_empty() {
+            return;
+        }
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        for line in lines {
+            writeln!(file, "{line}").unwrap();
+        }
+    }
+    fn pair(action: &str, corr: &str) -> Vec<Value> {
+        vec![
+            json!({"phase": "request", "correlation": corr, "record": {"action": action}}),
+            json!({"phase": "response", "correlation": corr, "record": {"action": action, "outcome": "accepted"}}),
+        ]
+    }
+    async fn mount_cli_case(
+        audit_path: &std::path::Path,
+        auth: &str,
+        dry_body: &Value,
+        apply_body: &Value,
+        first: (ResponseTemplate, Vec<Value>),
+        apply: Option<(ResponseTemplate, Vec<Value>)>,
+    ) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/doctor"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1 + u64::from(apply.is_some()))
+            .mount(&server)
+            .await;
+        for (body, (template, lines)) in [(dry_body, first)]
+            .into_iter()
+            .chain(apply.map(|step| (apply_body, step)))
+        {
+            let audit_path = audit_path.to_path_buf();
+            Mock::given(method("POST"))
+                .and(path("/v1/retention"))
+                .and(header("authorization", auth))
+                .and(body_json(body.clone()))
+                .respond_with(move |_: &wiremock::Request| {
+                    append_audit(&audit_path, &lines);
+                    template.clone()
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        server
+    }
+    fn assert_redacted_err(err: &str, needle: &str, secrets: &[&str]) {
+        for secret in secrets {
+            assert!(!err.contains(secret), "error leaked sensitive value");
+        }
+        assert!(err.contains(needle), "expected error containing {needle:?}");
+    }
+
+    let cutoff = chrono::DateTime::parse_from_rfc3339("2026-07-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let dry_body = json!({"before": cutoff, "limit": 100, "dryRun": true});
+    let apply_body = json!({"before": cutoff, "limit": 100});
+    let current = CoordinatorBinaries::current();
+    // Valid compact JWT structure for --token-file validation in coordinatorctl.
+    let tok = "e30.e30.SYNTHETIC_TOKEN_SECRET_0";
+    let body_sec = "SYNTHETIC_BODY_SECRET_DO_NOT_PRINT";
+    let cli_sec = "SYNTHETIC_CLI_SECRET_DO_NOT_PRINT";
+    let secrets = [tok, body_sec, cli_sec];
+    let auth = format!("Bearer {tok}");
+    let tok_dir = tempfile::tempdir().unwrap();
+    let token_path = tok_dir.path().join("operator-token");
+    private(&token_path, tok.as_bytes());
+
+    let prob = |code: &str| {
+        ResponseTemplate::new(400).set_body_raw(
+            serde_json::to_vec(&json!({
+                "status": 400, "code": code, "detail": body_sec, "suggestedAction": body_sec
+            }))
+            .unwrap(),
+            "application/problem+json",
+        )
+    };
+    let inv = || prob("request.invalid");
+    let erased = |n: u64| ResponseTemplate::new(200).set_body_json(json!({"erased": n}));
+    let preview =
+        |n: u64| ResponseTemplate::new(200).set_body_json(json!({"dryRun": true, "eligible": n}));
+    let req_line = |action: &str| {
+        vec![
+            json!({"phase": "request", "correlation": "c1", "record": {"action": action, "detail": body_sec}}),
+        ]
+    };
+    let bad_pair = || {
+        vec![
+            json!({"phase": "request", "correlation": "c1", "record": {"action": "retention"}}),
+            json!({"phase": "response", "correlation": "c2", "record": {"action": "retention", "outcome": "accepted"}}),
+        ]
+    };
+
+    // Directory at audit_path fails before invoking any CLI or HTTP request.
+    let untouched = MockServer::start().await;
+    let untouched_uri = untouched.uri();
+    let bad_target = RetainCliTarget {
+        origin: &untouched_uri,
+        token_file: &token_path,
+        before: cutoff,
+        limit: 100,
+        audit_path: tok_dir.path(),
+    };
+    for err in [
+        upgrade_rehearsal::verify_v059_server_cli_retention_compatibility(&current, bad_target)
+            .await
+            .unwrap_err(),
+        upgrade_rehearsal::verify_current_server_cli_retention_compatibility(
+            &current, &current, bad_target,
+        )
+        .await
+        .unwrap_err(),
+    ] {
+        assert_redacted_err(&err, "failed to read retention audit file", &secrets);
+    }
+    assert!(untouched.received_requests().await.unwrap().is_empty());
+
+    // CLI argument assembly keeps --apply off preview and v0.59.0 CLI steps.
+    let apply_flag = std::ffi::OsString::from("--apply");
+    assert!(!bad_target.cli_args(false).contains(&apply_flag));
+    assert!(bad_target.cli_args(true).contains(&apply_flag));
+    for (exp, expect_apply) in [
+        (RetainExpectation::OlderServerRefusal, false),
+        (RetainExpectation::V059ErasedZero, false),
+        (RetainExpectation::PreviewZero, false),
+        (RetainExpectation::AppliedZero, true),
+    ] {
+        assert_eq!(exp.apply(), expect_apply);
+    }
+
+    // Pure fixture result checks for wrong older-server advice and simulated
+    // v0.59.0 CLI outputs (no generated shell scripts).
+    let v059_ok = json!({"ok": true, "command": "retain", "status": "completed", "kind": "CoordinatorCtlReport", "diagnostics": [], "erased": 0}).to_string();
+    let v059_applied = json!({"ok": true, "command": "retain", "status": "completed", "kind": "CoordinatorCtlReport", "diagnostics": [], "applied": true, "erased": 0}).to_string();
+    let wrong_advice = json!({
+        "ok": false, "command": "retain", "status": "domain-refusal", "kind": "CoordinatorCtlReport",
+        "diagnostics": [{"code": "coordinator.command.service-refused", "message": "the Coordinator service refused the retention preview request (request.invalid)", "suggestedAction": cli_sec}]
+    })
+    .to_string();
+    for (exp, exit, out, err_out, lines, needle) in [
+        (
+            RetainExpectation::OlderServerRefusal,
+            1,
+            wrong_advice.as_str(),
+            "",
+            vec![],
+            "expected verbatim older-server retention preview advice",
+        ),
+        (
+            RetainExpectation::V059ErasedZero,
+            1,
+            cli_sec,
+            cli_sec,
+            vec![],
+            "expected exit 0",
+        ),
+        (
+            RetainExpectation::V059ErasedZero,
+            0,
+            v059_ok.as_str(),
+            cli_sec,
+            pair("retention", "v059-c1"),
+            "expected empty stderr in json mode",
+        ),
+        (
+            RetainExpectation::V059ErasedZero,
+            0,
+            cli_sec,
+            "",
+            pair("retention", "v059-c1"),
+            "coordinatorctl did not emit valid JSON",
+        ),
+        (
+            RetainExpectation::V059ErasedZero,
+            0,
+            v059_applied.as_str(),
+            "",
+            pair("retention", "v059-c1"),
+            "expected old erase report",
+        ),
+        (
+            RetainExpectation::V059ErasedZero,
+            0,
+            v059_ok.as_str(),
+            "",
+            pair("retention-preview", "v059-c1"),
+            "expected 2 retention audit entries, got 0",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = dir.path().join("audit.jsonl");
+        let mut counts = RetentionAuditCounts::read(&audit).unwrap();
+        append_audit(&audit, &lines);
+        let output = RetainCliOutput {
+            exit_code: Some(exit),
+            stdout: out.as_bytes().to_vec(),
+            stderr: err_out.as_bytes().to_vec(),
+        };
+        let err = upgrade_rehearsal::verify_retain_step_result(
+            &output,
+            &audit,
+            &mut counts,
+            exp,
+            "simulated CLI step",
+        )
+        .expect_err("simulated contract mismatch must fail");
+        assert_redacted_err(&err, needle, &secrets);
+    }
+
+    // Real current coordinatorctl against mocked v0.59.0 server (false) and
+    // mocked current server after a verified simulated v0.59.0 CLI step (true).
+    let current_steps = [
+        (&current, RetainExpectation::PreviewZero),
+        (&current, RetainExpectation::AppliedZero),
+    ];
+    let http_cases = [
+        (
+            false,
+            (inv(), vec![]),
+            Some((erased(0), pair("retention", "c1"))),
+            None,
+        ),
+        (
+            false,
+            (inv(), req_line("retention")),
+            None,
+            Some("wrote retention audit"),
+        ),
+        (
+            false,
+            (inv(), req_line("retention-preview")),
+            None,
+            Some("wrote retention-preview audit"),
+        ),
+        (false, (preview(0), vec![]), None, Some("expected exit 1")),
+        (
+            false,
+            (prob("request.retention-invalid"), vec![]),
+            None,
+            Some("expected request.invalid diagnostic"),
+        ),
+        (
+            false,
+            (inv(), vec![]),
+            Some((erased(1), vec![])),
+            Some("expected applied=true and erased=0"),
+        ),
+        (
+            false,
+            (inv(), vec![]),
+            Some((erased(0), vec![])),
+            Some("failed to read retention audit file"),
+        ),
+        (
+            false,
+            (inv(), vec![]),
+            Some((erased(0), bad_pair())),
+            Some("audit pair did not record accepted request/response with shared correlation"),
+        ),
+        (
+            false,
+            (inv(), vec![]),
+            Some((
+                erased(0),
+                [pair("retention", "c1"), pair("retention-preview", "c2")].concat(),
+            )),
+            Some("wrote unexpected retention-preview audit"),
+        ),
+        (
+            true,
+            (preview(0), pair("retention-preview", "cur-p1")),
+            Some((erased(0), pair("retention", "cur-a1"))),
+            None,
+        ),
+        (
+            true,
+            (preview(0), pair("retention", "cur-wrong")),
+            None,
+            Some("expected 2 retention-preview audit entries, got 0"),
+        ),
+        (
+            true,
+            (preview(1), pair("retention-preview", "cur-p1")),
+            None,
+            Some("expected applied=false, dryRun=true, eligible=0"),
+        ),
+        (
+            true,
+            (preview(0), pair("retention-preview", "cur-p1")),
+            Some((erased(0), pair("retention-preview", "cur-wrong"))),
+            Some("expected 4 retention audit entries, got 2"),
+        ),
+        (
+            true,
+            (preview(0), pair("retention-preview", "cur-p1")),
+            Some((erased(1), pair("retention", "cur-a1"))),
+            Some("expected applied=true and erased=0"),
+        ),
+    ];
+    for (on_current_server, first, apply_step, expected_err) in http_cases {
+        let dir = tempfile::tempdir().unwrap();
+        let audit_path = dir.path().join("audit.jsonl");
+        let server = mount_cli_case(
+            &audit_path,
+            &auth,
+            &dry_body,
+            &apply_body,
+            first,
+            apply_step,
+        )
+        .await;
+        let origin = server.uri();
+        let target = RetainCliTarget {
+            origin: &origin,
+            token_file: &token_path,
+            before: cutoff,
+            limit: 100,
+            audit_path: &audit_path,
+        };
+        let result = if on_current_server {
+            let mut counts = RetentionAuditCounts::read(&audit_path).unwrap();
+            append_audit(&audit_path, &pair("retention", "v059-c1"));
+            let v059_output = RetainCliOutput {
+                exit_code: Some(0),
+                stdout: v059_ok.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            };
+            upgrade_rehearsal::verify_retain_step_result(
+                &v059_output,
+                &audit_path,
+                &mut counts,
+                RetainExpectation::V059ErasedZero,
+                "v0.59.0 CLI retain against current server",
+            )
+            .expect("valid v0.59.0 CLI retention step must succeed");
+            upgrade_rehearsal::verify_retain_cli_steps(
+                &current_steps,
+                target,
+                "current server",
+                &mut counts,
+            )
+            .await
+        } else {
+            upgrade_rehearsal::verify_v059_server_cli_retention_compatibility(&current, target)
+                .await
+        };
+        match expected_err {
+            None => {
+                result.expect("exact CLI retention compatibility must succeed");
+                if on_current_server {
+                    upgrade_rehearsal::assert_retention_audit_totals(
+                        &audit_path,
+                        4,
+                        2,
+                        "current-server CLI positive case",
+                    );
+                }
+            }
+            Some(needle) => assert_redacted_err(
+                &result.expect_err("contract mismatch must fail"),
+                needle,
+                &secrets,
+            ),
+        }
+        server.verify().await;
+    }
+}
+
+/// Real two-binary upgrade rehearsal between v0.59.0 (interpreter ABI v3) and
+/// the current Coordinator binaries (interpreter ABI v4): before any run on
+/// v0.59.0, verifies `POST /v1/retention` with `dryRun: true` refuses
+/// `400 request.invalid` before `retain_terminal` alongside a safe empty-state
+/// control, current `coordinatorctl retain` default preview refuses (exit 1,
+/// exact older-server advice, zero erase audit), and explicit `--apply`
+/// succeeds (`erased: 0`, `applied: true`); holds both a waiting v3 run and an
+/// uncertain v3 SubmitMessage run under `definition.abi` and, before any
+/// terminal run is created on the current server, verifies v0.59.0 CLI old
+/// erase semantics, current CLI default preview (`retention-preview` audit),
+/// and current CLI `--apply` (`retention` audit) with zero eligible runs, zero
+/// payload erasures, and untouched retained runs; then completes and waits on
+/// fresh v4 runs, exercises real v0.59.0 package/runtime refusal, v3
+/// re-activation, and `--recovery-only` settlement (direct cancel for the
+/// waiting v3 run, and cancel then confirmed original-command receipt
+/// reconciliation into `cancelled-after-effect` for the uncertain SubmitMessage
+/// run with zero redelivery) while keeping the waiting v4 run untouched, then
+/// reapplies v4 and verifies clean serving and retained state.
+#[tokio::test]
+#[ignore = "requires COORDINATOR_V059_BIN_DIR with built v0.59.0 coordinator and coordinatorctl binaries and COORDINATOR_TEST_DATABASE_URL"]
+async fn v059_to_current_real_binaries_hold_retained_v3_run_while_fresh_v4_completes() {
+    upgrade_rehearsal::run_v059_to_current_real_binaries_rehearsal().await;
 }
 
 /// Only a definite definition refusal holds a run. A retained snapshot that
@@ -6671,6 +7929,10 @@ async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary()
         (
             "/v1/retention",
             json!({"before": Utc::now().to_rfc3339(), "limit": 10}),
+        ),
+        (
+            "/v1/retention",
+            json!({"before": Utc::now().to_rfc3339(), "limit": 10, "dryRun": true}),
         ),
     ];
 
@@ -7074,6 +8336,394 @@ async fn operator_reason_validation_returns_value_free_pointer_problems() {
     assert!(cancel_request["record"].get("reasonRef").is_none());
 
     server.abort();
+    drop(migration);
+    f.stop().await;
+}
+
+struct HttpJsonResponse {
+    status: u16,
+    cache_control: Option<String>,
+    content_type: Option<String>,
+    body: Value,
+}
+
+impl HttpJsonResponse {
+    async fn send(request: reqwest::RequestBuilder, case: &str) -> Self {
+        let response = request
+            .send()
+            .await
+            .unwrap_or_else(|_| panic!("{case}: HTTP request failed"));
+        let status = response.status().as_u16();
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned)
+        };
+        let (cache_control, content_type) = (header("cache-control"), header("content-type"));
+        let bytes = response
+            .bytes()
+            .await
+            .unwrap_or_else(|_| panic!("{case}: failed to read HTTP response body"));
+        let body: Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| panic!("{case}: HTTP response body was not valid JSON"));
+        Self {
+            status,
+            cache_control,
+            content_type,
+            body,
+        }
+    }
+
+    fn assert_problem(&self, status: u16, code: &str, case: &str) {
+        assert!(
+            self.status == status,
+            "{case}: expected HTTP {status}, got {}",
+            self.status
+        );
+        assert!(
+            self.cache_control.as_deref() == Some("no-store")
+                && self.content_type.as_deref() == Some("application/problem+json")
+                && self.body["code"] == code,
+            "{case}: expected no-store application/problem+json with code {code}"
+        );
+    }
+
+    fn assert_ok_json(&self, expected: &Value, message: &str, case: &str) {
+        assert!(
+            self.status == 200,
+            "{case}: expected HTTP 200, got {}",
+            self.status
+        );
+        assert!(
+            self.cache_control.as_deref() == Some("no-store"),
+            "{case}: expected Cache-Control no-store"
+        );
+        assert!(self.body == *expected, "{case}: {message}");
+    }
+}
+
+async fn post_retention(
+    http: &reqwest::Client,
+    origin: &str,
+    credential: Option<&str>,
+    raw_body: &str,
+    case: &str,
+) -> HttpJsonResponse {
+    let mut request = http
+        .post(format!("{origin}/v1/retention"))
+        .header("content-type", "application/json")
+        .body(raw_body.to_owned());
+    if let Some(token) = credential {
+        request = request.bearer_auth(token);
+    }
+    HttpJsonResponse::send(request, case).await
+}
+
+async fn prepare_cancelled_delayed_run(
+    f: &TwoFlowFixture,
+    http: &reqwest::Client,
+    origin: &str,
+    producer: &str,
+    workflow_op: &str,
+    seq: usize,
+) -> (String, Uuid, String) {
+    let key = format!("retention-http-{seq}");
+    let input = json!({
+        "applicationId": "00000000-0000-4000-8000-000000000001",
+        "sendAfter": (Utc::now() + chrono::Duration::minutes(20)).to_rfc3339(),
+    });
+    let (status, body) = start_run(http, origin, producer, &key, DELAYED, input).await;
+    assert!(
+        status == 200,
+        "start run {key}: expected HTTP 200, got {status}"
+    );
+    let run_id = body["runId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("start run {key}: missing runId"))
+        .to_owned();
+    let run_uuid: Uuid = run_id
+        .parse()
+        .unwrap_or_else(|_| panic!("start run {key}: invalid runId UUID"));
+    let cancel = HttpJsonResponse::send(
+        http.post(format!("{origin}/v1/runs/{run_id}/cancel"))
+            .bearer_auth(workflow_op)
+            .json(&json!({
+                "reasonCode": "request-withdrawn",
+                "operatorReference": format!("RETENTION-HTTP-{seq}"),
+            })),
+        &format!("cancel run {key}"),
+    )
+    .await;
+    assert!(
+        cancel.status == 200 && cancel.body["state"] == "cancelled",
+        "cancel run {key}: expected HTTP 200 cancelled state (got {})",
+        cancel.status
+    );
+    let cutoff = database_clock::retention_cutoff(&f.admin)
+        .await
+        .to_rfc3339();
+    (run_id, run_uuid, cutoff)
+}
+
+async fn run_payload_erased(f: &TwoFlowFixture, run_id: Uuid, case: &str) -> bool {
+    f.admin
+        .query_one(
+            &format!(
+                "SELECT payload_erased_at IS NOT NULL FROM {}.runs WHERE run_id=$1",
+                f.namespace
+            ),
+            &[&run_id],
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{case}: failed to query payload_erased_at"))
+        .get(0)
+}
+
+async fn assert_run_inspect_erased(
+    http: &reqwest::Client,
+    origin: &str,
+    workflow_op: &str,
+    run_id: &str,
+    expected_erased: bool,
+    case: &str,
+) {
+    let inspect = HttpJsonResponse::send(
+        http.get(format!("{origin}/v1/runs/{run_id}/inspect"))
+            .bearer_auth(workflow_op),
+        case,
+    )
+    .await;
+    let reason = if expected_erased {
+        "payload-erased"
+    } else {
+        "cancelled"
+    };
+    assert!(
+        inspect.status == 200 && inspect.body["recovery"]["reason"] == reason,
+        "{case}: expected HTTP 200 inspect recovery.reason={reason} (got {})",
+        inspect.status
+    );
+}
+
+fn assert_retention_audit_counts(
+    audit_path: &std::path::Path,
+    expected_preview_pairs: usize,
+    expected_erase_pairs: usize,
+    case: &str,
+) {
+    for (action, expected_pairs) in [
+        ("retention-preview", expected_preview_pairs),
+        ("retention", expected_erase_pairs),
+    ] {
+        let entries = audit_entries_for_action(audit_path, action, true)
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert!(
+            entries.len() == expected_pairs * 2,
+            "{case}: expected {} {action} audit entries, got {}",
+            expected_pairs * 2,
+            entries.len()
+        );
+        for pair in entries.chunks_exact(2) {
+            let (req, resp) = (&pair[0], &pair[1]);
+            assert!(
+                req["schema"] == AUDIT_SCHEMA
+                    && resp["schema"] == AUDIT_SCHEMA
+                    && req["phase"] == "request"
+                    && resp["phase"] == "response"
+                    && req["correlation"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty() && resp["correlation"] == id)
+                    && resp["record"]["outcome"] == "accepted",
+                "{case}: {action} audit pair did not record accepted request/response with shared correlation"
+            );
+        }
+    }
+}
+
+/// Real HTTP `POST /v1/retention` enforces deployment recovery authorization
+/// before JSON parsing, rejects unknown/duplicate/non-boolean `dryRun` values
+/// (including `null`) with 400 `request.invalid` without erasing, answers
+/// exact `{"dryRun":true,"eligible":N}` on `dryRun: true` without erasing, and
+/// erases with exact `{"erased":N}` when `dryRun` is omitted or `false`.
+#[tokio::test]
+async fn retention_http_preview_erase_and_strict_dry_run_parsing() {
+    let mut f = TwoFlowFixture::start().await;
+    f.doc["deployment"]["operatorProfiles"] = json!(["operator", "deployment-operator"]);
+    f.doc["deployment"]["recoveryProfiles"] = json!(["deployment-operator"]);
+    f.workflow_profiles.insert(
+        DELAYED.to_owned(),
+        (
+            vec!["producer-a".to_owned()],
+            vec!["operator-a".to_owned(), "operator".to_owned()],
+            vec!["operator-a".to_owned()],
+        ),
+    );
+    let delayed = f.pin(&f.delayed_project, "retention-http-delayed");
+    let (_, runtime, workflows) = f.runtime("retention-http.yaml", json!([delayed]));
+    let migration = deployment::open_ctl(&runtime, true)
+        .await
+        .unwrap_or_else(|error| panic!("open_ctl failed: {}", error.code));
+    deployment::apply(&migration, &runtime, &workflows, &[])
+        .await
+        .unwrap_or_else(|error| panic!("deployment apply failed: {}", error.code));
+    let (origin, server) = serve_runtime(&runtime, &workflows).await;
+    let http = reqwest::Client::new();
+    let audit_path = f.root_path.join("audit.jsonl");
+
+    let producer_a = f.token("producer-a", "owner-a", "coordinator:start");
+    let read_only_op = f.token("operator", "operator", "coordinator:operate");
+    let workflow_op = f.token("operator-a", "operator-a", "coordinator:operate");
+    let deployment_op = f.token(
+        "deployment-operator",
+        "deployment-operator",
+        "coordinator:operate",
+    );
+    let op = Some(deployment_op.as_str());
+
+    let (run_1_id, run_1_uuid, cutoff_1_iso) =
+        prepare_cancelled_delayed_run(&f, &http, &origin, &producer_a, &workflow_op, 1).await;
+    assert!(
+        !run_payload_erased(&f, run_1_uuid, "run-1-initial").await,
+        "run-1-initial: terminal payload must start un-erased"
+    );
+
+    let body_with = |extra: &str| format!(r#"{{"before":"{cutoff_1_iso}","limit":100,{extra}}}"#);
+
+    // Unauthorized callers must be refused before JSON body parsing.
+    let unauth_payloads = [
+        ("valid-dry-run-true", body_with(r#""dryRun":true"#)),
+        ("malformed-json", "{".to_owned()),
+        ("unknown-field", body_with(r#""dryRun":true,"extra":true"#)),
+        (
+            "duplicate-dry-run",
+            body_with(r#""dryRun":true,"dryRun":false"#),
+        ),
+        ("null-dry-run", body_with(r#""dryRun":null"#)),
+        ("string-dry-run", body_with(r#""dryRun":"true""#)),
+    ];
+    for (role, credential) in [
+        ("unauthenticated", None),
+        ("requester", Some(producer_a.as_str())),
+        ("deployment-operator-only", Some(read_only_op.as_str())),
+        ("workflow-recovery-only", Some(workflow_op.as_str())),
+    ] {
+        let (status, code) = if credential.is_none() {
+            (401, "authentication.refused")
+        } else {
+            (403, "operation.not-authorized")
+        };
+        for (payload_case, raw_body) in &unauth_payloads {
+            let case = format!("unauth-{role}-{payload_case}");
+            post_retention(&http, &origin, credential, raw_body, &case)
+                .await
+                .assert_problem(status, code, &case);
+        }
+    }
+    assert!(
+        !run_payload_erased(&f, run_1_uuid, "after-unauth-refusals").await,
+        "after-unauth-refusals: unauthorized calls must never erase"
+    );
+    assert_retention_audit_counts(&audit_path, 0, 0, "after-unauth-refusals");
+
+    // Authorized malformed, unknown, duplicate, and non-boolean `dryRun`
+    // inputs (including `null`) return 400 `request.invalid` and never erase.
+    for (case, extra) in [
+        (
+            "unknown-field-with-dry-run",
+            r#""dryRun":true,"extra":true"#,
+        ),
+        (
+            "duplicate-dry-run-true-false",
+            r#""dryRun":true,"dryRun":false"#,
+        ),
+        (
+            "duplicate-dry-run-false-true",
+            r#""dryRun":false,"dryRun":true"#,
+        ),
+        ("nonbool-dry-run-null", r#""dryRun":null"#),
+        ("nonbool-dry-run-string-true", r#""dryRun":"true""#),
+        ("nonbool-dry-run-string-false", r#""dryRun":"false""#),
+        ("nonbool-dry-run-int-one", r#""dryRun":1"#),
+        ("nonbool-dry-run-int-zero", r#""dryRun":0"#),
+        ("nonbool-dry-run-object", r#""dryRun":{}"#),
+        ("nonbool-dry-run-array", r#""dryRun":[]"#),
+    ] {
+        let raw_body = body_with(extra);
+        post_retention(&http, &origin, op, &raw_body, case)
+            .await
+            .assert_problem(400, "request.invalid", case);
+        assert!(
+            !run_payload_erased(&f, run_1_uuid, case).await,
+            "{case}: rejected request must never erase"
+        );
+    }
+    assert_retention_audit_counts(&audit_path, 0, 0, "after-invalid-dry-run-cases");
+
+    // Authorized `dryRun: true` previews exact `{"dryRun":true,"eligible":1}`
+    // without erasing and audits `retention-preview`; both omitted `dryRun`
+    // and explicit `dryRun: false` erase with exact `{"erased":1}` and audit
+    // `retention`.
+    let expected_preview = json!({"dryRun": true, "eligible": 1});
+    let expected_erase = json!({"erased": 1});
+    let mut prepared = Some((run_1_id, run_1_uuid, cutoff_1_iso));
+    for (index, (label, dry_run_flag)) in [("omitted", None), ("explicit-false", Some(false))]
+        .into_iter()
+        .enumerate()
+    {
+        let seq = index + 1;
+        let (run_id, run_uuid, cutoff_iso) = match prepared.take() {
+            Some(run) => run,
+            None => {
+                prepare_cancelled_delayed_run(&f, &http, &origin, &producer_a, &workflow_op, seq)
+                    .await
+            }
+        };
+
+        let preview_case = format!("authorized-dry-run-preview-{label}");
+        let preview_body = json!({"before": cutoff_iso, "limit": 100, "dryRun": true}).to_string();
+        post_retention(&http, &origin, op, &preview_body, &preview_case)
+            .await
+            .assert_ok_json(
+                &expected_preview,
+                r#"expected exact preview object {"dryRun":true,"eligible":1}"#,
+                &preview_case,
+            );
+        assert!(
+            !run_payload_erased(&f, run_uuid, &preview_case).await,
+            "{preview_case}: dryRun preview must not erase payload"
+        );
+        assert_run_inspect_erased(&http, &origin, &workflow_op, &run_id, false, &preview_case)
+            .await;
+        assert_retention_audit_counts(&audit_path, seq, seq - 1, &preview_case);
+
+        let erase_case = format!("authorized-erase-{label}");
+        let erase_body = match dry_run_flag {
+            None => json!({"before": cutoff_iso, "limit": 100}),
+            Some(flag) => json!({"before": cutoff_iso, "limit": 100, "dryRun": flag}),
+        }
+        .to_string();
+        post_retention(&http, &origin, op, &erase_body, &erase_case)
+            .await
+            .assert_ok_json(
+                &expected_erase,
+                r#"expected exact erase object {"erased":1}"#,
+                &erase_case,
+            );
+        assert!(
+            run_payload_erased(&f, run_uuid, &erase_case).await,
+            "{erase_case}: erase must remove eligible payload"
+        );
+        assert_run_inspect_erased(&http, &origin, &workflow_op, &run_id, true, &erase_case).await;
+        assert_retention_audit_counts(&audit_path, seq, seq, &erase_case);
+    }
+
+    server.abort();
+    assert!(
+        server.await.is_err_and(|error| error.is_cancelled()),
+        "expected cancelled server task"
+    );
     drop(migration);
     f.stop().await;
 }

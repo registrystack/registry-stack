@@ -8,8 +8,8 @@ approval. It never accepts an email address in its input.
 From the repository root, check the project and its deterministic fixtures:
 
 ~~~sh
-coordinatorctl check --project products/coordinator/examples/reviewed-notice --explain
-coordinatorctl test --project products/coordinator/examples/reviewed-notice
+coordinatorctl check products/coordinator/examples/reviewed-notice --explain
+coordinatorctl test products/coordinator/examples/reviewed-notice
 ~~~
 
 ## Use packaged tools and clients

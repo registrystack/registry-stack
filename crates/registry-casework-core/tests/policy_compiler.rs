@@ -934,3 +934,281 @@ fn a_producer_that_does_not_read_asks_is_named_once_however_many_policies_ask() 
         .count();
     assert_eq!(named, 1);
 }
+
+const INBOX_CONTINUATION_FLOOR_REASON: &str = "rechecking a current continuation anchor uses one source read and the next current task needs another";
+
+#[test]
+fn inbox_budgets_enforce_continuation_floor_across_project_and_sealed_decoding() {
+    let empty_schemas = std::collections::BTreeMap::new();
+
+    // Omitted inbox uses the unchanged defaults.
+    let omitted = decode(project_value());
+    assert_eq!(omitted.inbox, InboxPolicy::default());
+    assert_eq!(omitted.inbox.default_page_size, 25);
+    assert_eq!(omitted.inbox.maximum_candidate_scan, 100);
+    assert_eq!(omitted.inbox.maximum_source_reads, 25);
+    assert_eq!(omitted.inbox.maximum_concurrent_source_reads, 4);
+    assert_eq!(omitted.inbox.page_deadline_milliseconds, 2_000);
+
+    // Floor 2 with a one-row page and upper edge 10000 succeed for both authored and sealed decoding.
+    for (page, scan, reads) in [(1, 2, 2), (100, 10_000, 10_000)] {
+        let mut authored = project_value();
+        authored["inbox"] = json!({
+            "defaultPageSize": page,
+            "maximumCandidateScan": scan,
+            "maximumSourceReads": reads,
+        });
+        let loaded = decode(authored.clone());
+        assert_eq!(loaded.inbox.default_page_size, page);
+        assert_eq!(loaded.inbox.maximum_candidate_scan, scan);
+        assert_eq!(loaded.inbox.maximum_source_reads, reads);
+
+        authored["apiVersion"] = json!(SEALED_V052_PROJECT_API_VERSION);
+        let sealed = CaseworkProject::read_sealed_with_schemas(
+            CASEWORK_PROJECT_FILE,
+            &serde_json::to_vec(&authored).unwrap(),
+            &empty_schemas,
+        )
+        .expect("valid inbox bounds read through sealed decoding")
+        .value;
+        assert_eq!(sealed.inbox, loaded.inbox);
+    }
+
+    // 0, 1, and 10001 are refused with config.out-of-range, standard bounds, location, and anchor reason.
+    for (field, pointer) in [
+        ("maximumSourceReads", "/inbox/maximumSourceReads"),
+        ("maximumCandidateScan", "/inbox/maximumCandidateScan"),
+    ] {
+        for invalid in [0_u64, 1, 10_001] {
+            let mut value = project_value();
+            value["inbox"] = json!({
+                "defaultPageSize": 1,
+                "maximumCandidateScan": 2,
+                "maximumSourceReads": 2,
+            });
+            value["inbox"][field] = json!(invalid);
+
+            let yaml = serde_norway::to_string(&value).unwrap();
+            let authored_report = CaseworkProject::read("casework.yaml", yaml.as_bytes())
+                .expect_err("authored decoding refuses out-of-range inbox budget");
+            let mut sealed_value = value.clone();
+            sealed_value["apiVersion"] = json!(SEALED_V052_PROJECT_API_VERSION);
+            let sealed_report = CaseworkProject::read_sealed_with_schemas(
+                "sealed/casework.yaml",
+                &serde_json::to_vec(&sealed_value).unwrap(),
+                &empty_schemas,
+            )
+            .expect_err("sealed decoding refuses out-of-range inbox budget");
+
+            for (expected_file, report) in [
+                ("casework.yaml", authored_report),
+                ("sealed/casework.yaml", sealed_report),
+            ] {
+                let diagnostic = report
+                    .diagnostics()
+                    .iter()
+                    .find(|item| item.path == pointer)
+                    .unwrap_or_else(|| panic!("{field}={invalid}: {report:?}"));
+                assert_eq!(diagnostic.code, "config.out-of-range");
+                assert!(
+                    diagnostic.message.contains("from 2 to 10000"),
+                    "{}",
+                    diagnostic.message
+                );
+                assert!(
+                    diagnostic.message.contains(INBOX_CONTINUATION_FLOOR_REASON),
+                    "{}",
+                    diagnostic.message
+                );
+                assert_eq!(
+                    diagnostic.suggested_action,
+                    "Write a whole number from 2 to 10000."
+                );
+                let source = diagnostic.source.as_ref().expect("source location kept");
+                assert_eq!(source.file, expected_file);
+                assert!(source.line.is_some() && source.column.is_some());
+            }
+        }
+    }
+
+    // Unrelated diagnostics and unrelated inbox fields keep standard messages without the anchor note.
+    let mut mixed_yaml = serde_norway::to_string(&project_value()).unwrap();
+    let base_lines = mixed_yaml.lines().count();
+    mixed_yaml.push_str("inbox:\n  extraBudget: 1\n  defaultPageSize: 1\n  maximumCandidateScan: 2\n  maximumSourceReads: 1\n");
+    let mixed_report = CaseworkProject::read("casework.yaml", mixed_yaml.as_bytes())
+        .expect_err("unknown key and out-of-range read budget are both reported");
+    let unknown = mixed_report
+        .diagnostics()
+        .iter()
+        .find(|item| item.code == "config.unknown-key" && item.path == "/inbox/extraBudget")
+        .expect("unknown key diagnostic preserved");
+    assert!(!unknown.message.contains(INBOX_CONTINUATION_FLOOR_REASON));
+    let out_of_range = mixed_report
+        .diagnostics()
+        .iter()
+        .find(|item| item.code == "config.out-of-range" && item.path == "/inbox/maximumSourceReads")
+        .expect("out-of-range diagnostic enriched");
+    assert!(out_of_range
+        .message
+        .contains(INBOX_CONTINUATION_FLOOR_REASON));
+    let source = out_of_range.source.as_ref().expect("exact YAML location");
+    assert_eq!(source.file, "casework.yaml");
+    assert_eq!(source.line, Some(base_lines + 5));
+    assert_eq!(source.column, Some(23));
+
+    let mut wrong_type = project_value();
+    wrong_type["inbox"] = json!({"maximumSourceReads": "1"});
+    let wrong_type_report =
+        CaseworkProject::read("casework.yaml", &serde_json::to_vec(&wrong_type).unwrap())
+            .expect_err("quoted integer is refused as config.expected-integer");
+    assert!(wrong_type_report.diagnostics().iter().any(|item| {
+        item.code == "config.expected-integer"
+            && item.path == "/inbox/maximumSourceReads"
+            && !item.message.contains(INBOX_CONTINUATION_FLOOR_REASON)
+    }));
+
+    for (field, invalid, pointer, expected_bounds) in [
+        (
+            "defaultPageSize",
+            0_u64,
+            "/inbox/defaultPageSize",
+            "from 1 to 100",
+        ),
+        (
+            "maximumConcurrentSourceReads",
+            0,
+            "/inbox/maximumConcurrentSourceReads",
+            "from 1 to 32",
+        ),
+        (
+            "pageDeadlineMilliseconds",
+            99,
+            "/inbox/pageDeadlineMilliseconds",
+            "from 100 to 30000",
+        ),
+    ] {
+        let mut unrelated = project_value();
+        unrelated["inbox"] = json!({ field: invalid });
+        let report =
+            CaseworkProject::read("casework.yaml", &serde_json::to_vec(&unrelated).unwrap())
+                .expect_err("unrelated out-of-range inbox field is refused");
+        let diagnostic = report
+            .diagnostics()
+            .iter()
+            .find(|item| item.path == pointer)
+            .unwrap_or_else(|| panic!("{field}={invalid}: {report:?}"));
+        assert_eq!(diagnostic.code, "config.out-of-range");
+        assert!(diagnostic.message.contains(expected_bounds));
+        assert!(!diagnostic.message.contains(INBOX_CONTINUATION_FLOOR_REASON));
+    }
+
+    // Cross-field checks remain enforced.
+    for (inbox, pointer, related_pointer) in [
+        (
+            json!({"defaultPageSize": 3, "maximumCandidateScan": 2, "maximumSourceReads": 2}),
+            "/inbox/maximumCandidateScan",
+            "/inbox/defaultPageSize",
+        ),
+        (
+            json!({"defaultPageSize": 1, "maximumCandidateScan": 2, "maximumSourceReads": 3}),
+            "/inbox/maximumSourceReads",
+            "/inbox/maximumCandidateScan",
+        ),
+        (
+            json!({"maximumCandidateScan": 2, "maximumSourceReads": 2}),
+            "/inbox/maximumCandidateScan",
+            "/inbox/defaultPageSize",
+        ),
+        (
+            json!({"defaultPageSize": 1, "maximumCandidateScan": 2}),
+            "/inbox/maximumSourceReads",
+            "/inbox/maximumCandidateScan",
+        ),
+    ] {
+        let mut coupled = project_value();
+        coupled["inbox"] = inbox;
+        let report = CaseworkProject::read("casework.yaml", &serde_json::to_vec(&coupled).unwrap())
+            .expect_err("inconsistent inbox bounds are refused");
+        let diagnostic = report
+            .diagnostics()
+            .iter()
+            .find(|item| item.code == "casework.inbox.inconsistent-bounds" && item.path == pointer)
+            .unwrap_or_else(|| panic!("expected inconsistent-bounds at {pointer}: {report:?}"));
+        assert!(diagnostic
+            .related
+            .iter()
+            .any(|note| note.path == related_pointer));
+    }
+}
+
+#[test]
+fn programmatic_inbox_check_enforces_continuation_and_coupled_bounds() {
+    let base = decode(project_value());
+
+    for (page, scan, reads) in [(1, 2, 2), (100, 10_000, 10_000)] {
+        let mut project = base.clone();
+        project.inbox.default_page_size = page;
+        project.inbox.maximum_candidate_scan = scan;
+        project.inbox.maximum_source_reads = reads;
+        assert_eq!(project.check(), Ok(()));
+    }
+
+    for invalid in [0, 1, 10_001] {
+        let scan_for_bad_reads = if invalid > 10_000 { 10_000 } else { 2 };
+        for (scan, reads, pointer) in [
+            (scan_for_bad_reads, invalid, "/inbox/maximumSourceReads"),
+            (invalid, 2, "/inbox/maximumCandidateScan"),
+        ] {
+            let mut project = base.clone();
+            project.inbox.default_page_size = 1;
+            project.inbox.maximum_candidate_scan = scan;
+            project.inbox.maximum_source_reads = reads;
+            let error = project
+                .check()
+                .expect_err("programmatic check refuses out-of-range inbox budget");
+            let finding = error
+                .findings()
+                .iter()
+                .find(|item| item.code == "casework.inbox.out-of-range" && item.pointer == pointer)
+                .unwrap_or_else(|| panic!("{pointer}={invalid}: {error:?}"));
+            assert!(finding.message.contains("from 2 to 10000"));
+            assert!(finding.message.contains(INBOX_CONTINUATION_FLOOR_REASON));
+        }
+    }
+
+    let mut unrelated = base.clone();
+    unrelated.inbox.default_page_size = 0;
+    unrelated.inbox.maximum_concurrent_source_reads = 0;
+    unrelated.inbox.page_deadline_milliseconds = 99;
+    let error = unrelated
+        .check()
+        .expect_err("programmatic check keeps unrelated inbox bounds");
+    for pointer in [
+        "/inbox/defaultPageSize",
+        "/inbox/maximumConcurrentSourceReads",
+        "/inbox/pageDeadlineMilliseconds",
+    ] {
+        let finding = error
+            .findings()
+            .iter()
+            .find(|item| item.code == "casework.inbox.out-of-range" && item.pointer == pointer)
+            .unwrap_or_else(|| panic!("missing finding at {pointer}: {error:?}"));
+        assert!(!finding.message.contains(INBOX_CONTINUATION_FLOOR_REASON));
+    }
+
+    let mut coupled = base.clone();
+    coupled.inbox.default_page_size = 3;
+    coupled.inbox.maximum_candidate_scan = 2;
+    coupled.inbox.maximum_source_reads = 3;
+    let error = coupled
+        .check()
+        .expect_err("programmatic check enforces coupled inbox bounds");
+    assert!(error.findings().iter().any(|item| {
+        item.code == "casework.inbox.inconsistent-bounds"
+            && item.pointer == "/inbox/maximumCandidateScan"
+    }));
+    assert!(error.findings().iter().any(|item| {
+        item.code == "casework.inbox.inconsistent-bounds"
+            && item.pointer == "/inbox/maximumSourceReads"
+    }));
+}

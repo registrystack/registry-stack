@@ -6130,6 +6130,813 @@ async fn retention_rejects_a_cutoff_after_database_transaction_time() {
     );
 }
 
+#[derive(Clone, Default)]
+struct RetentionAuditCapture(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for RetentionAuditCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|_| panic!("audit capture mutex poisoned"))
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl RetentionAuditCapture {
+    fn entries(&self) -> Vec<registry_platform_audit::StoredAuditEntry> {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(|_| panic!("audit capture mutex poisoned"));
+        let text = std::str::from_utf8(&bytes).unwrap_or_else(|_| panic!("audit output is utf-8"));
+        text.lines()
+            .map(|line| {
+                registry_coordinator::store::parse_audit_entry(line.as_bytes())
+                    .unwrap_or_else(|error| panic!("invalid audit entry: {}", error.code))
+            })
+            .collect()
+    }
+    fn clear(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|_| panic!("audit capture mutex poisoned"))
+            .clear();
+    }
+}
+
+fn store_ok<T>(result: registry_coordinator::Result<T>, context: &str) -> T {
+    result.unwrap_or_else(|error| panic!("{context} failed with code {}", error.code))
+}
+
+fn pg_ok<T>(result: std::result::Result<T, tokio_postgres::Error>, context: &str) -> T {
+    result.unwrap_or_else(|error| {
+        panic!(
+            "{context} failed (sqlstate {:?})",
+            error.code().map(tokio_postgres::error::SqlState::code)
+        )
+    })
+}
+
+async fn retention_pg_client(url: &str) -> tokio_postgres::Client {
+    let (client, connection) = pg_ok(
+        tokio_postgres::connect(url, tokio_postgres::NoTls).await,
+        "connect postgres",
+    );
+    tokio::spawn(async move {
+        pg_ok(connection.await, "postgres connection");
+    });
+    client
+}
+
+async fn sql_count(client: &tokio_postgres::Client, ns: &str, sql: &str, run: Option<Uuid>) -> i64 {
+    let sql = sql.replace("{schema}", ns);
+    let row = match run {
+        Some(id) => pg_ok(client.query_one(&sql, &[&id]).await, "count query"),
+        None => pg_ok(client.query_one(&sql, &[]).await, "count query"),
+    };
+    row.get(0)
+}
+
+async fn admit_run(
+    h: &Harness,
+    owner: &registry_coordinator::store::Actor,
+    key: &str,
+    due_now: bool,
+) -> Uuid {
+    let at = if due_now {
+        Utc::now() - Duration::seconds(1)
+    } else {
+        Utc::now() + Duration::minutes(10)
+    };
+    store_ok(
+        h.store
+            .admit_owned(&h.definition, input(at), owner, key, "binding-a")
+            .await,
+        "admit_owned",
+    )
+}
+
+async fn run_state(store: &Store, run: Uuid, owner: &registry_coordinator::store::Actor) -> String {
+    store_ok(store.status_owned(run, owner).await, "status_owned").state
+}
+
+async fn drain_worker(store: &Arc<Store>, outcomes: Vec<CallOutcome>, max_ticks: usize) {
+    let worker = Worker::new(store.clone(), Fake::new(outcomes));
+    for _ in 0..max_ticks {
+        if !store_ok(worker.tick().await, "worker tick") {
+            break;
+        }
+    }
+}
+
+async fn finish_admitted_run(h: &Harness) -> Uuid {
+    let run = h.admit().await;
+    drain_worker(&h.store, vec![], 5).await;
+    assert_eq!(
+        store_ok(h.store.status(run).await, "status").state,
+        "finished"
+    );
+    run
+}
+
+async fn preview_ok(
+    store: &Store,
+    before: chrono::DateTime<Utc>,
+    limit: u32,
+    operator: &registry_coordinator::store::Actor,
+) -> u64 {
+    store_ok(
+        store
+            .preview_terminal_retention(before, limit, operator)
+            .await,
+        "preview_terminal_retention",
+    )
+}
+
+async fn retain_ok(
+    store: &Store,
+    before: chrono::DateTime<Utc>,
+    limit: u32,
+    operator: &registry_coordinator::store::Actor,
+) -> u64 {
+    store_ok(
+        store.retain_terminal(before, limit, operator).await,
+        "retain_terminal",
+    )
+}
+
+async fn open_audited_store(h: &Harness, sink: impl std::io::Write + Send + 'static) -> Store {
+    use registry_coordinator::{protected_state::StateKeys, store::StoreSecurity};
+    use registry_platform_audit::{AuditProfile, AuditWriter};
+    use std::collections::BTreeMap;
+
+    store_ok(
+        Store::open(
+            &h.url,
+            &h.namespace,
+            StoreSecurity {
+                database_id: h.namespace.clone(),
+                keys: StateKeys::new(1, BTreeMap::from([(1, [0x11; 32])]), [0x22; 32]).unwrap(),
+                audit: AuditWriter::from_line_sink(
+                    Box::new(sink),
+                    registry_platform_config::Posture::Production,
+                ),
+                audit_profile: AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
+                    vec![0x33; 32],
+                ))
+                .unwrap(),
+            },
+            None,
+        )
+        .await,
+        "open audited store",
+    )
+}
+
+fn assert_retention_audit_pair(
+    entries: &[registry_platform_audit::StoredAuditEntry],
+    action: &str,
+    outcome: &str,
+) -> String {
+    assert_eq!(entries.len(), 2, "expected one request/response audit pair");
+    let [req, resp] = entries else {
+        unreachable!();
+    };
+    assert!(
+        req.schema == registry_coordinator::store::AUDIT_SCHEMA
+            && resp.schema == registry_coordinator::store::AUDIT_SCHEMA,
+        "audit pair must use current Coordinator audit schema"
+    );
+    assert!(
+        req.phase == registry_platform_audit::AuditPhase::Request
+            && resp.phase == registry_platform_audit::AuditPhase::Response,
+        "audit pair must record request then response"
+    );
+    assert!(
+        !req.correlation.is_empty() && req.correlation == resp.correlation,
+        "audit pair must share a non-empty correlation"
+    );
+    let req_rec = req.record.as_object().expect("request audit record object");
+    let resp_rec = resp
+        .record
+        .as_object()
+        .expect("response audit record object");
+    assert_eq!((req_rec.len(), resp_rec.len()), (3, 2));
+    assert!(
+        req_rec.get("action").and_then(Value::as_str) == Some(action)
+            && resp_rec.get("action").and_then(Value::as_str) == Some(action),
+        "audit pair must record action {action}"
+    );
+    assert!(
+        matches!(req_rec.get("runRef"), Some(Value::Null)),
+        "retention request audit must record null runRef"
+    );
+    assert!(
+        resp_rec.get("outcome").and_then(Value::as_str) == Some(outcome),
+        "audit response must record outcome {outcome}"
+    );
+    let actor_ref = req_rec
+        .get("actorRef")
+        .and_then(Value::as_str)
+        .expect("retention request audit must record string actorRef");
+    assert!(!actor_ref.is_empty(), "actorRef must be non-empty");
+    actor_ref.to_owned()
+}
+
+async fn assert_preview_then_retain(
+    store: &Store,
+    cutoff: chrono::DateTime<Utc>,
+    expected: u64,
+    operator: &registry_coordinator::store::Actor,
+) {
+    let expected_i64 = i64::try_from(expected).expect("expected count fits in i64");
+    assert_eq!(
+        store_ok(store.doctor().await, "doctor").terminal_payloads,
+        expected_i64
+    );
+    assert_eq!(preview_ok(store, cutoff, 100, operator).await, expected);
+    assert_eq!(
+        store_ok(store.doctor().await, "doctor").terminal_payloads,
+        expected_i64
+    );
+    assert_eq!(retain_ok(store, cutoff, 100, operator).await, expected);
+    assert_eq!(preview_ok(store, cutoff, 100, operator).await, 0);
+}
+
+#[tokio::test]
+async fn retention_preview_matches_cutoff_limit_and_leaves_payloads_intact() {
+    let h = harness().await;
+    let owner = actor("owner", false);
+    let operator = actor("operator", true);
+    let mut runs = Vec::new();
+    for key in ["preview-a", "preview-b", "preview-c"] {
+        runs.push(admit_run(&h, &owner, key, true).await);
+    }
+    drain_worker(&h.store, vec![], 30).await;
+    for &run in &runs {
+        assert_eq!(run_state(&h.store, run, &owner).await, "finished");
+    }
+
+    h.sql(&format!(
+        "UPDATE {{schema}}.runs SET completed_at=clock_timestamp()-interval '30 minutes' WHERE run_id='{0}';
+         UPDATE {{schema}}.runs SET completed_at=clock_timestamp()-interval '20 minutes' WHERE run_id='{1}';
+         UPDATE {{schema}}.runs SET completed_at=clock_timestamp()-interval '10 minutes' WHERE run_id='{2}';
+         INSERT INTO {{schema}}.completion_waits (run_id, step, wait_key, timeout_at)
+         VALUES ('{0}', 'message', 'synthetic-preview-wait', clock_timestamp());",
+        runs[0], runs[1], runs[2]
+    ))
+    .await;
+
+    let client = retention_pg_client(&h.url).await;
+    let cutoff_at_b: chrono::DateTime<Utc> = pg_ok(
+        client
+            .query_one(
+                &format!(
+                    "SELECT completed_at FROM {}.runs WHERE run_id=$1",
+                    h.namespace
+                ),
+                &[&runs[1]],
+            )
+            .await,
+        "query second run completed_at",
+    )
+    .get(0);
+    let cutoff_after_all = h.retention_cutoff().await;
+    let durable_before = h.durable_rows(runs[0]).await;
+    assert_eq!(
+        store_ok(h.store.doctor().await, "doctor").terminal_payloads,
+        3
+    );
+    assert!(
+        store_ok(h.store.status_owned(runs[0], &owner).await, "status_owned")
+            .output
+            .is_some()
+    );
+
+    // Strict `<` cutoff parity (exact equality at runs[1] and newer runs[2] stay out)
+    // plus uncapped, capped, and minimum-bound limit counts.
+    let mut capped_preview = 0;
+    for (case, cutoff, limit, expected) in [
+        ("strict-cutoff-at-second-run", cutoff_at_b, 100, 1),
+        ("uncapped-limit", cutoff_after_all, 100, 3),
+        ("capped-limit", cutoff_after_all, 2, 2),
+        ("minimum-limit", cutoff_after_all, 1, 1),
+    ] {
+        let count = preview_ok(&h.store, cutoff, limit, &operator).await;
+        assert_eq!(count, expected, "preview case {case}");
+        if case == "capped-limit" {
+            capped_preview = count;
+        }
+    }
+
+    // Preview must not erase run payloads, job commands, or completion waits.
+    assert!(
+        h.durable_rows(runs[0]).await == durable_before,
+        "retention preview must leave durable run and job rows unchanged"
+    );
+    assert_eq!(
+        store_ok(h.store.doctor().await, "doctor").terminal_payloads,
+        3
+    );
+    assert!(
+        store_ok(h.store.status_owned(runs[0], &owner).await, "status_owned")
+            .output
+            .is_some()
+    );
+    for (label, sql, run, expected) in [
+        (
+            "erased runs",
+            "SELECT count(*) FROM {schema}.runs WHERE payload_erased_at IS NOT NULL",
+            None,
+            0,
+        ),
+        (
+            "intact run payloads",
+            "SELECT count(*) FROM {schema}.runs WHERE snapshot IS NOT NULL AND input IS NOT NULL AND outputs IS NOT NULL AND terminal_output IS NOT NULL",
+            None,
+            3,
+        ),
+        (
+            "intact job command",
+            "SELECT count(*) FROM {schema}.jobs WHERE run_id=$1 AND step='message' AND command IS NOT NULL",
+            Some(runs[0]),
+            1,
+        ),
+        (
+            "intact completion waits",
+            "SELECT count(*) FROM {schema}.completion_waits WHERE run_id=$1",
+            Some(runs[0]),
+            1,
+        ),
+    ] {
+        assert_eq!(
+            sql_count(&client, &h.namespace, sql, run).await,
+            expected,
+            "{label}"
+        );
+    }
+
+    // Subsequent uncontended erase matches the capped preview count, then remaining count drops.
+    assert_eq!(
+        retain_ok(&h.store, cutoff_after_all, 2, &operator).await,
+        capped_preview
+    );
+    assert_eq!(
+        sql_count(
+            &client,
+            &h.namespace,
+            "SELECT count(*) FROM {schema}.completion_waits WHERE run_id=$1",
+            Some(runs[0]),
+        )
+        .await,
+        0
+    );
+    assert_preview_then_retain(&h.store, cutoff_after_all, 1, &operator).await;
+}
+
+#[tokio::test]
+async fn retention_preview_matches_terminal_eligibility_and_excluded_work() {
+    let h = harness().await;
+    let owner = actor("owner", false);
+    let operator = actor("operator", true);
+    let withdraw = attested_reason(CoordinatorReasonCode::RequestWithdrawn, "withdraw-run");
+
+    // Eligible: cancelled-after-effect settled through original receipt reconciliation.
+    let cancelled_after_effect = admit_run(&h, &owner, "elig-cancelled-after-effect", true).await;
+    let uncertain_worker = Worker::new(h.store.clone(), Fake::new(vec![uncertain()]));
+    reach_message(&uncertain_worker).await;
+    store_ok(uncertain_worker.tick().await, "uncertain worker tick");
+    store_ok(
+        h.store
+            .cancel_owned(cancelled_after_effect, &operator, &withdraw)
+            .await,
+        "cancel_owned after effect",
+    );
+    let reconciled = store_ok(
+        h.store
+            .reconcile_owned(
+                cancelled_after_effect,
+                "binding-a",
+                &operator,
+                &attested_reason(CoordinatorReasonCode::ResponseLost, "original-receipt"),
+                &ReceiptObservation,
+            )
+            .await,
+        "reconcile_owned",
+    );
+    assert_eq!(reconciled.run.state, "cancelled-after-effect");
+
+    // Eligible: ordinary cancelled run.
+    let cancelled = admit_run(&h, &owner, "elig-cancelled", false).await;
+    store_ok(
+        h.store.cancel_owned(cancelled, &operator, &withdraw).await,
+        "cancel_owned before dispatch",
+    );
+    assert_eq!(run_state(&h.store, cancelled, &owner).await, "cancelled");
+
+    // One eligible expired run plus five expired runs guarded by job or restore-review state.
+    let guarded_expired = [
+        ("uncertain", "UPDATE {schema}.jobs SET uncertain=true WHERE run_id=$1"),
+        (
+            "pending",
+            "UPDATE {schema}.jobs SET state='pending',next_attempt_at=clock_timestamp(),expired_at=NULL WHERE run_id=$1",
+        ),
+        (
+            "leased",
+            "UPDATE {schema}.jobs SET state='leased',attempt=1,next_attempt_at=NULL,attempt_started_at=clock_timestamp(),lease_expires_at=clock_timestamp()+interval '60 seconds',lease_token=gen_random_uuid(),expired_at=NULL WHERE run_id=$1",
+        ),
+        (
+            "unknown",
+            "UPDATE {schema}.jobs SET state='unknown',attempt=1,next_attempt_at=NULL,attempt_started_at=NULL,lease_expires_at=NULL,lease_token=NULL,expired_at=NULL WHERE run_id=$1",
+        ),
+        ("restore-review", "UPDATE {schema}.runs SET restore_review_required=true WHERE run_id=$1"),
+    ];
+    let eligible_expired = admit_run(&h, &owner, "elig-expired", true).await;
+    let mut excluded: Vec<(&str, Uuid)> = Vec::with_capacity(guarded_expired.len() + 1);
+    for (label, _) in guarded_expired {
+        let key = format!("excl-{label}");
+        excluded.push((label, admit_run(&h, &owner, &key, true).await));
+    }
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second' WHERE state='running'")
+        .await;
+    drain_worker(&h.store, vec![], 10).await;
+    for run in std::iter::once(eligible_expired).chain(excluded.iter().map(|(_, run)| *run)) {
+        assert_eq!(run_state(&h.store, run, &owner).await, "expired");
+    }
+
+    let client = retention_pg_client(&h.url).await;
+    for ((label, sql), (_, run)) in guarded_expired.iter().zip(excluded.iter()) {
+        pg_ok(
+            client
+                .execute(&sql.replace("{schema}", &h.namespace), &[run])
+                .await,
+            label,
+        );
+    }
+
+    // Excluded: live running work.
+    let live_running = admit_run(&h, &owner, "excl-running", false).await;
+    assert_eq!(run_state(&h.store, live_running, &owner).await, "running");
+    excluded.push(("running", live_running));
+
+    assert_preview_then_retain(&h.store, h.retention_cutoff().await, 3, &operator).await;
+    for (label, run) in excluded {
+        assert_eq!(
+            sql_count(
+                &client,
+                &h.namespace,
+                "SELECT count(*) FROM {schema}.runs WHERE run_id=$1 AND payload_erased_at IS NOT NULL",
+                Some(run),
+            )
+            .await,
+            0,
+            "excluded case {label} must remain unerased"
+        );
+    }
+
+    // Failed runs: delivered current step is eligible, while dead-lettered failure stays excluded.
+    let failed_h = invalid_following_wait("message", "42").await;
+    let failed_delivered = admit_run(&failed_h, &owner, "elig-failed-delivered", true).await;
+    let delivered_worker = Worker::new(failed_h.store.clone(), Fake::new(vec![]));
+    for _ in 0..2 {
+        assert!(store_ok(delivered_worker.tick().await, "delivered tick"));
+    }
+    assert_settled_mapping_failure(&failed_h, failed_delivered, "message").await;
+
+    let failed_dead_letter = admit_run(&failed_h, &owner, "excl-failed-dead-letter", true).await;
+    let dead_letter_worker = Worker::new(
+        failed_h.store.clone(),
+        Fake::new(vec![CallOutcome::Refused {
+            code: "synthetic-refusal".into(),
+        }]),
+    );
+    for _ in 0..2 {
+        assert!(store_ok(
+            dead_letter_worker.tick().await,
+            "dead-letter tick"
+        ));
+    }
+    let dead_letter = store_ok(
+        failed_h
+            .store
+            .inspect(failed_dead_letter, "binding-a")
+            .await,
+        "inspect dead-lettered run",
+    );
+    assert_eq!(dead_letter.run.state, "failed");
+    assert!(dead_letter.recovery.retry_allowed);
+
+    assert_preview_then_retain(
+        &failed_h.store,
+        failed_h.retention_cutoff().await,
+        1,
+        &operator,
+    )
+    .await;
+    assert!(
+        store_ok(
+            failed_h
+                .store
+                .inspect(failed_dead_letter, "binding-a")
+                .await,
+            "inspect dead-lettered run after retention",
+        )
+        .recovery
+        .retry_allowed
+    );
+}
+
+#[tokio::test]
+async fn retention_preview_enforces_operator_gate_input_bounds_and_distinct_audit() {
+    struct FailingAuditSink;
+    impl std::io::Write for FailingAuditSink {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("injected audit outage"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let h = harness().await;
+    let owner = actor("owner", false);
+    let operator = actor("operator", true);
+    let _run = finish_admitted_run(&h).await;
+
+    let capture = RetentionAuditCapture::default();
+    let audited = open_audited_store(&h, capture.clone()).await;
+    let failing = open_audited_store(&h, FailingAuditSink).await;
+    let cutoff = h.retention_cutoff().await;
+
+    // Operator gate matches retain_terminal and refuses before writing audit entries.
+    let denied = audited
+        .preview_terminal_retention(cutoff, 100, &owner)
+        .await
+        .expect_err("non-operator must be refused");
+    assert_eq!(denied.code, "access.denied");
+    assert_eq!(
+        denied.check,
+        Some(registry_platform_authcommon::FailedCheck::Operation)
+    );
+    assert!(
+        capture.entries().is_empty(),
+        "operator gate refuses before writing an audit entry"
+    );
+
+    // Invalid limits and future cutoffs fail with retention-invalid and audit under retention-preview.
+    let client = retention_pg_client(&h.url).await;
+    let database_future: chrono::DateTime<Utc> = pg_ok(
+        client
+            .query_one("SELECT clock_timestamp()+interval '1 hour'", &[])
+            .await,
+        "query future database clock",
+    )
+    .get(0);
+    for (case, case_cutoff, case_limit) in [
+        ("zero-limit", cutoff, 0),
+        ("over-max-limit", cutoff, 101),
+        ("future-cutoff", database_future, 100),
+    ] {
+        capture.clear();
+        let error = audited
+            .preview_terminal_retention(case_cutoff, case_limit, &operator)
+            .await
+            .expect_err("invalid retention preview input must be refused");
+        assert_eq!(error.code, "retention-invalid", "invalid case {case}");
+        assert_retention_audit_pair(&capture.entries(), "retention-preview", "unknown");
+    }
+
+    // Durable audit outage fails closed without returning a count.
+    assert_eq!(
+        failing
+            .preview_terminal_retention(cutoff, 100, &operator)
+            .await
+            .expect_err("audit outage must refuse preview")
+            .code,
+        "audit-unavailable"
+    );
+
+    // Preview audits as retention-preview, distinct from retention on the subsequent erase.
+    capture.clear();
+    assert_eq!(preview_ok(&audited, cutoff, 100, &operator).await, 1);
+    let preview_entries = capture.entries();
+    let preview_actor_ref =
+        assert_retention_audit_pair(&preview_entries, "retention-preview", "accepted");
+
+    capture.clear();
+    assert_eq!(retain_ok(&audited, cutoff, 100, &operator).await, 1);
+    let retention_entries = capture.entries();
+    let retention_actor_ref =
+        assert_retention_audit_pair(&retention_entries, "retention", "accepted");
+    assert!(
+        preview_entries[0].record.get("action") != retention_entries[0].record.get("action"),
+        "preview and retention must record distinct audit actions"
+    );
+    assert!(
+        preview_actor_ref == retention_actor_ref,
+        "preview and retention must record the same actorRef"
+    );
+}
+
+#[tokio::test]
+async fn retention_preview_does_not_block_on_or_hold_row_write_locks() {
+    struct AbortOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
+    impl<T> Drop for AbortOnDrop<T> {
+        fn drop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                handle.abort();
+            }
+        }
+    }
+
+    async fn timed_preview_one(
+        store: &Store,
+        cutoff: chrono::DateTime<Utc>,
+        operator: &registry_coordinator::store::Actor,
+        phase: &str,
+    ) -> std::result::Result<(), String> {
+        let count = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            store.preview_terminal_retention(cutoff, 100, operator),
+        )
+        .await
+        .map_err(|_| format!("retention preview timed out ({phase})"))?
+        .map_err(|e| format!("retention preview failed ({phase}) with code {}", e.code))?;
+        if count != 1 {
+            return Err(format!("expected preview count 1 ({phase}), got {count}"));
+        }
+        Ok(())
+    }
+
+    let pg_err = |ctx: &'static str| {
+        move |error: tokio_postgres::Error| {
+            format!(
+                "{ctx} failed (sqlstate {:?})",
+                error.code().map(tokio_postgres::error::SqlState::code)
+            )
+        }
+    };
+
+    let h = harness().await;
+    let run = finish_admitted_run(&h).await;
+
+    let mut client = retention_pg_client(&h.url).await;
+    let holder: i32 = pg_ok(
+        client.query_one("SELECT pg_backend_pid()", &[]).await,
+        "query holder backend pid",
+    )
+    .get(0);
+    let tx = pg_ok(client.transaction().await, "begin lock-holder transaction");
+    pg_ok(
+        tx.batch_execute(&format!(
+            "SELECT id FROM {ns}.admission_lock WHERE id FOR UPDATE;
+             SELECT step FROM {ns}.jobs WHERE run_id='{run}' ORDER BY step FOR UPDATE;
+             SELECT run_id FROM {ns}.runs WHERE run_id='{run}' FOR UPDATE;",
+            ns = h.namespace,
+        ))
+        .await,
+        "acquire FOR UPDATE row locks",
+    );
+
+    let cutoff = h.retention_cutoff().await;
+    let operator = actor("operator", true);
+    let jobs_relation = format!("{}.jobs", h.namespace);
+    // PostgreSQL caches pg_stat_activity for the lifetime of an open transaction,
+    // so observe blocked locks on a separate autocommit connection to read a fresh
+    // snapshot on each poll.
+    let observer = retention_pg_client(&h.url).await;
+    let mut retention: AbortOnDrop<registry_coordinator::Result<u64>> = AbortOnDrop(None);
+
+    let locked_checks: std::result::Result<(), String> = async {
+        // FOR UPDATE conflicts with every row-level lock mode in PostgreSQL; passing under
+        // bounded timeout proves preview acquires no conflicting row lock on admission_lock,
+        // jobs, or runs.
+        timed_preview_one(&h.store, cutoff, &operator, "under held row write locks").await?;
+
+        // A concurrent retain_terminal waits on the held job lock, while preview remains unblocked.
+        let store = h.store.clone();
+        retention.0 = Some(tokio::spawn(async move {
+            store
+                .retain_terminal(cutoff, 100, &actor("operator", true))
+                .await
+        }));
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if retention.0.as_ref().is_some_and(|h| h.is_finished()) {
+                    let outcome = retention
+                        .0
+                        .take()
+                        .expect("retention handle")
+                        .await
+                        .map_err(|_| "concurrent retention task panicked".to_owned())?;
+                    break Err(format!(
+                        "concurrent retention ended before blocking on the held job lock: {:?}",
+                        outcome.map_err(|error| error.code)
+                    ));
+                }
+                let blocked: bool = observer
+                    .query_one(
+                        "SELECT EXISTS(\
+                            SELECT 1 FROM pg_locks w \
+                            JOIN pg_locks j ON j.pid = w.pid AND j.granted \
+                              AND j.relation = to_regclass($2) AND j.mode = 'RowShareLock' \
+                            JOIN pg_stat_activity a ON a.pid = w.pid \
+                            WHERE NOT w.granted AND $1 = ANY(pg_blocking_pids(w.pid)) \
+                              AND a.datname = current_database() AND a.wait_event_type = 'Lock' \
+                              AND strpos(a.query, $2) > 0 AND strpos(a.query, 'FOR UPDATE') > 0\
+                        )",
+                        &[&holder, &jobs_relation],
+                    )
+                    .await
+                    .map_err(pg_err("observe blocked erase"))?
+                    .get(0);
+                if blocked {
+                    break Ok(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .map_err(|_| {
+            "concurrent retention did not block on the held job write lock".to_owned()
+        })??;
+
+        timed_preview_one(
+            &h.store,
+            cutoff,
+            &operator,
+            "behind blocked concurrent erase",
+        )
+        .await?;
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            tx.execute(
+                &format!(
+                    "UPDATE {}.runs SET state=state WHERE run_id=$1",
+                    h.namespace
+                ),
+                &[&run],
+            ),
+        )
+        .await
+        .map_err(|_| "run row did not stay writable by the lock holder after preview".to_owned())?
+        .map_err(pg_err("update locked run row"))?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(reason) = locked_checks {
+        let mut cleanup_errors = Vec::new();
+        let handle = retention.0.take();
+        if let Some(ref handle) = handle {
+            handle.abort();
+        }
+        if let Err(error) = tx.rollback().await {
+            cleanup_errors.push(pg_err("rollback lock-holder transaction")(error));
+        }
+        if let Some(handle) = handle {
+            match tokio::time::timeout(std::time::Duration::from_secs(1), handle).await {
+                Ok(Err(join_error)) => {
+                    if !join_error.is_cancelled() {
+                        cleanup_errors
+                            .push("cleanup retention task failed instead of cancelling".to_owned());
+                    }
+                }
+                Ok(Ok(outcome)) => cleanup_errors.push(format!(
+                    "cleanup retention task finished before cancellation: {:?}",
+                    outcome.map_err(|error| error.code)
+                )),
+                Err(_) => cleanup_errors
+                    .push("cleanup retention task did not settle within 1s after abort".to_owned()),
+            }
+        }
+        if cleanup_errors.is_empty() {
+            panic!("{reason}");
+        }
+        panic!("{reason}; cleanup errors: {}", cleanup_errors.join("; "));
+    }
+
+    pg_ok(tx.commit().await, "commit lock-holder transaction");
+
+    let erased = store_ok(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            retention.0.take().expect("retention handle"),
+        )
+        .await
+        .expect("concurrent retention finishes once the write lock releases")
+        .expect("concurrent retention task did not panic"),
+        "concurrent retention",
+    );
+    assert_eq!(erased, 1);
+    assert_eq!(preview_ok(&h.store, cutoff, 100, &operator).await, 0);
+}
+
 /// The value of one exposed series, by its full name and labels.
 fn sample(store: &Store, series: &str) -> u64 {
     store

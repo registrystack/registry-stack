@@ -236,7 +236,6 @@ fn cli(root: &Path, arguments: &[&str]) -> (i32, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
         .args(["--format", "json"])
         .args(arguments)
-        .arg("--project")
         .arg(root)
         .env_remove("COORDINATOR_TEST_DATABASE_URL")
         .output()

@@ -2220,8 +2220,12 @@ class Evidence:
     def author(self, side: Side) -> None:
         side.run("evidencectl", "init", "--transport", "sqlite-extract", "--profile", "local",
                  str(self.project))
-        side.run("evidencectl", "target", "new", "--local", "--project", str(self.project),
-                 str(self.target))
+        if side.release is not None and side.release < (0, 60, 0):
+            side.run("evidencectl", "target", "new", "--local", "--project", str(self.project),
+                     str(self.target))
+        else:
+            side.run("evidencectl", "target", "new", str(self.target), str(self.project),
+                     "--local")
         # `evidencectl package` refuses a local target, so the rehearsal
         # deploys a production one signing through Transit.
         public_keys = self.target / "public-keys"

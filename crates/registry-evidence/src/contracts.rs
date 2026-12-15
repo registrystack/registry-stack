@@ -694,10 +694,14 @@ fn definitions_schema() -> Value {
             },
             "selector": {
                 "type": "object", "additionalProperties": false,
-                "required": ["profile", "valueOrigin", "fields"],
+                "required": ["profile", "valueOrigin", "maximumAggregateBytes", "fields"],
                 "properties": {
                     "profile": {"type": "string", "pattern": "^[a-z][a-z0-9._-]{0,127}$"},
                     "valueOrigin": {"enum": ["request", "authenticated-context", "authenticated-grant"]},
+                    "maximumAggregateBytes": {
+                        "description": "The most bytes this selector's values may take together. Each string, date, uuid or controlled-code value counts its UTF-8 bytes, an integer its decimal digits and any minus sign, a boolean 1.",
+                        "type": "integer", "minimum": 1, "maximum": 8192
+                    },
                     "fields": {
                         "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
                         "items": {"$ref": "#/$defs/selector-field"}
@@ -1995,6 +1999,117 @@ mod tests {
     }
 
     #[test]
+    fn definitions_publish_the_selector_aggregate_ceiling() {
+        let schema = definitions_schema();
+        let selector = &schema["$defs"]["selector"];
+        assert!(
+            selector["required"]
+                .as_array()
+                .expect("selector required members are an array")
+                .iter()
+                .any(|member| member == "maximumAggregateBytes"),
+            "selector schema must require maximumAggregateBytes"
+        );
+        let property = &selector["properties"]["maximumAggregateBytes"];
+        assert_eq!(property["type"], json!("integer"));
+        assert_eq!(property["minimum"], json!(1));
+        assert_eq!(property["maximum"], json!(8192));
+        assert_eq!(
+            property["description"],
+            json!("The most bytes this selector's values may take together. Each string, date, uuid or controlled-code value counts its UTF-8 bytes, an integer its decimal digits and any minus sign, a boolean 1.")
+        );
+
+        let compiled = JSONSchema::options()
+            .with_draft(Draft::Draft202012)
+            .should_validate_formats(true)
+            .compile(&schema)
+            .expect("definitions schema compiles");
+        let base = json!({
+            "schema": "registry.evidence-definitions/v1",
+            "assuranceProfile": "production",
+            "audience": "https://client.example.test",
+            "issuedBy": "urn:example:issuer",
+            "providedBy": "https://evidence.example.test",
+            "maximumHolderBoundBatchSize": 1,
+            "definitions": [{
+                "handle": "membership",
+                "requirement": "urn:example:requirement:membership:v1",
+                "configurationRevision": format!("sha256:{}", "0".repeat(64)),
+                "kind": "criterion",
+                "channel": "source",
+                "evidenceType": "urn:example:evidence-type:membership:v1",
+                "purpose": "casework",
+                "responseFormats": ["signed-jws"],
+                "referenceFrameworks": ["urn:example:framework:v1"],
+                "subjects": [{
+                    "role": "subject",
+                    "cardinality": "one",
+                    "selector": {
+                        "profile": "person-v1",
+                        "valueOrigin": "request",
+                        "maximumAggregateBytes": 420,
+                        "fields": [{"type": "string", "name": "person_id", "minimumBytes": 1, "maximumBytes": 96}]
+                    }
+                }],
+                "alternatives": [{
+                    "channel": "holder-presented",
+                    "responseFormats": ["signed-jws"],
+                    "subjects": [{
+                        "role": "subject",
+                        "cardinality": "one",
+                        "selector": {
+                            "profile": "session-v1",
+                            "valueOrigin": "request",
+                            "maximumAggregateBytes": 640,
+                            "fields": [{"type": "string", "name": "session_id", "minimumBytes": 1, "maximumBytes": 128}]
+                        }
+                    }]
+                }],
+                "concepts": [{
+                    "handle": "member",
+                    "concept": "urn:example:concept:member",
+                    "required": true,
+                    "form": {"type": "boolean"}
+                }]
+            }]
+        });
+        assert!(
+            compiled.is_valid(&base),
+            "valid document with ceilings passes"
+        );
+
+        let mut missing_primary = base.clone();
+        missing_primary["definitions"][0]["subjects"][0]["selector"]
+            .as_object_mut()
+            .unwrap()
+            .remove("maximumAggregateBytes");
+        assert!(
+            !compiled.is_valid(&missing_primary),
+            "omitting maximumAggregateBytes on a primary selector must fail"
+        );
+
+        let mut missing_alternative = base.clone();
+        missing_alternative["definitions"][0]["alternatives"][0]["subjects"][0]["selector"]
+            .as_object_mut()
+            .unwrap()
+            .remove("maximumAggregateBytes");
+        assert!(
+            !compiled.is_valid(&missing_alternative),
+            "omitting maximumAggregateBytes on an alternative selector must fail"
+        );
+
+        for invalid in [json!(0), json!(8193), json!(-1), json!("420")] {
+            let mut out_of_range = base.clone();
+            out_of_range["definitions"][0]["subjects"][0]["selector"]["maximumAggregateBytes"] =
+                invalid.clone();
+            assert!(
+                !compiled.is_valid(&out_of_range),
+                "invalid maximumAggregateBytes {invalid} must fail"
+            );
+        }
+    }
+
+    #[test]
     fn definitions_publish_closed_optional_and_list_verification_policy() {
         let compiled = JSONSchema::options()
             .with_draft(Draft::Draft202012)
@@ -2023,6 +2138,7 @@ mod tests {
                     "selector": {
                         "profile": "person-v1",
                         "valueOrigin": "request",
+                        "maximumAggregateBytes": 96,
                         "fields": [{"type": "string", "name": "person_id", "minimumBytes": 1, "maximumBytes": 96}]
                     }
                 }],
@@ -2080,6 +2196,7 @@ mod tests {
                         "selector": {
                             "profile": "person-v1",
                             "valueOrigin": "request",
+                            "maximumAggregateBytes": 96,
                             "fields": [{"type": "string", "name": "person_id", "minimumBytes": 1, "maximumBytes": 96}]
                         }
                     }],
@@ -2683,6 +2800,7 @@ mod tests {
                             "selector": {
                                 "profile": "person-v1",
                                 "valueOrigin": "request",
+                                "maximumAggregateBytes": 96,
                                 "fields": [{
                                     "type": "string",
                                     "name": "record_reference",

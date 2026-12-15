@@ -4996,11 +4996,12 @@ async fn own_decisions_filter_authors_scope_and_continue_past_hidden_source_cand
     policy.inbox = InboxPolicy {
         default_page_size: 1,
         maximum_candidate_scan: 2,
-        maximum_source_reads: 1,
+        maximum_source_reads: 2,
         maximum_concurrent_source_reads: 1,
         page_deadline_milliseconds: 5_000,
     };
-    let build = |policy| {
+    let build = |policy: CaseworkProject| {
+        policy.check().expect("bounded own-history project");
         CaseworkService::new(
             fixture.store.clone(),
             policy,
@@ -9278,8 +9279,8 @@ async fn source_context_task_inbox_honors_the_configured_source_read_budget() {
     current_source(&mut bounded_project);
     bounded_project.inbox = InboxPolicy {
         default_page_size: 1,
-        maximum_candidate_scan: 2,
-        maximum_source_reads: 1,
+        maximum_candidate_scan: 3,
+        maximum_source_reads: 2,
         maximum_concurrent_source_reads: 1,
         page_deadline_milliseconds: 5_000,
     };
@@ -9299,7 +9300,7 @@ async fn source_context_task_inbox_honors_the_configured_source_read_budget() {
     .expect("bounded review service");
 
     let mut task_ids = Vec::new();
-    for index in 0..2 {
+    for index in 0..3 {
         let subject = format!("record-source-budget-{index}");
         let mut source_request = request(&subject, &format!("producer-ref-budget-{index}"));
         source_request.context = ReviewContext::CurrentSource {
@@ -9342,11 +9343,11 @@ async fn source_context_task_inbox_honors_the_configured_source_read_budget() {
             "human-bearer",
             None,
             None,
-            1,
+            2,
         )
         .await
         .expect("first bounded task page");
-    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items.len(), 2);
     let cursor = first.next_cursor.expect("source-read budget continuation");
     let second = bounded_service
         .review_tasks(
@@ -9355,14 +9356,17 @@ async fn source_context_task_inbox_honors_the_configured_source_read_budget() {
             "human-bearer",
             None,
             Some(cursor),
-            1,
+            2,
         )
         .await
         .expect("second bounded task page");
     assert_eq!(second.items.len(), 1);
     assert_eq!(second.next_cursor, None);
-    let observed = [first.items[0].task_id, second.items[0].task_id]
-        .into_iter()
+    let observed = first
+        .items
+        .iter()
+        .chain(&second.items)
+        .map(|task| task.task_id)
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(observed, task_ids.into_iter().collect());
 }
@@ -9488,6 +9492,368 @@ async fn malformed_provider_display_is_a_bad_gateway_and_moved_binding_is_concea
     assert!(!rendered.contains("human-bearer"));
 }
 
+// EXPLAIN expressions can contain bound values. Keep only the access path
+// and work counters, including loops for nodes on the inside of a join.
+fn report_supervisory_scan(node: &serde_json::Value, depth: usize) {
+    let mut summary = json!({});
+    for key in [
+        "Node Type",
+        "Relation Name",
+        "Index Name",
+        "Sort Method",
+        "Actual Rows",
+        "Actual Loops",
+        "Rows Removed by Filter",
+        "Rows Removed by Join Filter",
+        "Rows Removed by Index Recheck",
+    ] {
+        if let Some(value) = node.get(key) {
+            summary[key] = value.clone();
+        }
+    }
+    println!("{}{summary}", "  ".repeat(depth));
+    if let Some(children) = node["Plans"].as_array() {
+        for child in children {
+            report_supervisory_scan(child, depth + 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn supervisory_state_filter_large_queue_plan() {
+    let fixture = fixture().await;
+    let seed = fixture
+        .service_v1
+        .create_review_request(
+            &fixture.producer,
+            request("latest", "latest"),
+            "create-latest",
+        )
+        .await
+        .expect("create the newest open task");
+
+    // One task per request, using the served policy snapshot. In creation
+    // order there are 19,000 retained decisions, 880 holdings and 120 open
+    // tasks (including the seed), enough to fill a batch plus lookahead.
+    let inserted = fixture
+        .database
+        .execute(
+            "WITH backlog AS (
+                SELECT gen_random_uuid() AS id, n,
+                       CASE WHEN n >= 1000 THEN 'decided'
+                            WHEN n >= 120 THEN 'claimed' ELSE 'open' END AS state
+                FROM generate_series(19999,1,-1) AS n
+             ), requests AS (
+                INSERT INTO casework_review_requests(
+                    request_id,producer_id,producer_issuer,producer_subject,source_namespace,
+                    subject_source,subject_type,subject_id,subject_version,subject_digest,
+                    requester_reference,context_strategy,context,policy_id,policy_version,
+                    policy_digest,policy_snapshot,submission_digest,lifecycle,active_stage_index,
+                    revision,created_at,updated_at,terminal_at,result_available_until,
+                    accountability_retained_until)
+                SELECT id,producer_id,producer_issuer,producer_subject,source_namespace,
+                       subject_source,subject_type,'record-'||n,subject_version,subject_digest,
+                       'ref-'||n,context_strategy,context,policy_id,policy_version,
+                       policy_digest,policy_snapshot,submission_digest,
+                       CASE WHEN state='decided' THEN 'rejected' ELSE 'reviewing' END,
+                       CASE WHEN state<>'decided' THEN 0 END,
+                       CASE WHEN state='decided' THEN 2 ELSE 1 END,
+                       created_at - n * interval '1 minute',created_at,
+                       CASE WHEN state='decided' THEN created_at END,
+                       CASE WHEN state='decided' THEN created_at + interval '90 days' END,
+                       CASE WHEN state='decided' THEN created_at + interval '365 days' END
+                FROM casework_review_requests CROSS JOIN backlog WHERE request_id=$1
+                RETURNING request_id,created_at,updated_at,terminal_at
+             )
+             INSERT INTO casework_review_tasks(
+                task_id,request_id,stage_index,stage_id,slot,queue_id,state,holder_issuer,
+                holder_subject,assignment_kind,revision,created_at,updated_at,settled_at)
+             SELECT gen_random_uuid(),request_id,0,'primary',0,'review',state,
+                    CASE WHEN state<>'open' THEN $2::text END,
+                    CASE WHEN state<>'open' THEN $3::text END,
+                    CASE WHEN state<>'open' THEN 'claim' END,
+                    CASE state WHEN 'open' THEN 1 WHEN 'claimed' THEN 2 ELSE 3 END,
+                    created_at,updated_at,terminal_at
+             FROM requests JOIN backlog ON id=request_id",
+            &[
+                &seed.accepted.request_id,
+                &fixture.reviewer_a.principal.issuer,
+                &fixture.reviewer_a.principal.subject,
+            ],
+        )
+        .await
+        .expect("seed supervisory backlog");
+    assert_eq!(inserted, 19_999);
+    fixture
+        .database
+        .batch_execute(
+            "ANALYZE casework_review_tasks;
+             ANALYZE casework_review_requests;
+             ANALYZE casework_queue_service;
+             ANALYZE casework_memberships;",
+        )
+        .await
+        .expect("collect scan statistics");
+
+    // First supervisory batch for one queue, no cursor or request scope.
+    // The limit bounds returned candidates, not work below the limit.
+    let actor = &fixture.supervisor;
+    let sql = PostgresStore::REVIEW_TASK_SCAN_SQL_FOR_TEST;
+    let no_text = None::<&str>;
+    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
+        &actor.principal.issuer,
+        &actor.principal.subject,
+        &"supervisor",
+        &"review",
+        &None::<chrono::DateTime<Utc>>,
+        &None::<Uuid>,
+        &101_i64,
+        &actor.profile_id,
+        &true,
+        &no_text, // ownership
+        &None::<Uuid>,
+        &no_text, // subject binding
+        &no_text,
+        &no_text,
+        &no_text,
+        &no_text,
+        &no_text, // ask marker
+        &["open"].as_slice(),
+    ];
+    let explained: serde_json::Value = fixture
+        .database
+        .query_one(
+            &format!("EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF, TIMING OFF, SUMMARY OFF) {sql}"),
+            params,
+        )
+        .await
+        .expect("explain open supervisory candidates")
+        .get(0);
+    let plan = &explained[0]["Plan"];
+    report_supervisory_scan(plan, 0);
+    assert_eq!(plan["Actual Rows"], 101);
+    let rows = fixture
+        .database
+        .query(sql, params)
+        .await
+        .expect("scan open tasks");
+    assert_eq!(rows.len(), 101);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row.get::<_, &str>("state"), "open");
+        assert_eq!(
+            row.get::<_, &str>("subject_id"),
+            format!("record-{}", 119 - index)
+        );
+    }
+
+    let page = fixture
+        .service_v1
+        .supervisory_review_tasks_with_state(
+            actor,
+            None,
+            "",
+            Some("review"),
+            None,
+            Some(SupervisoryReviewTaskState::Open),
+            None,
+            10,
+        )
+        .await
+        .expect("serve the first open page");
+    assert_eq!(page.items.len(), 10);
+    assert!(page.next_cursor.is_some());
+    for (item, row) in page.items.iter().zip(&rows) {
+        assert_eq!(item.state, SupervisoryReviewTaskState::Open);
+        assert!(item.task_id == row.get::<_, Uuid>("task_id"));
+    }
+}
+
+async fn supervision_source_pair(fixture: &Fixture) -> [(Uuid, Uuid); 2] {
+    for subject in ["scan-first", "scan-second"] {
+        let mut input = request(subject, subject);
+        input.context = ReviewContext::CurrentSource {
+            binding: SourceContextBinding {
+                reference: format!("registry:record:{subject}"),
+            },
+        };
+        fixture
+            .service_v2
+            .create_review_request(
+                &fixture.producer,
+                bind_request(&fixture.service_v2, input),
+                &format!("create-{subject}"),
+            )
+            .await
+            .expect("create source-backed supervision candidate");
+    }
+    let rows = fixture
+        .database
+        .query(
+            "SELECT task_id,request_id FROM casework_review_tasks ORDER BY created_at,task_id",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    std::array::from_fn(|i| (rows[i].get(0), rows[i].get(1)))
+}
+
+#[tokio::test]
+async fn supervisory_state_filter_rechecks_candidates_after_source_io() {
+    use SupervisoryReviewTaskState::{Held, Open};
+
+    let fixture = fixture().await;
+    let [(first, request_id), (second, _)] = supervision_source_pair(&fixture).await;
+    let service = &fixture.service_v2;
+    let read = |state, request| {
+        service.supervisory_review_tasks_with_state(
+            &fixture.supervisor,
+            Some("staff"),
+            "human-bearer",
+            Some("review"),
+            request,
+            Some(state),
+            None,
+            1,
+        )
+    };
+    for change in ["source", "membership", "claim", "release"] {
+        let (state, request) = match change {
+            "claim" => (Open, None),
+            "release" => (Held, Some(request_id)),
+            _ => (Open, Some(request_id)),
+        };
+        fixture.source_read_blocked.store(true, Ordering::SeqCst);
+        let pending = read(state, request);
+        tokio::pin!(pending);
+        tokio::select! {
+            _ = fixture.source_read_started.notified() => {}
+            _ = &mut pending => panic!("supervision must await current source disclosure"),
+        }
+        match change {
+            "source" => fixture.source_revoked.store(true, Ordering::SeqCst),
+            "membership" => {
+                set_review_membership(&fixture, &fixture.supervisor, "supervisor", false).await
+            }
+            "claim" => {
+                service
+                    .claim_review_task(
+                        &fixture.reviewer_a,
+                        first,
+                        Some("staff"),
+                        "human-bearer",
+                        1,
+                        "claim-during-scan",
+                    )
+                    .await
+                    .expect("claim while the open scan is pending");
+            }
+            "release" => {
+                service
+                    .release_review_task(&fixture.reviewer_a, first, 2, "release-during-scan")
+                    .await
+                    .expect("release while the held scan is pending");
+            }
+            _ => unreachable!(),
+        }
+        fixture.source_read_continue.notify_one();
+        let page = pending.await.expect("project only current matches");
+        assert_eq!(page.status, PageStatus::Complete);
+        assert!(page.next_cursor.is_none());
+        if change == "claim" {
+            // A stale candidate must not consume the only slot before projection.
+            assert_eq!(page.items.len(), 1);
+            assert!(page.items[0].task_id == second);
+            assert_eq!(page.items[0].state, Open);
+        } else {
+            assert!(page.items.is_empty());
+        }
+        if change == "source" {
+            fixture.source_revoked.store(false, Ordering::SeqCst);
+        } else if change == "membership" {
+            set_review_membership(&fixture, &fixture.supervisor, "supervisor", true).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn supervisory_state_filter_rechecks_state_at_projection_and_preserves_progress() {
+    use SupervisoryReviewTaskState::{Held, Open};
+
+    let fixture = fixture().await;
+    let [(first, _), (second, _)] = supervision_source_pair(&fixture).await;
+    let service = &fixture.service_v2;
+    let open = |cursor| {
+        service.supervisory_review_tasks_with_state(
+            &fixture.supervisor,
+            Some("staff"),
+            "human-bearer",
+            Some("review"),
+            None,
+            Some(Open),
+            cursor,
+            1,
+        )
+    };
+    // Block the opaque checkpoint write after the scan fills the page but
+    // before the supervisor projection takes its own database snapshot.
+    fixture
+        .database
+        .batch_execute("BEGIN; LOCK TABLE casework_review_cursors IN SHARE MODE")
+        .await
+        .expect("hold checkpoint writes");
+    let blocker = fixture
+        .database
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let pending = open(None);
+    tokio::pin!(pending);
+    tokio::select! {
+        _ = c2_wait_for_blocked_session(&fixture, blocker, "supervision checkpoint") => {}
+        _ = &mut pending => panic!("filtered cursor must bind the scan before projection"),
+    }
+    service
+        .claim_review_task(
+            &fixture.reviewer_a,
+            first,
+            Some("staff"),
+            "human-bearer",
+            1,
+            "claim-before-projection",
+        )
+        .await
+        .expect("claim the selected row before projection");
+    fixture.database.batch_execute("COMMIT").await.unwrap();
+    let page = pending.await.expect("project after the claim");
+    assert!(page.items.is_empty());
+    assert_eq!(page.status, PageStatus::Complete);
+    let cursor = page.next_cursor.expect("continue past the changed row");
+    assert!(cursor != first && cursor != second);
+    let rest = open(Some(cursor)).await.expect("resume the open scan");
+    assert_eq!(rest.items.len(), 1);
+    assert!(rest.items[0].task_id == second);
+    assert_eq!(rest.items[0].state, Open);
+    assert!(rest.next_cursor.is_none());
+
+    let all = service
+        .supervisory_review_tasks(
+            &fixture.supervisor,
+            Some("staff"),
+            "human-bearer",
+            Some("review"),
+            None,
+            None,
+            2,
+        )
+        .await
+        .expect("unfiltered supervision retains both current states");
+    assert_eq!(all.items.len(), 2);
+    assert!(all.items[0].task_id == first && all.items[1].task_id == second);
+    assert_eq!([all.items[0].state, all.items[1].state], [Held, Open]);
+}
+
 #[tokio::test]
 async fn supervisory_request_lookup_binds_scan_checkpoints_and_conceals_bounded_source_candidates()
 {
@@ -9498,7 +9864,7 @@ async fn supervisory_request_lookup_binds_scan_checkpoints_and_conceals_bounded_
     policy.inbox = InboxPolicy {
         default_page_size: 1,
         maximum_candidate_scan: 2,
-        maximum_source_reads: 1,
+        maximum_source_reads: 2,
         maximum_concurrent_source_reads: 1,
         page_deadline_milliseconds: 5_000,
     };
@@ -9677,8 +10043,8 @@ async fn review_task_scan_checkpoints_bind_scope_and_preserve_hidden_candidate_p
             current_source(&mut bounded_project);
             bounded_project.inbox = InboxPolicy {
                 default_page_size: 1,
-                maximum_candidate_scan: 2,
-                maximum_source_reads: 1,
+                maximum_candidate_scan: 3,
+                maximum_source_reads: 2,
                 maximum_concurrent_source_reads: 1,
                 page_deadline_milliseconds: 5_000,
             };
@@ -9697,7 +10063,7 @@ async fn review_task_scan_checkpoints_bind_scope_and_preserve_hidden_candidate_p
             )
             .expect("bounded checkpoint service");
             let mut hidden = Vec::new();
-            for index in 0..3 {
+            for index in 0..5 {
                 let subject = format!("record-checkpoint-{index}");
                 let mut source_request = request(&subject, &format!("checkpoint-ref-{index}"));
                 source_request.context = ReviewContext::CurrentSource {
@@ -9826,7 +10192,7 @@ async fn review_task_scan_checkpoints_bind_scope_and_preserve_hidden_candidate_p
                 .query_one(
                     "SELECT expires_at>now() AND expires_at<=now()+interval '15 minutes'
                      FROM casework_review_cursors WHERE cursor_id=$1 AND last_task_id=$2",
-                    &[&checkpoint, &hidden[0].1],
+                    &[&checkpoint, &hidden[1].1],
                 )
                 .await
                 .expect("checkpoint uses the existing expiring position store")
@@ -9901,6 +10267,7 @@ async fn review_task_scan_checkpoints_bind_scope_and_preserve_hidden_candidate_p
 
             let mut cursor = Some(checkpoint);
             let mut delivered = Vec::new();
+            let mut exhausted_continuations = 0usize;
             for _ in 0..3 {
                 let page = read(
                     actor.clone(),
@@ -9919,8 +10286,10 @@ async fn review_task_scan_checkpoints_bind_scope_and_preserve_hidden_candidate_p
                     break;
                 }
                 assert_eq!(page.2, registry_casework_core::PageStatus::BudgetExhausted);
+                exhausted_continuations += 1;
             }
             assert!(cursor.is_none(), "bounded progress reaches the end");
+            assert_eq!(exhausted_continuations, 1);
             assert_eq!(delivered, [visible]);
 
             let membership = if supervisory { "supervisor" } else { "staff" };
@@ -9987,9 +10356,9 @@ async fn review_task_scan_checkpoints_bind_scope_and_preserve_hidden_candidate_p
             service
                 .cancel_review_request(
                     &fixture.producer,
-                    hidden[0].0,
+                    hidden[1].0,
                     ReviewCancelRequest {
-                        subject: hidden[0].2.clone(),
+                        subject: hidden[1].2.clone(),
                         reason: "Settle the checkpoint fixture".to_owned(),
                     },
                     "cancel-checkpoint-anchor",
@@ -10014,7 +10383,7 @@ async fn review_task_scan_checkpoints_bind_scope_and_preserve_hidden_candidate_p
                     .execute(
                         statement,
                         &[
-                            &hidden[0].0,
+                            &hidden[1].0,
                             &(now - TimeDelta::days(91)),
                             &(now - TimeDelta::days(1)),
                         ],
@@ -10236,14 +10605,14 @@ async fn review_task_lists_recheck_queue_after_source_io() {
     policy.inbox = InboxPolicy {
         default_page_size: 1,
         maximum_candidate_scan: 2,
-        maximum_source_reads: 1,
+        maximum_source_reads: 2,
         maximum_concurrent_source_reads: 1,
         page_deadline_milliseconds: 5_000,
     };
     policy.check().expect("bounded queue race policy");
     let service = CaseworkService::new(
         fixture.store.clone(),
-        policy.clone(),
+        policy,
         [Arc::new(ReviewSource {
             revoked: Arc::clone(&fixture.source_revoked),
             state: Arc::clone(&fixture.source_state),
@@ -10364,22 +10733,8 @@ async fn review_task_lists_recheck_queue_after_source_io() {
         }
     }
 
-    for source_read_budget in [1, 2] {
-        policy.inbox.maximum_source_reads = source_read_budget;
-        let service = CaseworkService::new(
-            fixture.store.clone(),
-            policy.clone(),
-            [Arc::new(ReviewSource {
-                revoked: Arc::clone(&fixture.source_revoked),
-                state: Arc::clone(&fixture.source_state),
-                read_blocked: Arc::clone(&fixture.source_read_blocked),
-                read_started: Arc::clone(&fixture.source_read_started),
-                read_continue: Arc::clone(&fixture.source_read_continue),
-                advanced: Arc::clone(&fixture.source_advanced),
-            }) as Arc<dyn ReviewContextProvider>],
-        )
-        .expect("bounded partial queue race service");
-        let moved = tasks[source_read_budget - 1];
+    for moved_slot in [0, 1] {
+        let moved = tasks[moved_slot];
         for (queue, destination_served) in [(Some("review"), true), (None, true), (None, false)] {
             if destination_served {
                 fixture
@@ -10429,7 +10784,7 @@ async fn review_task_lists_recheck_queue_after_source_io() {
                     &[&moved],
                 )
                 .await
-                .expect("move only the last budgeted candidate during its source read");
+                .expect("move only the selected candidate during its source read");
             fixture.source_read_continue.notify_one();
             let result = pending.await.unwrap();
             // All slots share one current observation. A moved slot is skipped
@@ -10461,7 +10816,7 @@ async fn review_task_lists_recheck_queue_after_source_io() {
                 assert_eq!(
                     serde_json::to_value(&page).unwrap(),
                     expected,
-                    "partial move with read budget {source_read_budget}, queue {queue:?}, destination served {destination_served}"
+                    "partial move of slot {moved_slot}, queue {queue:?}, destination served {destination_served}"
                 );
                 if let Some(cursor) = page.next_cursor {
                     page = service

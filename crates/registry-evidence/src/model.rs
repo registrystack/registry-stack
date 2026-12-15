@@ -238,6 +238,7 @@ pub struct EvidenceDefinitionSubject {
 pub struct EvidenceDefinitionSelector {
     pub profile: String,
     pub value_origin: String,
+    pub maximum_aggregate_bytes: u64,
     pub fields: Vec<EvidenceSelectorField>,
 }
 

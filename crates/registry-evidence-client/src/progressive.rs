@@ -642,6 +642,7 @@ mod tests {
                     "selector": {
                         "profile": "person-id",
                         "valueOrigin": "request",
+                        "maximumAggregateBytes": 64,
                         "fields": [{"type":"string","name":"person_id","minimumBytes":1,"maximumBytes":64}]
                     }
                 }],
@@ -805,6 +806,47 @@ mod tests {
             let request = AudienceScopedRequest::new("status-check", selectors);
             assert!(select_definition(&definitions, &request).is_err());
         }
+
+        // Two fields whose individual maxima pass but whose combined length
+        // exceeds maximumAggregateBytes must fail selection before send.
+        let mut multi = definitions.clone();
+        multi.definitions[0].subjects[0]
+            .selector
+            .maximum_aggregate_bytes = 8192;
+        multi.definitions[0].subjects[0].selector.fields = vec![
+            crate::SelectorField::String {
+                name: "first".to_owned(),
+                minimum_bytes: 1,
+                maximum_bytes: 8192,
+            },
+            crate::SelectorField::String {
+                name: "second".to_owned(),
+                minimum_bytes: 1,
+                maximum_bytes: 8192,
+            },
+        ];
+        let at_ceiling = AudienceScopedRequest::new(
+            "status-check",
+            BTreeMap::from([
+                ("first".to_owned(), SelectorValue::from("a".repeat(4_096))),
+                ("second".to_owned(), SelectorValue::from("b".repeat(4_096))),
+            ]),
+        );
+        assert!(select_definition(&multi, &at_ceiling).is_ok());
+
+        let over_ceiling = AudienceScopedRequest::new(
+            "status-check",
+            BTreeMap::from([
+                ("first".to_owned(), SelectorValue::from("a".repeat(5_000))),
+                ("second".to_owned(), SelectorValue::from("b".repeat(5_000))),
+            ]),
+        );
+        assert!(matches!(
+            select_definition(&multi, &over_ceiling),
+            Err(EvidenceClientError::Configuration {
+                reason: "the request did not select exactly one complete published definition"
+            })
+        ));
     }
 
     #[test]

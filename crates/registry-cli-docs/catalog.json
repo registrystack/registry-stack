@@ -13423,18 +13423,19 @@
           "invocation": "coordinatorctl init",
           "about": "Create a reviewed starter with a development plan in a new or empty directory",
           "long_about": null,
-          "usage": "coordinatorctl init [OPTIONS] --directory <DIRECTORY>",
-          "arguments": [],
-          "options": [
+          "usage": "coordinatorctl init [OPTIONS] <DIRECTORY>",
+          "arguments": [
             {
-              "display": "--directory <DIRECTORY>",
+              "display": "<DIRECTORY>",
               "description": "New or empty project directory; a directory with content is refused",
               "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--id <ID>",
               "description": "Project id written into workflow.yaml; defaults to the directory name",
@@ -13618,19 +13619,20 @@
           "name": "check",
           "invocation": "coordinatorctl check",
           "about": "Validate the workflow, Transforms and root YAML companions offline",
-          "long_about": "Validate the workflow, Transforms and root YAML companions offline. Supply `--project`, `--runtime-config`, or both. `--explain` requires `--project`.",
-          "usage": "coordinatorctl check [OPTIONS]",
-          "arguments": [],
-          "options": [
+          "long_about": "Validate the workflow, Transforms and root YAML companions offline. Supply `PROJECT`, `--runtime-config`, or both. `--explain` requires `PROJECT`.",
+          "usage": "coordinatorctl check [OPTIONS] [PROJECT]",
+          "arguments": [
             {
-              "display": "--project <PROJECT>",
+              "display": "[PROJECT]",
               "description": "Directory containing workflow.yaml and its declared code and contract assets",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--explain",
               "description": "Include reviewed call semantics, recovery and execution bounds",
@@ -13714,7 +13716,7 @@
               "kind": "requires-all",
               "when": "--explain",
               "arguments": [
-                "--project <PROJECT>"
+                "<PROJECT>"
               ]
             }
           ],
@@ -13725,18 +13727,19 @@
           "invocation": "coordinatorctl explain",
           "about": "Explain a checked graph, mappings and execution bounds offline, or the helpers Transforms may call",
           "long_about": null,
-          "usage": "coordinatorctl explain [OPTIONS] --project <PROJECT>\n       coordinatorctl explain <COMMAND>",
-          "arguments": [],
-          "options": [
+          "usage": "coordinatorctl explain [OPTIONS] <PROJECT>\n       coordinatorctl explain <COMMAND>",
+          "arguments": [
             {
-              "display": "--project <PROJECT>",
+              "display": "<PROJECT>",
               "description": "Directory containing workflow.yaml and its declared code and contract assets",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--format <FORMAT>",
               "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
@@ -13841,18 +13844,19 @@
           "invocation": "coordinatorctl types",
           "about": "Export revision-pinned typed clients from the compiled workflow contract",
           "long_about": null,
-          "usage": "coordinatorctl types [OPTIONS] --project <PROJECT> --language <LANGUAGE> --output <OUTPUT>",
-          "arguments": [],
-          "options": [
+          "usage": "coordinatorctl types [OPTIONS] --language <LANGUAGE> --output <OUTPUT> <PROJECT>",
+          "arguments": [
             {
-              "display": "--project <PROJECT>",
+              "display": "<PROJECT>",
               "description": "Directory containing workflow.yaml and its declared code and contract assets",
               "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--language <LANGUAGE>",
               "description": "Language for the generated input/outcome types and revision-pinned client",
@@ -14004,18 +14008,19 @@
           "invocation": "coordinatorctl test",
           "about": "Run deterministic fixtures with a virtual clock and fake products offline",
           "long_about": null,
-          "usage": "coordinatorctl test [OPTIONS] --project <PROJECT>",
-          "arguments": [],
-          "options": [
+          "usage": "coordinatorctl test [OPTIONS] <PROJECT>",
+          "arguments": [
             {
-              "display": "--project <PROJECT>",
+              "display": "<PROJECT>",
               "description": "Directory containing workflow.yaml and its declared code and contract assets",
               "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--fixtures <FIXTURES>",
               "description": "Fixture directory or YAML file; defaults to fixtures/ in the project",
@@ -14075,18 +14080,19 @@
           "invocation": "coordinatorctl package",
           "about": "Build a new immutable package; existing output is never overwritten",
           "long_about": null,
-          "usage": "coordinatorctl package [OPTIONS] --project <PROJECT> --output <OUTPUT>",
-          "arguments": [],
-          "options": [
+          "usage": "coordinatorctl package [OPTIONS] --output <OUTPUT> <PROJECT>",
+          "arguments": [
             {
-              "display": "--project <PROJECT>",
+              "display": "<PROJECT>",
               "description": "Directory containing workflow.yaml and its declared code and contract assets",
               "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
               "environment": null
-            },
+            }
+          ],
+          "options": [
             {
               "display": "--output <OUTPUT>",
               "description": "New package directory; existing content is refused",
@@ -15825,14 +15831,14 @@
         {
           "name": "retain",
           "invocation": "coordinatorctl retain",
-          "about": "Erase eligible terminal payloads and preserve spent-key tombstones",
+          "about": "Preview eligible terminal payloads to erase, or pass --apply to erase them while preserving spent-key tombstones",
           "long_about": null,
           "usage": "coordinatorctl retain [OPTIONS] --before <BEFORE>",
           "arguments": [],
           "options": [
             {
               "display": "--before <BEFORE>",
-              "description": "Erase only eligible terminal payloads older than this RFC 3339 timestamp",
+              "description": "Select eligible terminal payloads older than this RFC 3339 timestamp",
               "always_required": true,
               "repeatable": false,
               "default_values": [],
@@ -15847,6 +15853,15 @@
               "default_values": [
                 "100"
               ],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--apply",
+              "description": "Erase the eligible terminal payloads instead of previewing the eligible count",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
               "possible_values": [],
               "environment": null
             },
@@ -20781,7 +20796,7 @@
           "invocation": "evidencectl init",
           "about": "Create a new editable Evidence project",
           "long_about": null,
-          "usage": "evidencectl init [OPTIONS] --profile <PROFILE> <--openapi <OPENAPI>|--transport <TRANSPORT>|--starter <STARTER>> <DIRECTORY>",
+          "usage": "evidencectl init [OPTIONS] --profile <PROFILE> <--openapi <OPENAPI>|--transport <TRANSPORT>|--template-dir <DIR>> <DIRECTORY>",
           "arguments": [
             {
               "display": "<DIRECTORY>",
@@ -20815,8 +20830,8 @@
               "environment": null
             },
             {
-              "display": "--starter <STARTER>",
-              "description": "Reviewed local starter directory to copy without requiring an API description",
+              "display": "--template-dir <DIR>",
+              "description": "Reviewed local template directory to copy without requiring an API description",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -20866,7 +20881,7 @@
               "arguments": [
                 "--openapi <OPENAPI>",
                 "--transport <TRANSPORT>",
-                "--starter <STARTER>"
+                "--template-dir <DIR>"
               ]
             },
             {
@@ -20874,7 +20889,7 @@
               "when": null,
               "arguments": [
                 "--openapi <OPENAPI>",
-                "--starter <STARTER>"
+                "--template-dir <DIR>"
               ]
             },
             {
@@ -20889,7 +20904,7 @@
               "kind": "mutually-exclusive",
               "when": null,
               "arguments": [
-                "--starter <STARTER>",
+                "--template-dir <DIR>",
                 "--transport <TRANSPORT>"
               ]
             }
@@ -21576,8 +21591,20 @@
                   "invocation": "evidencectl access profile list",
                   "about": "List governed target access profiles",
                   "long_about": null,
-                  "usage": "evidencectl access profile list [OPTIONS]",
-                  "arguments": [],
+                  "usage": "evidencectl access profile list [OPTIONS] [PROJECT]",
+                  "arguments": [
+                    {
+                      "display": "[PROJECT]",
+                      "description": "Evidence project directory; defaults to the current directory. This command needs an editable project holding evidence.yaml, local-target.yaml, and its target authority document.",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [
+                        "."
+                      ],
+                      "possible_values": [],
+                      "environment": null
+                    }
+                  ],
                   "options": [
                     {
                       "display": "--format <FORMAT>",
@@ -21596,7 +21623,7 @@
                     },
                     {
                       "display": "-h, --help",
-                      "description": "Print help",
+                      "description": "Print help (see a summary with '-h')",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [],
@@ -22383,7 +22410,7 @@
           "invocation": "evidencectl doctor",
           "about": "Check one runtime configuration and its startup dependencies",
           "long_about": null,
-          "usage": "evidencectl doctor [OPTIONS]",
+          "usage": "evidencectl doctor [OPTIONS] --runtime-config <ABSOLUTE_FILE>",
           "arguments": [],
           "options": [
             {
@@ -22398,7 +22425,7 @@
             {
               "display": "--runtime-config <ABSOLUTE_FILE>",
               "description": "Runtime configuration file",
-              "always_required": false,
+              "always_required": true,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
@@ -22416,24 +22443,6 @@
             {
               "display": "--without-audit-lock",
               "description": "Prove the audit destination without taking its single-writer lock. For a candidate staged beside the running instance it will replace, which holds that lock. Modes, write access, and a complete final entry are still proved, and every other dependency is proved as without it.",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--project <PROJECT>",
-              "description": "Evidence project directory; defaults to the current directory. Compatibility form for inspecting a deployment project that holds runtime.yaml beside bundle/. New dependency checks use --runtime-config.",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--json",
-              "description": "Compatibility spelling for JSON artifact-inspection output",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -22465,46 +22474,61 @@
               "environment": null
             }
           ],
-          "constraints": [
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "status",
+          "invocation": "evidencectl status",
+          "about": "Report the package a runtime binds and its target-authority activation history",
+          "long_about": "Report the package a runtime binds and its target-authority activation history. Read-only inspection of the bound package and target-authority activation history. An activation takes effect at the next start, and `/ready` tells you whether the process serves.",
+          "usage": "evidencectl status [OPTIONS] --runtime-config <FILE>",
+          "arguments": [],
+          "options": [
             {
-              "kind": "requires-all",
-              "when": "--require-audit-under <ABSOLUTE_DIRECTORY>",
-              "arguments": [
-                "--runtime-config <ABSOLUTE_FILE>"
-              ]
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
             },
             {
-              "kind": "requires-all",
-              "when": "--without-audit-lock",
-              "arguments": [
-                "--runtime-config <ABSOLUTE_FILE>"
-              ]
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
             },
             {
-              "kind": "mutually-exclusive",
-              "when": null,
-              "arguments": [
-                "--format <FORMAT>",
-                "--json"
-              ]
+              "display": "--format <FORMAT>",
+              "description": "Emit the selected command's report in this format. `junit` is accepted only by `test` and `fixtures run`",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json",
+                "junit"
+              ],
+              "environment": null
             },
             {
-              "kind": "mutually-exclusive",
-              "when": null,
-              "arguments": [
-                "--json",
-                "--runtime-config <ABSOLUTE_FILE>"
-              ]
-            },
-            {
-              "kind": "mutually-exclusive",
-              "when": null,
-              "arguments": [
-                "--project <PROJECT>",
-                "--runtime-config <ABSOLUTE_FILE>"
-              ]
+              "display": "-h, --help",
+              "description": "Print help (see a summary with '-h')",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
             }
           ],
+          "constraints": [],
           "subcommands": []
         },
         {
@@ -24003,27 +24027,27 @@
               "invocation": "evidencectl source diff",
               "about": "Compare complete local source exports with the editable project",
               "long_about": null,
-              "usage": "evidencectl source diff [OPTIONS] <EXPORTS>...",
+              "usage": "evidencectl source diff [OPTIONS] --export <DIR> [PROJECT]",
               "arguments": [
                 {
-                  "display": "<EXPORTS>",
-                  "description": "Complete local export directories; pass shared owners together",
-                  "always_required": true,
-                  "repeatable": true,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "options": [
-                {
-                  "display": "--project <PROJECT>",
+                  "display": "[PROJECT]",
                   "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
                     "."
                   ],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--export <DIR>",
+                  "description": "Complete local export directory; repeat once per directory to pass shared owners together",
+                  "always_required": true,
+                  "repeatable": true,
+                  "default_values": [],
                   "possible_values": [],
                   "environment": null
                 },
@@ -24087,27 +24111,27 @@
               "invocation": "evidencectl source import",
               "about": "Import complete local source exports after compiler validation",
               "long_about": null,
-              "usage": "evidencectl source import [OPTIONS] <EXPORTS>...",
+              "usage": "evidencectl source import [OPTIONS] --export <DIR> [PROJECT]",
               "arguments": [
                 {
-                  "display": "<EXPORTS>",
-                  "description": "Complete local export directories; pass shared owners together",
-                  "always_required": true,
-                  "repeatable": true,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "options": [
-                {
-                  "display": "--project <PROJECT>",
+                  "display": "[PROJECT]",
                   "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
                     "."
                   ],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--export <DIR>",
+                  "description": "Complete local export directory; repeat once per directory to pass shared owners together",
+                  "always_required": true,
+                  "repeatable": true,
+                  "default_values": [],
                   "possible_values": [],
                   "environment": null
                 },
@@ -24171,27 +24195,27 @@
               "invocation": "evidencectl source update",
               "about": "Update previously imported source exports after compiler validation",
               "long_about": null,
-              "usage": "evidencectl source update [OPTIONS] <EXPORTS>...",
+              "usage": "evidencectl source update [OPTIONS] --export <DIR> [PROJECT]",
               "arguments": [
                 {
-                  "display": "<EXPORTS>",
-                  "description": "Complete local export directories; pass shared owners together",
-                  "always_required": true,
-                  "repeatable": true,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "options": [
-                {
-                  "display": "--project <PROJECT>",
+                  "display": "[PROJECT]",
                   "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
                     "."
                   ],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--export <DIR>",
+                  "description": "Complete local export directory; repeat once per directory to pass shared owners together",
+                  "always_required": true,
+                  "repeatable": true,
+                  "default_values": [],
                   "possible_values": [],
                   "environment": null
                 },
@@ -24882,12 +24906,21 @@
               "invocation": "evidencectl target new",
               "about": "Create a normalized target and its complete authority file",
               "long_about": null,
-              "usage": "evidencectl target new [OPTIONS] <DIRECTORY>",
+              "usage": "evidencectl target new [OPTIONS] <DIRECTORY> [PROJECT]",
               "arguments": [
                 {
                   "display": "<DIRECTORY>",
                   "description": "New target directory to create",
                   "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "[PROJECT]",
+                  "description": "Evidence project directory; defaults to the current directory with --local. This command needs an editable project holding evidence.yaml.",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
@@ -24898,15 +24931,6 @@
                 {
                   "display": "--settings <SETTINGS>",
                   "description": "Existing normalized target.yaml to copy with its referenced authority and public key",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--project <PROJECT>",
-                  "description": "Evidence project directory; defaults to the current directory with --local. This command needs an editable project holding evidence.yaml.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -24948,7 +24972,7 @@
               "constraints": [
                 {
                   "kind": "requires-all",
-                  "when": "--project <PROJECT>",
+                  "when": "[PROJECT]",
                   "arguments": [
                     "--local"
                   ]
@@ -24998,19 +25022,30 @@
               "invocation": "evidencectl request prepare",
               "about": "Prepare the request, authorization header, and verification context",
               "long_about": null,
-              "usage": "evidencectl request prepare [OPTIONS] --name <NAME> <DEFINITION|--profile <PROFILE>>",
+              "usage": "evidencectl request prepare [OPTIONS] --name <NAME> <--definition <ID>|--profile <PROFILE>> [PROJECT]",
               "arguments": [
                 {
-                  "display": "[DEFINITION]",
+                  "display": "[PROJECT]",
+                  "description": "Directory under which `.evidence/requests/<name>` is written; defaults to the current directory. Prepared requests and verification files are written under `.evidence/requests/<name>` in this directory; no `evidence.yaml` or runtime file is required here.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "."
+                  ],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--definition <ID>",
                   "description": "AssertionDefinition ID declared by the active local project",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
-                }
-              ],
-              "options": [
+                },
                 {
                   "display": "--profile <PROFILE>",
                   "description": "Owner-only progressive client profile",
@@ -25130,7 +25165,7 @@
                 },
                 {
                   "display": "-h, --help",
-                  "description": "Print help",
+                  "description": "Print help (see a summary with '-h')",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -25143,7 +25178,7 @@
                   "kind": "required-exactly-one",
                   "when": null,
                   "arguments": [
-                    "[DEFINITION]",
+                    "--definition <ID>",
                     "--profile <PROFILE>"
                   ]
                 },
@@ -25158,7 +25193,15 @@
                   "kind": "requires-all",
                   "when": "--purpose <PURPOSE>",
                   "arguments": [
-                    "<DEFINITION>"
+                    "--definition <ID>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--definition <ID>",
+                    "--profile <PROFILE>"
                   ]
                 },
                 {
@@ -25183,14 +25226,6 @@
                   "arguments": [
                     "--profile <PROFILE>",
                     "--runtime-config <FILE>"
-                  ]
-                },
-                {
-                  "kind": "mutually-exclusive",
-                  "when": null,
-                  "arguments": [
-                    "--profile <PROFILE>",
-                    "[DEFINITION]"
                   ]
                 },
                 {

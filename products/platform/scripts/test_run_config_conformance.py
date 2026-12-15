@@ -2482,6 +2482,33 @@ class CommittedCorpusTest(unittest.TestCase):
                     self.assertEqual(document, yaml.safe_load(text))
         self.assertGreater(swept, 0)
 
+    def test_cfg_cli_1_coordinator_conformance_commands_are_positional(self) -> None:
+        by_id = {fmt.id: fmt for fmt in self.registry}
+        self.assertEqual(by_id["coordinator/project"].check, "coordinatorctl check {project}")
+        self.assertEqual(by_id["coordinator/fixture"].check, "coordinatorctl check {project}")
+        self.assertEqual(by_id["messaging/template-contracts"].check, "coordinatorctl check {project}")
+        self.assertEqual(
+            by_id["coordinator/runtime"].check,
+            "coordinatorctl check --runtime-config {file}",
+        )
+        for fmt in self.registry:
+            if fmt.check and fmt.check.startswith("coordinatorctl "):
+                self.assertNotIn("--project", fmt.check, fmt.id)
+                self.assertNotIn("--directory", fmt.check, fmt.id)
+
+        harness = runner.load_harness(self.corpus / "formats.yaml")
+        for fmt_id in ("coordinator/project", "coordinator/runtime", "coordinator/fixture"):
+            self.assertEqual(
+                harness[fmt_id]["init"]["command"],
+                "coordinatorctl init {directory}",
+                fmt_id,
+            )
+        for fmt_id, entry in harness.items():
+            init = entry.get("init")
+            if isinstance(init, dict) and str(init.get("command", "")).startswith("coordinatorctl "):
+                self.assertNotIn("--directory", init["command"], fmt_id)
+                self.assertNotIn("--project", init["command"], fmt_id)
+
 
 class WrapperRefusalTest(unittest.TestCase):
     """The shell wrapper refuses to run without a usable adapterctl binary.

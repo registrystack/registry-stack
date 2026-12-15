@@ -46,8 +46,11 @@ pub enum ProfileCommand {
 
 #[derive(Debug, Args)]
 pub struct ProjectArgs {
-    /// Project root. Defaults to the current directory.
-    #[arg(long, default_value = ".", hide = true)]
+    /// Evidence project directory; defaults to the current directory.
+    ///
+    /// This command needs an editable project holding evidence.yaml,
+    /// local-target.yaml, and its target authority document.
+    #[arg(value_name = "PROJECT", default_value = ".")]
     project: PathBuf,
 }
 

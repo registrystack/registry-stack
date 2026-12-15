@@ -307,9 +307,9 @@ Function to `assertion-derive/v1` does not migrate its behavior.
    concurrency at runtime, in
    `sourceConnections.<id>.endpoints.<id>.maximumConcurrency` (1 to 256,
    default 8).
-4. For a reusable export, compare it with `evidencectl source diff EXPORT
-   --project PROJECT`, then apply the reviewed result with `evidencectl source
-   import EXPORT --project PROJECT`. Resolve reported keep/adopt/file conflicts
+4. For a reusable export, compare it with `evidencectl source diff --export
+   EXPORT PROJECT`, then apply the reviewed result with `evidencectl source
+   import --export EXPORT PROJECT`. Resolve reported keep/adopt/file conflicts
    explicitly. The importer requires a current-form `EvidenceProject`; it does
    not convert a retired project. Later changes use `source update`; use
    `source detach` when you want to maintain an installed source locally.

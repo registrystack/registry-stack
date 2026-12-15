@@ -363,6 +363,23 @@ mod tests {
             assert_eq!(entry["title"], code.title(), "{}", code.code());
             assert_eq!(entry["detail"], code.detail(), "{}", code.code());
         }
+        let refusal_order = contract["authorization_refusal_audit"]["order"]
+            .as_str()
+            .expect("problem contract states authorization refusal audit ordering");
+        let refusal_schemas = refusal_order
+            .split_whitespace()
+            .map(|token| {
+                token.trim_matches(|character: char| {
+                    matches!(character, '.' | ',' | ';' | ':' | '(' | ')' | '`')
+                })
+            })
+            .filter(|token| token.starts_with("registry.evidence.audit.authorization-refusal/"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            refusal_schemas,
+            vec![crate::audit::AUTHORIZATION_REFUSAL_AUDIT_SCHEMA],
+            "problem contract authorization_refusal_audit.order must name the runtime refusal audit schema"
+        );
     }
 
     #[test]

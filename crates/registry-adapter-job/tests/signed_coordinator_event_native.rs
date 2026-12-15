@@ -334,7 +334,6 @@ impl NativeCoordinator {
             &ctl,
             &[
                 "package".as_ref(),
-                "--project".as_ref(),
                 project.as_os_str(),
                 "--output".as_ref(),
                 package.as_os_str(),

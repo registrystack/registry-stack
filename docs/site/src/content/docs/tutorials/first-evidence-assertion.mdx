@@ -218,7 +218,7 @@ headers_for() {
 any response exists, using the service's runtime configuration to pin the signing key.
 
 ```sh
-rstack evidence request prepare adult-status \
+rstack evidence request prepare --definition adult-status \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \

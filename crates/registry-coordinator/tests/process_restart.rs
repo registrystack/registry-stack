@@ -199,7 +199,7 @@ async fn exited_workers_preserve_timer_and_recover_original_real_messaging_comma
     cli(&runtime, &["init-db"]);
     let project = root.path().join("workflow");
     let initialized = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args(["--format", "json", "init", "--directory"])
+        .args(["--format", "json", "init"])
         .arg(&project)
         .output()
         .unwrap();

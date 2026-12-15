@@ -1242,9 +1242,9 @@ step_prepare() {
 		fi
 		;;
 	coordinator)
-		reader_command prepare --concepts project -- "$TOOL_BIN" init --directory "$PROJECT"
+		reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
 		[[ $CELL_OVER -eq 0 ]] || return 0
-		reader_command prepare --concepts package -- "$TOOL_BIN" --format json package --project "$PROJECT" --output "$package"
+		reader_command prepare --concepts package -- "$TOOL_BIN" --format json package "$PROJECT" --output "$package"
 		[[ $CELL_OVER -eq 0 ]] || return 0
 		digest=$(jq -er '.packageDigest' "$JOURNEY_STEP_STDOUT") ||
 			journey_harness_failure "the coordinatorctl package report names no packageDigest; see $JOURNEY_STEP_STDOUT"
@@ -1456,7 +1456,7 @@ step_issuer() {
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE"
 		;;
 	coordinator)
-		reader_command issuer -- "$TOOL_BIN" --format json --runtime-config "$RUNTIME_FILE" check --project "$PROJECT"
+		reader_command issuer -- "$TOOL_BIN" --format json --runtime-config "$RUNTIME_FILE" check "$PROJECT"
 		;;
 	adapter)
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT/project.yaml" \

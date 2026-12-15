@@ -205,7 +205,7 @@ install -d "$WORK/projects"
 cp -R "$SERVICE/casework" "$WORK/projects/casework"
 cp -R "$WORKFLOW" "$WORK/projects/reviewed-notice"
 tool /opt/native/messagingctl package "$SERVICE/messaging" --output "$REFERENCE_CONFIG/messaging/admin/package"
-tool /opt/native/coordinatorctl --format json package --project "$WORKFLOW" \
+tool /opt/native/coordinatorctl --format json package "$WORKFLOW" \
   --output "$WORK/coordinator-draft-package" >"$WORK/coordinator-draft-package.json"
 ```
 
@@ -324,7 +324,7 @@ const source = readFileSync(functions, 'utf8')
 if ((source.match(pattern) ?? []).length !== 1) throw new Error('The workflow must hold one review policy binding.')
 writeFileSync(functions, source.replace(pattern, `policy: #{id: "application-review", version: "1", digest: "${binding.digest}"}`))
 JS
-tool /opt/native/coordinatorctl --format json package --project "$WORK/projects/reviewed-notice" \
+tool /opt/native/coordinatorctl --format json package "$WORK/projects/reviewed-notice" \
   --output "$REFERENCE_CONFIG/coordinator/admin/package" >"$WORK/coordinator-package.json"
 coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$WORK/coordinator-package.json")
 node --input-type=module - "$YAML_MODULE" "$REFERENCE_CONFIG/coordinator/admin/runtime.yaml" "$coordinator_digest" <<'JS'

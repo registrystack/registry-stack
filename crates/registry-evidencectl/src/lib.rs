@@ -43,6 +43,7 @@ mod scaffold;
 mod source_cli;
 mod source_import;
 mod source_mock;
+mod status;
 mod store_provision;
 mod suggest;
 mod target;
@@ -127,6 +128,12 @@ enum Command {
     Target(target::TargetCommand),
     /// Check one runtime configuration and its startup dependencies.
     Doctor(runtime::DoctorArgs),
+    /// Report the package a runtime binds and its target-authority activation history.
+    ///
+    /// Read-only inspection of the bound package and target-authority activation
+    /// history. An activation takes effect at the next start, and `/ready` tells
+    /// you whether the process serves.
+    Status(status::StatusArgs),
     /// Inspect deployment artifact custody.
     #[command(subcommand)]
     Artifact(ArtifactCommand),
@@ -459,8 +466,7 @@ fn human_only_command_named(arguments: &[OsString]) -> Option<String> {
 
 /// Commands that define the legacy `--json` flag `legacy_json_requested`
 /// reads after parsing.
-const LEGACY_JSON_COMMANDS: &[&[&str]] =
-    &[&["fixtures", "run"], &["doctor"], &["target", "explain"]];
+const LEGACY_JSON_COMMANDS: &[&[&str]] = &[&["fixtures", "run"], &["target", "explain"]];
 
 /// Whether a command line that may not parse gives a legacy `--json` flag
 /// after the command that defines it, before any `--` separator.
@@ -617,6 +623,7 @@ fn run_entry() -> ExitCode {
             | source_cli::SourceCommand::Update(args),
         ) => Some(args.posture.as_deref()),
         Command::Doctor(args) => Some(args.posture.as_deref()),
+        Command::Status(args) => Some(args.posture.as_deref()),
         Command::Oid4vci(args) => args.posture_flag(),
         Command::Request(command) => command.posture_flag(),
         Command::Client(client::ClientCommand::Contracts(client::ContractsCommand::Fetch(
@@ -850,6 +857,13 @@ fn run_entry() -> ExitCode {
             "runtime configuration".to_owned(),
             "Evidence could not inspect the selected runtime configuration.",
             "Correct the runtime configuration or unavailable startup dependency and rerun doctor.",
+        ),
+        Command::Status(args) => safe_command(
+            status::run(args, format, posture),
+            "evidence.status.failed",
+            "runtime configuration".to_owned(),
+            "Evidence could not inspect runtime status for the selected runtime configuration.",
+            "Verify the runtime configuration, matching Evidence binary, and deployed artifacts, then rerun status.",
         ),
         Command::Artifact(ArtifactCommand::Inspect(args)) => {
             let artifact = args.project.display().to_string();
@@ -1113,7 +1127,6 @@ fn legacy_json_requested(command: &Command) -> bool {
         Command::Target(target::TargetCommand::Explain(args)) => args.json,
         Command::Fixtures(fixtures::FixturesCommand::Run(args)) => args.json,
         Command::Fixtures(fixtures::FixturesCommand::RecordFacts(_)) => false,
-        Command::Doctor(args) => args.json(),
         _ => false,
     }
 }
@@ -1154,7 +1167,10 @@ fn usage_failure_json() -> serde_json::Value {
 
 /// Write one JSON report. A closed standard output leaves nothing to report
 /// to, so the exit code the caller returns is the only remaining signal.
-fn print_report_with_posture(report: &serde_json::Value, declared: Option<DeclaredPosture>) {
+pub(crate) fn print_report_with_posture(
+    report: &serde_json::Value,
+    declared: Option<DeclaredPosture>,
+) {
     if declared.is_none() {
         print_report(report);
     } else if let Err(error) = report::print_with_posture(report, declared) {
@@ -1365,6 +1381,21 @@ fn safe_command(
                 suggested_action:
                     "Confirm the matching Evidence runtime can finish its check without exceeding the time or output limit, then rerun doctor."
                         .to_owned(),
+                cause: None,
+            }
+            .into();
+        }
+        if let Some(diagnostic) = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<status::StatusOperationalDiagnostic>())
+        {
+            return SafeCliFailure {
+                operational: true,
+                code: diagnostic.code.to_owned(),
+                artifact: "runtime configuration".to_owned(),
+                path: "$".to_owned(),
+                message: diagnostic.message.to_owned(),
+                suggested_action: diagnostic.suggested_action.to_owned(),
                 cause: None,
             }
             .into();
@@ -1673,6 +1704,111 @@ fn write_check_report(
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+    use std::{collections::BTreeSet, path::Path};
+
+    const REQUEST_LOCAL_NO_NAME: &[&str] = &[
+        "--purpose",
+        "eligibility",
+        "--evidence-url",
+        "https://evidence.example.test",
+        "--header",
+        "@headers",
+        "--runtime-config",
+        "evidence.yaml",
+    ];
+    const REQUEST_PROFILE_NO_NAME: &[&str] = &[
+        "--profile",
+        "client.json",
+        "--requirement",
+        "urn:example:requirement",
+    ];
+
+    fn prefixed<'a>(prefix: &[&'a str], tail: &[&'a str]) -> Vec<&'a str> {
+        let mut args = Vec::with_capacity(1 + prefix.len() + tail.len());
+        args.push("evidencectl");
+        args.extend_from_slice(prefix);
+        args.extend_from_slice(tail);
+        args
+    }
+
+    fn find_subcommand<'a>(root: &'a clap::Command, path: &[&str]) -> &'a clap::Command {
+        path.iter().fold(root, |current, &name| {
+            current
+                .find_subcommand(name)
+                .unwrap_or_else(|| panic!("missing subcommand {name}"))
+        })
+    }
+
+    fn find_arg<'a>(command: &'a clap::Command, long_or_id: &str) -> &'a clap::Arg {
+        command
+            .get_arguments()
+            .find(|argument| {
+                argument.get_long() == Some(long_or_id) || argument.get_id() == long_or_id
+            })
+            .unwrap_or_else(|| panic!("missing argument {long_or_id}"))
+    }
+
+    fn parse_matches(args: &[&str], case: &str) -> ArgMatches {
+        let matches = command()
+            .try_get_matches_from(args)
+            .unwrap_or_else(|_| panic!("{case} must parse"));
+        assert!(
+            Cli::from_arg_matches(&matches).is_ok(),
+            "{case} must decode"
+        );
+        matches
+    }
+
+    fn subcommand_matches<'a>(matches: &'a ArgMatches, path: &[&str]) -> &'a ArgMatches {
+        path.iter().fold(matches, |current, &name| {
+            current
+                .subcommand_matches(name)
+                .unwrap_or_else(|| panic!("missing subcommand matches for {name}"))
+        })
+    }
+
+    fn assert_visible_flag<'a>(
+        command: &'a clap::Command,
+        long: &str,
+        required: bool,
+        value_name: Option<&str>,
+    ) -> &'a clap::Arg {
+        let arg = find_arg(command, long);
+        assert!(
+            !arg.is_hide_set() && arg.get_index().is_none() && arg.get_long() == Some(long),
+            "--{long} must be an explicit visible flag"
+        );
+        assert_eq!(
+            arg.is_required_set(),
+            required,
+            "--{long} required mismatch"
+        );
+        if let Some(expected) = value_name {
+            assert!(
+                arg.get_value_names()
+                    .is_some_and(|names| names.len() == 1 && names[0].as_str() == expected),
+                "--{long} must advertise {expected}"
+            );
+        }
+        arg
+    }
+
+    fn assert_parse_ok(prefix: &[&str], cases: &[(&str, &[&str])]) {
+        for &(case, tail) in cases {
+            assert!(
+                Cli::try_parse_from(prefixed(prefix, tail)).is_ok(),
+                "{case} must parse"
+            );
+        }
+    }
+
+    fn assert_parse_errors(prefix: &[&str], cases: &[(&str, &[&str], ErrorKind)]) {
+        for &(case, tail, expected_kind) in cases {
+            let error = Cli::try_parse_from(prefixed(prefix, tail))
+                .expect_err("invalid arguments must fail");
+            assert_eq!(error.kind(), expected_kind, "{case}: unexpected error kind");
+        }
+    }
 
     #[test]
     fn fixture_fact_recording_requires_explicit_write_and_its_own_target() {
@@ -1783,6 +1919,7 @@ mod tests {
         "fixtures run",
         "fixtures record-facts",
         "doctor",
+        "status",
         "artifact inspect",
         "source suggest",
         "source diff",
@@ -1851,6 +1988,40 @@ mod tests {
             .map(|path| path.join(" "))
             .collect();
         assert_eq!(found, listed);
+        assert_eq!(
+            found.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+            BTreeSet::from(["fixtures run", "target explain"]),
+            "only fixtures run and target explain retain the legacy --json flag"
+        );
+        let runtime = "/srv/evidence/runtime.yaml";
+        for (case, tail, expected) in [
+            ("doctor-removed", &["doctor", "--json"][..], false),
+            (
+                "doctor-runtime-removed",
+                &["doctor", "--runtime-config", runtime, "--json"][..],
+                false,
+            ),
+            (
+                "fixtures-run-retained",
+                &["fixtures", "run", "--json"][..],
+                true,
+            ),
+            (
+                "target-explain-retained",
+                &["target", "explain", "target", "--json"][..],
+                true,
+            ),
+        ] {
+            let arguments: Vec<OsString> = prefixed(&[], tail)
+                .into_iter()
+                .map(OsString::from)
+                .collect();
+            assert_eq!(
+                legacy_json_named(&arguments),
+                expected,
+                "{case}: unexpected legacy --json detection"
+            );
+        }
     }
 
     /// Every command declares its report or stream mode, so a command added
@@ -1877,156 +2048,382 @@ mod tests {
 
     #[test]
     fn canonical_commands_require_positional_projects_and_explicit_targets() {
-        assert!(Cli::try_parse_from([
-            "evidencectl",
-            "init",
-            "project",
-            "--starter",
-            "starter",
-            "--profile",
-            "local"
-        ])
-        .is_ok());
-        assert!(Cli::try_parse_from(["evidencectl", "check", "project"]).is_ok());
-        assert!(
-            Cli::try_parse_from(["evidencectl", "explain", "project", "--target", "target"])
-                .is_ok()
+        let tree = command();
+        assert_visible_flag(
+            find_subcommand(&tree, &["init"]),
+            "template-dir",
+            false,
+            Some("DIR"),
         );
-        assert!(
-            Cli::try_parse_from(["evidencectl", "test", "project", "--target", "target"]).is_ok()
-        );
-        assert!(Cli::try_parse_from([
-            "evidencectl",
-            "test",
-            "project",
-            "--target",
-            "target",
-            "--local"
-        ])
-        .is_err());
-        assert!(Cli::try_parse_from([
-            "evidencectl",
-            "package",
-            "project",
-            "--target",
-            "target",
-            "--output",
-            "candidate"
-        ])
-        .is_ok());
-
-        for arguments in [
-            vec!["evidencectl", "check"],
-            vec!["evidencectl", "explain"],
-            vec!["evidencectl", "test"],
-            vec![
-                "evidencectl",
-                "package",
-                "--target",
-                "target",
-                "--output",
-                "candidate",
-            ],
-        ] {
-            let error = Cli::try_parse_from(arguments).expect_err("PROJECT is required");
-            assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        for (path, argument) in tree_arguments(&tree, tree.get_name()) {
+            assert_ne!(
+                argument.get_long(),
+                Some("starter"),
+                "{path} must not define retired --starter"
+            );
         }
+
+        assert_parse_ok(
+            &[],
+            &[
+                (
+                    "init",
+                    &[
+                        "init",
+                        "project",
+                        "--template-dir",
+                        "templates/local",
+                        "--profile",
+                        "local",
+                    ],
+                ),
+                ("check", &["check", "project"]),
+                ("explain", &["explain", "project", "--target", "target"]),
+                ("test", &["test", "project", "--target", "target"]),
+                (
+                    "package",
+                    &[
+                        "package",
+                        "project",
+                        "--target",
+                        "target",
+                        "--output",
+                        "candidate",
+                    ],
+                ),
+            ],
+        );
+
+        assert_parse_errors(
+            &["init", "project"],
+            &[
+                (
+                    "retired-starter",
+                    &["--starter", "templates/local", "--profile", "local"],
+                    ErrorKind::UnknownArgument,
+                ),
+                (
+                    "conflict-openapi",
+                    &[
+                        "--template-dir",
+                        "templates/local",
+                        "--openapi",
+                        "source.openapi.yaml",
+                        "--profile",
+                        "local",
+                    ],
+                    ErrorKind::ArgumentConflict,
+                ),
+                (
+                    "missing-source",
+                    &["--profile", "local"],
+                    ErrorKind::MissingRequiredArgument,
+                ),
+            ],
+        );
+        assert_parse_errors(
+            &[],
+            &[
+                (
+                    "test-local",
+                    &["test", "project", "--target", "target", "--local"],
+                    ErrorKind::UnknownArgument,
+                ),
+                (
+                    "check-project",
+                    &["check"],
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    "explain-project",
+                    &["explain"],
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    "test-project",
+                    &["test"],
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    "package-project",
+                    &["package", "--target", "target", "--output", "candidate"],
+                    ErrorKind::MissingRequiredArgument,
+                ),
+            ],
+        );
     }
 
     #[test]
     fn production_check_and_runtime_doctor_require_explicit_inputs() {
-        let error = Cli::try_parse_from(["evidencectl", "check", "project", "--production"])
-            .expect_err("--production names the target it holds to production");
-        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
-        assert!(Cli::try_parse_from([
-            "evidencectl",
-            "check",
-            "project",
-            "--production",
-            "--target",
-            "target"
-        ])
-        .is_ok());
+        assert_parse_errors(
+            &["check", "project"],
+            &[(
+                "production-needs-target",
+                &["--production"],
+                ErrorKind::MissingRequiredArgument,
+            )],
+        );
+        assert_parse_ok(
+            &["check", "project"],
+            &[("production-target", &["--production", "--target", "target"])],
+        );
 
-        assert!(Cli::try_parse_from([
-            "evidencectl",
-            "doctor",
-            "--runtime-config",
-            "/srv/evidence/runtime.yaml",
-        ])
-        .is_ok());
-        assert!(Cli::try_parse_from(
-            ["evidencectl", "doctor", "--project", "candidate", "--json",]
-        )
-        .is_ok());
-        assert!(Cli::try_parse_from(["evidencectl", "artifact", "inspect", "candidate",]).is_ok());
+        let tree = command();
+        let doctor_cmd = find_subcommand(&tree, &["doctor"]);
+        assert_visible_flag(doctor_cmd, "runtime-config", true, None);
+        assert!(
+            !doctor_cmd.get_arguments().any(|arg| {
+                matches!(arg.get_id().as_str(), "project" | "json")
+                    || matches!(arg.get_long(), Some("project" | "json"))
+            }),
+            "doctor must not define project or legacy --json arguments"
+        );
+
+        let runtime = "/srv/evidence/runtime.yaml";
+        assert_parse_ok(
+            &[],
+            &[
+                (
+                    "doctor-runtime-config",
+                    &["doctor", "--runtime-config", runtime],
+                ),
+                (
+                    "doctor-runtime-flags",
+                    &[
+                        "doctor",
+                        "--runtime-config",
+                        runtime,
+                        "--require-audit-under",
+                        "/var/lib/evidence",
+                        "--without-audit-lock",
+                    ],
+                ),
+                (
+                    "artifact-inspect-candidate",
+                    &["artifact", "inspect", "candidate"],
+                ),
+                (
+                    "artifact-inspect-current-dir",
+                    &["artifact", "inspect", "."],
+                ),
+            ],
+        );
+
+        assert_parse_errors(
+            &["doctor"],
+            &[
+                (
+                    "missing-runtime-config",
+                    &[],
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    "positional-project",
+                    &["candidate"],
+                    ErrorKind::UnknownArgument,
+                ),
+                (
+                    "project-flag",
+                    &["--project", "candidate"],
+                    ErrorKind::UnknownArgument,
+                ),
+                (
+                    "project-and-json",
+                    &["--project", "candidate", "--json"],
+                    ErrorKind::UnknownArgument,
+                ),
+                (
+                    "runtime-config-and-json",
+                    &["--runtime-config", runtime, "--json"],
+                    ErrorKind::UnknownArgument,
+                ),
+            ],
+        );
+        assert_parse_errors(
+            &["artifact", "inspect"],
+            &[("missing-project", &[], ErrorKind::MissingRequiredArgument)],
+        );
     }
 
     #[test]
     fn request_prepare_keeps_subject_input_forms_mutually_exclusive() {
-        let base = [
-            "evidencectl",
-            "request",
-            "prepare",
-            "question",
-            "--purpose",
-            "eligibility",
-            "--name",
-            "retained-request",
-            "--evidence-url",
-            "http://127.0.0.1:1",
-            "--header",
-            "@headers",
-            "--runtime-config",
-            "evidence.yaml",
-        ];
+        let tree = command();
+        let prepare_cmd = find_subcommand(&tree, &["request", "prepare"]);
+        assert_visible_flag(prepare_cmd, "definition", false, Some("ID"));
+        assert_visible_flag(prepare_cmd, "profile", false, None);
+        assert_visible_flag(prepare_cmd, "name", true, None);
 
-        assert!(Cli::try_parse_from(base).is_ok());
-
-        assert!(
-            Cli::try_parse_from(base.into_iter().chain(["--subject", "person:id=123"]),).is_ok()
+        let base = prefixed(
+            &[
+                "request",
+                "prepare",
+                "--definition",
+                "question",
+                "--name",
+                "retained-request",
+            ],
+            REQUEST_LOCAL_NO_NAME,
         );
-        assert!(
-            Cli::try_parse_from(base.into_iter().chain(["--subjects-file", "subjects.json"]),)
-                .is_ok()
+        let profile_base = prefixed(
+            &["request", "prepare", "--name", "retained-request"],
+            REQUEST_PROFILE_NO_NAME,
         );
 
-        let duplicate_subject = Cli::try_parse_from(base.into_iter().chain([
-            "--subject",
-            "person:id=123",
-            "--subjects-file",
-            "subjects.json",
-        ]))
-        .expect_err("subject input forms are mutually exclusive");
-        assert_eq!(duplicate_subject.kind(), ErrorKind::ArgumentConflict);
+        assert_parse_ok(
+            &base[1..],
+            &[
+                ("base", &[]),
+                ("subject", &["--subject", "person:id=123"]),
+                ("subjects-file", &["--subjects-file", "subjects.json"]),
+            ],
+        );
+        assert_parse_errors(
+            &base[1..],
+            &[(
+                "duplicate-subject",
+                &[
+                    "--subject",
+                    "person:id=123",
+                    "--subjects-file",
+                    "subjects.json",
+                ],
+                ErrorKind::ArgumentConflict,
+            )],
+        );
+
+        for (case, source_args, extra, expected_def, expected_profile, expected_project) in [
+            (
+                "definition-default",
+                base.as_slice(),
+                None,
+                Some("question"),
+                None,
+                ".",
+            ),
+            (
+                "definition-explicit",
+                base.as_slice(),
+                Some("output-dir"),
+                Some("question"),
+                None,
+                "output-dir",
+            ),
+            (
+                "profile-default",
+                profile_base.as_slice(),
+                None,
+                None,
+                Some("client.json"),
+                ".",
+            ),
+            (
+                "profile-explicit",
+                profile_base.as_slice(),
+                Some("output-dir"),
+                None,
+                Some("client.json"),
+                "output-dir",
+            ),
+        ] {
+            let mut arguments = source_args.to_vec();
+            if let Some(project) = extra {
+                arguments.push(project);
+            }
+            let matches = parse_matches(&arguments, case);
+            let parsed = subcommand_matches(&matches, &["request", "prepare"]);
+            assert_eq!(
+                parsed.get_one::<String>("definition").map(String::as_str),
+                expected_def,
+                "{case}"
+            );
+            assert_eq!(
+                parsed.get_one::<PathBuf>("profile").map(PathBuf::as_path),
+                expected_profile.map(Path::new),
+                "{case}"
+            );
+            assert_eq!(
+                parsed.get_one::<String>("name").map(String::as_str),
+                Some("retained-request"),
+                "{case}"
+            );
+            assert_eq!(
+                parsed.get_one::<PathBuf>("project").map(PathBuf::as_path),
+                Some(Path::new(expected_project)),
+                "{case}"
+            );
+        }
+
+        let mut bare_definition = vec!["question", "--name", "retained-request"];
+        bare_definition.extend_from_slice(REQUEST_LOCAL_NO_NAME);
+        let mut missing_source = vec!["--name", "retained-request"];
+        missing_source.extend_from_slice(REQUEST_LOCAL_NO_NAME);
+        let mut definition_no_name = vec!["--definition", "question"];
+        definition_no_name.extend_from_slice(REQUEST_LOCAL_NO_NAME);
+        let mut both_sources = vec!["--definition", "question", "--name", "retained-request"];
+        both_sources.extend_from_slice(REQUEST_PROFILE_NO_NAME);
+        let mut extra_project = vec!["--name", "retained-request"];
+        extra_project.extend_from_slice(REQUEST_PROFILE_NO_NAME);
+        extra_project.extend(["output-dir", "extra-dir"]);
+
+        assert_parse_errors(
+            &["request", "prepare"],
+            &[
+                (
+                    "bare-positional-definition",
+                    bare_definition.as_slice(),
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    "missing-source",
+                    missing_source.as_slice(),
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    "both-definition-and-profile",
+                    both_sources.as_slice(),
+                    ErrorKind::ArgumentConflict,
+                ),
+                (
+                    "definition-missing-name",
+                    definition_no_name.as_slice(),
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    "profile-missing-name",
+                    REQUEST_PROFILE_NO_NAME,
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    "extra-positional-project",
+                    extra_project.as_slice(),
+                    ErrorKind::UnknownArgument,
+                ),
+            ],
+        );
     }
 
     #[test]
     fn request_response_format_compatibility_preserves_both_format_meanings() {
-        let base = [
-            "evidencectl",
-            "request",
-            "prepare",
-            "question",
-            "--purpose",
-            "eligibility",
-            "--name",
-            "retained-request",
-            "--evidence-url",
-            "http://127.0.0.1:1",
-            "--header",
-            "@headers",
-            "--runtime-config",
-            "evidence.yaml",
-        ];
+        let base = prefixed(
+            &[
+                "request",
+                "prepare",
+                "--definition",
+                "question",
+                "--name",
+                "retained-request",
+            ],
+            REQUEST_LOCAL_NO_NAME,
+        );
         for arguments in [
-            base.into_iter()
+            base.iter()
+                .copied()
                 .chain(["--response-format", "signed-jws", "--format", "json"])
                 .map(OsString::from)
                 .collect::<Vec<_>>(),
             ["evidencectl", "--format", "json"]
                 .into_iter()
-                .chain(base.into_iter().skip(1))
+                .chain(base.iter().copied().skip(1))
                 .chain(["--response-format", "signed-jws"])
                 .map(OsString::from)
                 .collect::<Vec<_>>(),
@@ -2035,7 +2432,8 @@ mod tests {
         }
 
         let equals = normalize_arguments(
-            base.into_iter()
+            base.iter()
+                .copied()
                 .chain(["--format=sd-jwt-vc"])
                 .map(OsString::from)
                 .collect(),
@@ -2046,7 +2444,8 @@ mod tests {
         assert!(Cli::try_parse_from(equals).is_ok());
 
         let duplicate = normalize_arguments(
-            base.into_iter()
+            base.iter()
+                .copied()
                 .chain(["--format", "sd-jwt-vc", "--response-format", "signed-jws"])
                 .map(OsString::from)
                 .collect(),
@@ -2307,18 +2706,83 @@ mod tests {
             .collect();
         assert!(
             projects.len() >= 18,
-            "the whole tree must be walked, saw {:?}",
-            projects.iter().map(|(path, _)| path).collect::<Vec<_>>()
+            "the whole tree must be walked (expected at least 18 project arguments)"
         );
 
-        // A positional PROJECT has no second spelling as a flag.
+        // Shared registry-cli-api subcommands own their own project argument.
+        let shared_cli_api =
+            |path: &str| matches!(path, "evidencectl api" | "evidencectl connection use");
+
+        // A positional PROJECT has no second spelling as a flag, and every
+        // Evidence-owned project argument is visible and positional.
         for (path, argument) in &projects {
             assert_ne!(
                 argument.get_id(),
                 "legacy_project",
                 "{path} must not keep `--project` beside its positional PROJECT"
             );
+            if !shared_cli_api(path) {
+                assert_ne!(
+                    argument.get_long(),
+                    Some("project"),
+                    "{path} must not expose --project"
+                );
+                assert!(
+                    argument.get_index().is_some(),
+                    "{path} PROJECT must be positional"
+                );
+                assert!(!argument.is_hide_set(), "{path} PROJECT must be visible");
+            }
         }
+
+        assert!(
+            !projects
+                .iter()
+                .any(|(path, _)| path == "evidencectl doctor"),
+            "evidencectl doctor must not declare a project argument"
+        );
+
+        let (_, inspect_project) = projects
+            .iter()
+            .find(|(path, _)| path == "evidencectl artifact inspect")
+            .expect("artifact inspect must declare positional PROJECT");
+        assert!(
+            inspect_project.is_required_set() && inspect_project.get_default_values().is_empty(),
+            "evidencectl artifact inspect PROJECT must remain required with no implicit default"
+        );
+
+        let (_, request_project) = projects
+            .iter()
+            .find(|(path, _)| path == "evidencectl request prepare")
+            .expect("request prepare must declare positional PROJECT");
+        assert!(
+            !request_project.is_required_set(),
+            "evidencectl request prepare PROJECT must be optional"
+        );
+        assert_eq!(
+            request_project.get_default_values(),
+            ["."],
+            "evidencectl request prepare PROJECT must default to the current directory"
+        );
+        let request_help = request_project
+            .get_help()
+            .expect("evidencectl request prepare PROJECT carries help")
+            .to_string();
+        let request_long_help = request_project
+            .get_long_help()
+            .map(|text| text.to_string())
+            .unwrap_or_default();
+        let request_guidance = format!("{request_help} {request_long_help}").to_ascii_lowercase();
+        assert!(
+            request_guidance.contains("directory")
+                && request_guidance.contains(".evidence/requests"),
+            "evidencectl request prepare PROJECT help must describe the .evidence/requests output directory"
+        );
+        assert!(
+            !request_guidance.contains("editable project")
+                && !request_guidance.contains("deployment project"),
+            "evidencectl request prepare PROJECT must not claim an editable or deployment project requirement"
+        );
 
         // These commands name their own project shape in their help and are
         // outside the shared phrase below.
@@ -2332,6 +2796,7 @@ mod tests {
                 "evidencectl package",
                 "evidencectl generate identity-facts",
                 "evidencectl artifact inspect",
+                "evidencectl request prepare",
             ]
             .contains(&path)
         };
@@ -2343,8 +2808,9 @@ mod tests {
             documented
                 .iter()
                 .map(|(path, _)| path.as_str())
-                .collect::<std::collections::BTreeSet<_>>(),
-            std::collections::BTreeSet::from([
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "evidencectl access profile list",
                 "evidencectl fixtures record-facts",
                 "evidencectl fixtures run",
                 "evidencectl source suggest",
@@ -2357,7 +2823,6 @@ mod tests {
                 "evidencectl source detach",
                 "evidencectl target new",
                 "evidencectl target explain",
-                "evidencectl doctor",
                 "evidencectl tooling editor",
                 "evidencectl types",
             ]),
@@ -2367,18 +2832,18 @@ mod tests {
         for (path, argument) in projects.iter().filter(|(path, _)| !own_phrase(path)) {
             assert!(
                 !argument.is_required_set(),
-                "{path} --project must be optional so the current directory is always a valid answer"
+                "{path} PROJECT must be optional so the current directory is always a valid answer"
             );
         }
 
         for (path, argument) in documented {
             let help = argument
                 .get_help()
-                .expect("every documented --project carries help")
+                .expect("every documented PROJECT carries help")
                 .to_string();
             assert!(
                 help.starts_with("Evidence project directory"),
-                "{path} --project help must open with the shared phrase, saw {help:?}"
+                "{path} PROJECT help must open with the shared phrase"
             );
             let long_help = argument
                 .get_long_help()
@@ -2386,17 +2851,17 @@ mod tests {
                 .to_string();
             assert!(
                 long_help.contains("editable project") || long_help.contains("deployment project"),
-                "{path} --project must name the project shape it needs, saw {long_help:?}"
+                "{path} PROJECT must name the project shape it needs"
             );
             if *path == "evidencectl source suggest" {
                 assert!(
                     help.contains("printed when this is absent"),
-                    "{path} --project stays absent to keep the draft print-only, saw {help:?}"
+                    "{path} PROJECT stays absent to keep the draft print-only"
                 );
             } else {
                 assert!(
                     help.contains("defaults to the current directory"),
-                    "{path} --project must say the current directory is the default, saw {help:?}"
+                    "{path} PROJECT must say the current directory is the default"
                 );
             }
         }
@@ -2404,59 +2869,256 @@ mod tests {
 
     #[test]
     fn the_project_commands_a_newcomer_reaches_for_run_without_the_flag() {
-        for arguments in [
-            vec!["evidencectl", "doctor"],
-            vec!["evidencectl", "fixtures", "run"],
-            vec![
-                "evidencectl",
-                "package",
-                ".",
-                "--target",
-                "deployment/local",
-                "--output",
-                "candidate",
+        assert_parse_ok(
+            &[],
+            &[
+                ("artifact inspect", &["artifact", "inspect", "."]),
+                ("access profile list", &["access", "profile", "list"]),
+                ("fixtures run", &["fixtures", "run"]),
+                (
+                    "package",
+                    &[
+                        "package",
+                        ".",
+                        "--target",
+                        "deployment/local",
+                        "--output",
+                        "candidate",
+                    ],
+                ),
+                (
+                    "source diff",
+                    &["source", "diff", "--export", "exports/registry"],
+                ),
+                (
+                    "source import",
+                    &["source", "import", "--export", "exports/registry"],
+                ),
+                (
+                    "source update",
+                    &["source", "update", "--export", "exports/registry"],
+                ),
+                ("source detach", &["source", "detach", "registry"]),
+                ("target new", &["target", "new", "targets/local", "--local"]),
+                ("tooling editor", &["tooling", "editor"]),
             ],
-            vec!["evidencectl", "source", "diff", "exports/registry"],
-            vec!["evidencectl", "source", "import", "exports/registry"],
-            vec!["evidencectl", "source", "update", "exports/registry"],
-            vec!["evidencectl", "source", "detach", "registry"],
-            vec!["evidencectl", "target", "new", "targets/local", "--local"],
-            vec!["evidencectl", "tooling", "editor"],
+        );
+
+        let access_prefix = ["access", "profile", "list"];
+        for (case, tail, expected_project) in [
+            ("default", &[][..], "."),
+            ("explicit", &["project-dir"][..], "project-dir"),
         ] {
-            assert!(
-                Cli::try_parse_from(&arguments).is_ok(),
-                "{arguments:?} must work from inside the project directory"
+            let matches = parse_matches(&prefixed(&access_prefix, tail), case);
+            let list = subcommand_matches(&matches, &access_prefix);
+            assert_eq!(
+                list.get_one::<PathBuf>("project").map(PathBuf::as_path),
+                Some(Path::new(expected_project)),
+                "access profile list ({case}): unexpected project"
             );
         }
+        assert_parse_errors(
+            &access_prefix,
+            &[(
+                "extra-positional",
+                &["one", "two"],
+                ErrorKind::UnknownArgument,
+            )],
+        );
     }
 
     #[test]
     fn target_project_context_is_optional_and_only_used_for_local_creation() {
-        for (options, local) in [
-            (vec!["--local"], true),
-            (vec!["--settings", "settings.yaml"], false),
+        let tree = command();
+        let target_new = find_subcommand(&tree, &["target", "new"]);
+        let directory_arg = find_arg(target_new, "directory");
+        let project_arg = find_arg(target_new, "project");
+        assert!(
+            directory_arg.get_index() == Some(1) && directory_arg.is_required_set(),
+            "target new DIRECTORY must be the first required positional"
+        );
+        assert!(
+            !project_arg.is_hide_set()
+                && project_arg.get_index() == Some(2)
+                && !project_arg.is_required_set(),
+            "target new PROJECT must be the second optional visible positional"
+        );
+
+        let prefix = ["target", "new"];
+        for (case, tail, local, project, settings) in [
+            (
+                "local-default",
+                &["target", "--local"][..],
+                true,
+                None,
+                None,
+            ),
+            (
+                "local-project-after",
+                &["target", "project-dir", "--local"][..],
+                true,
+                Some("project-dir"),
+                None,
+            ),
+            (
+                "local-project-before",
+                &["--local", "target", "project-dir"][..],
+                true,
+                Some("project-dir"),
+                None,
+            ),
+            (
+                "settings",
+                &["target", "--settings", "settings.yaml"][..],
+                false,
+                None,
+                Some("settings.yaml"),
+            ),
         ] {
-            let mut arguments = vec!["evidencectl", "target", "new", "target"];
-            arguments.extend(options);
-            let cli = Cli::try_parse_from(arguments).expect("project context is optional");
+            let cli = Cli::try_parse_from(prefixed(&prefix, tail))
+                .unwrap_or_else(|_| panic!("target new ({case}) must parse"));
             let Command::Target(target::TargetCommand::New(args)) = cli.command else {
-                panic!("target new parsed");
+                panic!("target new ({case}) parsed to unexpected command");
             };
-            assert_eq!(args.local, local);
-            assert!(args.project.is_none());
-            assert_eq!(args.settings.is_some(), !local);
+            assert_eq!(args.directory.as_path(), Path::new("target"), "{case}");
+            assert_eq!(args.local, local, "{case}: local");
+            assert_eq!(
+                args.project.as_deref(),
+                project.map(Path::new),
+                "{case}: project"
+            );
+            assert_eq!(
+                args.settings.as_deref(),
+                settings.map(Path::new),
+                "{case}: settings"
+            );
         }
-        assert!(Cli::try_parse_from([
-            "evidencectl",
-            "target",
-            "new",
-            "target",
-            "--settings",
-            "settings.yaml",
-            "--project",
-            ".",
-        ])
-        .is_err());
+
+        assert_parse_errors(
+            &prefix,
+            &[
+                (
+                    "settings-with-project",
+                    &["target", "project-dir", "--settings", "settings.yaml"],
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    "project-without-local",
+                    &["target", "project-dir"],
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    "settings-with-project-flag",
+                    &["target", "--settings", "settings.yaml", "--project", "."],
+                    ErrorKind::UnknownArgument,
+                ),
+                (
+                    "local-with-project-flag",
+                    &["target", "--local", "--project", "."],
+                    ErrorKind::UnknownArgument,
+                ),
+                (
+                    "extra-positional",
+                    &["target", "project-dir", "extra", "--local"],
+                    ErrorKind::UnknownArgument,
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn source_export_flag_consumes_one_dir_per_flag_with_optional_trailing_project() {
+        let tree = command();
+
+        for subcommand in ["diff", "import", "update"] {
+            let prefix = ["source", subcommand];
+            let sub = find_subcommand(&tree, &prefix);
+            let export_arg = assert_visible_flag(sub, "export", true, Some("DIR"));
+            assert!(
+                matches!(export_arg.get_action(), clap::ArgAction::Append),
+                "source {subcommand} --export must be repeatable"
+            );
+            assert!(
+                export_arg
+                    .get_num_args()
+                    .is_none_or(|range| range.min_values() == 1 && range.max_values() == 1),
+                "source {subcommand} --export must consume one directory per flag"
+            );
+            let export_id = export_arg.get_id().as_str().to_owned();
+
+            let project_arg = find_arg(sub, "project");
+            assert!(
+                !project_arg.is_hide_set()
+                    && project_arg.get_index() == Some(1)
+                    && !project_arg.is_required_set(),
+                "source {subcommand} PROJECT must be an optional visible positional"
+            );
+            assert_eq!(
+                project_arg.get_default_values(),
+                ["."],
+                "source {subcommand} PROJECT must default to the current directory"
+            );
+
+            for (case, tail, expected_exports, expected_project) in [
+                (
+                    "single-default",
+                    &["--export", "exports/a"][..],
+                    &["exports/a"][..],
+                    ".",
+                ),
+                (
+                    "single-project",
+                    &["--export", "exports/a", "proj"][..],
+                    &["exports/a"][..],
+                    "proj",
+                ),
+                (
+                    "repeat-default",
+                    &["--export", "exports/a", "--export", "exports/b"][..],
+                    &["exports/a", "exports/b"][..],
+                    ".",
+                ),
+                (
+                    "repeat-project",
+                    &["--export", "exports/a", "--export", "exports/b", "proj"][..],
+                    &["exports/a", "exports/b"][..],
+                    "proj",
+                ),
+            ] {
+                let matches = parse_matches(&prefixed(&prefix, tail), case);
+                let parsed = subcommand_matches(&matches, &prefix);
+                let exports: Vec<&Path> = parsed
+                    .get_many::<PathBuf>(&export_id)
+                    .expect("parsed --export values")
+                    .map(PathBuf::as_path)
+                    .collect();
+                let expected: Vec<&Path> =
+                    expected_exports.iter().copied().map(Path::new).collect();
+                assert_eq!(exports, expected, "source {subcommand} ({case}): --export");
+                assert_eq!(
+                    parsed.get_one::<PathBuf>("project").map(PathBuf::as_path),
+                    Some(Path::new(expected_project)),
+                    "source {subcommand} ({case}): PROJECT"
+                );
+            }
+
+            assert_parse_errors(
+                &prefix,
+                &[
+                    ("missing-export", &[], ErrorKind::MissingRequiredArgument),
+                    (
+                        "project-without-export",
+                        &["proj"],
+                        ErrorKind::MissingRequiredArgument,
+                    ),
+                    (
+                        "two-dirs-after-one-export",
+                        &["--export", "exports/a", "exports/b", "proj"],
+                        ErrorKind::UnknownArgument,
+                    ),
+                ],
+            );
+        }
     }
 
     #[test]
@@ -2517,12 +3179,21 @@ mod tests {
 
     #[test]
     fn the_project_flag_is_refused_where_the_project_is_positional() {
-        for command in [
-            &["target", "explain"][..],
-            &["source", "suggest"],
-            &["source", "detach"],
-            &["fixtures", "run"],
-            &["tooling", "editor"],
+        for (case, command) in [
+            ("target explain", &["target", "explain"][..]),
+            ("source suggest", &["source", "suggest"][..]),
+            ("source detach", &["source", "detach"][..]),
+            ("fixtures run", &["fixtures", "run"][..]),
+            ("tooling editor", &["tooling", "editor"][..]),
+            ("access profile list", &["access", "profile", "list"][..]),
+            ("request prepare", &["request", "prepare"][..]),
+            ("source diff", &["source", "diff"][..]),
+            ("source import", &["source", "import"][..]),
+            ("source update", &["source", "update"][..]),
+            ("target new", &["target", "new"][..]),
+            ("doctor", &["doctor"][..]),
+            ("status", &["status"][..]),
+            ("artifact inspect", &["artifact", "inspect"][..]),
         ] {
             let mut arguments = vec!["evidencectl"];
             arguments.extend_from_slice(command);
@@ -2531,7 +3202,7 @@ mod tests {
             assert_eq!(
                 error.kind(),
                 clap::error::ErrorKind::UnknownArgument,
-                "{arguments:?}"
+                "{case}: --project must be refused as an unknown argument"
             );
         }
     }
@@ -2608,83 +3279,91 @@ mod tests {
     }
 
     #[test]
-    fn native_source_target_and_starter_commands_parse_without_displacing_existing_paths() {
-        for arguments in [
-            vec![
-                "evidencectl",
-                "init",
-                "starter-project",
-                "--starter",
-                "starters/local",
-                "--profile",
-                "local",
+    fn native_source_target_and_template_commands_parse_without_displacing_existing_paths() {
+        assert_parse_ok(
+            &[],
+            &[
+                (
+                    "init-template-dir",
+                    &[
+                        "init",
+                        "starter-project",
+                        "--template-dir",
+                        "starters/local",
+                        "--profile",
+                        "local",
+                    ],
+                ),
+                (
+                    "init-openapi",
+                    &[
+                        "init",
+                        "openapi-project",
+                        "--openapi",
+                        "source.openapi.yaml",
+                        "--profile",
+                        "local",
+                    ],
+                ),
+                (
+                    "init-sqlite-extract",
+                    &[
+                        "init",
+                        "sqlite-project",
+                        "--transport",
+                        "sqlite-extract",
+                        "--profile",
+                        "local",
+                    ],
+                ),
+                (
+                    "source-import",
+                    &[
+                        "source",
+                        "import",
+                        "--export",
+                        "exports/registry",
+                        "--target",
+                        "targets/local",
+                        "project",
+                    ],
+                ),
+                (
+                    "source-update",
+                    &[
+                        "source",
+                        "update",
+                        "--export",
+                        "exports/registry",
+                        "--resolutions",
+                        "resolutions.json",
+                    ],
+                ),
+                (
+                    "source-diff",
+                    &["source", "diff", "--export", "exports/registry"],
+                ),
+                ("source-detach", &["source", "detach", "registry"]),
+                (
+                    "target-new-settings",
+                    &[
+                        "target",
+                        "new",
+                        "targets/local-created",
+                        "--settings",
+                        "targets/local/settings.yaml",
+                    ],
+                ),
+                (
+                    "target-explain-json",
+                    &["target", "explain", "targets/local-created", "--json"],
+                ),
+                (
+                    "fixtures-run-target",
+                    &["fixtures", "run", "--target", "targets/local-created"],
+                ),
             ],
-            vec![
-                "evidencectl",
-                "init",
-                "openapi-project",
-                "--openapi",
-                "source.openapi.yaml",
-                "--profile",
-                "local",
-            ],
-            vec![
-                "evidencectl",
-                "init",
-                "sqlite-project",
-                "--transport",
-                "sqlite-extract",
-                "--profile",
-                "local",
-            ],
-            vec![
-                "evidencectl",
-                "source",
-                "import",
-                "exports/registry",
-                "--project",
-                "project",
-                "--target",
-                "targets/local",
-            ],
-            vec![
-                "evidencectl",
-                "source",
-                "update",
-                "exports/registry",
-                "--resolutions",
-                "resolutions.json",
-            ],
-            vec!["evidencectl", "source", "diff", "exports/registry"],
-            vec!["evidencectl", "source", "detach", "registry"],
-            vec![
-                "evidencectl",
-                "target",
-                "new",
-                "targets/local-created",
-                "--settings",
-                "targets/local/settings.yaml",
-            ],
-            vec![
-                "evidencectl",
-                "target",
-                "explain",
-                "targets/local-created",
-                "--json",
-            ],
-            vec![
-                "evidencectl",
-                "fixtures",
-                "run",
-                "--target",
-                "targets/local-created",
-            ],
-        ] {
-            assert!(
-                Cli::try_parse_from(&arguments).is_ok(),
-                "{arguments:?} must parse"
-            );
-        }
+        );
     }
 
     #[test]

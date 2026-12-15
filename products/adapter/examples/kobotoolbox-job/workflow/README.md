@@ -27,7 +27,7 @@ outcome: `coordinatorctl list --outcome review-timeout` and
 `GET /v1/runs?outcome=review-timeout`).
 
 The fixtures under `fixtures/` run the revised branches and the timeout offline:
-`coordinatorctl test --project .`.
+`coordinatorctl test .`.
 
 The checked-in Action contract is a synthetic authoring fixture. A deployment
 must replace it with the operator-generated contract from the exact active

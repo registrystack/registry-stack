@@ -171,9 +171,25 @@ await reviews.decide(held, { type: 'approve', outcome: 'renewed', publicReason }
 // Or, instead of deciding, hand the task on:
 // held = await reviews.delegate(held, { issuer, subject }, { reason })
 
-const rows = await reviews.supervision({ queue: 'licensing' })   // a supervisor's page
-await reviews.assign(rows.items[0]!, { issuer, subject }, { reason })
+// Listing an open task does not reserve it. Assignment checks the row's revision.
+const rows = await reviews.supervision({ queue: 'licensing', state: 'open' })
+if (rows.items[0]) await reviews.assign(rows.items[0], { issuer, subject }, { reason })
 reviewTaskStatus(held)   // 'open', 'held' or 'decided'
+```
+
+To find open tasks, let Casework filter before pagination. The optional exact `state` filter
+accepts `open`, `held`, or `decided`, alone or with `queue` and `requestId`. It grants no
+additional queue access or reviewer authority. A partial page can be empty. Keep the same
+filters and pass the opaque `nextCursor` back as `cursor` until there is no continuation.
+
+```ts
+const filters = { queue: 'licensing', state: 'open' } as const
+let page = await reviews.supervision(filters)
+while (true) {
+  for (const row of page.items) showTask(row)
+  if (!page.nextCursor) break
+  page = await reviews.supervision({ ...filters, cursor: page.nextCursor })
+}
 ```
 
 - **Types are the generated ones.** `ReviewTask`, `ReviewTaskContext`, `ReviewTaskDraft` and the

@@ -1,12 +1,13 @@
 #![cfg(unix)]
 
-//! `evidencectl doctor` over a real deployment project.
+//! `evidencectl artifact inspect` over a real deployment project and
+//! `evidencectl doctor --runtime-config` over delegated runtime preflight.
 //!
 //! Every filesystem assertion here is about a mode or an owner the Evidence
-//! runtime refuses at startup. The filesystem is intentionally assembled as a
+//! runtime refuses at startup. The filesystem is intentionally assembled as an
 //! artifact-inspection fixture because `evidencectl init` no longer invents a runnable
-//! deployment. No `evidence` binary is involved anywhere in this file:
-//! `doctor` is a filesystem walk, and an adopter who cannot yet start the
+//! deployment. No `evidence` binary is involved in the `artifact inspect` tests:
+//! artifact inspection is a filesystem walk, and an adopter who cannot yet start the
 //! service is exactly the one who needs it. Nothing here prints key material.
 
 use std::{
@@ -190,18 +191,13 @@ fn doctor_passes_a_relative_audit_path_from_the_default_current_directory_projec
     provision_bearer_token(&project);
 
     freeze(&project);
-    let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
-        .arg("doctor")
-        .current_dir(&project)
-        .output()
-        .expect("running evidencectl");
+    let output = evidencectl_in(Some(&project), &["artifact", "inspect", "."]);
     unfreeze(&project);
 
-    let stdout = stdout_of(&output);
     assert!(
         output.status.success(),
-        "doctor failed the current-directory project:\n{stdout}{}",
-        stderr_of(&output)
+        "artifact inspect failed the current-directory project (exit {:?})",
+        output.status.code()
     );
 }
 
@@ -351,13 +347,13 @@ fn doctor_json_puts_one_envelope_on_stdout_and_nothing_on_stderr() {
     provision_bearer_token(&project);
 
     freeze(&project);
-    let output = doctor(&project, &["--json"]);
+    let output = doctor(&project, &["--format", "json"]);
     unfreeze(&project);
 
     assert!(
         output.status.success(),
-        "doctor --json failed on a correctly provisioned project:\n{}",
-        stderr_of(&output)
+        "artifact inspect JSON failed on a correctly provisioned project (exit {:?})",
+        output.status.code()
     );
     let stdout = stdout_of(&output);
     let lines: Vec<&str> = stdout.lines().filter(|line| !line.is_empty()).collect();
@@ -367,7 +363,7 @@ fn doctor_json_puts_one_envelope_on_stdout_and_nothing_on_stderr() {
         "stdout must carry exactly one JSON document: {stdout}"
     );
     assert!(
-        lines[0].starts_with(r#"{"ok":true,"command":"doctor","status":"complete","#),
+        lines[0].starts_with(r#"{"ok":true,"command":"artifact inspect","status":"complete","#),
         "the report opens with the shared envelope: {stdout}"
     );
     let report: serde_json::Value = serde_json::from_str(lines[0]).expect("parse the JSON report");
@@ -400,11 +396,11 @@ const AUDIENCE_SCOPED_REQUIREMENT: &str = "requirements:\n  - uri: urn:example:d
 
 const HOLDER_BOUND_RELEASE: &str = "responseFormats: [signed-jws, sd-jwt-vc, sd-jwt-vc-batch]\nmaximumHolderBoundBatchSize: 12\nrequirements:\n  - uri: urn:example:doctor:requirement:holder:v1\n    subjectBinding: holder-bound\n    acquisition: {source: registry-lookup}\n";
 
-/// Run doctor in both output forms over a frozen project.
+/// Run artifact inspect in both output forms over a frozen project.
 fn doctor_both_forms(project: &Path) -> (Output, Output) {
     freeze(project);
     let text = doctor(project, &[]);
-    let json = doctor(project, &["--json"]);
+    let json = doctor(project, &["--format", "json"]);
     unfreeze(project);
     (text, json)
 }
@@ -461,6 +457,7 @@ fn doctor_warns_when_the_burst_cannot_hold_a_full_request_batch() {
     assert!(json.status.success());
     let report: serde_json::Value =
         serde_json::from_str(stdout_of(&json).trim()).expect("parse the JSON report");
+    assert_eq!(report["command"], "artifact inspect");
     assert_eq!(report["passed"], true);
     let warnings = burst_warnings(&report);
     assert_eq!(warnings.len(), 1, "{report}");
@@ -508,8 +505,15 @@ fn doctor_is_silent_once_the_burst_holds_the_largest_request_cost() {
 
 #[test]
 fn retired_mint_compatibility_option_is_not_accepted() {
+    let runtime = "/nonexistent/runtime.yaml";
     for arguments in [
-        vec!["doctor", "--mint-config", "retired-mint.yaml"],
+        vec![
+            "doctor",
+            "--runtime-config",
+            runtime,
+            "--mint-config",
+            "retired-mint.yaml",
+        ],
         vec![
             "artifact",
             "inspect",
@@ -520,14 +524,18 @@ fn retired_mint_compatibility_option_is_not_accepted() {
     ] {
         let output = evidencectl(&arguments);
         assert_eq!(output.status.code(), Some(2));
+        assert!(
+            output.stdout.is_empty(),
+            "human usage refusal wrote to stdout"
+        );
         let stderr = stderr_of(&output);
         assert!(
             stderr.contains("error[evidencectl.usage]") && stderr.contains("unsupported arguments"),
-            "retired Mint compatibility option was not refused by the parser: {stderr}"
+            "retired Mint compatibility option was not refused by the parser"
         );
         assert!(
-            !stderr.contains("retired-mint.yaml"),
-            "usage refusal disclosed the retired configuration path: {stderr}"
+            !stderr.contains("retired-mint.yaml") && !stderr.contains(runtime),
+            "usage refusal disclosed a configuration path"
         );
     }
 }
@@ -575,7 +583,7 @@ fn doctor_json_projects_one_current_pack_route_source() {
     declare_acquisition_document(&project, CURRENT_SOURCE_ACQUISITION);
 
     freeze(&project);
-    let output = doctor(&project, &["--json"]);
+    let output = doctor(&project, &["--format", "json"]);
     unfreeze(&project);
 
     let report: serde_json::Value =
@@ -586,6 +594,7 @@ fn doctor_json_projects_one_current_pack_route_source() {
         stdout_of(&output),
         stderr_of(&output)
     );
+    assert_eq!(report["command"], "artifact inspect");
     assert_eq!(
         report["acquisitionPlans"],
         serde_json::json!([{
@@ -727,7 +736,7 @@ fn doctor_renders_each_logical_source_selected_by_current_acquisitions() {
 
     freeze(&project);
     let human = doctor(&project, &[]);
-    let output = doctor(&project, &["--json"]);
+    let output = doctor(&project, &["--format", "json"]);
     unfreeze(&project);
 
     let rendered = stdout_of(&human);
@@ -752,6 +761,7 @@ fn doctor_renders_each_logical_source_selected_by_current_acquisitions() {
 
     let stdout = stdout_of(&output);
     let report: serde_json::Value = serde_json::from_str(stdout.trim()).expect("the JSON report");
+    assert_eq!(report["command"], "artifact inspect");
     assert_eq!(
         report["acquisitionPlans"],
         serde_json::json!([
@@ -883,13 +893,14 @@ fn provision_bearer_token(project: &Path) {
     run_ok(&["keygen", "token", "--output", out.to_str().expect("token")]);
 }
 
+/// Run artifact inspection over a deployment project.
 fn doctor(project: &Path, extra: &[&str]) -> Output {
-    let mut arguments = vec![
-        "doctor",
-        "--project",
+    let mut arguments = extra.to_vec();
+    arguments.extend([
+        "artifact",
+        "inspect",
         project.to_str().expect("project path"),
-    ];
-    arguments.extend_from_slice(extra);
+    ]);
     evidencectl(&arguments)
 }
 
@@ -904,7 +915,15 @@ fn run_ok(arguments: &[&str]) {
 }
 
 fn evidencectl(arguments: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evidencectl"))
+    evidencectl_in(None, arguments)
+}
+
+fn evidencectl_in(current_dir: Option<&Path>, arguments: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_evidencectl"));
+    if let Some(directory) = current_dir {
+        command.current_dir(directory);
+    }
+    command
         .args(arguments)
         .output()
         .expect("running evidencectl")
@@ -978,15 +997,11 @@ fn doctor_names_the_next_commands_when_the_project_is_still_editable() {
     ]);
     assert!(created.status.success(), "{}", stderr_of(&created));
 
-    let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
-        .arg("doctor")
-        .current_dir(&project)
-        .output()
-        .expect("running evidencectl doctor");
+    let output = evidencectl_in(Some(&project), &["artifact", "inspect", "."]);
 
     assert!(
         !output.status.success(),
-        "doctor inspects a deployment target only"
+        "artifact inspect walks a deployment target only"
     );
     let message = stderr_of(&output);
     assert!(
@@ -1007,11 +1022,7 @@ fn doctor_names_the_next_commands_when_the_project_is_still_editable() {
 fn doctor_names_the_package_command_for_a_directory_that_is_neither_shape() {
     let workspace = tempfile::tempdir().expect("tempdir");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
-        .arg("doctor")
-        .current_dir(workspace.path())
-        .output()
-        .expect("running evidencectl doctor");
+    let output = evidencectl_in(Some(workspace.path()), &["artifact", "inspect", "."]);
 
     assert!(!output.status.success());
     let message = stderr_of(&output);
@@ -1028,16 +1039,16 @@ fn doctor_names_the_package_command_for_a_directory_that_is_neither_shape() {
 #[test]
 fn doctor_project_shape_refusal_is_one_value_safe_json_diagnostic() {
     let workspace = tempfile::tempdir().expect("tempdir");
-    let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
-        .args(["--format", "json", "doctor"])
-        .current_dir(workspace.path())
-        .output()
-        .expect("running evidencectl doctor");
+    let output = evidencectl_in(
+        Some(workspace.path()),
+        &["--format", "json", "artifact", "inspect", "."],
+    );
 
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stderr.is_empty());
     let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("doctor refusal JSON");
+        serde_json::from_slice(&output.stdout).expect("artifact inspect refusal JSON");
+    assert_eq!(report["command"], "artifact inspect");
     assert_eq!(report["status"], "domain-refusal");
     let diagnostics = report["diagnostics"].as_array().expect("diagnostics array");
     assert_eq!(diagnostics.len(), 1);
@@ -1516,4 +1527,114 @@ fn doctor_reports_a_runtime_file_that_declares_no_signer() {
         report.contains("FAIL: signer"),
         "a runtime file without a signer cannot start: {report}"
     );
+}
+
+#[test]
+fn doctor_requires_runtime_config_and_refuses_legacy_and_missing_inputs() {
+    const USAGE_CANARY: &str = "deployment-usage-canary";
+
+    let help_output = evidencectl(&["doctor", "--help"]);
+    assert!(
+        help_output.status.success(),
+        "doctor --help failed (exit {:?})",
+        help_output.status.code()
+    );
+    let help = stdout_of(&help_output)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        help.contains("--runtime-config <ABSOLUTE_FILE>")
+            && !help.contains("--project")
+            && !help.contains("--json"),
+        "doctor --help must advertise --runtime-config without retired --project or --json"
+    );
+
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let project = workspace.path().join(USAGE_CANARY);
+    provision(&project);
+    provision_bearer_token(&project);
+    let project_str = project.to_str().expect("project path");
+    let runtime = project.join("runtime.yaml");
+    let runtime_str = runtime.to_str().expect("runtime path");
+
+    let cases: &[(&str, &[&str])] = &[
+        ("doctor-missing-runtime-config", &["doctor"]),
+        (
+            "doctor-legacy-project-flag",
+            &["doctor", "--project", project_str],
+        ),
+        (
+            "doctor-runtime-config-with-project-flag",
+            &[
+                "doctor",
+                "--runtime-config",
+                runtime_str,
+                "--project",
+                project_str,
+            ],
+        ),
+        ("doctor-positional-project", &["doctor", project_str]),
+        ("artifact-inspect-missing-project", &["artifact", "inspect"]),
+    ];
+
+    freeze(&project);
+    let results: Vec<_> = cases
+        .iter()
+        .map(|&(case, arguments)| {
+            let human = evidencectl_in(Some(&project), arguments);
+            let json = evidencectl_in(Some(&project), &[&["--format", "json"], arguments].concat());
+            (case, human, json)
+        })
+        .collect();
+    unfreeze(&project);
+
+    for (case, human, json) in results {
+        assert_eq!(human.status.code(), Some(2), "{case} (human): exit 2");
+        assert!(
+            human.stdout.is_empty(),
+            "{case} (human): usage refusal wrote to stdout"
+        );
+        let stderr = stderr_of(&human);
+        assert!(
+            stderr.starts_with("error[evidencectl.usage]")
+                && !stderr.contains(USAGE_CANARY)
+                && !stderr.contains("PASS:")
+                && !stderr.contains("FAIL:"),
+            "{case} (human): unexpected or leaky usage refusal"
+        );
+
+        assert_eq!(json.status.code(), Some(2), "{case} (json): exit 2");
+        assert!(
+            json.stderr.is_empty(),
+            "{case} (json): stderr must be empty"
+        );
+        let stdout = stdout_of(&json);
+        assert!(
+            !stdout.contains(USAGE_CANARY) && !stdout.contains("\"checks\""),
+            "{case} (json): usage refusal leaked input or ran artifact inspection"
+        );
+        assert_eq!(
+            stdout.lines().filter(|line| !line.is_empty()).count(),
+            1,
+            "{case} (json): expected one JSON document"
+        );
+        let report: serde_json::Value = serde_json::from_str(stdout.trim())
+            .unwrap_or_else(|_| panic!("{case} (json): invalid JSON usage report"));
+        assert_eq!(
+            (
+                report["ok"].as_bool(),
+                report["command"].as_str(),
+                report["status"].as_str(),
+                report["diagnostics"][0]["code"].as_str(),
+            ),
+            (
+                Some(false),
+                Some("usage"),
+                Some("usage-error"),
+                Some("evidencectl.usage"),
+            ),
+            "{case} (json): unexpected usage envelope"
+        );
+    }
 }

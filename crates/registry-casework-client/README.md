@@ -16,6 +16,18 @@ accountability references, and its state is a holder-free string. A single decid
 recovery exposes the caller's own decision without private reasons or result
 data.
 
+Every decoded `ReviewTask` across Rust and the native Node.js and Python
+bindings requires an explicit boolean `heldByCaller` (`held_by_caller` in
+Rust), matching the Casework OpenAPI schema and the generated TypeScript
+client (`@registrystack/client`), while `title` stays optional. A missing,
+`null`, or non-boolean `heldByCaller` fails decoding with a protocol body
+error (`CaseworkProtocolFailure::Body`) instead of defaulting to `false`. An
+explicit `false` means only that the caller does not hold the task, not that a
+colleague does, because `open` and `decided` tasks also report `false` (check
+`state`). Pair the client with a compatible Casework server that emits boolean
+`heldByCaller`, and add it to custom HTTP test fixtures or mocks. Stored
+idempotency receipts keep their contract and replay with boolean `heldByCaller`.
+
 `own_review_decisions(auth, &OwnReviewDecisionQuery)` discovers the caller's
 retained decisions after a fresh sign-in. Optional queue, limit and continuation
 select a bounded page ordered newest decision first. Each `OwnReviewDecision`
@@ -31,19 +43,26 @@ exposes that receipt through accountability retention, after result erasure.
 No context or structured result is added to either read.
 
 Set `SupervisoryReviewTaskQuery::request_id` to the canonical request UUID to
-find a shared request before pagination. It composes with queue, limit and
-continuation, and the client rejects a response row for another request.
+find a shared request. To list open tasks, set `state` to
+`Some(SupervisoryReviewTaskState::Open)`. The other exact states are
+`Held` and `Decided`. Use `None` for all states. Casework applies these
+filters with `queue` before pagination. You can still set `limit`.
+The client rejects a response row
+for another request or state.
 Unknown or inaccessible requests return the same neutral empty page under
 current list semantics. A reference grants no authority to decide, read review
 content or retrieve the separate audited accountability record.
 
-Pass review-task `next_cursor` values unchanged with the same caller, profiles
-and query filters. A continuation is an opaque snapshot cursor valid for at most 15 minutes.
-Changes to holdings, membership or current visibility can invalidate it.
-On `410 review.result-expired`, restart without the cursor. A page
-whose `status` is not `complete` always carries `next_cursor`; the client
-refuses one without it as a malformed response. Task rows remain
-subject to current source visibility, Casework membership and retention.
+While `page.value.next_cursor` is `Some`, pass it unchanged as `cursor` with
+the same caller, profiles and filters, even on an empty page or one marked
+`complete`. The client rejects partial pages without a cursor.
+On `410 review.result-expired`, restart without the cursor.
+
+Supervision resumes from a live position. Later tasks can enter or leave
+the selected state between pages. Restart without a cursor to see changes
+at or before that position. Server-issued checkpoints expire within 15 minutes.
+Without a `state` filter, a disclosed task ID can serve as the cursor without
+that time limit. Current visibility, membership and retention still apply.
 
 Producer, human-review, and Directory calls take a bearer token and explicit
 Casework profile. Agent assertion and grant-status calls take only a bearer
@@ -102,7 +121,10 @@ returns the earlier unknown-outcome error instead of the refusal.
 reference, queue and ownership; `ReviewTaskSort` chooses due, subject or
 reference ordering. Partial bindings fail before I/O. `next_review_task` returns
 one eligible task or `None`; `review_task_holdings` returns a bounded page.
-Keep the caller, source profile, selectors and sort unchanged across cursors.
+Keep the caller, source profile, selectors, sort and limit unchanged across cursors.
+Staffing cursors expire after 15 minutes. Filtering or sorting by reference
+binds the cursor to a snapshot of the results. Other staffing queries resume
+from a saved position.
 Current-source disclosure is rechecked before matching and ordering; a broad
 live-reference query can require narrowing, and stale continuation is refused.
 

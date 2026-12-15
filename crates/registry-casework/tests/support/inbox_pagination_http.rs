@@ -319,3 +319,105 @@ async fn staffing_notice_excludes_absent_people_and_the_initiator() {
     server.abort();
     idp.stop().await;
 }
+
+#[tokio::test]
+async fn mixed_http_inbox_advances_at_minimum_budgets_and_expires_concealed_anchor() {
+    let idp = MockIdp::start().await;
+    let mut policy = project(&idp.issuer());
+    policy.inbox.default_page_size = 1;
+    policy.inbox.maximum_candidate_scan = 2;
+    policy.inbox.maximum_source_reads = 2;
+    let (app, _, revoked, _, _, _, database) = app_with_project(&idp, policy).await;
+    let (_, current_first) = create_task(
+        &app,
+        &database,
+        &idp,
+        &review_request_for_subject("mixed-current-1", "mixed-current-1", &idp.issuer()),
+    )
+    .await;
+    let (_, submitted) = create_answer_task(&app, &database, &idp, "mixed-submitted-1").await;
+    let (_, current_second) = create_task(
+        &app,
+        &database,
+        &idp,
+        &review_request_for_subject("mixed-current-2", "mixed-current-2", &idp.issuer()),
+    )
+    .await;
+    for (minute, task) in [current_first, submitted, current_second]
+        .into_iter()
+        .enumerate()
+    {
+        database
+            .execute(
+                "UPDATE casework_review_tasks SET deadline_at=TIMESTAMPTZ '2030-01-01 00:00:00Z'+($2::bigint * interval '1 minute') WHERE task_id=$1",
+                &[&task, &(minute as i64)],
+            )
+            .await
+            .unwrap();
+    }
+
+    let fetch = |cursor: Option<Uuid>| {
+        let app = app.clone();
+        let reviewer = reviewer_token(&idp);
+        let source = source_token_value(&idp);
+        async move {
+            let mut uri = "/v1/review-tasks?accessProfile=staff&sort=due&limit=1".to_owned();
+            if let Some(cursor) = cursor {
+                uri.push_str(&format!("&cursor={cursor}"));
+            }
+            app.oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {reviewer}"))
+                    .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                    .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let mut cursor = None;
+    let mut first_cursor = None;
+    let mut seen = Vec::new();
+    for step in 0..3 {
+        let response = fetch(cursor).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page: ReviewTaskPage =
+            serde_json::from_slice(&to_bytes(response.into_body(), 32768).await.unwrap()).unwrap();
+        assert_eq!(page.status, PageStatus::Complete);
+        assert_eq!(page.items.len(), 1);
+        seen.push(page.items[0].subject.id.clone());
+        if step < 2 {
+            let next = page
+                .next_cursor
+                .expect("non-final mixed page issues an advancing cursor");
+            assert_ne!(Some(next), cursor);
+            if first_cursor.is_none() {
+                first_cursor = Some(next);
+            }
+            cursor = Some(next);
+        } else {
+            assert!(page.next_cursor.is_none());
+            cursor = None;
+        }
+    }
+    assert!(cursor.is_none());
+    assert_eq!(
+        seen,
+        ["mixed-current-1", "mixed-submitted-1", "mixed-current-2"]
+    );
+
+    revoked.store(true, Ordering::SeqCst);
+    let response = fetch(first_cursor).await;
+    assert_eq!(response.status(), StatusCode::GONE);
+    let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
+    let problem: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(problem["code"], "review.result-expired");
+    assert!(!String::from_utf8(bytes.to_vec())
+        .unwrap()
+        .contains("mixed-"));
+    idp.stop().await;
+}

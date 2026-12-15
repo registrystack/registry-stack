@@ -1557,6 +1557,289 @@ mod problem_tests {
             );
         }
     }
+
+    #[test]
+    fn openapi_cancellation_descriptions_document_deferred_in_flight_call_cleanup() {
+        let document = openapi();
+        let cancel = document["paths"]["/v1/runs/{runId}/cancel"]["post"]["description"]
+            .as_str()
+            .expect("cancelRun has a description");
+        let authored = document["components"]["schemas"]["RunStatus"]["properties"]
+            ["authoredCancelRequested"]["description"]
+            .as_str()
+            .expect("authoredCancelRequested has a description");
+
+        let has_sentence = |text: &str, terms: &[&str]| {
+            text.to_ascii_lowercase()
+                .split('.')
+                .any(|sentence| terms.iter().all(|term| sentence.contains(term)))
+        };
+
+        for (case, terms) in [
+            ("parked wait", &["wait", "oncancel", "leased"][..]),
+            (
+                "pre-dispatch pending vs leased",
+                &["wait-for", "pending", "leased", "attention", "cancelled"],
+            ),
+            (
+                "deferred intent and repeat",
+                &["dispatch intent", "authoredcancelrequested", "repeat"],
+            ),
+            ("accepted settlement", &["reconcile", "oncancel"]),
+            (
+                "first refusal and no-effect route",
+                &["first refusal", "without effect", "cancelled"],
+            ),
+            (
+                "dispatch-risk non-wait settlement",
+                &["non-wait", "dispatch risk", "cancelled-after-effect"],
+            ),
+            (
+                "automatic uncertain-busy retry",
+                &["uncertain-busy", "running"],
+            ),
+            (
+                "unknown and refusal after unknown",
+                &["unknown", "refusal", "attention", "retry-same", "key"],
+            ),
+            ("expired receipt", &["receipt", "expired"]),
+            ("no implicit reversal", &["reverse"]),
+            ("operate guide", &["operate guide"]),
+        ] {
+            assert!(
+                has_sentence(cancel, terms),
+                "cancelRun missing {case} ({terms:?}): {cancel}"
+            );
+        }
+        assert!(
+            !has_sentence(cancel, &["non-wait", "ordinary cancelled"]),
+            "cancelRun must not generalize non-wait routes to ordinary cancelled: {cancel}"
+        );
+
+        for (case, terms) in [
+            (
+                "adjacent wait or deferred call",
+                &["oncancel", "deferred", "dispatch"][..],
+            ),
+            (
+                "runnable recovery, refusal after unknown, receipt expiry",
+                &[
+                    "uncertain-busy",
+                    "retry-same",
+                    "key",
+                    "reconcile",
+                    "refusal",
+                    "receipt",
+                ],
+            ),
+            ("repeat and operate guide", &["repeat", "operate guide"]),
+        ] {
+            assert!(
+                has_sentence(authored, terms),
+                "authoredCancelRequested missing {case} ({terms:?}): {authored}"
+            );
+        }
+
+        for (label, text) in [("cancelRun", cancel), ("authoredCancelRequested", authored)] {
+            assert!(!text.contains('\u{2014}'), "{label} uses em dash: {text}");
+            assert!(!text.contains(';'), "{label} uses semicolon: {text}");
+        }
+    }
+
+    #[test]
+    fn openapi_documents_retention_dry_run_and_preview_response() {
+        let document = openapi();
+        let operation = &document["paths"]["/v1/retention"]["post"];
+        assert_eq!(operation["operationId"], "retainTerminal");
+        assert_eq!(operation["security"], json!([{"bearer": []}]));
+        assert_eq!(
+            operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/Retention"
+        );
+        assert_eq!(
+            operation["responses"]["400"]["content"]["application/problem+json"]["schema"]["allOf"]
+                [1]["properties"]["code"]["enum"],
+            json!(["request.invalid", "request.retention-invalid"])
+        );
+
+        let request_schema = &document["components"]["schemas"]["Retention"];
+        assert_eq!(request_schema["additionalProperties"], false);
+        assert_eq!(request_schema["required"], json!(["before", "limit"]));
+        let dry_run = &request_schema["properties"]["dryRun"];
+        assert_eq!(dry_run["type"], "boolean");
+        assert_eq!(dry_run["default"], false);
+        let dry_run_description = dry_run["description"]
+            .as_str()
+            .expect("Retention.dryRun has a description");
+        assert!(
+            dry_run_description
+                .to_ascii_lowercase()
+                .contains("snapshot"),
+            "Retention.dryRun should describe snapshot count: {dry_run_description}"
+        );
+        assert!(
+            dry_run_description.to_ascii_lowercase().contains("differ"),
+            "Retention.dryRun should describe possible later difference: {dry_run_description}"
+        );
+        assert!(!dry_run_description.contains('\u{2014}'));
+        assert!(!dry_run_description.contains(';'));
+
+        let erased_schema = &document["components"]["schemas"]["Erased"];
+        assert_eq!(erased_schema["type"], "object");
+        assert_eq!(erased_schema["additionalProperties"], false);
+        assert_eq!(erased_schema["required"], json!(["erased"]));
+        assert_eq!(
+            erased_schema["properties"]["erased"],
+            json!({"type": "integer", "minimum": 0})
+        );
+
+        let preview_schema = &document["components"]["schemas"]["RetentionPreview"];
+        assert_eq!(preview_schema["type"], "object");
+        assert_eq!(preview_schema["additionalProperties"], false);
+        assert_eq!(preview_schema["required"], json!(["dryRun", "eligible"]));
+        assert_eq!(preview_schema["properties"]["dryRun"]["const"], true);
+        assert_eq!(preview_schema["properties"]["eligible"]["type"], "integer");
+        assert_eq!(preview_schema["properties"]["eligible"]["minimum"], 0);
+        let preview_description = preview_schema["description"]
+            .as_str()
+            .expect("RetentionPreview has a description");
+        assert!(
+            preview_description
+                .to_ascii_lowercase()
+                .contains("snapshot"),
+            "RetentionPreview should describe snapshot count: {preview_description}"
+        );
+        assert!(
+            preview_description.to_ascii_lowercase().contains("differ"),
+            "RetentionPreview should describe possible later difference: {preview_description}"
+        );
+        assert!(!preview_description.contains('\u{2014}'));
+        assert!(!preview_description.contains(';'));
+
+        let compile = |pointer: &str| {
+            let mut root = document.clone();
+            root.as_object_mut()
+                .unwrap()
+                .insert("$ref".to_owned(), json!(pointer));
+            jsonschema::JSONSchema::options()
+                .with_draft(jsonschema::Draft::Draft202012)
+                .compile(&root)
+                .unwrap_or_else(|error| panic!("compile {pointer}: {error}"))
+        };
+
+        let request_validator =
+            compile("#/paths/~1v1~1retention/post/requestBody/content/application~1json/schema");
+        for (case, payload) in [
+            (
+                "omitted-dry-run",
+                json!({"before": "2026-07-01T00:00:00Z", "limit": 10}),
+            ),
+            (
+                "dry-run-false",
+                json!({"before": "2026-07-01T00:00:00Z", "limit": 10, "dryRun": false}),
+            ),
+            (
+                "dry-run-true",
+                json!({"before": "2026-07-01T00:00:00Z", "limit": 10, "dryRun": true}),
+            ),
+        ] {
+            assert!(
+                request_validator.is_valid(&payload),
+                "{case} should satisfy Retention request schema: {payload}"
+            );
+        }
+        for (case, payload) in [
+            (
+                "dry-run-null",
+                json!({"before": "2026-07-01T00:00:00Z", "limit": 10, "dryRun": null}),
+            ),
+            (
+                "dry-run-string",
+                json!({"before": "2026-07-01T00:00:00Z", "limit": 10, "dryRun": "true"}),
+            ),
+            (
+                "dry-run-int",
+                json!({"before": "2026-07-01T00:00:00Z", "limit": 10, "dryRun": 1}),
+            ),
+            (
+                "unknown-field",
+                json!({"before": "2026-07-01T00:00:00Z", "limit": 10, "extra": true}),
+            ),
+        ] {
+            assert!(
+                !request_validator.is_valid(&payload),
+                "{case} must be rejected by Retention request schema: {payload}"
+            );
+        }
+
+        let response_validator =
+            compile("#/paths/~1v1~1retention/post/responses/200/content/application~1json/schema");
+        for (case, payload) in [
+            ("erased-zero", json!({"erased": 0})),
+            ("erased-positive", json!({"erased": 4})),
+            ("preview-zero", json!({"dryRun": true, "eligible": 0})),
+            ("preview-positive", json!({"dryRun": true, "eligible": 4})),
+        ] {
+            assert!(
+                response_validator.is_valid(&payload),
+                "{case} should satisfy retainTerminal 200 schema: {payload}"
+            );
+        }
+        for (case, payload) in [
+            (
+                "mixed-both-positive",
+                json!({"dryRun": true, "eligible": 2, "erased": 2}),
+            ),
+            (
+                "mixed-both-zero",
+                json!({"dryRun": true, "eligible": 0, "erased": 0}),
+            ),
+            (
+                "mixed-preview-with-bad-erased",
+                json!({"dryRun": true, "eligible": 2, "erased": "bad"}),
+            ),
+            (
+                "mixed-dry-run-true-erased",
+                json!({"dryRun": true, "erased": 2}),
+            ),
+            (
+                "mixed-dry-run-false-erased",
+                json!({"dryRun": false, "erased": 2}),
+            ),
+            ("mixed-eligible-erased", json!({"eligible": 2, "erased": 2})),
+            (
+                "preview-dry-run-false",
+                json!({"dryRun": false, "eligible": 2}),
+            ),
+            (
+                "preview-dry-run-string",
+                json!({"dryRun": "true", "eligible": 2}),
+            ),
+            ("preview-missing-eligible", json!({"dryRun": true})),
+            ("preview-missing-dry-run", json!({"eligible": 2})),
+            (
+                "preview-negative-eligible",
+                json!({"dryRun": true, "eligible": -1}),
+            ),
+            (
+                "preview-float-eligible",
+                json!({"dryRun": true, "eligible": 1.5}),
+            ),
+            ("erased-negative", json!({"erased": -1})),
+            ("erased-float", json!({"erased": 1.5})),
+            ("erased-extra-field", json!({"erased": 2, "extra": true})),
+            (
+                "preview-extra-field",
+                json!({"dryRun": true, "eligible": 2, "extra": true}),
+            ),
+            ("empty-object", json!({})),
+        ] {
+            assert!(
+                !response_validator.is_valid(&payload),
+                "{case} must be rejected by retainTerminal 200 schema: {payload}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2076,6 +2359,8 @@ async fn complete_execution(
 struct Retain {
     before: chrono::DateTime<chrono::Utc>,
     limit: u32,
+    #[serde(default)]
+    dry_run: bool,
 }
 async fn retain(State(s): State<HttpState>, headers: HeaderMap, body: BoundedBody) -> Response {
     answer(
@@ -2083,11 +2368,19 @@ async fn retain(State(s): State<HttpState>, headers: HeaderMap, body: BoundedBod
             let c = caller(&s, &headers).await?;
             c.authorize_deployment(Action::Retain)?;
             let body: Retain = json_body(&headers, body).await?;
-            let count = s
-                .store
-                .retain_terminal(body.before, body.limit, &c.actor)
-                .await?;
-            Ok(json!({"erased":count}))
+            if body.dry_run {
+                let eligible = s
+                    .store
+                    .preview_terminal_retention(body.before, body.limit, &c.actor)
+                    .await?;
+                Ok(json!({"dryRun": true, "eligible": eligible}))
+            } else {
+                let count = s
+                    .store
+                    .retain_terminal(body.before, body.limit, &c.actor)
+                    .await?;
+                Ok(json!({"erased": count}))
+            }
         }
         .await,
     )
@@ -2406,7 +2699,7 @@ pub fn openapi() -> Value {
             "post",
             "retainTerminal",
             Some("Retention"),
-            "Erased",
+            "RetentionResult",
             [&BODY_PROBLEMS[..], &[P::RequestRetentionInvalid]].concat(),
         ),
     ];
@@ -2435,7 +2728,10 @@ pub fn openapi() -> Value {
             ]);
         }
         if id == "cancelRun" {
-            op["description"] = json!("An authorized cancellation of a parked review wait with onCancel records durable intent and takes that authored path. A leased result read settles or expires before cleanup advances. Repeating cancellation preserves cleanup, reported by authoredCancelRequested. Other cancellation stops future calls where possible; it never reverses an accepted product effect.");
+            op["description"] = json!("An authorized cancellation of a parked completion wait with onCancel records durable intent and takes that authored path, after any leased read settles or expires. On a live call whose direct next step is an observing wait-for with onCancel, cancellation before dispatch sends nothing: pending ends cancelled, while leased before the dispatch fence first answers attention with cancelRequested true and ends cancelled after settlement or lease expiry. After dispatch intent is recorded, cancellation records deferred intent (authoredCancelRequested true, cancelRequested false), and repeating cancellation preserves it. Accepted correlated settlement, through worker settlement or supported reconcile, takes onCancel in the same transaction without leaving a wait or reading its result. A definite first refusal, a definite retryable failure without prior uncertainty, or a route completed without effect ends ordinary cancelled with no cleanup. Any other non-wait or uncorrelatable settlement with dispatch risk ends cancelled-after-effect. While an automatic uncertain-busy retry is runnable, the run stays running with authoredCancelRequested true. Any other unknown outcome, or a refusal after an earlier unknown outcome, keeps attention, cleanup intent, and replay available for authorized retry-same with the frozen command and original idempotency key or supported reconcile, so a later accepted replay takes onCancel (withdrawing exactly once in the review example). If the receiver's idempotency receipt has expired, the run stays held unresolved. Other cancellation stops future calls where possible and never implicitly reverses an accepted product effect. See the Coordinator operate guide for recovery details.");
+        }
+        if id == "retainTerminal" {
+            op["description"] = json!("Erases retained payloads of terminal runs completed before the requested cutoff up to the requested limit, or returns a read-only snapshot count of eligible runs when dryRun is true without taking write locks. A preview count reflects eligibility at one moment, so a later erase can differ if runs settle in between.");
         }
         if id == "startRun" {
             op["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1,"maxLength":256}}]);
@@ -2521,7 +2817,7 @@ pub fn openapi() -> Value {
     .map(|reason| serde_json::to_value(reason).expect("recovery reason serializes"))
     .collect::<Vec<_>>();
     recovery_block_reasons.push(Value::Null);
-    let status = json!({"type":"object","required":["runId","workflow","workflowRevision","bindingDigest","step","state","admittedAt","deadlineAt","uncertain","cancelRequested","authoredCancelRequested","restoreReviewRequired"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"bindingDigest":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"],"description":"The authored label of the current step, as packaged in the workflow definition this run was admitted on; a later package that relabels the step does not change it. Null when the step has no label or retention erased the run payload."},"state":run_state,"outcome":nullable_text,"output":{},"failureCode":nullable_text,"failurePath":nullable_text,"admittedAt":date,"deadlineAt":date,"nextDueAt":{"type":["string","null"],"format":"date-time"},"uncertain":{"type":"boolean"},"cancelRequested":{"type":"boolean","description":"Ordinary cancellation is irreversible and prevents later workflow effects; an uncertain evaluation may still have run at its provider."},"authoredCancelRequested":{"type":"boolean","description":"An authorized cancellation took a parked wait's authored onCancel path; cleanup on that path remains runnable."},"restoreReviewRequired":{"type":"boolean"}},"allOf":[
+    let status = json!({"type":"object","required":["runId","workflow","workflowRevision","bindingDigest","step","state","admittedAt","deadlineAt","uncertain","cancelRequested","authoredCancelRequested","restoreReviewRequired"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"bindingDigest":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"],"description":"The authored label of the current step, as packaged in the workflow definition this run was admitted on; a later package that relabels the step does not change it. Null when the step has no label or retention erased the run payload."},"state":run_state,"outcome":nullable_text,"output":{},"failureCode":nullable_text,"failurePath":nullable_text,"admittedAt":date,"deadlineAt":date,"nextDueAt":{"type":["string","null"],"format":"date-time"},"uncertain":{"type":"boolean"},"cancelRequested":{"type":"boolean","description":"Ordinary cancellation is irreversible and prevents later workflow effects; an uncertain evaluation may still have run at its provider."},"authoredCancelRequested":{"type":"boolean","description":"An authorized cancellation took an adjacent completion wait's authored onCancel path, or recorded deferred intent on the directly preceding call after dispatch intent was recorded. Settlement of that call and dispatch of the cleanup path remain runnable, including automatic uncertain-busy retries, supported reconcile, and authorized retry-same with the original key while unknown or after a refusal following an unknown outcome (subject to receiver receipt expiry). Repeated cancellation preserves this intent, and the Coordinator operate guide covers full recovery details."},"restoreReviewRequired":{"type":"boolean"}},"allOf":[
         {"if":{"required":["state"],"properties":{"state":{"const":"finished"}}},"then":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}}},
         {"if":{"required":["output"],"properties":{"output":{"not":{"type":"null"}}}},"then":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}}},
         {"if":{"required":["outcome"],"properties":{"outcome":{"type":"string"}}},"then":{"anyOf":[
@@ -2538,7 +2834,7 @@ pub fn openapi() -> Value {
       "Start":{"type":"object","additionalProperties":false,"required":["workflow","workflowRevision","input"],"properties":{"workflow":{"type":"string","minLength":1,"maxLength":64},"workflowRevision":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"input":{}}},
       "ExecutionReviewed":{"type":"object","required":["executionRecoveryReviewed"],"properties":{"executionRecoveryReviewed":{"type":"boolean"}}},
       "AdmissionHold":{"type":"object","required":["admissionsHold"],"properties":{"admissionsHold":{"type":"boolean"}}},
-      "Retention":{"type":"object","additionalProperties":false,"required":["before","limit"],"properties":{"before":{"type":"string","format":"date-time"},"limit":{"type":"integer","minimum":1,"maximum":100}}},
+      "Retention":{"type":"object","additionalProperties":false,"required":["before","limit"],"properties":{"before":{"type":"string","format":"date-time"},"limit":{"type":"integer","minimum":1,"maximum":100},"dryRun":{"type":"boolean","default":false,"description":"When true, counts the terminal runs eligible under the same before and limit without erasing payloads or taking write locks. The returned eligible count is a snapshot taken at one moment, so a later erase can differ if runs settle in between."}}},
       "RunStatus":status,"RunList":{"type":"object","required":["runs"],"properties":{"runs":{"type":"array","maxItems":100,"items":{"$ref":"#/components/schemas/RunStatus"}},"nextCursor":{"type":"string","description":"Present when another page may exist; continue with the same filters."}}},
       "StepStatus":{"type":"object","required":["step","state","generation","attempt","commandPrepared","uncertain","receiptExpired"],"properties":{"step":{"type":"string"},"state":{"type":"string"},"generation":{"type":"integer"},"attempt":{"type":"integer"},"nextDueAt":{"type":["string","null"],"format":"date-time"},"leaseExpiresAt":{"type":["string","null"],"format":"date-time"},"commandPrepared":{"type":"boolean"},"uncertain":{"type":"boolean"},"receiptExpired":{"type":"boolean"},"failureCode":{"type":["string","null"]},"failurePath":{"type":["string","null"]},"holdDetail":{"type":"object","additionalProperties":false,"required":["date","recordIds"],"properties":{"date":{"type":"string","format":"date"},"recordIds":{"type":"array","items":{"type":"string"}}}}}},
       "OperationIdentity":{"type":"object","additionalProperties":false,"description":"Pinned public operation contract; does not establish current authority or receipt availability.","required":["id","version","product","effect","keyRequirement","requiresPreparation","recovery","readReceipt"],"properties":{"id":{"type":"string","enum":operation_ids},"version":{"type":"integer","minimum":1},"product":{"type":"string"},"effect":{"type":"string","enum":["read","mutation","evaluation"]},"keyRequirement":{"type":"string","enum":["none","required"]},"requiresPreparation":{"type":"boolean"},"recovery":{"type":"string","enum":["read-again","same-command-and-receipt","same-command","hold-after-dispatch"]},"readReceipt":{"type":"boolean"}}},
@@ -2547,7 +2843,10 @@ pub fn openapi() -> Value {
       "RunInspection":{"type":"object","required":["run","steps","effects","waits","recovery"],"properties":{"run":{"$ref":"#/components/schemas/RunStatus"},"steps":{"type":"array","items":{"$ref":"#/components/schemas/StepStatus"}},"effects":{"type":"array","items":{"$ref":"#/components/schemas/EffectStatus"}},"waits":{"type":"array","items":{"$ref":"#/components/schemas/WaitStatus"}},"recovery":{"type":"object","required":["retryAllowed"],"properties":{"retryAllowed":{"type":"boolean"},"reason":{"type":["string","null"],"enum":recovery_block_reasons},"operation":{"$ref":"#/components/schemas/OperationIdentity"}},"allOf":[{"if":{"required":["retryAllowed"],"properties":{"retryAllowed":{"const":true}}},"then":{"properties":{"reason":{"type":"null"}}},"else":{"required":["reason"],"properties":{"reason":{"type":"string"}}}}]}}},
       "Doctor":{"type":"object","required":["activationReady","state","findings"],"properties":{"activationReady":{"type":"boolean"},"findings":{"type":"array","maxItems":1,"items":{"type":"object","required":["code","message","suggestedAction"],"properties":{"code":{"const":"platform.activation.posture-mismatch"},"message":{"type":"string"},"suggestedAction":{"type":"string"}}}},"state":{"type":"object","required":["databaseId","schemaVersion","restoreHold","auditReady","admissionsHold","restoreReviewRequired","states","uncertain","terminalPayloads","oldestTerminalPayloadAt","proposalWaitsByTurn","heldRunCount","heldRuns"],"properties":{"databaseId":{"type":"string"},"schemaVersion":{"type":"integer"},"restoreHold":{"type":"boolean"},"auditReady":{"type":"boolean"},"admissionsHold":{"type":"boolean"},"restoreReviewRequired":{"type":"integer","minimum":0},"states":{"type":"object","additionalProperties":{"type":"integer"}},"uncertain":{"type":"integer"},"oldestDueAt":{"type":["string","null"],"format":"date-time"},"terminalPayloads":{"type":"integer","minimum":0},"oldestTerminalPayloadAt":{"type":["string","null"],"format":"date-time"},"proposalWaitsByTurn":{"$ref":"#/components/schemas/ProposalWaitsByTurn"},"heldRunCount":{"type":"integer","minimum":0},"heldRuns":{"$ref":"#/components/schemas/HeldRuns"}}}}},
       "RetryScheduled":{"type":"object","required":["runId","status"],"properties":{"runId":{"type":"string","format":"uuid"},"status":{"const":"retry-scheduled"}}},
-      "Hold":{"type":"object","required":["restoreHold"],"properties":{"restoreHold":{"type":"boolean"}}},"Erased":{"type":"object","required":["erased"],"properties":{"erased":{"type":"integer","minimum":0}}},
+      "Hold":{"type":"object","required":["restoreHold"],"properties":{"restoreHold":{"type":"boolean"}}},
+      "Erased":{"type":"object","additionalProperties":false,"required":["erased"],"properties":{"erased":{"type":"integer","minimum":0}}},
+      "RetentionPreview":{"type":"object","additionalProperties":false,"description":"Read-only snapshot count of terminal runs eligible for payload erasure under the request cutoff and limit. A later erase can differ if runs settle in between.","required":["dryRun","eligible"],"properties":{"dryRun":{"const":true},"eligible":{"type":"integer","minimum":0,"description":"Snapshot count taken at one moment of eligible terminal runs up to the request limit. A later erase can differ if runs settle in between."}}},
+      "RetentionResult":{"oneOf":[{"$ref":"#/components/schemas/Erased","not":{"anyOf":[{"required":["dryRun"]},{"required":["eligible"]}]}},{"$ref":"#/components/schemas/RetentionPreview","not":{"required":["erased"]}}]},
       "Problem":{"type":"object","additionalProperties":false,"required":["type","title","status","detail","code","traceId"],"properties":{"type":{"type":"string","enum":problem_types},"title":{"type":"string"},"status":{"type":"integer"},"detail":{"type":"string"},"code":{"type":"string","enum":problem_codes},"traceId":{"type":"string"},"pointer":{"type":"string"},"failedCheck":{"type":"string","description":"The check that refused the request, included only in development."}}}
     });
     schemas["ReasonCode"] = json!({"type":"string","enum":reason_codes,"description":"Closed operator reason code recorded in the audit journal in clear."});
@@ -2947,6 +3246,63 @@ pub(crate) mod refusal_recording_tests {
                     "{check}: {counters}"
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod retention_request_tests {
+    use super::*;
+
+    #[test]
+    fn retain_request_body_parses_dry_run_strictly() {
+        const PREFIX: &str = r#"{"before":"2026-07-01T00:00:00Z","limit":10"#;
+        let body = |suffix: &str| Bytes::from(format!("{PREFIX}{suffix}}}"));
+        let cutoff = chrono::DateTime::parse_from_rfc3339("2026-07-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+
+        for (case, suffix, expected_dry_run) in [
+            ("dry-run-true", r#","dryRun":true"#, true),
+            ("dry-run-absent", "", false),
+            ("dry-run-false", r#","dryRun":false"#, false),
+        ] {
+            let parsed: Retain = request_body(Ok(body(suffix))).unwrap_or_else(|error| {
+                panic!("{case}: expected valid Retain body, got {}", error.code)
+            });
+            assert_eq!(parsed.before, cutoff, "{case}");
+            assert_eq!(parsed.limit, 10, "{case}");
+            assert_eq!(parsed.dry_run, expected_dry_run, "{case}");
+        }
+
+        for (case, suffix) in [
+            (
+                "duplicate-dry-run-true-false",
+                r#","dryRun":true,"dryRun":false"#,
+            ),
+            (
+                "duplicate-dry-run-false-true",
+                r#","dryRun":false,"dryRun":true"#,
+            ),
+            ("nonbool-null", r#","dryRun":null"#),
+            ("nonbool-string-true", r#","dryRun":"true""#),
+            ("nonbool-string-false", r#","dryRun":"false""#),
+            ("nonbool-int-one", r#","dryRun":1"#),
+            ("nonbool-int-zero", r#","dryRun":0"#),
+            ("nonbool-object", r#","dryRun":{}"#),
+            ("nonbool-array", r#","dryRun":[]"#),
+            ("unknown-field", r#","extra":true"#),
+            (
+                "unknown-field-with-dry-run",
+                r#","dryRun":true,"extra":true"#,
+            ),
+            ("unknown-snake-case-dry-run", r#","dry_run":true"#),
+        ] {
+            let error = match request_body::<Retain>(Ok(body(suffix))) {
+                Ok(_) => panic!("{case}: expected request.invalid refusal"),
+                Err(error) => error,
+            };
+            assert_eq!(error.code, "request.invalid", "{case}");
         }
     }
 }

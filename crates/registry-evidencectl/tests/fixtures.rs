@@ -1444,7 +1444,6 @@ fn a_fresh_local_target_journey_checks_and_explains_complete_normalized_grants()
     let created = evidencectl()
         .args(["target", "new"])
         .arg(&target)
-        .arg("--project")
         .arg(&project)
         .arg("--local")
         .output()
@@ -1547,7 +1546,6 @@ fn a_local_target_carries_the_connections_the_project_declares() {
     let created = evidencectl()
         .args(["target", "new"])
         .arg(&target)
-        .arg("--project")
         .arg(&project)
         .arg("--local")
         .output()
@@ -1583,7 +1581,6 @@ fn local_target_generation_is_idempotent_and_refuses_changed_authored_settings()
         evidencectl()
             .args(["target", "new"])
             .arg(&target)
-            .arg("--project")
             .arg(&project)
             .arg("--local")
             .output()
@@ -1611,7 +1608,7 @@ fn local_target_generation_is_idempotent_and_refuses_changed_authored_settings()
     assert_eq!(fs::read(&target_path).unwrap(), changed_bytes);
 }
 
-/// `target new --local` defaults `--project` to the current directory, so a
+/// `target new --local` defaults `PROJECT` to the current directory, so a
 /// run started outside an Evidence project is refused. The refusal comes
 /// before any key generation: a command that creates nothing leaves no
 /// keypair in a directory the operator never authored as a project.

@@ -913,7 +913,7 @@ async fn create_offer_for(
         return problem(
             StatusCode::BAD_REQUEST,
             "invalid_request",
-            "the credential configuration is not offered by this deployment",
+            OfferError::UnknownConfiguration.to_string(),
         );
     };
     let offered = match offered_request(
@@ -924,19 +924,12 @@ async fn create_offer_for(
         request.subjects,
     ) {
         Ok(offered) => offered,
-        Err(OfferError::UnknownConfiguration) => {
+        Err(error) => {
             return problem(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
-                "the credential configuration is not offered by this deployment",
-            )
-        }
-        Err(_) => {
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "the offered subjects do not match the credential configuration",
-            )
+                error.to_string(),
+            );
         }
     };
     let Ok(body) = serde_json::to_string(&offered) else {
@@ -3703,6 +3696,153 @@ mod tests {
             issuer.requests().is_empty(),
             "no invalid offer reached Evidence issuance"
         );
+    }
+
+    #[tokio::test]
+    async fn selector_refusal_at_offers_reports_published_bounds_and_preserves_other_offer_errors()
+    {
+        const SELECTOR_BOUNDS_DETAIL: &str = "the selector values do not fit the bounds this credential configuration publishes (fields, per-field bounds, maximumAggregateBytes)";
+
+        let directory = canonical_tempdir();
+        let (service, issuer) = wired_service(directory.path());
+        let server = TestServer::new(build_app(Arc::clone(&service)));
+
+        // Configuration error stays distinct and unchanged.
+        let mut unknown = offer_body(false);
+        unknown["credentialConfigurationId"] = json!("urn:example:requirement:audience-scoped");
+        let unknown_response = server
+            .post(OFFERS_PATH)
+            .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+            .json(&unknown)
+            .await;
+        assert_eq!(unknown_response.status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            unknown_response.json::<Value>(),
+            json!({
+                "error": "invalid_request",
+                "error_description": "the credential configuration is not offered by this deployment",
+            })
+        );
+
+        // Subject mismatch stays distinct and unchanged.
+        for (label, subjects) in [
+            ("missing subject", json!([])),
+            (
+                "wrong role",
+                json!([{"role": "other", "selectorValues": {"identifier": SELECTOR_VALUE}}]),
+            ),
+        ] {
+            let mut body = offer_body(false);
+            body["subjects"] = subjects;
+            let response = server
+                .post(OFFERS_PATH)
+                .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+                .json(&body)
+                .await;
+            assert_eq!(response.status_code(), StatusCode::BAD_REQUEST, "{label}");
+            assert_eq!(
+                response.json::<Value>(),
+                json!({
+                    "error": "invalid_request",
+                    "error_description": "the offered subjects do not match the credential configuration",
+                }),
+                "{label}"
+            );
+        }
+
+        // Every SelectorMismatch case at POST /offers reports the published bounds detail.
+        let oversized = format!("oversized-selector-{}", "x".repeat(46));
+        for (label, subjects, canary) in [
+            ("missing selectorValues", json!([{"role": "primary"}]), None),
+            (
+                "unexpected field name",
+                json!([{"role": "primary", "selectorValues": {"unexpected_field": "unexpected-canary"}}]),
+                Some("unexpected-canary"),
+            ),
+            (
+                "wrong scalar type",
+                json!([{"role": "primary", "selectorValues": {"identifier": 7}}]),
+                None,
+            ),
+            (
+                "empty string",
+                json!([{"role": "primary", "selectorValues": {"identifier": ""}}]),
+                None,
+            ),
+            (
+                "oversized string",
+                json!([{"role": "primary", "selectorValues": {"identifier": oversized}}]),
+                Some(oversized.as_str()),
+            ),
+        ] {
+            let mut body = offer_body(false);
+            body["subjects"] = subjects;
+            let response = server
+                .post(OFFERS_PATH)
+                .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+                .json(&body)
+                .await;
+            assert_eq!(response.status_code(), StatusCode::BAD_REQUEST, "{label}");
+            let text = response.text();
+            if let Some(canary) = canary {
+                assert!(!text.contains(canary), "{label}: selector value leaked");
+            }
+            assert!(
+                !text.contains("identifier") && !text.contains("unexpected_field"),
+                "{label}: field name leaked"
+            );
+            assert_eq!(
+                response.json::<Value>(),
+                json!({
+                    "error": "invalid_request",
+                    "error_description": SELECTOR_BOUNDS_DETAIL,
+                }),
+                "{label}"
+            );
+        }
+
+        // Supplying selectorValues for an authenticated-origin selector is also SelectorMismatch.
+        let mut auth_document = crate::metadata::tests::document();
+        auth_document.definitions[0].subjects[0]
+            .selector
+            .value_origin = registry_evidence_client::SelectorValueOrigin::AuthenticatedContext;
+        let auth_issuer = Arc::new(RecordingIssuer {
+            catalog: Arc::new(
+                CredentialCatalog::derive(&auth_document).expect("the catalog is valid"),
+            ),
+            requests: Mutex::new(Vec::new()),
+        });
+        let auth_service = Arc::new(DeliveryService::with_halves(
+            load_deployment(directory.path()),
+            Arc::new(StubAuthorizer {
+                accepted: OFFER_TOKEN.to_owned(),
+            }),
+            Arc::clone(&auth_issuer) as Arc<dyn CredentialIssuer>,
+            test_audit(),
+        ));
+        let auth_server = TestServer::new(build_app(Arc::clone(&auth_service)));
+        let auth_response = auth_server
+            .post(OFFERS_PATH)
+            .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+            .json(&offer_body(false))
+            .await;
+        assert_eq!(auth_response.status_code(), StatusCode::BAD_REQUEST);
+        assert!(
+            !auth_response.text().contains(SELECTOR_VALUE),
+            "authenticated-origin refusal leaked selector value"
+        );
+        assert_eq!(
+            auth_response.json::<Value>(),
+            json!({
+                "error": "invalid_request",
+                "error_description": SELECTOR_BOUNDS_DETAIL,
+            })
+        );
+
+        assert_eq!(service.store.len().await, 0);
+        assert_eq!(auth_service.store.len().await, 0);
+        assert!(issuer.requests().is_empty());
+        assert!(auth_issuer.requests().is_empty());
     }
 
     #[tokio::test]

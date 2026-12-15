@@ -461,6 +461,7 @@ export function createEvidenceDefinitionsFixture(audience: string): { server: Se
         selector: {
           profile: 'synthetic-identifier-v1',
           valueOrigin: 'request',
+          maximumAggregateBytes: 64,
           fields: [{ type: 'string', name: 'identifier', minimumBytes: 1, maximumBytes: 64 }],
         },
       }],

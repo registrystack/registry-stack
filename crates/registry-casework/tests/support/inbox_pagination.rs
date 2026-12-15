@@ -39,6 +39,80 @@ fn bounded_project() -> Value {
     value
 }
 
+fn minimum_mixed_project() -> Value {
+    let mut value = project_value(true, false);
+    value["reviewPolicies"]["submitted-review"] =
+        project_value(false, false)["reviewPolicies"]["notice-review"].clone();
+    value["trustedProducers"]["notice-service"]["reviewPolicies"] =
+        json!(["notice-review", "submitted-review"]);
+    value["inbox"] = json!({
+        "defaultPageSize": 1,
+        "maximumSourceReads": 2,
+        "maximumCandidateScan": 2,
+        "pageDeadlineMilliseconds": 2000
+    });
+    value
+}
+
+async fn create_with_due(f: &Fixture, id: &str, submitted: bool, minute: i64) {
+    let mut request = f.request(id);
+    if submitted {
+        request.policy = f
+            .project
+            .compile_policy("submitted-review")
+            .unwrap()
+            .binding()
+            .into();
+        request.context = ReviewContext::Submitted {
+            snapshot: json!({"title": "Submitted notice", "region": "north"}),
+        };
+    }
+    let accepted = f
+        .service
+        .create_review_request(
+            &actor("notice-service", CaseworkActsAs::Requester),
+            request,
+            &format!("create-{id}"),
+        )
+        .await
+        .unwrap()
+        .accepted;
+    let task = f.task(accepted.request_id).await;
+    f.db.execute(
+        "UPDATE casework_review_tasks SET deadline_at=TIMESTAMPTZ '2030-01-01 00:00:00Z'+($2::bigint * interval '1 minute') WHERE task_id=$1",
+        &[&task, &minute],
+    )
+    .await
+    .unwrap();
+}
+
+async fn staffing_due_page(
+    f: &Fixture,
+    cursor: Option<Uuid>,
+) -> Result<(ReviewTaskPage, usize, usize), ReviewRuntimeError> {
+    f.state.human_reads.store(0, Ordering::SeqCst);
+    f.state.status_reads.store(0, Ordering::SeqCst);
+    let page = f
+        .service
+        .review_staffing_tasks(
+            &actor("a", CaseworkActsAs::Staff),
+            Some("source-staff"),
+            "human-source-token",
+            ReviewStaffingQuery {
+                sort: ReviewTaskSort::Due,
+                limit: Some(1),
+                cursor,
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok((
+        page,
+        f.state.human_reads.load(Ordering::SeqCst),
+        f.state.status_reads.load(Ordering::SeqCst),
+    ))
+}
+
 #[tokio::test]
 async fn inbox_source_refusal_summary_is_aggregated_redacted_and_levelled() {
     let f = Fixture::new(bounded_project()).await;
@@ -243,8 +317,8 @@ async fn live_reference_filter_and_sort_still_refuse_an_incomplete_scan() {
 async fn duplicate_task_slots_share_one_current_source_read_in_both_inbox_paths() {
     for staffing in [true, false] {
         let mut value = bounded_project();
-        value["reviewPolicies"]["notice-review"]["stages"][0]["requiredApprovals"] = json!(2);
-        value["inbox"]["maximumSourceReads"] = json!(1);
+        value["reviewPolicies"]["notice-review"]["stages"][0]["requiredApprovals"] = json!(3);
+        value["inbox"]["maximumSourceReads"] = json!(2);
         let f = Fixture::new(value).await;
         f.create("same-request").await;
         f.state.human_reads.store(0, Ordering::SeqCst);
@@ -256,7 +330,7 @@ async fn duplicate_task_slots_share_one_current_source_read_in_both_inbox_paths(
                     Some("source-staff"),
                     "human-source-token",
                     ReviewStaffingQuery {
-                        limit: Some(2),
+                        limit: Some(3),
                         ..Default::default()
                     },
                 )
@@ -269,12 +343,12 @@ async fn duplicate_task_slots_share_one_current_source_read_in_both_inbox_paths(
                     "human-source-token",
                     None,
                     None,
-                    2,
+                    3,
                 )
                 .await
         }
         .unwrap();
-        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items.len(), 3);
         assert_eq!(
             f.state.human_reads.load(Ordering::SeqCst),
             1,
@@ -862,6 +936,54 @@ async fn supervision_retains_a_completed_prefix_when_a_later_request_times_out()
     assert_eq!(page.items[0].request_id, first);
     assert_eq!(page.status, PageStatus::SourceUnavailable);
     assert!(page.next_cursor.is_some());
+
+    let supervisor = actor("supervisor", CaseworkActsAs::Supervisor);
+    let open = Some(SupervisoryReviewTaskState::Open);
+    let partial = service
+        .supervisory_review_tasks_with_state(
+            &supervisor,
+            Some("source-staff"),
+            "human-source-token",
+            None,
+            None,
+            open,
+            None,
+            2,
+        )
+        .await
+        .expect("retain the completed open prefix");
+    assert_eq!(partial.status, PageStatus::SourceUnavailable);
+    assert_eq!(partial.items.len(), 1);
+    assert!(partial.items[0].request_id == first);
+    assert_eq!(partial.items[0].state, SupervisoryReviewTaskState::Open);
+    let cursor = partial.next_cursor.expect("checkpoint before the timeout");
+    assert!(cursor != partial.items[0].task_id && cursor != f.task(last).await);
+
+    // The ordinary provider shares the store and policy and answers both reads.
+    let resume = |state| {
+        f.service.supervisory_review_tasks_with_state(
+            &supervisor,
+            Some("source-staff"),
+            "human-source-token",
+            None,
+            None,
+            state,
+            Some(cursor),
+            2,
+        )
+    };
+    assert!(matches!(
+        resume(Some(SupervisoryReviewTaskState::Held)).await,
+        Err(ReviewRuntimeError::ResultExpired)
+    ));
+    let rest = resume(open)
+        .await
+        .expect("retry the timed-out open candidate");
+    assert_eq!(rest.status, PageStatus::Complete);
+    assert_eq!(rest.items.len(), 1);
+    assert!(rest.items[0].request_id == last);
+    assert_eq!(rest.items[0].state, SupervisoryReviewTaskState::Open);
+    assert!(rest.next_cursor.is_none());
 }
 
 #[tokio::test]
@@ -899,45 +1021,118 @@ async fn live_reference_scan_splits_observations_at_the_provider_batch_bound() {
 async fn ordinary_continuation_charges_its_anchor_to_the_source_budget() {
     let mut project = bounded_project();
     project["inbox"]["defaultPageSize"] = json!(1);
-    project["inbox"]["maximumSourceReads"] = json!(1);
+    project["inbox"]["maximumSourceReads"] = json!(2);
     let f = Fixture::new(project).await;
-    for id in ["anchor-one", "anchor-two"] {
-        f.create(id).await;
+    for (minute, id) in ["anchor-one", "anchor-hidden", "anchor-three"]
+        .into_iter()
+        .enumerate()
+    {
+        create_with_due(&f, id, false, minute as i64).await;
     }
-    let query = ReviewStaffingQuery {
-        limit: Some(1),
-        ..Default::default()
-    };
-    let first = f
-        .service
-        .review_staffing_tasks(
-            &actor("a", CaseworkActsAs::Staff),
-            Some("source-staff"),
-            "human-source-token",
-            query.clone(),
-        )
-        .await
-        .unwrap();
-    f.state.human_reads.store(0, Ordering::SeqCst);
-    f.state.status_reads.store(0, Ordering::SeqCst);
-    let result = f
-        .service
-        .review_staffing_tasks(
-            &actor("a", CaseworkActsAs::Staff),
-            Some("source-staff"),
-            "human-source-token",
-            ReviewStaffingQuery {
-                cursor: first.next_cursor,
-                ..query
-            },
-        )
-        .await;
+    f.state
+        .hidden
+        .lock()
+        .unwrap()
+        .insert("anchor-hidden".into());
+    let (first, human_reads, status_reads) = staffing_due_page(&f, None).await.unwrap();
+    assert_eq!(first.status, PageStatus::Complete);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].subject.id, "anchor-one");
+    assert!(first.next_cursor.is_some());
+    assert_eq!(human_reads, 1);
+    assert_eq!(status_reads, 0);
+
+    let result = staffing_due_page(&f, first.next_cursor).await;
     assert!(
         matches!(result, Err(ReviewRuntimeError::QueryTooBroad)),
-        "the anchor exhausts a one-observation continuation budget"
+        "rechecking the anchor and skipping a concealed candidate exhausts a two-observation budget"
     );
-    assert_eq!(f.state.human_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(f.state.human_reads.load(Ordering::SeqCst), 2);
     assert_eq!(f.state.status_reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn consecutive_current_source_tasks_advance_at_minimum_inbox_budgets() {
+    let f = Fixture::new(minimum_mixed_project()).await;
+    for (minute, id) in ["current-one", "current-two"].into_iter().enumerate() {
+        create_with_due(&f, id, false, minute as i64).await;
+    }
+    let (first, human_reads, status_reads) = staffing_due_page(&f, None).await.unwrap();
+    assert_eq!(first.status, PageStatus::Complete);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].subject.id, "current-one");
+    let cursor = first
+        .next_cursor
+        .expect("first current-source page issues a cursor");
+    assert_eq!(human_reads, 1);
+    assert_eq!(status_reads, 0);
+
+    let (second, human_reads, status_reads) = staffing_due_page(&f, Some(cursor)).await.unwrap();
+    assert_eq!(second.status, PageStatus::Complete);
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].subject.id, "current-two");
+    assert!(second.next_cursor.is_none());
+    assert_eq!(human_reads, 2);
+    assert_eq!(status_reads, 1);
+
+    f.state.hidden.lock().unwrap().insert("current-one".into());
+    let expired = staffing_due_page(&f, Some(cursor)).await;
+    assert!(matches!(expired, Err(ReviewRuntimeError::ResultExpired)));
+    assert_eq!(f.state.human_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(f.state.status_reads.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn mixed_current_and_submitted_tasks_advance_at_minimum_inbox_budgets() {
+    let f = Fixture::new(minimum_mixed_project()).await;
+    for (minute, (id, submitted)) in [
+        ("mixed-current-a", false),
+        ("mixed-submitted-b", true),
+        ("mixed-current-c", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        create_with_due(&f, id, submitted, minute as i64).await;
+    }
+    let (first, human_reads, status_reads) = staffing_due_page(&f, None).await.unwrap();
+    assert_eq!(first.status, PageStatus::Complete);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].subject.id, "mixed-current-a");
+    let first_cursor = first.next_cursor.expect("first page issues a cursor");
+    assert_eq!(human_reads, 1);
+    assert_eq!(status_reads, 0);
+
+    let (second, human_reads, status_reads) =
+        staffing_due_page(&f, Some(first_cursor)).await.unwrap();
+    assert_eq!(second.status, PageStatus::Complete);
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].subject.id, "mixed-submitted-b");
+    let second_cursor = second
+        .next_cursor
+        .expect("submitted page issues an advancing cursor");
+    assert_ne!(second_cursor, first_cursor);
+    assert_eq!(human_reads, 1);
+    assert_eq!(status_reads, 1);
+
+    let (third, human_reads, status_reads) =
+        staffing_due_page(&f, Some(second_cursor)).await.unwrap();
+    assert_eq!(third.status, PageStatus::Complete);
+    assert_eq!(third.items.len(), 1);
+    assert_eq!(third.items[0].subject.id, "mixed-current-c");
+    assert!(third.next_cursor.is_none());
+    assert_eq!(human_reads, 1);
+    assert_eq!(status_reads, 0);
+
+    f.state
+        .hidden
+        .lock()
+        .unwrap()
+        .insert("mixed-current-a".into());
+    let expired = staffing_due_page(&f, Some(first_cursor)).await;
+    assert!(matches!(expired, Err(ReviewRuntimeError::ResultExpired)));
+    assert_eq!(f.state.human_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(f.state.status_reads.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

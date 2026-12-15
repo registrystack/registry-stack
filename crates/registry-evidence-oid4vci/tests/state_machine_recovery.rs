@@ -22,7 +22,7 @@ use axum_test::{TestResponse, TestServer};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use p256::{ecdsa::SigningKey, elliptic_curve::Generate as _};
 use registry_evidence_client::{
-    EvidenceDefinitionsDocument, HolderBoundRequestSpec, SubjectBindingMode,
+    EvidenceDefinitionsDocument, HolderBoundRequestSpec, SelectorField, SubjectBindingMode,
 };
 use registry_evidence_oid4vci::{
     audit::DeliveryAudit,
@@ -34,6 +34,8 @@ use registry_evidence_oid4vci::{
         build_app, DeliveryService, CREDENTIAL_PATH, ISSUER_METADATA_PATH, NONCE_PATH, OFFERS_PATH,
         TOKEN_PATH,
     },
+    storage::{CatalogGeneration, Store},
+    store::OfferStore,
     PRE_AUTHORIZED_CODE_GRANT_TYPE,
 };
 use registry_platform_audit::AuditWriter;
@@ -105,6 +107,7 @@ const DEFINITIONS: &str = r#"{
       "selector": {
         "profile": "synthetic-identifier-v1",
         "valueOrigin": "request",
+        "maximumAggregateBytes": 64,
         "fields": [{
           "type": "string",
           "name": "identifier",
@@ -161,8 +164,12 @@ impl RecordingIssuer {
     }
 
     fn with_batch_maximum(maximum: u16) -> Self {
+        Self::with_catalog(credential_catalog_with_batch_maximum(maximum))
+    }
+
+    fn with_catalog(catalog: Arc<CredentialCatalog>) -> Self {
         Self {
-            catalog: credential_catalog_with_batch_maximum(maximum),
+            catalog,
             requests: Mutex::new(Vec::new()),
         }
     }
@@ -1571,4 +1578,182 @@ async fn expiry_cleanup_preserves_live_state_and_releases_expired_state() {
     // correcting the nonce does not restore it.
     assert_eq!(retry.status_code(), StatusCode::UNAUTHORIZED);
     assert_eq!(nonce_expiry.issuer.call_count(), 0);
+}
+
+async fn redeem_offer(server: &TestServer, code: &str) -> (String, String) {
+    let token_response = server.post(TOKEN_PATH).form(&token_form(code, None)).await;
+    assert_eq!(token_response.status_code(), StatusCode::OK);
+    let token = token_response.json::<Value>()["access_token"]
+        .as_str()
+        .expect("the token response carries an access token")
+        .to_owned();
+    let nonce = minted_nonce(server).await;
+    let credential = server
+        .post(CREDENTIAL_PATH)
+        .add_header("authorization", format!("Bearer {token}"))
+        .json(&credential_body(vec![proof_jwt(&private_jwk(), &nonce)]))
+        .await;
+    assert_eq!(credential.status_code(), StatusCode::OK);
+    assert_eq!(
+        credential.json::<Value>()["credentials"][0]["credential"],
+        json!("signed.credential.0")
+    );
+    (token, nonce)
+}
+
+#[tokio::test]
+async fn over_ceiling_selector_is_refused_and_leaves_offers_usable() {
+    const SELECTOR_BOUNDS_DETAIL: &str = "the selector values do not fit the bounds this credential configuration publishes (fields, per-field bounds, maximumAggregateBytes)";
+
+    let mut document: EvidenceDefinitionsDocument =
+        serde_json::from_str(DEFINITIONS).expect("the test definitions parse");
+    document.definitions[0].subjects[0]
+        .selector
+        .maximum_aggregate_bytes = 64;
+    document.definitions[0].subjects[0].selector.fields = vec![
+        SelectorField::String {
+            name: "first".to_owned(),
+            minimum_bytes: 1,
+            maximum_bytes: 64,
+        },
+        SelectorField::String {
+            name: "second".to_owned(),
+            minimum_bytes: 1,
+            maximum_bytes: 64,
+        },
+    ];
+    let catalog = Arc::new(CredentialCatalog::derive(&document).expect("the catalog is valid"));
+
+    let config = loaded_config();
+    let store = Arc::new(OfferStore::new(&config.store));
+    let audit_capture = AuditCapture::default();
+    let audit = Arc::new(
+        DeliveryAudit::with_writer(
+            AuditWriter::from_line_sink(
+                Box::new(audit_capture.clone()),
+                registry_platform_config::Posture::Production,
+            ),
+            b"0123456789abcdef0123456789abcdef".to_vec(),
+        )
+        .expect("the test audit profile is valid"),
+    );
+    let issuer = Arc::new(RecordingIssuer::with_catalog(catalog));
+    let service = service_with_issuer_and_audit(
+        config,
+        Arc::clone(&issuer) as Arc<dyn CredentialIssuer>,
+        audit,
+    )
+    .with_store(
+        Arc::clone(&store) as Arc<dyn Store>,
+        CatalogGeneration::default(),
+    );
+    let server = served(service);
+
+    let two_field_offer = |first: &str, second: &str| {
+        json!({
+            "credentialConfigurationId": CONFIGURATION_ID,
+            "subjects": [{
+                "role": "primary",
+                "selectorValues": {
+                    "first": first,
+                    "second": second,
+                },
+            }],
+            "transactionCode": false,
+        })
+    };
+
+    // 1. Create valid offer A.
+    let offer_a_first = "valid-offer-a-first";
+    let offer_a_second = "valid-offer-a-second";
+    let offer_a_response = server
+        .post(OFFERS_PATH)
+        .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+        .json(&two_field_offer(offer_a_first, offer_a_second))
+        .await;
+    assert_eq!(offer_a_response.status_code(), StatusCode::CREATED);
+    let code_a = offered_code(&offer_a_response.json());
+    let store_count_after_a = store.len();
+    let max_keyspace_after_a = Store::maximum_keyspace_len(store.as_ref()).await;
+    let audit_after_a = audit_capture.entries();
+    assert_eq!(store_count_after_a, 2);
+    assert_eq!(max_keyspace_after_a, Some(1));
+    assert_eq!(audit_after_a.len(), 2);
+
+    // 2. Refuse an over-ceiling selector before creating state or auditing.
+    let over_first = format!("over-ceiling-first-{}", "a".repeat(21));
+    let over_second = format!("over-ceiling-second-{}", "b".repeat(20));
+    assert_eq!(over_first.len(), 40);
+    assert_eq!(over_second.len(), 40);
+    let refused = server
+        .post(OFFERS_PATH)
+        .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+        .json(&two_field_offer(&over_first, &over_second))
+        .await;
+    assert_exact_problem(
+        &refused,
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        SELECTOR_BOUNDS_DETAIL,
+        &[&over_first, &over_second, "first", "second", "64"],
+    );
+    assert_eq!(
+        store.len(),
+        store_count_after_a,
+        "an over-ceiling offer refusal must leave store entries unchanged"
+    );
+    assert_eq!(
+        Store::maximum_keyspace_len(store.as_ref()).await,
+        max_keyspace_after_a,
+        "an over-ceiling offer refusal must leave key-space counts unchanged"
+    );
+    assert_eq!(
+        audit_capture.entries(),
+        audit_after_a,
+        "an over-ceiling offer refusal must leave the audit journal unchanged"
+    );
+    assert_eq!(issuer.call_count(), 0);
+
+    // 3. Redeem offer A through /token, /nonce, /credential.
+    let (token_a, nonce_a) = redeem_offer(&server, &code_a).await;
+    assert_eq!(issuer.call_count(), 1);
+
+    // 4. Correct the selector values to fit at the aggregate ceiling (32 + 32 = 64)
+    //    and redeem the new offer through the full protocol.
+    let corrected_first = format!("corrected-first-{}", "c".repeat(16));
+    let corrected_second = format!("corrected-second-{}", "d".repeat(15));
+    assert_eq!(corrected_first.len(), 32);
+    assert_eq!(corrected_second.len(), 32);
+    let offer_b_response = server
+        .post(OFFERS_PATH)
+        .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
+        .json(&two_field_offer(&corrected_first, &corrected_second))
+        .await;
+    assert_eq!(offer_b_response.status_code(), StatusCode::CREATED);
+    let code_b = offered_code(&offer_b_response.json());
+    let (token_b, nonce_b) = redeem_offer(&server, &code_b).await;
+    assert_eq!(issuer.call_count(), 2);
+
+    // Keep audit output value-free across the entire journey.
+    let rendered_audit =
+        serde_json::to_string(&audit_capture.entries()).expect("audit entries serialize");
+    for forbidden in [
+        offer_a_first,
+        offer_a_second,
+        over_first.as_str(),
+        over_second.as_str(),
+        corrected_first.as_str(),
+        corrected_second.as_str(),
+        code_a.as_str(),
+        code_b.as_str(),
+        token_a.as_str(),
+        token_b.as_str(),
+        nonce_a.as_str(),
+        nonce_b.as_str(),
+    ] {
+        assert!(
+            !rendered_audit.contains(forbidden),
+            "audit output retained a selector or protocol secret"
+        );
+    }
 }

@@ -51,6 +51,9 @@ pub(crate) const VERSION_HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
 /// identifying itself.
 const MAX_VERSION_OUTPUT_BYTES: u64 = 64 * 1024;
 
+/// Maximum bytes captured from stdout or stderr of a delegated runtime command.
+pub(crate) const MAX_DELEGATED_OUTPUT_BYTES: u64 = 1024 * 1024;
+
 /// How often a delegated run is checked while it is still running.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -495,6 +498,94 @@ pub(crate) fn drain_capture(file: &mut File, limit: u64, what: &str) -> Result<V
 pub(crate) fn terminate_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Output captured from one bounded delegated runtime command.
+pub(crate) struct CapturedRun {
+    pub(crate) status: ExitStatus,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+}
+
+/// How a bounded delegated runtime command can fail before producing output.
+pub(crate) enum CapturedRunError {
+    /// Private capture creation or child process launch failed.
+    Launch(anyhow::Error),
+    /// The child exceeded its deadline or output bound, or waiting/reading failed.
+    Bounded,
+}
+
+/// Whether an error chain carries a delegated time or output bound violation.
+pub(crate) fn is_bound_error(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.downcast_ref::<DelegatedRunBoundError>().is_some())
+}
+
+/// Effective deadline for delegated runtime inspection commands (`doctor` and `status`).
+pub(crate) fn delegated_run_deadline() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(milliseconds) = std::env::var_os("EVIDENCECTL_TEST_DOCTOR_DEADLINE_MS")
+        .and_then(|value| value.to_str().and_then(|value| value.parse::<u64>().ok()))
+    {
+        return Duration::from_millis(milliseconds.max(1));
+    }
+    DELEGATED_RUN_DEADLINE
+}
+
+/// Effective deadline for the `--version` handshake before delegated runtime commands.
+pub(crate) fn version_handshake_deadline() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(milliseconds) = std::env::var_os("EVIDENCECTL_TEST_DOCTOR_VERSION_DEADLINE_MS")
+        .and_then(|value| value.to_str().and_then(|value| value.parse::<u64>().ok()))
+    {
+        return Duration::from_millis(milliseconds.max(1));
+    }
+    VERSION_HANDSHAKE_DEADLINE
+}
+
+/// Run a delegated `evidence` command with null stdin and private bounded
+/// captures on stdout and stderr.
+pub(crate) fn run_bounded_capture(
+    command: &mut Command,
+    what: &str,
+    deadline: Duration,
+    max_bytes: u64,
+) -> std::result::Result<CapturedRun, CapturedRunError> {
+    let mut stdout = tempfile::tempfile()
+        .with_context(|| format!("creating private capture for {what} output"))
+        .map_err(CapturedRunError::Launch)?;
+    let mut stderr = tempfile::tempfile()
+        .with_context(|| format!("creating private capture for {what} diagnostics"))
+        .map_err(CapturedRunError::Launch)?;
+    let stdout_handle = stdout
+        .try_clone()
+        .with_context(|| format!("cloning private capture for {what} output"))
+        .map_err(CapturedRunError::Launch)?;
+    let stderr_handle = stderr
+        .try_clone()
+        .with_context(|| format!("cloning private capture for {what} diagnostics"))
+        .map_err(CapturedRunError::Launch)?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_handle))
+        .stderr(Stdio::from(stderr_handle))
+        .spawn()
+        .with_context(|| format!("starting {what}"))
+        .map_err(CapturedRunError::Launch)?;
+    let status = wait_bounded(&mut child, what, deadline, &|| Ok(()), &|| {
+        capture_over_limit(&stdout, max_bytes) || capture_over_limit(&stderr, max_bytes)
+    })
+    .map_err(|_| CapturedRunError::Bounded)?;
+    let captured_stdout = drain_capture(&mut stdout, max_bytes, &format!("{what} output"))
+        .map_err(|_| CapturedRunError::Bounded)?;
+    let captured_stderr = drain_capture(&mut stderr, max_bytes, &format!("{what} diagnostics"))
+        .map_err(|_| CapturedRunError::Bounded)?;
+    Ok(CapturedRun {
+        status,
+        stdout: captured_stdout,
+        stderr: captured_stderr,
+    })
 }
 
 /// Read the version out of `<binary> <version>`, the single line a helper

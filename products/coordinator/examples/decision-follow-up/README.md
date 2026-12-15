@@ -8,8 +8,8 @@ its own action metadata, profile, conditions, and current authority.
 From the repository root, run the offline authoring commands:
 
 ```sh
-coordinatorctl check --project products/coordinator/examples/decision-follow-up --explain
-coordinatorctl test --project products/coordinator/examples/decision-follow-up
+coordinatorctl check products/coordinator/examples/decision-follow-up --explain
+coordinatorctl test products/coordinator/examples/decision-follow-up
 ```
 
 The check validates the graph, script, fixtures, and runtime configuration without

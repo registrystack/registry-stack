@@ -2,6 +2,62 @@
 
 ## Unreleased
 
+- Casework refuses task grant approval if the signed assertion would exceed
+  32768 bytes. HTTP `400` `request.invalid` with `maximum-bytes-exceeded` at
+  `$.assertion` leaves no new grant. Choose a smaller eligible template or
+  [ask the template owner for a smaller version](../../docs/site/src/content/docs/reference/casework-task-grants.mdx#when-the-signed-assertion-is-too-large).
+
+- `GET /v1/review-tasks/supervision` accepts an optional exact `state` filter
+  (`open`, `held`, or `decided`) alongside `queue` and `requestId` before pagination.
+  Omit `state` for all states. Pass `nextCursor` unchanged as `cursor` with the
+  same filters even after a short or empty partial page. Start without a cursor
+  if you change filters.
+- BREAKING for Rust callers that list every field of `SupervisoryReviewTaskQuery`
+  in a struct literal. Add `state: None` to preserve the unfiltered query.
+
+- BREAKING: Casework runtime checks and `casework serve` startup now refuse
+  any BReg task template (`bounds.type: breg`, including read-only templates)
+  whose `taskTemplates.<id>.resource` has no matching
+  `taskAuthority.statusClients` entry (`casework.runtime.missing-status-client`
+  at `/taskAuthority/statusClients`). Evidence-only and Scheduling templates
+  stay exempt, and per-request status enforcement is unchanged. Admit the
+  resource server's service client in its issuer entry's `allowedClients` and
+  map it to that exact audience under `taskAuthority.statusClients` (templates
+  for one resource share a mapping). See
+  [Status clients](../../docs/site/src/content/docs/reference/casework-task-grants.mdx#status-clients).
+
+- BREAKING: `inbox.maximumSourceReads` and `inbox.maximumCandidateScan` in
+  `casework.yaml` now require a minimum of `2` (up to `10000`), reserving one
+  source read to re-observe a current-source continuation anchor and at least
+  one for a candidate. Defaults stay `defaultPageSize: 25` (range `1` to
+  `100`), `maximumSourceReads: 25`, and `maximumCandidateScan: 100`, with
+  `maximumSourceReads` no higher than `maximumCandidateScan` and
+  `defaultPageSize` no higher than `maximumCandidateScan`. `caseworkctl check`
+  and `caseworkctl package` now refuse authored projects that set
+  `maximumSourceReads: 1` or `maximumCandidateScan: 1`, and `caseworkctl plan`,
+  `apply`, `doctor`, and service startup refuse already sealed packages
+  (including retained v0.52 packages) that declare either value. Update
+  affected projects to a valid combination such as `defaultPageSize: 1`,
+  `maximumSourceReads: 2`, and `maximumCandidateScan: 2` (at
+  `maximumCandidateScan: 2`, leaving `defaultPageSize` or `maximumSourceReads`
+  at the default `25` is invalid), or remove the `inbox` overrides to use the
+  compatible defaults, then run `caseworkctl check`, `package`, `plan`, and
+  `apply`. If pinned active reviews block activation, keep the previous
+  compatible Casework binary and package running to settle them following the
+  [pinned-work recovery steps](../../docs/site/src/content/docs/operate/casework.mdx#refuse-a-package-that-strands-pinned-work).
+
+- Native Casework clients (`registry-casework-client` and its Node.js and
+  Python bindings) now require an explicit boolean `heldByCaller` on every
+  decoded `ReviewTask`, matching the Casework OpenAPI schema and the generated
+  TypeScript client (`@registrystack/client`), while `title` stays optional.
+  Missing, `null`, or non-boolean `heldByCaller` fails with a protocol body
+  error (`CaseworkProtocolFailure::Body`) instead of defaulting to `false`. An
+  explicit `false` does not imply a colleague holds the task (`open` and
+  `decided` tasks also report `false`, so inspect `state`). Run a compatible
+  Casework release that emits boolean `heldByCaller`, and update custom HTTP
+  test fixtures or mocks to include it. Casework's stored idempotency receipt
+  contract is preserved and replays with boolean `heldByCaller`.
+
 ## 0.59.0
 
 - BREAKING: `caseworkctl provider pair` and

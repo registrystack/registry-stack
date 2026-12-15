@@ -160,6 +160,7 @@ test('review task discovery validates selectors before I/O', async () => {
     () => client.reviewTasks('one-call-secret', 'staff', { ownership: 'someone-elses' }),
     () => client.reviewTasks('one-call-secret', 'staff', { ownership: 'assigned_to_me' }),
     () => client.supervisoryReviewTasks('one-call-secret', 'supervisor', { ownership: 'unclaimed' }),
+    () => client.supervisoryReviewTasks('one-call-secret', 'supervisor', { state: 'unclaimed' }),
     ...[{ author: 'colleague' }, { ownership: 'assigned-to-me' }, { cursor: 'not-a-uuid' }, { limit: 0 }, { limit: 101 }].map((query) => () =>
       client.ownReviewDecisions('one-call-secret', 'staff', query)),
     ...['', 'not-a-uuid', 42, {}, []].map((requestId) => () =>
@@ -253,6 +254,7 @@ test('review task context uses the exact route and forwards the optional source 
 
 test('supervisory review task discovery preserves the bounded row and query', async (context) => {
   let observed;
+  const nextCursor = '00000000-0000-0000-0000-000000000008';
   const server = http.createServer((request, response) => {
     observed = { path: request.url, headers: request.headers };
     request.resume();
@@ -261,6 +263,11 @@ test('supervisory review task discovery preserves the bounded row and query', as
         'content-type': 'application/json',
         traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
       });
+      const params = new URL(request.url, 'http://fixture').searchParams;
+      if (params.get('state') === 'decided' && !params.has('cursor')) {
+        response.end(fixtureStringify({ items: [], status: 'budget-exhausted', nextCursor }));
+        return;
+      }
       response.end(fixtureStringify({
         items: [{
           taskId: '00000000-0000-0000-0000-000000000007',
@@ -299,6 +306,20 @@ test('supervisory review task discovery preserves the bounded row and query', as
   assert.equal(observed.path, '/v1/review-tasks/supervision?queue=reviews&requestId=00000000-0000-0000-0000-000000000009&cursor=00000000-0000-0000-0000-000000000008&limit=10&accessProfile=supervisor');
   assert.equal(observed.headers['registry-casework-profile'], undefined);
   assert.equal(observed.headers['registry-review-profile'], undefined);
+  assert.equal(observed.headers['registry-source-profile'], 'reviewer');
+  const query = { queue: 'reviews', requestId: '00000000-0000-0000-0000-000000000009', state: 'decided', limit: 10 };
+  const first = await client.supervisoryReviewTasks('one-call-secret', 'supervisor', query, 'reviewer');
+  assert.deepEqual(first.value, { items: [], status: 'budget-exhausted', nextCursor });
+  const continued = await client.supervisoryReviewTasks(
+    'one-call-secret', 'supervisor', { ...query, cursor: first.value.nextCursor }, 'reviewer',
+  );
+  assert.deepEqual(continued.value, result.value);
+  const url = new URL(observed.path, 'http://fixture');
+  assert.equal(url.pathname, '/v1/review-tasks/supervision');
+  assert.deepEqual([...url.searchParams].sort(), [
+    ['accessProfile', 'supervisor'], ['cursor', nextCursor], ['limit', '10'],
+    ['queue', 'reviews'], ['requestId', query.requestId], ['state', 'decided'],
+  ]);
   assert.equal(observed.headers['registry-source-profile'], 'reviewer');
   await assert.rejects(client.supervisoryReviewTasks(
     'one-call-secret', 'supervisor',

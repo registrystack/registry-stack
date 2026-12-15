@@ -2035,11 +2035,11 @@ class MessagingClientWorkflowStructureTest(unittest.TestCase):
                 for binary in ("coordinator", "coordinatorctl"):
                     self.assertIn(f"dist/image-bin/{binary} --version", coordinator)
                 self.assertIn(
-                    '"${coordinatorctl_binary}" init --directory "${coordinator_project}"',
+                    '"${coordinatorctl_binary}" init "${coordinator_project}"',
                     coordinator,
                 )
                 self.assertIn(
-                    '"${coordinatorctl_binary}" check --project "${coordinator_project}"',
+                    '"${coordinatorctl_binary}" check "${coordinator_project}"',
                     coordinator,
                 )
 

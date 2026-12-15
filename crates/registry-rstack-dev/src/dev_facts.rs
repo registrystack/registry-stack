@@ -665,7 +665,7 @@ pub(super) fn evidence_target(
         project,
         Path::new("local-target.yaml"),
         "/products",
-        "Evidence local target",
+        "Evidence local target (local-target.yaml)",
     )?;
     let mut target = read_project_document(&source)?;
     let relative = target["authority"]

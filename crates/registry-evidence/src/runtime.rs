@@ -1183,6 +1183,7 @@ impl EvidenceRuntime {
                     selector: EvidenceDefinitionSelector {
                         profile: granted.selector_profile.clone(),
                         value_origin: value_origin_name(granted.value_origin).to_owned(),
+                        maximum_aggregate_bytes: profile.maximum_aggregate_bytes.get(),
                         fields,
                     },
                 })

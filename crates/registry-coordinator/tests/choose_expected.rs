@@ -308,7 +308,6 @@ fn json_check_explain_and_offline_scenarios_preserve_both_branches() {
             "--format",
             "json",
             "check",
-            "--project",
             root.to_str().unwrap(),
             "--explain",
         ])
@@ -361,13 +360,7 @@ fn json_check_explain_and_offline_scenarios_preserve_both_branches() {
         fs::write(fixtures.join(name), serde_norway::to_string(&body).unwrap()).unwrap();
     }
     let tested = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args([
-            "--format",
-            "json",
-            "test",
-            "--project",
-            root.to_str().unwrap(),
-        ])
+        .args(["--format", "json", "test", root.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(

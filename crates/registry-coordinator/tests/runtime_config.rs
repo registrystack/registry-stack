@@ -1588,7 +1588,7 @@ fn duplicate_profile_ids_in_workflow_and_deployment_lists_are_refused() {
 
 #[test]
 fn workflow_package_mismatch_refuses_wrong_key_and_non_local_id_package() {
-    use registry_coordinator::deployment::{load_workflows, package};
+    use registry_coordinator::deployment::{load_package, load_workflows, package};
     use registry_platform_config::package::{write_package, PackageLimits};
     use std::collections::BTreeMap;
 
@@ -1661,18 +1661,49 @@ fn workflow_package_mismatch_refuses_wrong_key_and_non_local_id_package() {
         }
     });
     let config = load(&serde_norway::to_string(&document).unwrap()).unwrap();
-    let error = load_workflows(config.deployment.as_ref().unwrap())
+    let deployment = config.deployment.as_ref().unwrap();
+    let package_error = match load_package(&deployment.workflows.values().next().unwrap().package) {
+        Ok(loaded) => panic!(
+            "load_package must refuse non-LocalId workflow id `{}`",
+            loaded.definition.workflow.id
+        ),
+        Err(error) => error,
+    };
+    assert_eq!(package_error.code, "definition.shape", "{package_error:?}");
+    for part in [
+        non_local_digest.as_str(),
+        "Upper_Flow",
+        "(definition.shape)",
+    ] {
+        assert!(package_error.message.contains(part), "{package_error:?}");
+    }
+    let error = load_workflows(deployment)
         .err()
         .expect("non-LocalId package workflow id must be refused");
-    assert_eq!(error.code, "coordinator.workflow.package-mismatch");
+    assert_eq!(error.code, "definition.shape", "{error:?}");
+    assert_eq!(
+        error.file.as_deref().map(std::path::PathBuf::as_path),
+        Some(std::path::Path::new("runtime.yaml"))
+    );
     assert_eq!(
         error.field.as_deref(),
         Some("/deployment/workflows/delayed-follow-up/package")
     );
+    for part in [
+        non_local_digest.as_str(),
+        "Upper_Flow",
+        "(definition.shape)",
+    ] {
+        assert!(error.message.contains(part), "{error:?}");
+    }
     assert!(
-        error.message.contains("not a valid local identifier"),
-        "{}",
-        error.message
+        error
+            .suggested_action
+            .as_deref()
+            .is_some_and(
+                |advice| advice.contains("coordinatorctl check") && advice.contains("package")
+            ),
+        "{error:?}"
     );
 }
 

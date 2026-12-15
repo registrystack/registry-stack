@@ -37,13 +37,7 @@ fn project(root: &Path, replacements: &[(&str, &str)]) {
 fn checked(replacements: &[(&str, &str)]) -> Vec<Value> {
     let root = tempfile::tempdir().unwrap();
     project(root.path(), replacements);
-    let output = cli(&[
-        "--format",
-        "json",
-        "check",
-        "--project",
-        root.path().to_str().unwrap(),
-    ]);
+    let output = cli(&["--format", "json", "check", root.path().to_str().unwrap()]);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{report}");
     report["diagnostics"].as_array().unwrap().clone()
@@ -74,13 +68,13 @@ fn a_review_wait_checks_and_explains_its_request_timeout_and_routes() {
     let root = tempfile::tempdir().unwrap();
     project(root.path(), &[]);
     let directory = root.path().to_str().unwrap();
-    let output = cli(&["--format", "json", "check", "--project", directory]);
+    let output = cli(&["--format", "json", "check", directory]);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
-    let output = cli(&["--format", "json", "explain", "--project", directory]);
+    let output = cli(&["--format", "json", "explain", directory]);
     assert!(output.status.success());
     let explained: Value = serde_json::from_slice(&output.stdout).unwrap();
     let wait = explained["steps"]
@@ -98,7 +92,7 @@ fn a_review_wait_checks_and_explains_its_request_timeout_and_routes() {
     assert_eq!(wait["onTimeout"], "withdraw");
     assert!(wait["onCancel"].is_null());
     assert_eq!(wait["next"], serde_json::json!(["decide", "withdraw"]));
-    let output = cli(&["explain", "--project", directory]);
+    let output = cli(&["explain", directory]);
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
         text.contains(
@@ -137,7 +131,7 @@ fn a_wait_without_on_timeout_explains_that_the_run_fails() {
         ],
     );
     let directory = root.path().to_str().unwrap();
-    let output = cli(&["explain", "--project", directory]);
+    let output = cli(&["explain", directory]);
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{text}");
     assert!(
@@ -159,13 +153,13 @@ fn an_authored_cancel_route_checks_and_is_explained_separately() {
         )],
     );
     let directory = root.path().to_str().unwrap();
-    let output = cli(&["--format", "json", "check", "--project", directory]);
+    let output = cli(&["--format", "json", "check", directory]);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
-    let output = cli(&["--format", "json", "explain", "--project", directory]);
+    let output = cli(&["--format", "json", "explain", directory]);
     let explained: Value = serde_json::from_slice(&output.stdout).unwrap();
     let wait = explained["steps"]
         .as_array()
@@ -175,7 +169,7 @@ fn an_authored_cancel_route_checks_and_is_explained_separately() {
         .unwrap();
     assert_eq!(wait["onTimeout"], "withdraw");
     assert_eq!(wait["onCancel"], "withdraw");
-    let output = cli(&["explain", "--project", directory]);
+    let output = cli(&["explain", directory]);
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
         text.contains("on timeout withdraw; on cancel withdraw"),
@@ -275,13 +269,7 @@ fn not_run_owned(findings: &[Value]) -> &Value {
 fn a_run_cancels_only_a_review_request_it_submitted() {
     let root = tempfile::tempdir().unwrap();
     project(root.path(), &[]);
-    let output = cli(&[
-        "--format",
-        "json",
-        "check",
-        "--project",
-        root.path().to_str().unwrap(),
-    ]);
+    let output = cli(&["--format", "json", "check", root.path().to_str().unwrap()]);
     assert!(
         output.status.success(),
         "the whole output of the submit step is run-owned: {}",
@@ -335,13 +323,7 @@ fn a_review_cancel_built_by_a_function_is_refused() {
         "\nfn withdrawal(args) {\n    #{ request: args[\"request\"], reason: \"No decision within fourteen days.\" }\n}\n",
     );
     fs::write(&functions, source).unwrap();
-    let output = cli(&[
-        "--format",
-        "json",
-        "check",
-        "--project",
-        root.path().to_str().unwrap(),
-    ]);
+    let output = cli(&["--format", "json", "check", root.path().to_str().unwrap()]);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{report}");
     let findings = report["diagnostics"].as_array().unwrap();
@@ -445,6 +427,131 @@ fn a_cancel_route_naming_an_undeclared_step_is_refused_at_on_cancel() {
         "coordinator.definition.target",
         &["withdrew"],
     );
+}
+
+#[test]
+fn a_wait_with_on_cancel_must_directly_follow_the_call_it_observes() {
+    let step_between = (
+        "      next: await-review\n",
+        "      next: pause\n    pause:\n      type: wait-until\n      waitUntil: {type: literal, value: '2026-10-13T09:00:00Z'}\n      next: await-review\n",
+    );
+    let second_route = (
+        "      next: await-review\n",
+        "      next: route\n    route:\n      type: choose\n      choose: {type: literal, value: direct}\n      cases: {direct: await-review, delayed: pause}\n    pause:\n      type: wait-until\n      waitUntil: {type: literal, value: '2026-10-13T09:00:00Z'}\n      next: await-review\n",
+    );
+    let with_on_cancel = (
+        "      onTimeout: withdraw\n",
+        "      onTimeout: withdraw\n      onCancel: withdraw\n",
+    );
+
+    for (label, shape) in [
+        ("step between submit and wait", step_between),
+        ("second incoming route preserving dominance", second_route),
+    ] {
+        // Without onCancel, the same dominating shape stays legal.
+        let root = tempfile::tempdir().unwrap();
+        project(root.path(), &[shape]);
+        let output = cli(&["--format", "json", "check", root.path().to_str().unwrap()]);
+        assert!(
+            output.status.success(),
+            "{label} without onCancel should check clean: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+
+        let findings = checked(&[shape, with_on_cancel]);
+        assert_eq!(findings.len(), 1, "{label}: {findings:#?}");
+        let found = finding(
+            &findings,
+            "/workflow/steps/await-review/onCancel",
+            "coordinator.definition.wait",
+            &["onCancel", "submit-review"],
+        );
+        assert_eq!(
+            found["suggestedAction"],
+            "Place the wait directly after the call it observes, or remove onCancel.",
+            "{label}: {found}"
+        );
+    }
+
+    // An invalid completion keeps its single completion finding even with onCancel.
+    let invalid_completion = checked(&[
+        (
+            "step: submit-review, name: result}",
+            "step: withdraw, name: result}",
+        ),
+        with_on_cancel,
+    ]);
+    assert_eq!(invalid_completion.len(), 1, "{invalid_completion:#?}");
+    finding(
+        &invalid_completion,
+        "/workflow/steps/await-review/completion",
+        "coordinator.definition.wait",
+        &["completion", "call step"],
+    );
+
+    // Shipped examples that author onCancel check clean.
+    let examples =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/coordinator/examples");
+    for example in [
+        "reviewed-notice",
+        "standalone-review",
+        "reservation-review/request-only",
+    ] {
+        let directory = examples.join(example);
+        let output = cli(&["--format", "json", "check", directory.to_str().unwrap()]);
+        assert!(
+            output.status.success(),
+            "{example}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+#[test]
+fn a_snapshot_whose_on_cancel_wait_does_not_directly_follow_its_call_does_not_restore() {
+    let step_between = (
+        "      next: await-review\n",
+        "      next: pause\n    pause:\n      type: wait-until\n      waitUntil: {type: literal, value: '2026-10-13T09:00:00Z'}\n      next: await-review\n",
+    );
+    let second_route = (
+        "      next: await-review\n",
+        "      next: route\n    route:\n      type: choose\n      choose: {type: literal, value: direct}\n      cases: {direct: await-review, delayed: pause}\n    pause:\n      type: wait-until\n      waitUntil: {type: literal, value: '2026-10-13T09:00:00Z'}\n      next: await-review\n",
+    );
+
+    for (label, shape) in [
+        ("step between submit and wait", step_between),
+        ("second incoming route preserving dominance", second_route),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path(), &[shape]);
+        let snapshot = Definition::load(root.path()).unwrap().snapshot().unwrap();
+        assert!(
+            Definition::from_snapshot(&snapshot).is_ok(),
+            "{label} without onCancel should restore cleanly"
+        );
+
+        let mut value: Value = serde_json::from_str(&snapshot).unwrap();
+        value["workflow"]["steps"]["await-review"]["onCancel"] = serde_json::json!("withdraw");
+        let mutated = serde_json::to_string(&value).unwrap();
+        let Err(refusal) = Definition::from_snapshot(&mutated) else {
+            panic!("{label}: snapshot with non-adjacent onCancel wait restored");
+        };
+        assert_eq!(refusal.code, "definition.wait", "{label}: {refusal:?}");
+        assert_eq!(
+            refusal.field.as_deref(),
+            Some("steps.await-review.onCancel"),
+            "{label}: {refusal:?}"
+        );
+        assert!(
+            refusal.message.contains("onCancel") && refusal.message.contains("submit-review"),
+            "{label}: {refusal:?}"
+        );
+        assert_eq!(
+            refusal.suggested_action.as_deref(),
+            Some("Place the wait directly after the call it observes, or remove onCancel."),
+            "{label}: {refusal:?}"
+        );
+    }
 }
 
 #[test]
@@ -605,10 +712,10 @@ fn tested(
         fs::write(fixtures_dir.join(format!("{index:02}-{id}.yaml")), body).unwrap();
     }
     let directory = root.path().to_str().unwrap();
-    let output = cli(&["--format", "json", "test", "--project", directory]);
+    let output = cli(&["--format", "json", "test", directory]);
     let report: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
-    let text = cli(&["test", "--project", directory]);
+    let text = cli(&["test", directory]);
     let printed = [&output.stdout, &output.stderr, &text.stdout, &text.stderr]
         .iter()
         .map(|bytes| String::from_utf8_lossy(bytes).into_owned())

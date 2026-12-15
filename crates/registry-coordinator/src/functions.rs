@@ -21,7 +21,7 @@ use crate::{CoordinatorError, Result};
 /// Changing this identity requires a new Workflow revision.
 pub const PURE_PROFILE: &str = "coordinator/bounded-pure/v1";
 
-pub const INTERPRETER_ABI: &str = "coordinator/pure-rhai-1.27.0/v3;named-input-object;raw-arithmetic-logic-string-more-string-deterministic-math-array-map-iterator-instant;ops=100000;calls=32;expr=64;string=16384;array=256;map=256;source=65536;json=131072;depth=32";
+pub const INTERPRETER_ABI: &str = "coordinator/pure-rhai-1.27.0/v4;named-input-object;raw-arithmetic-logic-string-more-string-deterministic-math-pow-int-binary-array-map-iterator-instant;ops=100000;calls=32;expr=64;string=16384;array=256;map=256;source=65536;json=131072;depth=32";
 
 pub(crate) const MAXIMUM_FUNCTION_OPERATIONS: u32 = 100_000;
 pub(crate) const MAXIMUM_FUNCTION_CALL_LEVELS: u32 = 32;
@@ -49,7 +49,9 @@ const PROFILE: RhaiProfile = RhaiProfile {
         map_entries: MAXIMUM_FUNCTION_MAP_ENTRIES as usize,
     },
     base: RhaiBaseEngine::Raw,
-    disabled_symbols: &["import", "export", "eval", "print", "debug", "curry"],
+    disabled_symbols: &[
+        "import", "export", "eval", "print", "debug", "curry", "**", "**=",
+    ],
     allow_anonymous_fn: false,
     maximum_source_bytes: MAXIMUM_FUNCTION_SOURCE_BYTES as usize,
 };
@@ -122,19 +124,47 @@ impl Transforms {
                     return Err(failure("transform.limits")
                         .at("workflow.yaml", format!("/transforms/{name}/limits")));
                 }
-                let ast = platform::compile_entrypoint(&profile(function), source, &function.entrypoint, &[1])
-                    .map_err(|error| match error {
-                        platform::RhaiCompileError::SourceBound => failure("transform.source-limit").at(&function.source, "/"),
-                        platform::RhaiCompileError::Parse(position) if refused_only_for_curry(source) => CoordinatorError::new("transform.definition", "Transform source uses `curry`, which Coordinator Transforms do not offer")
-                            .at(&function.source, format!("line {} column {}", position.line().unwrap_or(0), position.position().unwrap_or(0)))
-                            .suggest("Pass the value as an argument where the function is called, for example add(1, x) instead of Fn(\"add\").curry(1).call(x)."),
-                        platform::RhaiCompileError::Parse(position) => CoordinatorError::new("transform.definition", syntax_refusal(source))
-                            .at(&function.source, format!("line {} column {}", position.line().unwrap_or(0), position.position().unwrap_or(0)))
-                            .suggest("Correct the named Transform source syntax and rerun check."),
-                        platform::RhaiCompileError::Entrypoint => CoordinatorError::new("transform.definition", "the Transform entrypoint must name one public Rhai function taking one named-input object")
-                            .at("workflow.yaml", format!("/transforms/{name}/entrypoint"))
-                            .suggest("Declare one public function with exactly one parameter for its named input object."),
-                    })?;
+                let function_profile = profile(function);
+                let ast = platform::compile_entrypoint(
+                    &function_profile,
+                    source,
+                    &function.entrypoint,
+                    &[1],
+                )
+                .map_err(|error| match error {
+                    platform::RhaiCompileError::SourceBound => {
+                        failure("transform.source-limit").at(&function.source, "/")
+                    }
+                    platform::RhaiCompileError::Parse(position) => {
+                        let location = format!(
+                            "line {} column {}",
+                            position.line().unwrap_or(0),
+                            position.position().unwrap_or(0)
+                        );
+                        if let Some((message, suggestion)) =
+                            disabled_feature_refusal(&function_profile, source)
+                        {
+                            CoordinatorError::new("transform.definition", message)
+                                .at(&function.source, location)
+                                .suggest(suggestion)
+                        } else {
+                            CoordinatorError::new(
+                                "transform.definition",
+                                syntax_refusal(&function_profile, source),
+                            )
+                                .at(&function.source, location)
+                                .suggest(
+                                    "Correct the named Transform source syntax and rerun check.",
+                                )
+                        }
+                    }
+                    platform::RhaiCompileError::Entrypoint => CoordinatorError::new(
+                        "transform.definition",
+                        "the Transform entrypoint must name one public Rhai function taking one named-input object",
+                    )
+                    .at("workflow.yaml", format!("/transforms/{name}/entrypoint"))
+                    .suggest("Declare one public function with exactly one parameter for its named input object."),
+                })?;
                 let mut names = std::collections::BTreeSet::new();
                 if ast
                     .iter_functions()
@@ -306,6 +336,9 @@ fn located(name: &str, error: &EvalAltResult) -> String {
         EvalAltResult::ErrorArrayBounds(..)
         | EvalAltResult::ErrorStringBounds(..)
         | EvalAltResult::ErrorBitFieldBounds(..) => "an index is out of bounds",
+        EvalAltResult::ErrorArithmetic(message, _) if message == POW_FLOAT_EXPONENT_MESSAGE => {
+            POW_FLOAT_EXPONENT_MESSAGE
+        }
         EvalAltResult::ErrorArithmetic(..) => "an arithmetic operation failed",
         EvalAltResult::ErrorFor(..) => "a value cannot be iterated",
         EvalAltResult::ErrorAssignmentToConstant(..)
@@ -328,23 +361,59 @@ fn located(name: &str, error: &EvalAltResult) -> String {
     }
 }
 
-/// Whether `source` parses once `curry` is allowed, so `curry` is the only
-/// reason it was refused. The profile disables `curry` because Rhai does not
-/// count data curried into a function pointer against the size limits.
-fn refused_only_for_curry(source: &str) -> bool {
-    const WITH_CURRY: RhaiProfile = RhaiProfile {
-        disabled_symbols: &["import", "export", "eval", "print", "debug"],
-        ..PROFILE
-    };
-    platform::build_engine(&WITH_CURRY, None, |_| {})
+/// If `source` fails to parse only because it uses `curry`, `**`/`**=`, or
+/// both, returns the message and suggestion naming the refused feature(s).
+/// Every other symbol disabled by `base` stays disabled during probing so
+/// unrelated syntax or disabled-keyword failures are never misidentified.
+/// The profile disables `curry` because Rhai does not count data curried into
+/// a function pointer against the size limits, and disables `**`/`**=` because
+/// Rhai's built-in float power lowers to host libm `pow`.
+fn disabled_feature_refusal(
+    base: &RhaiProfile,
+    source: &str,
+) -> Option<(&'static str, &'static str)> {
+    let parses_allowing = |allowed: &[&str]| {
+        let relaxed = RhaiProfile {
+            disabled_symbols: &[],
+            ..*base
+        };
+        platform::build_engine(&relaxed, None, |engine| {
+            for symbol in base.disabled_symbols {
+                if !allowed.contains(symbol) {
+                    engine.disable_symbol(*symbol);
+                }
+            }
+        })
         .compile(source)
         .is_ok()
+    };
+    if parses_allowing(&[]) {
+        return None;
+    }
+    if parses_allowing(&["curry"]) {
+        Some((
+            "Transform source uses `curry`, which Coordinator Transforms do not offer",
+            "Pass the value as an argument where the function is called, for example add(1, x) instead of Fn(\"add\").curry(1).call(x).",
+        ))
+    } else if parses_allowing(&["**", "**="]) {
+        Some((
+            "Transform source uses `**`, which Coordinator Transforms do not offer",
+            "Write pow(base, exponent) with a whole-number exponent, for example pow(1.05, years) instead of 1.05 ** years.",
+        ))
+    } else if parses_allowing(&["curry", "**", "**="]) {
+        Some((
+            "Transform source uses `curry` and `**`, which Coordinator Transforms do not offer",
+            "Pass values as arguments instead of `curry`, and write pow(base, exponent) with a whole-number exponent instead of `**`.",
+        ))
+    } else {
+        None
+    }
 }
 
 /// The parser's own reason for refusing authored source, which names source
 /// text and never a run value.
-fn syntax_refusal(source: &str) -> String {
-    let reason = platform::build_engine(&PROFILE, None, |_| {})
+fn syntax_refusal(base: &RhaiProfile, source: &str) -> String {
+    let reason = platform::build_engine(base, None, |_| {})
         .compile(source)
         .err()
         .map(|error| format!(": {}", error.err_type()))
@@ -421,15 +490,20 @@ fn register_pure_packages(engine: &mut Engine) {
 }
 
 /// The floating-point and number-parsing helpers whose result is the same on
-/// every host: IEEE 754 arithmetic (`sqrt` is correctly rounded), rounding,
-/// parsing and conversion. The package's libm functions (`sin`, `exp`, `ln`,
-/// `hypot` and the like) are left out because their last digits depend on the
-/// host's math library, and Transform results are recomputed when waits replay.
+/// every host: IEEE 754 arithmetic (`sqrt` is correctly rounded), binary
+/// integer-exponent `pow`, rounding, parsing and conversion. The package's
+/// libm functions (`sin`, `exp`, `ln`, `hypot` and the like) are left out
+/// because their last digits depend on the host's math library, and Transform
+/// results are recomputed when waits replay.
 fn register_deterministic_math(engine: &mut Engine) {
     engine
         .register_fn("PI", || std::f64::consts::PI)
         .register_fn("E", || std::f64::consts::E)
         .register_fn("sqrt", |x: f64| x.sqrt())
+        .register_fn("pow", pow_int)
+        .register_fn("pow", pow_float)
+        .register_fn("pow", pow_float_exponent_ff)
+        .register_fn("pow", pow_float_exponent_if)
         .register_fn("to_degrees", |x: f64| x.to_degrees())
         .register_fn("to_radians", |x: f64| x.to_radians())
         .register_fn("floor", |x: f64| x.floor())
@@ -458,8 +532,65 @@ fn register_deterministic_math(engine: &mut Engine) {
         .register_fn("parse_int", parse_int);
 }
 
+const POW_FLOAT_EXPONENT_MESSAGE: &str =
+    "pow takes a whole-number exponent; convert it with to_int first";
+
 fn arithmetic_error(message: String) -> Box<EvalAltResult> {
     EvalAltResult::ErrorArithmetic(message, Position::NONE).into()
+}
+
+/// Checked integer power matching Rhai's integer `**` semantics: negative
+/// exponents and overflows fail as arithmetic errors without widening to float.
+fn pow_int(base: INT, exponent: INT) -> std::result::Result<INT, Box<EvalAltResult>> {
+    if exponent < 0 {
+        return Err(arithmetic_error(
+            "Integer raised to a negative power: pow".to_owned(),
+        ));
+    }
+    let exponent = u32::try_from(exponent)
+        .map_err(|_| arithmetic_error("Exponential overflow: pow".to_owned()))?;
+    base.checked_pow(exponent)
+        .ok_or_else(|| arithmetic_error("Exponential overflow: pow".to_owned()))
+}
+
+/// Deterministic binary exponentiation in IEEE 754 binary64 using only
+/// multiplications and one final reciprocal for negative exponents.
+fn pow_float(base: f64, exponent: INT) -> f64 {
+    if exponent == 0 {
+        return 1.0;
+    }
+    let mut remaining = exponent.unsigned_abs();
+    let mut result = 1.0_f64;
+    let mut factor = base;
+    loop {
+        if remaining & 1 != 0 {
+            result *= factor;
+        }
+        remaining >>= 1;
+        if remaining == 0 {
+            break;
+        }
+        factor *= factor;
+    }
+    if exponent < 0 {
+        1.0 / result
+    } else {
+        result
+    }
+}
+
+fn pow_float_exponent_ff(
+    _base: f64,
+    _exponent: f64,
+) -> std::result::Result<f64, Box<EvalAltResult>> {
+    Err(arithmetic_error(POW_FLOAT_EXPONENT_MESSAGE.to_owned()))
+}
+
+fn pow_float_exponent_if(
+    _base: INT,
+    _exponent: f64,
+) -> std::result::Result<f64, Box<EvalAltResult>> {
+    Err(arithmetic_error(POW_FLOAT_EXPONENT_MESSAGE.to_owned()))
 }
 
 fn float_to_int(x: f64) -> std::result::Result<INT, Box<EvalAltResult>> {
@@ -1023,5 +1154,180 @@ mod tests {
                 "{name} failed"
             );
         }
+    }
+
+    #[test]
+    fn pow_float_matches_fixed_bit_vectors() {
+        // Independently recompute the exact binary64 multiply order by pairing
+        // each bit position with its repeated-squaring factor and folding set bits.
+        let recompute = |base: f64, exponent: INT| -> f64 {
+            let magnitude = exponent.unsigned_abs();
+            let bit_width = u64::BITS - magnitude.leading_zeros();
+            let product = std::iter::successors(Some(base), |&factor| Some(factor * factor))
+                .take(bit_width as usize)
+                .enumerate()
+                .filter(|(bit, _)| (magnitude >> bit) & 1 == 1)
+                .fold(1.0_f64, |acc, (_, factor)| acc * factor);
+            if exponent < 0 {
+                1.0 / product
+            } else {
+                product
+            }
+        };
+
+        let source = "fn probe(inputs) { pow(inputs.base, inputs.exponent) }\n";
+        let mut definition = FunctionDefinition {
+            runtime: "rhai".into(),
+            profile: PURE_PROFILE.into(),
+            capabilities: BTreeSet::new(),
+            abi: INTERPRETER_ABI.into(),
+            source: "functions.rhai".into(),
+            entrypoint: "probe".into(),
+            inputs: BTreeMap::from([
+                ("base".into(), json!({"type": "number"})),
+                ("exponent".into(), json!({"type": "integer"})),
+            ]),
+            output: json!({"type": "number"}),
+            limits: crate::definition::FunctionLimits::default(),
+            revision: String::new(),
+            label: None,
+            description: None,
+        };
+        definition.revision = revision(&definition, source).unwrap();
+        let transforms = Transforms::compile(
+            &BTreeMap::from([("functions.rhai".into(), source.into())]),
+            &BTreeMap::from([("probe".into(), definition)]),
+        )
+        .unwrap();
+
+        let vectors: [(f64, INT, u64); 9] = [
+            (1.05, 30, 0x4011_49ab_4311_dfe8),
+            (0.9, 365, 0x3c76_ece2_bc64_8cb7),
+            (1.07, -12, 0x3fdc_6ab1_22fe_32ad),
+            (1.0000001, 1_000_000, 0x3ff1_aec7_b1e2_47a3),
+            (1.1, 7, 0x3fff_2df1_fb5a_7ed7),
+            (3.0, 40, 0x43e5_1716_8a45_23fd),
+            (10.0, -2, 0x3f84_7ae1_47ae_147b),
+            (2.0, -3, 0x3fc0_0000_0000_0000),
+            (-1.5, 3, 0xc00b_0000_0000_0000),
+        ];
+        for (base, exponent, expected_bits) in vectors {
+            let recomputed_bits = recompute(base, exponent).to_bits();
+            assert_eq!(
+                recomputed_bits, expected_bits,
+                "independent recomputation for pow({base}, {exponent}): got {recomputed_bits:#018x}, expected {expected_bits:#018x}"
+            );
+            let actual_bits = pow_float(base, exponent).to_bits();
+            assert_eq!(
+                actual_bits, expected_bits,
+                "pow_float({base}, {exponent}): got {actual_bits:#018x}, expected {expected_bits:#018x}"
+            );
+            let json_value = transforms
+                .evaluate("probe", &json!({"base": base, "exponent": exponent}), false)
+                .unwrap();
+            let json_bits = json_value.as_f64().expect("float JSON number").to_bits();
+            assert_eq!(
+                json_bits, expected_bits,
+                "Transform JSON output for pow({base}, {exponent}): got {json_bits:#018x}, expected {expected_bits:#018x}"
+            );
+        }
+        assert_eq!(pow_float(f64::NAN, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(pow_float(f64::INFINITY, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(pow_float(0.0, 0).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(pow_float(2.0, INT::MIN).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(pow_float(10.0, -400).to_bits(), 0.0_f64.to_bits());
+        assert!(pow_float(0.0, -1).is_infinite());
+        assert!(pow_float(10.0, 309).is_infinite());
+        assert!(pow_float(f64::NAN, 2).is_nan());
+    }
+
+    #[test]
+    fn pow_int_checks_negative_and_overflow() {
+        assert_eq!(pow_int(2, 10).unwrap(), 1024);
+        assert_eq!(pow_int(2, 0).unwrap(), 1);
+        assert_eq!(pow_int(0, 0).unwrap(), 1);
+        assert_eq!(pow_int(-3, 3).unwrap(), -27);
+        assert!(pow_int(2, -1).is_err());
+        assert!(pow_int(10, 19).is_err());
+        assert!(pow_int(2, u32::MAX as INT + 1).is_err());
+    }
+
+    #[test]
+    fn power_operator_and_indirect_forms_are_refused() {
+        assert!(helpers().contains("pow"));
+        assert!(!helpers().contains("**"));
+        assert!(!helpers().contains("**="));
+        for script in [
+            "2.0 ** 0.5",
+            "2 ** 3",
+            "let x = 2.0; x **= 2; x",
+            r#"Fn("**")"#,
+            r#"Fn("**=")"#,
+            r#"call("**", 2.0, 0.5)"#,
+        ] {
+            assert!(
+                engine().eval::<rhai::Dynamic>(script).is_err(),
+                "power operator accepted in: {script}"
+            );
+        }
+        assert!(engine().eval::<bool>("0.1 + 0.2 == 0.3").unwrap());
+    }
+
+    #[test]
+    fn disabled_feature_refusal_names_curry_power_or_both() {
+        let (msg, hint) =
+            disabled_feature_refusal(&PROFILE, r#"fn f(x) { Fn("g").curry(1).call(x) }"#).unwrap();
+        assert!(msg.contains("`curry`") && !msg.contains("`**`"), "{msg}");
+        assert!(hint.contains("curry"), "{hint}");
+
+        for source in ["fn f(x) { x ** 2 }", "fn f(x) { let y = x; y **= 2; y }"] {
+            let (msg, hint) = disabled_feature_refusal(&PROFILE, source).unwrap();
+            assert!(msg.contains("`**`") && !msg.contains("`curry`"), "{msg}");
+            assert!(hint.contains("pow(base, exponent)"), "{hint}");
+        }
+
+        for source in [
+            r#"fn f(x) { Fn("g").curry(1); x ** 2 }"#,
+            r#"fn f(x) { let y = x; y **= 2; Fn("g").curry(1); y }"#,
+        ] {
+            let (msg, hint) = disabled_feature_refusal(&PROFILE, source).unwrap();
+            assert!(msg.contains("`curry`") && msg.contains("`**`"), "{msg}");
+            assert!(hint.contains("curry") && hint.contains("pow"), "{hint}");
+        }
+
+        // Valid source, other disabled symbols, anonymous functions, and malformed
+        // syntax are never misidentified as `curry` or `**` refusals.
+        for source in [
+            "fn f(x) { x }",
+            "fn f(x) { let = ; }",
+            "fn f(x) { x ** ; }",
+            "fn f(x) { x * * 2 }",
+            "fn f(x) { let = ; x ** 2 }",
+            r#"fn f(x) { import "a"; x }"#,
+            r#"fn f(x) { import "a"; x ** 2 }"#,
+            "export fn f(x) { x }",
+            r#"fn f(x) { eval("1") }"#,
+            r#"fn f(x) { print("x"); x }"#,
+            r#"fn f(x) { debug("x"); x }"#,
+            "fn f(x) { let g = |y| y + 1; g.call(x) }",
+            "fn f(x) { let g = |y| y ** 2; g.call(x) }",
+        ] {
+            assert!(
+                disabled_feature_refusal(&PROFILE, source).is_none(),
+                "misidentified: {source}"
+            );
+        }
+
+        // Any extra disabled symbol carried by the profile remains disabled.
+        let stricter = RhaiProfile {
+            disabled_symbols: &[
+                "import", "export", "eval", "print", "debug", "curry", "**", "**=", "while",
+            ],
+            ..PROFILE
+        };
+        assert!(
+            disabled_feature_refusal(&stricter, "fn f(x) { while false {} x }").is_none(),
+            "extra disabled symbol must not be dropped during probing"
+        );
     }
 }

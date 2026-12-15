@@ -99,8 +99,8 @@ def verify_source_edit_roundtrip(project: Path, export: Path, target: Path,
     authored = authored_snapshot(project)
     run(binary, "check", project, "--posture", "development", environment=environment)
     for command in ["diff", "update"]:
-        report = json.loads(run(binary, "--format", "json", "source", command, export,
-            "--project", project, "--target", target, "--posture", "development",
+        report = json.loads(run(binary, "--format", "json", "source", command,
+            "--export", export, "--target", target, "--posture", "development", project,
             environment=environment))
         assert report["noOp"] and not report["conflicts"] and not report["affectedDefinitions"]
         assert authored_snapshot(project) == authored
@@ -160,7 +160,7 @@ def bind_int64_fixture_field(project: Path) -> None:
 def new_local_target(project: Path, target: Path, binaries: dict[str, Path],
                      environment: dict[str, str]) -> None:
     """Generate a complete local target and bind the synthetic registry connection."""
-    run(binaries["evidencectl"], "target", "new", target, "--local", "--project", project,
+    run(binaries["evidencectl"], "target", "new", target, project, "--local",
         environment=environment)
     settings = read(target / "target.yaml")
     settings["connections"]["record-status-extract"] = {"endpoints": {}}
@@ -217,11 +217,18 @@ def public_check_arguments(registry: Path, authentication: str) -> tuple:
 
 
 def author_public_check(project: Path, export: Path, binaries: dict[str, Path],
-                        environment: dict[str, str]) -> None:
-    run(binaries["evidencectl"], "init", project, "--starter",
-        INPUTS / "offline-starter", "--profile", "local", environment=environment)
-    run(binaries["evidencectl"], "source", "import", export, "--project", project,
-        environment=environment)
+                        environment: dict[str, str], *,
+                        evidencectl_version: str | None = None) -> None:
+    if evidencectl_version == "0.49.0":
+        init_args = ("init", project, "--starter", INPUTS / "offline-starter",
+                     "--profile", "local")
+        import_args = ("source", "import", export, "--project", project)
+    else:
+        init_args = ("init", project, "--template-dir", INPUTS / "offline-starter",
+                     "--profile", "local")
+        import_args = ("source", "import", "--export", export, project)
+    run(binaries["evidencectl"], *init_args, environment=environment)
+    run(binaries["evidencectl"], *import_args, environment=environment)
     authored = read(project / "evidence.yaml")
     fragment = read(PUBLIC_CHECK / "definitions.yaml.fragment")
     authored["derivations"].update(fragment["derivations"])
@@ -448,7 +455,8 @@ def verify_live_public_check(workspace: Path, binaries: dict[str, Path]) -> dict
     }
     assert not facts.get("required")
     project = workspace / "licence-evidence"
-    author_public_check(project, exported, binaries, environment)
+    author_public_check(project, exported, binaries, environment,
+                        evidencectl_version=versions["evidencectl"])
     project_path = project / "evidence.yaml"
     authored = read(project_path)
     authored["assertionDefinitions"].pop("extract-record-active")
@@ -582,7 +590,7 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
     shutil.copytree(INPUTS / "registry", registry)
 
     # A complete independent native project precedes the optional BReg source.
-    run(binaries["evidencectl"], "init", project, "--starter", INPUTS / "offline-starter",
+    run(binaries["evidencectl"], "init", project, "--template-dir", INPUTS / "offline-starter",
         "--profile", "local", environment=environment)
     run(binaries["evidencectl"], "check", project, environment=environment)
     offline_cases = {"fixtures/extract-record-active.yaml": 13}
@@ -625,11 +633,11 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
     damaged = tampered / manifest["artifacts"][0]["path"]
     damaged.write_bytes(damaged.read_bytes() + b"\n# altered after export\n")
     before = authored_snapshot(project)
-    refused = run(binaries["evidencectl"], "source", "import", tampered,
-                  "--project", project, environment=environment, refused=True)
+    refused = run(binaries["evidencectl"], "source", "import", "--export", tampered,
+                  project, environment=environment, refused=True)
     assert "checksum" in refused, refused
     assert authored_snapshot(project) == before, "refused import must preserve authored files"
-    run(binaries["evidencectl"], "source", "import", exported, "--project", project,
+    run(binaries["evidencectl"], "source", "import", "--export", exported, project,
         environment=environment)
     imported = read(project / "evidence.yaml")
     assert set(imported["sources"]) == {"record-status", "registry-status"}
@@ -729,8 +737,8 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
     shutil.copytree(project, logged_project)
     shutil.copytree(target, logged_target)
     bind_logged_fixture_headers(logged_project)
-    run(binaries["evidencectl"], "source", "update", logged_export,
-        "--project", logged_project, "--target", logged_target, "--posture", "development",
+    run(binaries["evidencectl"], "source", "update", "--export", logged_export,
+        "--target", logged_target, "--posture", "development", logged_project,
         environment=environment)
     logged_fixtures = check_fixtures(
         logged_project, binaries, environment, target=logged_target,
@@ -754,7 +762,7 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
     assert unrelated_manifest["provenance"]["registryRevision"] != manifest["provenance"]["registryRevision"]
     assert unrelated_manifest["provenance"]["behaviorRevision"] == source["pack"]["version"]
     unrelated = json.loads(run(binaries["evidencectl"], "--format", "json", "source", "diff",
-        unrelated_export, "--project", project, "--target", target, "--posture", "development",
+        "--export", unrelated_export, "--target", target, "--posture", "development", project,
         environment=environment))
     assert unrelated["provenanceChanged"] == ["registry-status"]
     assert not unrelated["affectedDefinitions"]
@@ -780,7 +788,7 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
         environment=environment)
     for command in ["diff", "update"]:
         changed = json.loads(run(binaries["evidencectl"], "--format", "json", "source", command,
-            changed_export, "--project", project, "--target", target, "--posture", "development",
+            "--export", changed_export, "--target", target, "--posture", "development", project,
             environment=environment))
         assert not changed["conflicts"]
         assert set(changed["affectedDefinitions"]) == BREG_DEFINITIONS
@@ -813,8 +821,8 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
     run(binaries["bregctl"], *renamed_arguments, "--output", renamed_export, environment=environment)
     before = authored_snapshot(project)
     for command in ["diff", "update"]:
-        refused = run(binaries["evidencectl"], "source", command, renamed_export,
-                      "--project", project, "--target", target, "--posture", "development",
+        refused = run(binaries["evidencectl"], "source", command, "--export", renamed_export,
+                      "--target", target, "--posture", "development", project,
                       environment=environment, refused=True)
         assert "reads fact `status`" in refused, refused
         assert authored_snapshot(project) == before
@@ -853,7 +861,7 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
     source_permission = model["accessProfiles"]["evidence-source"]["permissions"]["records"][0]
     source_permission["readableFields"].append("sequence")
     write(model_path, model)
-    run(binaries["evidencectl"], "init", project, "--starter", INPUTS / "offline-starter",
+    run(binaries["evidencectl"], "init", project, "--template-dir", INPUTS / "offline-starter",
         "--profile", "local", environment=environment)
     run(binaries["bregctl"], "generate", "evidence-source", registry,
         "--access-profile", "evidence-source", "--record-type", "record",
@@ -861,7 +869,7 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
         "--fields", "status,sequence", "--optional-fields", "sequence",
         "--source-id", "registry-status", "--connection", "registry",
         "--authentication", "oauth2-private-key-jwt", "--output", export, environment=environment)
-    run(binaries["evidencectl"], "source", "import", export, "--project", project,
+    run(binaries["evidencectl"], "source", "import", "--export", export, project,
         environment=environment)
     authored = read(project / "evidence.yaml")
     fragment = read(INPUTS / "starter/definitions.yaml.fragment")
@@ -873,7 +881,7 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
         shutil.copytree(INPUTS / "starter" / directory, project / directory, dirs_exist_ok=True)
     bind_int64_fixture_field(project)
 
-    run(binaries["evidencectl"], "target", "new", target, "--local", "--project", project,
+    run(binaries["evidencectl"], "target", "new", target, project, "--local",
         environment=environment)
     settings = read(target / "target.yaml")
     settings.pop("extracts", None)
@@ -1046,7 +1054,7 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
                 response = state / f"{name}.jws.json"
                 verified = state / f"{name}.verified.json"
                 command = [
-                    str(ctl), "request", "prepare", "record-active",
+                    str(ctl), "request", "prepare", "--definition", "record-active",
                     "--evidence-url", origin, "--header", f"@{headers}", "--runtime-config", runtime,
                     "--purpose", "record-verification", "--name", name,
                     "--subject", "subject@breg-8-registry-6-record-7-by-code:code=SYNTHETIC-ACTIVE",

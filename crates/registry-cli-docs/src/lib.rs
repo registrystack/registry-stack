@@ -379,8 +379,8 @@ mod tests {
             (
                 "check",
                 [
-                    "`--project`, `--runtime-config`, or both",
-                    "`--explain` requires `--project`",
+                    "`PROJECT`, `--runtime-config`, or both",
+                    "`--explain` requires `PROJECT`",
                 ],
             ),
             (
@@ -1228,7 +1228,7 @@ mod tests {
                     == [
                         "--openapi <OPENAPI>",
                         "--transport <TRANSPORT>",
-                        "--starter <STARTER>",
+                        "--template-dir <DIR>",
                     ]
         }));
         assert!(evidencectl_init

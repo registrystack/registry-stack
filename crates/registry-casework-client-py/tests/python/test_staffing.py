@@ -67,5 +67,11 @@ class StaffingTests(unittest.TestCase):
         row={"taskId":ID,"requestId":PREVIEW,"queue":"review","revision":3,"state":"open","staffingDiagnostic":"no-cover-available"}
         self.assertEqual(self.client.review_tasks("staff-token","staff")["value"]["items"],[blocked])
         self.assertEqual(self.client.supervisory_review_tasks("supervisor-token","supervisor")["value"]["items"],[row])
+        self.assertEqual(self.client.supervisory_review_tasks("supervisor-token","supervisor",{"state":"open"})["value"]["items"],[row])
+        with self.assertRaises(CaseworkClientError) as raised:
+            self.client.supervisory_review_tasks("supervisor-token","supervisor",{"state":"held"})
+        self.assertEqual(raised.exception.kind,"protocol")
+        self.assertEqual(raised.exception.protocol_failure,"body")
+        self.assertEqual([parse_qs(urlsplit(call["path"]).query)["state"] for call in Handler.seen[-2:]], [["open"], ["held"]])
         Handler.staffing_notice=False
         self.assertNotIn("staffingDiagnostic",self.client.review_task_holdings("staff-token","staff")["value"]["items"][0])

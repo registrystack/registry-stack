@@ -308,7 +308,7 @@ up to one hour and expire with the run.
 Prepare the request from the subject file:
 
 ```sh
-rstack evidence request prepare fhir-coverage-status \
+rstack evidence request prepare --definition fhir-coverage-status \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \

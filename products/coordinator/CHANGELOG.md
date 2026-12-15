@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- BREAKING: Pure Transforms can no longer use `**` or `**=`, and the pure Transform interpreter ABI is now `v4` (`coordinator/pure-rhai-1.27.0/v4` with `deterministic-math-pow-int-binary`) (#2499). Use `pow(base, exponent)` with a whole-number integer exponent (`x = pow(x, n)` for `**=`). Its float result uses the same IEEE 754 binary64 multiplications on every host, so a replayed wait gets the same value. `coordinatorctl check` refuses `**` and `**=` with `coordinator.transform.definition` and suggests `pow(base, exponent)`. Every package and run snapshot sealed by v0.59.0 records `v3` and is refused with `definition.abi`, whether or not it uses `**`: settle or cancel live runs on v0.59.0, then re-check, test, package, and apply on v0.60.0 following [Upgrade from v0.59.0 to v0.60.0](../../docs/site/src/content/docs/operate/coordinator.mdx#upgrade-from-v0590-to-v0600).
+
+- BREAKING: A `wait-for` step declaring `onCancel` must directly follow the `call` step named in `completion.step` as its only incoming transition (#2570). `coordinatorctl check`, `coordinatorctl package`, and snapshot restore refuse an intermediate step, a second incoming route, `workflow.start`, or `workflow.onDeadline` targeting that wait with `coordinator.definition.wait` (restore finding `definition.wait`) at `workflow.steps.<wait>.onCancel` (diagnostic path `steps.<wait>.onCancel`, JSON Pointer `/workflow/steps/<wait>/onCancel`) and suggested action `"Place the wait directly after the call it observes, or remove onCancel."`. A `wait-for` without `onCancel` keeps its dominance rule, and shipped examples (`reviewed-notice`, `standalone-review`, `reservation-review/request-only`) already comply.
+  - Migration and workflow owner decision: finish or cancel affected live runs on the previous release before upgrading (pinned packages failing this check stop startup, and retained live runs are held with `definition-refused`, where `retry-same`, `reconcile`, and `cancel` answer HTTP 409 `run.definition-incompatible`). The workflow owner decides whether to place the `wait-for` directly after its call (keeping `onCancel` with no intermediate step) or remove `onCancel` (keeping intermediate steps or extra routes under ordinary cancellation). Update `workflow.yaml`, verify with `coordinatorctl check <dir>` and `coordinatorctl test <dir>`, re-package, and apply.
+
+  Before (non-adjacent `onCancel` wait under `workflow.steps`):
+
+  ```yaml
+  workflow:
+    steps:
+      submit-review:
+        next: pause
+      pause:
+        type: wait-until
+        next: await-review
+      await-review:
+        type: wait-for
+        onCancel: withdraw
+  ```
+
+  After (wait placed directly after `submit-review`):
+
+  ```yaml
+  workflow:
+    steps:
+      submit-review:
+        next: await-review
+      await-review:
+        type: wait-for
+        onCancel: withdraw
+  ```
+
+- Authorised cancellation after dispatch intent is recorded on a live `call` whose direct `next` is an observing `wait-for` with `onCancel` now defers to that wait's authored `onCancel` route (#2570). Pending before dispatch ends `cancelled` (`cancelRequested: true`) and sends nothing. Leased before the dispatch fence first answers `attention` (`cancelRequested: true`), sends nothing, and ends `cancelled` after the attempt settles or the lease expires. Once dispatch intent is recorded (`uncertain`), `cancel` records `authoredCancelRequested: true` and `cancelRequested: false`, and repeating `cancel` preserves that intent. Accepted correlated settlement (worker attempt or supported `reconcile`) takes the author's `onCancel` target in the same transaction with no wait row or observation read, where current downstream authority, the run deadline, and competing decisions (such as `already-terminal` in Casework) still apply. A definite first refusal, a definite retryable failure without prior uncertainty, or a route completed without effect settles as ordinary `cancelled` with no cleanup. Any other non-wait or uncorrelatable settlement where an effect may have happened settles as `cancelled-after-effect`. Existing automatic retries for an uncertain busy answer continue unchanged (`running`), while an unknown outcome with no automatic retry stays held in `attention` for authorised `retry-same` with the original key (subject to receiver receipt expiry, and `retry-same` can create the request before `onCancel` runs if the first send never reached the receiver) or supported `reconcile`. Ordinary cancellation never implicitly reverses an accepted product effect. PostgreSQL tests exercise this path against simulated Casework and payment stubs rather than live services.
+
+- Enforce the `LocalId` grammar (`^[a-z][a-z0-9_-]{0,63}$`) on compiled snapshot `workflow.id` during snapshot restore (#3232). Authored `project.id`, runtime workflow keys, and v0.59.0 package loading already required `LocalId`, so v0.59.0 did not serve non-`LocalId` workflow IDs. Pinned packages with a non-`LocalId` `workflow.id` now fail before PostgreSQL with `definition.shape` (`coordinator.definition.shape`) at `/deployment/workflows/<workflow>/package` instead of `coordinator.workflow.package-mismatch`, and retained live snapshots failing restore are held (`definition-refused`, HTTP 409 `run.definition-incompatible`). Never edit `definition.json`, `SHA256SUMS`, or stored snapshots in place: update `project.id` in `workflow.yaml`, run `coordinatorctl check PROJECT` and `coordinatorctl test PROJECT`, package into a fresh directory, and pin `root` and `expectedDigest` only under `deployment.workflows.<workflowId>.package`. If the workflow identifier changes, align the matching `eventSources.<alias>.triggers.<workflowId>` map key when used, with no package fields or new key material on triggers. See [Upgrade from v0.59.0 to v0.60.0](../../docs/site/src/content/docs/operate/coordinator.mdx#upgrade-from-v0590-to-v0600).
+
+- Add optional strict boolean `dryRun` (default `false`) to `POST /v1/retention` (`retainTerminal`), updating the OpenAPI schema and generated TypeScript client (#1412). With `dryRun: true`, Coordinator returns a point-in-time `eligible` count in a read-only transaction with no write locks under the separate `retention-preview` audit action, requiring `deployment.recoveryProfiles` as erasure does.
+
+- BREAKING: `coordinatorctl retain` now previews eligible terminal payloads by default instead of erasing immediately, and requires `--apply` to erase (#1412). Add `--apply` to every scheduled or scripted `coordinatorctl retain` command, because a successful preview against a v0.60.0 server exits `0` without erasing. Against a v0.59.0 server, a preview is refused without erasing, while `--apply` and the v0.59.0 CLI keep erasing. See [Erase ended payloads](../../docs/site/src/content/docs/operate/coordinator.mdx#erase-ended-payloads) and [Upgrade from v0.59.0 to v0.60.0](../../docs/site/src/content/docs/operate/coordinator.mdx#upgrade-from-v0590-to-v0600).
+
+- BREAKING: `coordinatorctl init` now takes `DIRECTORY` positionally (removing `--directory`), and `coordinatorctl check`, `explain`, `types`, `test`, and `package` now take `PROJECT` positionally (removing `--project`) with no retired flag aliases (#1412). Passing `--directory` or `--project` exits `2` (`coordinator.cli.usage`). `coordinatorctl check --runtime-config FILE` (without a project) and `coordinatorctl explain transforms` are unchanged.
+  - Migration: drop `--directory` from `init` and `--project` from `check`, `explain`, `types`, `test`, and `package`, keeping all other flags unchanged:
+    - `coordinatorctl init --directory ./my-follow-up` -> `coordinatorctl init ./my-follow-up`
+    - `coordinatorctl check --project ./my-follow-up --explain` -> `coordinatorctl check ./my-follow-up --explain`
+    - `coordinatorctl explain --project ./my-follow-up` -> `coordinatorctl explain ./my-follow-up`
+    - `coordinatorctl types --project ./my-follow-up --language typescript --output ./follow-up.ts` -> `coordinatorctl types ./my-follow-up --language typescript --output ./follow-up.ts`
+    - `coordinatorctl test --project ./my-follow-up` -> `coordinatorctl test ./my-follow-up`
+    - `coordinatorctl package --project ./my-follow-up --output ./my-follow-up-package` -> `coordinatorctl package ./my-follow-up --output ./my-follow-up-package`
+
 ## 0.59.0
 
 - A Casework review producer connection can set `requestLink` with an

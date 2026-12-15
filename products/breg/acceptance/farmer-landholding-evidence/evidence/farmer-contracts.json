@@ -26,6 +26,7 @@
           "selector": {
             "profile": "farmer-number-v1",
             "valueOrigin": "request",
+            "maximumAggregateBytes": 128,
             "fields": [
               {
                 "type": "string",
@@ -68,6 +69,7 @@
           "selector": {
             "profile": "farmer-number-v1",
             "valueOrigin": "request",
+            "maximumAggregateBytes": 128,
             "fields": [
               {
                 "type": "string",

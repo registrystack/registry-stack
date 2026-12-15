@@ -2119,11 +2119,11 @@ def labelled_containers(run=None):
 PRODUCTION_STARTERS = {
     "breg": ("bregctl", "init"),
     "casework": ("caseworkctl", "init"),
-    "evidence": ("evidencectl", "init", "--profile", "local", "--starter", EVIDENCE),
+    "evidence": ("evidencectl", "init", "--profile", "local", "--template-dir", EVIDENCE),
     "messaging": ("messagingctl", "init"),
     "scheduling": ("schedulingctl", "init", "--template", "standalone-exact-time"),
     "documents": ("documentsctl", "init"),
-    "coordinator": ("coordinatorctl", "init", "--directory"),
+    "coordinator": ("coordinatorctl", "init"),
     "adapter": ("adapterctl", "init"),
     "render": ("registry-render", "init"),
     "discovery": ("discoveryctl", "init"),

@@ -32,11 +32,12 @@ covers that installer and source builds. Coordinator is one of the products the
 ## Start a project
 
 ```sh
-coordinatorctl init --directory follow-up
+coordinatorctl init follow-up
 ```
 
 ```text test-expect
 created: follow-up
+  service.yaml
   dev.yaml
   dev-journeys.yaml
   workflow.yaml
@@ -49,7 +50,7 @@ created: follow-up
   fixtures/read-only-reconciliation-after-response-loss.yaml
   fixtures/refusal-after-unknown-preserves-unknown.yaml
   fixtures/same-command-after-response-loss.yaml
-next: coordinatorctl test --project follow-up
+next: coordinatorctl test follow-up
 ```
 
 The starter is a delayed follow-up: wait until a given time, read an application from a Base
@@ -57,7 +58,7 @@ Registry Engine (BReg) registry, and send a notice through Registry Messaging on
 still allows one. The project ID is the directory name. Run the test it suggests:
 
 ```sh
-coordinatorctl test --project follow-up
+coordinatorctl test follow-up
 ```
 
 ```text test-expect
@@ -76,13 +77,14 @@ lost or refused after the call may have taken effect. No case sends a request or
 credential.
 
 {/* Evidence: crates/registry-coordinator/src/project.rs, init;
+    crates/registry-coordinator/src/cli.rs, render_human;
     products/coordinator/examples/delayed-follow-up/;
     crates/registry-coordinator/src/scenarios.rs. */}
 
 ## Read the steps
 
 ```sh
-coordinatorctl explain --project follow-up
+coordinatorctl explain follow-up
 ```
 
 ```text test-excerpt
@@ -171,7 +173,7 @@ inputs and output against those schemas and stops it at the limits `check --expl
 
 If you are upgrading an authored workflow, rename its `functions` section to `transforms`.
 In each mapping, change `type: function` to `type: transform` and rename its `function` member
-to `transform`. Then run `coordinatorctl check --project ./follow-up`.
+to `transform`. Then run `coordinatorctl check ./follow-up`.
 
 ## Check a change
 
@@ -186,7 +188,7 @@ uses:
 ```
 
 ```sh test-exit="1"
-coordinatorctl check --project follow-up
+coordinatorctl check follow-up
 ```
 
 ```text test-expect
@@ -210,7 +212,7 @@ Check the project with the runtime file the starter carries, which binds `applic
 `notices` to a BReg and a Messaging connection:
 
 ```sh
-coordinatorctl check --project follow-up --runtime-config follow-up/runtime.yaml
+coordinatorctl check follow-up --runtime-config follow-up/runtime.yaml
 ```
 
 ```text test-expect
@@ -238,6 +240,12 @@ A project separates reusable assets from the one workflow that uses them:
 - `operations` names local aliases for exact versioned host operations and logical connections.
 - `workflow` contains the input, the deadline, the start step, the steps, and the declared outcomes.
 
+`project.id` must be a `LocalId` matching `^[a-z][a-z0-9_-]{0,63}$` (a lowercase ASCII letter followed by up to 63 lowercase ASCII letters, digits, hyphens, or underscores).
+`coordinatorctl check` refuses any other `project.id` with `config.invalid-value` at `/project/id`, and `coordinatorctl init` refuses an invalid `--id` or directory name with `coordinator.project.init`.
+`project.version` keeps its bounded release-label grammar (`^[A-Za-z0-9_-]{1,64}$`).
+The compiler writes `project.id` into the snapshot's `workflow.id`, which snapshot restore also enforces as `LocalId` with `definition.shape`.
+Operators match that same workflow ID under `deployment.workflows.<workflowId>` and `eventSources.<alias>.triggers.<workflowId>.<triggerId>` in `runtime.yaml`.
+
 A project can omit `transforms` when no mapping needs one.
 Imported contracts are local generated artifacts the compiler reads, not runtime discovery.
 Schema positions accept a JSON Schema or one of `typeRef`, `operationInput`, `operationOutput`, `operationRefusal`, or `completionOutput`; a completion output names its operation and completion.
@@ -247,8 +255,15 @@ An invalid command reports `failurePath`, the RFC 6901 path into the input, and 
 Owner-generated numeric width annotations such as `int64` are accepted only on matching numeric types, and validation intersects explicit bounds with the declared width and the canonical safe-integer range.
 The schema execution profile is pinned in every snapshot; unknown formats and remote schema references are refused.
 
-{/* Evidence: crates/registry-coordinator/src/authoring.rs AuthoredStep, Mapping;
+{/* Evidence: crates/registry-platform-yaml/src/types.rs LocalId, ProjectIdentity;
+    crates/registry-coordinator/src/authoring.rs CoordinatorProject, AuthoredStep, Mapping;
+    crates/registry-coordinator/src/project.rs init;
+    crates/registry-coordinator/src/definition.rs workflow_findings, valid_name;
+    crates/registry-coordinator/src/event_trigger.rs EventSourceConfig, WorkflowTriggerKeys;
     crates/registry-coordinator/src/mapping_check.rs;
+    crates/registry-coordinator/tests/authoring.rs
+    workflow_id_accepts_local_id_bounds_and_preserves_non_local_version,
+    workflow_id_snapshot_restore_refuses_non_local_ids;
     crates/registry-coordinator/tests/authored_project.rs. */}
 
 ### Build nested objects
@@ -348,7 +363,7 @@ check-revocation:
 ```
 
 The label must exist in that step's `cases`.
-`coordinatorctl --format json check --project <directory> --explain` includes `expected` on that step for diagram tools; omit it when no everyday path is declared.
+`coordinatorctl --format json check <directory> --explain` includes `expected` on that step for diagram tools; omit it when no everyday path is declared.
 `expected` is presentation metadata: it changes neither routing, the order of `next`, nor the workflow revision.
 
 {/* Evidence: crates/registry-coordinator/src/compare.rs;
@@ -398,32 +413,77 @@ A Transform cannot obtain credentials, read a clock, or reach a filesystem, netw
 
 The profile's callable names are the interpreter's own calls, the arithmetic, logic, string, array, map, and iterator packages, and these helpers:
 
-- `parse_int`, `parse_float`, `to_int`, `to_float`, `sqrt`, `floor`, `ceiling`, `round`, `int`, `fraction`, `is_nan`, `is_finite`, `is_infinite`, `to_degrees`, `to_radians`, `PI`, and `E`.
+- `parse_int`, `parse_float`, `to_int`, `to_float`, `sqrt`, `pow`, `floor`, `ceiling`, `round`, `int`, `fraction`, `is_nan`, `is_finite`, `is_infinite`, `to_degrees`, `to_radians`, `PI`, and `E`.
 - `abs`, `sign`, `min`, and `max` from the arithmetic package.
 - `add_seconds` and `seconds_between`, which compute over supplied RFC 3339 instants.
 
-The trigonometric, hyperbolic, exponential, and logarithmic functions are not available because their results differ by host.
+Coordinator recomputes Transforms when waits replay, so every host must produce the same numeric result.
+The pure profile's deterministic numeric operations are integer arithmetic, float `+`, `-`, `*`, `/`, and `%`, `sqrt`, `pow`, comparisons, rounding, conversions, and parsing.
+The trigonometric, hyperbolic, exponential, and logarithmic functions are omitted because their results can differ by host math library.
+
+The `**` and `**=` operators are disabled for both integer and float operands.
+`coordinatorctl check` refuses them with `coordinator.transform.definition` at line and column and suggests `pow(base, exponent)`.
+Write `pow(base, exponent)` instead of `**` and `x = pow(x, n)` instead of `x **= n`, including for integer powers.
+`pow` accepts only a whole-number integer exponent.
+A float exponent fails with `transform.execution`, even an integral float such as `pow(2, 3.0)` or a fractional value such as `pow(2.0, 0.5)`.
+In `coordinatorctl test`, that refusal names `to_int` at the call position, while a live run returns value-free `transform.execution`.
+Convert a float exponent explicitly with `to_int` when whole-number truncation is intended, and use correctly rounded `sqrt` for square roots.
+
+- `pow(INT, INT)` uses checked integer power and never widens to float.
+  Negative exponents such as `pow(2, -1)` and integer overflow such as `pow(10, 19)` fail with `transform.execution`.
+- `pow(FLOAT, INT)` uses IEEE 754 binary64 binary exponentiation, taking one final reciprocal for a negative exponent such as `pow(2.0, -3)` (`0.125`).
+  Exponent `0` returns `1.0` even for `0.0`, `NaN`, or infinity.
+  For both integer and float bases, a negative base stays negative only for odd exponents (`pow(-1.5, 3)` is `-3.375` and `pow(-3, 3)` is `-27`).
+  Even exponents yield a positive result (`pow(-1.5, 2)` is `2.25` and `pow(-3, 2)` is `9`).
+- Float overflow yields infinity, and a negative exponent whose positive power overflows underflows to `0.0` (such as `pow(10.0, -400)`).
+  A zero base with a negative exponent (`pow(0.0, -1)`) yields infinity, and a `NaN` base with a non-zero exponent yields `NaN`.
+
+Inside a Transform, `is_nan`, `is_finite`, and `is_infinite` observe non-finite floats.
+Returning any result that holds `NaN` or an infinite number fails at the JSON boundary with `transform.execution`.
+Float `pow` is deterministic across hosts rather than correctly rounded, so rounding error grows with the exponent (about `6e-12` relative at `pow(1.0000001, 1000000)`).
+Keep monetary amounts and exact decimals in integer minor units instead of floats.
+
+This Transform computes a scaling factor from `base` and integer `exponent` (such as `1.05` and `30`) and guards non-finite values like `pow(10.0, 309)`:
+
+```rhai
+fn scale_factor(args) {
+    let input = args["input"];
+    let factor = pow(to_float(input.base), input.exponent);
+    if is_finite(factor) {
+        #{ status: "ok", factor: factor }
+    } else {
+        #{ status: "out-of-range" }
+    }
+}
+```
+
 `replace` and `pad` are the host's bounded versions: each refuses a result over the string limit before building it, and `pad` refuses an empty padding string.
 `trim`, `replace`, and `pad` change the string they are called on and return nothing, so copy the string first.
-A result that holds NaN or an infinite number is refused with `function.execution`.
 A top-level `const` is not visible inside a function: read it as `global::NAME` or pass it as an input.
 
 `check` reports a call to any other name as `coordinator.transform.unknown-call` at its position in the Transform source, unless the source defines that name.
 Calls are matched by name only, so a wrong argument count still fails when the Transform runs.
 The check is an authoring aid, not a security boundary: the engine refuses any name it lacks when the Transform runs.
 It also reads a string literal given to `Fn`, `is_def_fn`, or an array method such as `map` as a function name, and skips a method call whose name the source also uses as a map key or property.
-`coordinatorctl explain transforms` prints the names, the interpreter ABI, and the limits.
-The ABI names the helper set, so a definition frozen under an earlier ABI is refused with `definition.abi` and the project is re-authored.
+`coordinatorctl explain transforms` prints the helper names, the pure profile, the interpreter ABI, and the limits.
+The pure profile remains `coordinator/bounded-pure/v1`, and the interpreter ABI is `coordinator/pure-rhai-1.27.0/v4` with the `deterministic-math-pow-int-binary` package segment.
+The ABI pins the helper set and `pow`, so a definition frozen under an earlier ABI such as `v3` is refused with `definition.abi`.
 
-{/* Evidence: crates/registry-coordinator/tests/helper_functions.rs coordinator.transform.unknown-call;
-    crates/registry-coordinator/src/functions.rs;
+{/* Evidence: crates/registry-coordinator/src/functions.rs PURE_PROFILE, INTERPRETER_ABI, pow_int, pow_float, disabled_feature_refusal, holds_non_finite, explain;
+    crates/registry-coordinator/src/cli.rs render_transforms;
+    crates/registry-coordinator/tests/helper_functions.rs coordinator.transform.unknown-call,
+    power_operator_is_refused_at_check_with_pow_named, pow_float_base_matches_fixed_bit_vectors,
+    pow_edge_cases, pow_integer_is_checked, pow_refuses_a_float_exponent,
+    only_math_whose_result_is_the_same_on_every_host_is_available,
+    a_result_holding_nan_or_infinity_is_refused_not_turned_into_null;
+    crates/registry-coordinator/tests/authoring.rs snapshot_restore_refuses_the_v3_interpreter_that_used_host_pow;
     crates/registry-coordinator/src/definition.rs definition.abi. */}
 
 ### Check and test offline
 
 ```sh
-coordinatorctl check --project ./follow-up --explain
-coordinatorctl test --project ./follow-up
+coordinatorctl check ./follow-up --explain
+coordinatorctl test ./follow-up
 coordinatorctl --runtime-config ./follow-up/runtime.yaml check --deny-warnings
 ```
 
@@ -556,16 +616,37 @@ Completion observation is read-only.
   It carries no decision authority and starts no run.
 
 A settled completion takes `next`.
-An expired wait takes `onTimeout`, or reports `wait-timed-out`; timing out a Coordinator wait does not cancel work in the owning product, and neither the timeout nor the run deadline resets during recovery.
-An optional `onCancel` takes an authored cleanup path: a leased read records the intent and routes when the read settles or the lease expires, and repeated cancellation preserves the cleanup under the original deadline and current downstream authority.
-Without that path, or after the wait advances, ordinary cancellation stops future calls where possible and never reverses an accepted effect or withdraws a downstream request.
+An expired wait takes `onTimeout`, or reports `wait-timed-out`.
+Timing out a Coordinator wait does not cancel work in the owning product, and neither the timeout nor the run deadline resets during recovery.
+
+An optional `onCancel` routes an authorised operator cancellation to an authored cleanup path.
+A `wait-for` declaring `onCancel` must have its only incoming transition be `next` of the call named in `completion.step`.
+`coordinatorctl check`, `coordinatorctl package`, and snapshot restore refuse an intermediate step, a second incoming route, `workflow.start`, or `workflow.onDeadline` targeting that wait.
+That refusal reports `coordinator.definition.wait` (restore finding `definition.wait`) at `workflow.steps.<wait>.onCancel` (diagnostic path `steps.<wait>.onCancel`, JSON Pointer `/workflow/steps/<wait>/onCancel`), with suggested action `Place the wait directly after the call it observes, or remove onCancel.`.
+A `wait-for` without `onCancel` keeps its dominance rule unchanged.
+
+The workflow owner decides which behaviour fits the procedure:
+
+- Place the `wait-for` directly after the call it observes with no intermediate steps or extra incoming routes, so operator cancellation during that call or wait can take `onCancel`.
+- Remove `onCancel` to keep intermediate steps or multiple routes, accepting ordinary cancellation without authored cleanup.
+
+The author chooses the `onCancel` route, which still runs under current downstream authority and the run deadline (for Casework withdrawal, a competing decision can still win as `already-terminal`).
+See [Waits](../../operate/coordinator/#waits) for how cancellation behaves before dispatch, after dispatch intent on the preceding call, and while parked at the wait.
+Without `onCancel`, or after the wait advances, ordinary cancellation stops future calls where possible and never implicitly reverses an accepted effect.
 Unavailable reads stay pending within the original budget.
-A refused, mismatched, blocked, or uncertain observation cannot become a business outcome; inspect and recover the held wait under its original deadline and identity.
+A refused, mismatched, blocked, or uncertain observation cannot become a business outcome.
+Inspect and recover the held wait under its original deadline and identity.
 
 {/* Evidence: crates/registry-coordinator/src/operations.rs MINIMUM_OBSERVATION_INTERVAL_SECONDS;
     crates/registry-coordinator/src/runtime.rs minimum_observation_interval_seconds;
     crates/registry-coordinator/tests/runtime_config.rs minimumObservationIntervalSeconds;
     crates/registry-coordinator/src/follow_check.rs wait-timed-out;
+    crates/registry-coordinator/src/definition.rs graph_findings;
+    crates/registry-coordinator/tests/wait_for_authoring.rs
+    a_wait_with_on_cancel_must_directly_follow_the_call_it_observes,
+    a_snapshot_whose_on_cancel_wait_does_not_directly_follow_its_call_does_not_restore;
+    crates/registry-coordinator/tests/review_wait_postgres.rs
+    (PostgreSQL tests use a simulated Casework adapter, not a live Casework service);
     crates/registry-coordinator/src/store.rs WaitStatus, casework_link, request_link. */}
 
 ## Call a BReg Action
@@ -1073,7 +1154,7 @@ Waits, retries, restarts, and recovery never renew an approval or alter its orig
 ## Package the workflow
 
 ```sh
-coordinatorctl package --project follow-up --output follow-up-package
+coordinatorctl package follow-up --output follow-up-package
 ```
 
 ```text test-expect
@@ -1103,7 +1184,7 @@ A caller starts a run with the workflow name, the revision, and an input the wor
 Generate those as code:
 
 ```sh
-coordinatorctl types --project follow-up --language typescript --output follow-up.ts
+coordinatorctl types follow-up --language typescript --output follow-up.ts
 ```
 
 ```text test-expect
@@ -1129,8 +1210,15 @@ The operator pins the package in `deployment.workflows.<workflowId>.package` by 
 deployment serves up to sixteen workflows. Each is applied, upgraded, and rolled back on its own,
 and a run keeps the definition it started with.
 
-{/* Evidence: crates/registry-coordinator/src/deployment.rs, DeploymentConfig, WorkflowDeploymentConfig;
-    crates/registry-coordinator/src/deployment.rs, expected_digest. */}
+The `deployment.workflows.<workflowId>` key must match the package's `LocalId` `workflow.id`.
+A valid `LocalId` key pointing at another workflow's package fails with `coordinator.workflow.package-mismatch`, while a non-`LocalId` snapshot `workflow.id` fails package restore with `definition.shape`.
+Never edit `definition.json` or `SHA256SUMS` in place: update `project.id` in `workflow.yaml`, rerun `coordinatorctl check PROJECT` and `coordinatorctl test PROJECT`, and repackage into a fresh directory (see [Upgrade from v0.59.0 to v0.60.0](../../operate/coordinator/#upgrade-from-v0590-to-v0600)).
+
+{/* Evidence: crates/registry-coordinator/src/deployment.rs, DeploymentConfig, WorkflowDeploymentConfig,
+    expected_digest, load_package, load_workflows;
+    crates/registry-coordinator/src/definition.rs, package_refused, workflow_findings;
+    crates/registry-coordinator/tests/runtime_config.rs,
+    workflow_package_mismatch_refuses_wrong_key_and_non_local_id_package. */}
 
 The
 [example projects](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/examples)

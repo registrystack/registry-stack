@@ -1,12 +1,16 @@
 //! Persisted task authority with immutable bounds and live eligibility checks.
 use crate::{PostgresStore, StoreError};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Utc};
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
+use registry_platform_httputil::client::MAX_ASSERTION_BYTES;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio_postgres::Transaction;
 use uuid::Uuid;
+
+pub(crate) const TASK_ASSERTION_PATH: &str = "$.assertion";
 
 pub(crate) struct StoredReviewTaskGrant {
     pub grant: ReviewTaskGrant,
@@ -237,11 +241,24 @@ impl PostgresStore {
         Ok(eligible)
     }
 
-    pub(crate) async fn approve_review_task_grant(
+    // Store-only tests exercise persistence limits independently of the signer.
+    #[cfg(all(test, feature = "postgres-test"))]
+    async fn approve_review_task_grant(
         &self,
         actor: &ActorContext,
         key: &str,
         grant: ReviewTaskGrant,
+    ) -> Result<StoredReviewTaskGrant, StoreError> {
+        self.store_review_task_grant(actor, key, grant, Ok(()))
+            .await
+    }
+
+    async fn store_review_task_grant(
+        &self,
+        actor: &ActorContext,
+        key: &str,
+        grant: ReviewTaskGrant,
+        assertion_size: Result<(), StoreError>,
     ) -> Result<StoredReviewTaskGrant, StoreError> {
         if key.is_empty() || key.len() > 256 {
             return Err(StoreError::Invalid);
@@ -349,6 +366,8 @@ impl PostgresStore {
         {
             return Err(StoreError::Conflict);
         }
+        // A changed signing key must not prevent recovery of a stored approval.
+        assertion_size?;
         let count: i64 = transaction
             .query_one(
                 "SELECT count(*) FROM casework_review_task_grants WHERE task_id=$1",
@@ -420,7 +439,7 @@ impl PostgresStore {
 
     /// Whether this approver already holds an approval stored under `key`
     /// for the task, so a retry at an older task revision can reach the
-    /// exact-replay comparison in `approve_review_task_grant`.
+    /// exact-replay comparison in `store_review_task_grant`.
     pub(crate) async fn review_task_grant_key_used(
         &self,
         actor: &ActorContext,
@@ -813,25 +832,54 @@ impl TaskAuthority {
         grant: &ReviewTaskGrant,
         now: u64,
     ) -> Result<TaskAssertionResponse, StoreError> {
-        self.assertion_for(
-            grant.id,
-            &grant.template,
-            &grant.holder,
-            &grant.subjects,
-            grant.expires_at,
-            now,
-        )
+        let (input, expires_at) = self.assertion_input(grant, now)?;
+        let signature = registry_platform_crypto::sign(input.as_bytes(), &self.key)
+            .map_err(|_| StoreError::Unavailable)?;
+        let assertion = format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature));
+        if assertion.len() > MAX_ASSERTION_BYTES {
+            return Err(StoreError::Invalid);
+        }
+        Ok(TaskAssertionResponse {
+            assertion,
+            expires_at,
+            grant_expires_at: grant.expires_at,
+        })
     }
-    fn assertion_for(
+
+    fn check_assertion_size(&self, grant: &ReviewTaskGrant) -> Result<(), StoreError> {
+        // The last possible issuance has the widest timestamps. UUIDs have
+        // fixed width and the other claims are pinned for this authority.
+        let (input, _) = self.assertion_input(grant, grant.expires_at.saturating_sub(1))?;
+        let signature_bytes = match self.key.alg.as_deref() {
+            Some("ES256") => 64, // Fixed-width P-256 r and s.
+            Some("RS256") => {
+                // RSA signatures have the unsigned modulus width, excluding
+                // any leading zero octets stripped on key import.
+                let modulus = URL_SAFE_NO_PAD
+                    .decode(self.key.n.as_deref().ok_or(StoreError::Configuration)?)
+                    .map_err(|_| StoreError::Configuration)?;
+                modulus.iter().skip_while(|&&byte| byte == 0).count()
+            }
+            _ => return Err(StoreError::Configuration),
+        };
+        let encoded = base64::encoded_len(signature_bytes, false).ok_or(StoreError::Invalid)?;
+        if input.len() + 1 + encoded > MAX_ASSERTION_BYTES {
+            return Err(ReviewValidationError::new(
+                TASK_ASSERTION_PATH,
+                ReviewValidationReason::MaximumBytesExceeded,
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn assertion_input(
         &self,
-        grant_id: Uuid,
-        template: &TaskTemplate,
-        approver_identity: &IssuerPrincipal,
-        subjects: &std::collections::BTreeMap<String, Value>,
-        grant_expires_at: u64,
+        grant: &ReviewTaskGrant,
         now: u64,
-    ) -> Result<TaskAssertionResponse, StoreError> {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    ) -> Result<(String, u64), StoreError> {
+        let template = &grant.template;
+        let grant_expires_at = grant.expires_at;
         if now >= grant_expires_at {
             return Err(StoreError::Forbidden(FailedCheck::TaskGrantExpired));
         }
@@ -849,14 +897,14 @@ impl TaskAuthority {
             now.checked_add(registry_casework_core::TASK_ASSERTION_LIFETIME_SECONDS)
                 .ok_or(StoreError::Invalid)?,
         );
-        let approver = self.approver_pseudonym(approver_identity)?;
+        let approver = self.approver_pseudonym(&grant.holder)?;
         let mut payload = json!({"iss":self.config.issuer,"sub":template.agent.subject,"aud":self.config.exchange_audience,
             "iat":now,"nbf":now,"exp":expires,"jti":Uuid::new_v4(),"registry_actor_kind":"agent",
-            "registry_grant_id":grant_id,
+            "registry_grant_id":grant.id,
             "registry_grant_client":template.client,"registry_grant_resource":template.resource,
             "registry_purpose":template.purpose,"registry_grant_exp":grant_expires_at,
             "registry_grant_bounds":template.bounds,"registry_approver":approver,
-            "scope":template.scopes.join(" "),"identity":subjects});
+            "scope":template.scopes.join(" "),"identity":grant.subjects});
         if self.posture == registry_platform_config::Posture::Development {
             payload[registry_platform_oidc::POSTURE_CLAIM] = json!(self.posture.as_str());
         }
@@ -870,13 +918,7 @@ impl TaskAuthority {
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header)?),
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload)?)
         );
-        let signature = registry_platform_crypto::sign(input.as_bytes(), &self.key)
-            .map_err(|_| StoreError::Unavailable)?;
-        Ok(TaskAssertionResponse {
-            assertion: format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature)),
-            expires_at: expires,
-            grant_expires_at,
-        })
+        Ok((input, expires))
     }
 }
 
@@ -1078,9 +1120,11 @@ impl crate::CaseworkService {
                 .checked_add(template.lifetime_seconds)
                 .ok_or(StoreError::Invalid)?,
         };
+        // Size outside the transaction, but apply the result only to a new grant.
+        let assertion_size = authority.check_assertion_size(&grant);
         let stored = self
             .store
-            .approve_review_task_grant(actor, key, grant)
+            .store_review_task_grant(actor, key, grant, assertion_size)
             .await?;
         Ok(review_grant_view(&stored))
     }
@@ -1402,7 +1446,7 @@ mod tests;
 #[cfg(test)]
 mod evidence_assertion_tests {
     use super::*;
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use registry_platform_httputil::client::SignedExchangeAssertion;
     use std::collections::BTreeMap;
     fn authority() -> TaskAuthority {
         let mut key = registry_platform_crypto::generate_private_jwk(
@@ -1426,35 +1470,239 @@ mod evidence_assertion_tests {
     fn template() -> TaskTemplate {
         serde_json::from_value(json!({"id":"evidence-check","version":"1","label":"Check evidence","eligibleTeams":["team"],"eligibleProfiles":["staff"],"source":"notices","reviewPolicies":["notice-review"],"agent":{"issuer":"https://issuer.test","subject":"agent"},"client":"evidence-agent","resource":"urn:test:evidence","scopes":["evidence:invoke"],"purpose":"notice-eligibility","bounds":{"type":"evidence","requirement":"urn:test:requirement:adult"},"evidenceContext":{"requesterTags":["agency"],"audience":"https://relying.test/procedure"},"subjects":{"given_name":"given-name"},"lifetimeSeconds":900})).unwrap()
     }
+    pub(super) fn oversized_assertion_bounds() -> TaskGrantBounds {
+        TaskGrantBounds::Breg {
+            permissions: (0..38)
+                .map(|index| TaskPermission {
+                    collection: format!("local_register_{index:02}"),
+                    operations: (0..32).map(|op| format!("read_section_{op:02}")).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    fn review_grant(authority: &TaskAuthority) -> (CaseworkProject, ReviewTaskGrant) {
+        let mut project = CaseworkProject::from_slice(include_bytes!(
+            "../../../products/casework/examples/standalone-decision/casework.yaml"
+        ))
+        .unwrap();
+        project.teams.push(TeamPolicy {
+            id: "team".into(),
+            label: "Reviewers".into(),
+            serves: vec!["decisions".into()],
+            member_profiles: vec!["staff".into()],
+            supervisor_profiles: vec!["supervisor".into()],
+        });
+        let template = TaskTemplate {
+            id: "review-records".into(),
+            label: "Review records".into(),
+            source: "standalone".into(),
+            review_policies: vec!["decision".into()],
+            client: "records-agent".into(),
+            resource: "urn:breg:test".into(),
+            scopes: vec!["records:get".into()],
+            purpose: "review-decision".into(),
+            bounds: TaskGrantBounds::Breg {
+                permissions: vec![TaskPermission {
+                    collection: "people".into(),
+                    operations: vec!["get".into()],
+                }],
+            },
+            evidence_context: None,
+            subjects: BTreeMap::from([("reference".into(), "reference".into())]),
+            ..template()
+        };
+        template.check(&project).unwrap();
+        let fields = BTreeMap::from([("reference".into(), json!("request-1"))]);
+        let grant = grant_for(authority, template, &fields, 1_800_000_000);
+        (project, grant)
+    }
+
+    fn evidence_grant(authority: &TaskAuthority) -> ReviewTaskGrant {
+        let fields = BTreeMap::from([("given-name".into(), json!("Person"))]);
+        grant_for(authority, template(), &fields, 100)
+    }
+
+    fn grant_for(
+        authority: &TaskAuthority,
+        template: TaskTemplate,
+        fields: &BTreeMap<String, Value>,
+        now: u64,
+    ) -> ReviewTaskGrant {
+        ReviewTaskGrant {
+            id: Uuid::new_v4(),
+            task_id: Uuid::new_v4(),
+            request_id: Uuid::new_v4(),
+            task_revision: 1,
+            assignment_generation: None,
+            holder: IssuerPrincipal {
+                issuer: "https://people.test".into(),
+                subject: "holder-canary".into(),
+            },
+            template_digest: template_digest(&template).unwrap(),
+            source_issuer: authority.config.issuer.clone(),
+            approver_profile: "staff".into(),
+            subject: SubjectBinding {
+                source: template.source.clone(),
+                subject_type: "request".into(),
+                id: "request-1".into(),
+                version: "1".into(),
+                digest: ContentDigest::for_bytes(b"request-1"),
+            },
+            subjects: template.disclosed_subjects(fields).unwrap(),
+            approved_at: now,
+            expires_at: now + template.lifetime_seconds,
+            template,
+        }
+    }
+
+    #[test]
+    fn task_assertion_refuses_valid_grants_over_the_compact_exchange_limit() {
+        let authority = authority();
+        let (project, mut grant) = review_grant(&authority);
+        let now = grant.approved_at;
+        let control = authority.review_assertion(&grant, now).unwrap();
+        assert!(control.assertion.len() <= 32 * 1024);
+
+        grant.template.bounds = oversized_assertion_bounds();
+        grant.template.check(&project).unwrap();
+        grant.template_digest = template_digest(&grant.template).unwrap();
+        assert!(serde_json::to_vec(&grant.template).unwrap().len() <= 65_536);
+        assert!(serde_json::to_vec(&grant).unwrap().len() <= 65_536);
+
+        // Only the bounds change length. Keep the real header, separators and RSA signature.
+        let segment = control.assertion.split('.').nth(1).unwrap();
+        let mut payload: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(segment).unwrap()).unwrap();
+        payload["registry_grant_bounds"] = json!(grant.template.bounds);
+        let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
+        assert!(encoded.len() <= 32 * 1024);
+        let compact_bytes = control.assertion.len() - segment.len() + encoded.len();
+        assert!(compact_bytes > 32 * 1024);
+        assert!(
+            matches!(
+                authority.review_assertion(&grant, now),
+                Err(StoreError::Invalid)
+            ),
+            "expected refusal for a {compact_bytes}-byte assertion"
+        );
+    }
+
+    #[test]
+    fn compact_exchange_limit_includes_the_signing_key_and_both_separators() {
+        let mut authority = authority();
+        let (project, mut grant) = review_grant(&authority);
+        grant.template.bounds = oversized_assertion_bounds();
+        let TaskGrantBounds::Breg { permissions } = &mut grant.template.bounds else {
+            unreachable!()
+        };
+        // Eight fewer operations save 144 JSON bytes, or 192 compact bytes.
+        permissions[0].operations.truncate(24);
+        grant.template.check(&project).unwrap();
+        grant.template_digest = template_digest(&grant.template).unwrap();
+        grant.approved_at = 999_999_900;
+        grant.expires_at = grant.approved_at + grant.template.lifetime_seconds;
+
+        for algorithm in ["RS256", "ES256"] {
+            if algorithm == "ES256" {
+                authority.key = registry_platform_crypto::generate_private_jwk(
+                    registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+                )
+                .unwrap();
+                // Offset the shorter signature with 192 escaped header bytes.
+                authority.key.kid = Some(format!("task-authority-test{}", "\"".repeat(96)));
+            }
+            let now = grant.expires_at - 1;
+            authority.check_assertion_size(&grant).unwrap();
+            let signed = authority.review_assertion(&grant, now).unwrap();
+            assert_eq!(signed.assertion.len(), 32_768);
+            assert!(SignedExchangeAssertion::new(
+                signed.assertion,
+                i64::try_from(signed.expires_at).unwrap(),
+            )
+            .is_ok());
+
+            // One more key ID byte adds exactly one unpadded base64url byte.
+            authority.key.kid.as_mut().unwrap().push('x');
+            assert!(matches!(
+                authority.check_assertion_size(&grant),
+                Err(StoreError::ReviewValidation(error))
+                    if error.reason == ReviewValidationReason::MaximumBytesExceeded
+            ));
+            assert!(matches!(
+                authority.review_assertion(&grant, now),
+                Err(StoreError::Invalid)
+            ));
+            // A grant can span a change in the number of timestamp digits.
+            // Its first assertion fits, but its last one would not.
+            assert!(authority
+                .review_assertion(&grant, grant.approved_at)
+                .is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn assertion_limit_problem_matches_the_approval_contract() {
+        use axum::response::IntoResponse;
+
+        let authority = authority();
+        let (_, mut grant) = review_grant(&authority);
+        grant.template.bounds = oversized_assertion_bounds();
+        let error = authority.check_assertion_size(&grant).unwrap_err();
+        let response = crate::HttpError::from(error).into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(response.headers()[VALIDATION_PATH_HEADER], "$.assertion");
+        assert_eq!(
+            response.headers()[VALIDATION_REASON_HEADER],
+            "maximum-bytes-exceeded"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let problem: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(problem["code"], "request.invalid");
+        let detail = problem["detail"].as_str().unwrap();
+        assert!(detail.contains("32768-byte") && detail.contains("assertion"));
+
+        let spec: Value = serde_json::from_str(include_str!(
+            "../../../products/casework/generated/registry-casework.openapi.json"
+        ))
+        .unwrap();
+        let schema = &spec["components"]["schemas"]["ProblemTaskGrantRequestInvalid"];
+        assert_eq!(
+            schema["allOf"][1]["properties"]["detail"]["enum"],
+            json!(["The Casework request is invalid.", detail])
+        );
+    }
+
+    #[test]
+    fn approval_sizes_without_signing_and_signer_failure_stays_unavailable() {
+        let mut authority = authority();
+        let (_, grant) = review_grant(&authority);
+        authority.key.d = None;
+        authority.check_assertion_size(&grant).unwrap();
+        assert!(matches!(
+            authority.review_assertion(&grant, grant.approved_at),
+            Err(StoreError::Unavailable)
+        ));
+    }
+
     #[test]
     fn task_assertion_refuses_a_deferred_evidence_grant() {
         let authority = authority();
-        let mut template = template();
-        let holder = IssuerPrincipal {
-            issuer: "https://people.test".into(),
-            subject: "holder-canary".into(),
-        };
-        let fields = BTreeMap::from([("given_name".into(), json!("Person"))]);
-        assert!(authority
-            .assertion_for(Uuid::new_v4(), &template, &holder, &fields, 1000, 200)
-            .is_ok());
-        template.authorization_mode = registry_casework_core::TaskAuthorizationMode::Deferred;
+        let mut grant = evidence_grant(&authority);
+        assert!(authority.review_assertion(&grant, 200).is_ok());
+        grant.template.authorization_mode = registry_casework_core::TaskAuthorizationMode::Deferred;
         assert!(matches!(
-            authority.assertion_for(Uuid::new_v4(), &template, &holder, &fields, 1000, 200),
+            authority.review_assertion(&grant, 200),
             Err(StoreError::Forbidden(FailedCheck::Operation))
         ));
     }
     #[test]
     fn assertions_keep_credentials_short_and_approver_identity_pseudonymous() {
         let production = authority();
-        let holder = IssuerPrincipal {
-            issuer: "https://people.test".into(),
-            subject: "holder-canary".into(),
-        };
-        let fields = BTreeMap::from([("given_name".into(), json!("Person"))]);
-        let response = production
-            .assertion_for(Uuid::new_v4(), &template(), &holder, &fields, 1000, 200)
-            .unwrap();
+        let grant = evidence_grant(&production);
+        let response = production.review_assertion(&grant, 200).unwrap();
         assert_eq!(response.expires_at, 260);
         assert_eq!(response.grant_expires_at, 1000);
         let payload: Value = serde_json::from_slice(
@@ -1468,9 +1716,7 @@ mod evidence_assertion_tests {
             posture: registry_platform_config::Posture::Development,
             ..authority()
         };
-        let response = development
-            .assertion_for(Uuid::new_v4(), &template(), &holder, &fields, 1000, 200)
-            .unwrap();
+        let response = development.review_assertion(&grant, 200).unwrap();
         let payload_development: Value = serde_json::from_slice(
             &URL_SAFE_NO_PAD
                 .decode(response.assertion.split('.').nth(1).unwrap())
@@ -1490,7 +1736,7 @@ mod evidence_assertion_tests {
         assert!(!payload.to_string().contains("https://people.test"));
         assert!(payload.get("registry_grant_authority").is_none());
         assert!(matches!(
-            production.assertion_for(Uuid::new_v4(), &template(), &holder, &fields, 200, 200),
+            production.review_assertion(&grant, grant.expires_at),
             Err(StoreError::Forbidden(FailedCheck::TaskGrantExpired))
         ));
     }

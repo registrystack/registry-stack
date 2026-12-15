@@ -161,7 +161,9 @@ endpoints:
       from the Evidence bundle's authenticated discovery rather than
       hand-written, so it describes that discovered generation rather than an
       adapter-authored capability. The complete discovered document must pass
-      the Evidence request contract's lexical, cardinality, uniqueness, and
+      the Evidence request contract's lexical, cardinality, uniqueness,
+      selector-bound (including required maximumAggregateBytes on every primary
+      and alternative selector), and
       response-format rules before any entry is published; a malformed sibling
       is a catalog failure rather than a partially advertised deployment. The
       batch_credential_issuance batch_size is
@@ -203,8 +205,23 @@ endpoints:
       credential to be issued for whoever those values identify, so it is
       protected at least as strongly as calling Evidence directly. Every
       request-origin selector must carry exactly the catalog's field set, with
-      each value matching its published scalar type and bounds. A mismatch is
-      refused before generating an offer secret or writing exchange state. An
+      each value matching its published scalar type and per-field bounds and
+      their combined byte size at most the selector's published
+      maximumAggregateBytes (UTF-8 bytes for string, date, uuid, and
+      controlled-code values, signed decimal digits including any leading minus
+      sign for integers, and 1 for booleans). A combined size equal to
+      maximumAggregateBytes is accepted, and any sum strictly above it is
+      refused. A selector whose valueOrigin is not request must carry no
+      selectorValues. Any selector preflight mismatch returns HTTP 400
+      invalid_request with the fixed value-free error_description "the selector
+      values do not fit the bounds this credential configuration publishes
+      (fields, per-field bounds, maximumAggregateBytes)", disclosing no
+      selector value, field name, or ceiling number. The refusal happens before
+      generating an offer secret, starting an offer-creation audit entry, or
+      writing exchange state, so existing offers remain usable and nothing is
+      spent. To recover, read the definition's published field bounds and
+      maximumAggregateBytes, adjust the selector values to fit at or below the
+      ceiling, and call POST /offers again. An
       available normalized client and/or verified subject are recorded as
       distinct keyed pseudonyms under a server-generated opaque exchange
       identifier, and a token carrying neither is refused. When a client is

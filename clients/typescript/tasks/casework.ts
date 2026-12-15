@@ -72,7 +72,7 @@ export interface CaseworkCommands {
   /** The reviewer's own retained decision receipts. */
   ownDecisions(opts?: { queue?: string } & Paging & Signal): Promise<ReviewPage<OwnReviewDecision>>
   /** The supervisor's list of tasks in the queues the team serves. */
-  supervision(opts?: { queue?: string; requestId?: string } & Paging & Signal): Promise<ReviewPage<SupervisoryReviewTask>>
+  supervision(opts?: { queue?: string; requestId?: string; state?: ReviewTaskStatus } & Paging & Signal): Promise<ReviewPage<SupervisoryReviewTask>>
   get(taskId: string, opts?: Signal): Promise<ReviewTask>
   context(taskId: string, opts?: Signal): Promise<ReviewTaskContext>
   claim(task: ReviewTaskRef, opts?: Signal & Keyed): Promise<ReviewTask>
@@ -198,7 +198,7 @@ export function caseworkCommands(client: CaseworkClient, options: { accessProfil
 
     async supervision(opts = {}) {
       const { data } = await guarded('listSupervisoryReviewTasks', client.call('listSupervisoryReviewTasks', {
-        query: query(pick(opts, ['queue', 'requestId', 'cursor', 'limit'])), signal: opts.signal,
+        query: query(pick(opts, ['queue', 'requestId', 'state', 'cursor', 'limit'])), signal: opts.signal,
       }))
       return pageOf(data)
     },

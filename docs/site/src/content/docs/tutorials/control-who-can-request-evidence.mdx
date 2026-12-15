@@ -188,7 +188,7 @@ jq -c .people run.json
 `adult-status` declares only the purpose `age-check`. Ask under another:
 
 ```sh test-exit="1"
-rstack evidence request prepare adult-status \
+rstack evidence request prepare --definition adult-status \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \
@@ -209,7 +209,7 @@ Preparation checks the request against the definitions the service publishes, no
 caller's grants. Prepare the region request once:
 
 ```sh
-rstack evidence request prepare residence-region \
+rstack evidence request prepare --definition residence-region \
   --evidence-url "$evidence_url" \
   --header @"$(headers_for caller)" \
   --runtime-config "$runtime_config" \

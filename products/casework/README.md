@@ -442,7 +442,11 @@ two or more issuer entries and no `--issuer`, a `scopeClaim` other than
 `scope`, or an existing output file, opens no secret, and prints only the
 output path and counts.
 
-`check --runtime-config` checks authored configuration offline. `check
+`check --runtime-config` checks authored configuration offline. Projects with
+BReg task templates also require `taskAuthority.statusClients` coverage at
+runtime validation and service startup, as
+[Status clients](https://docs.registrystack.org/reference/casework-task-grants/#status-clients)
+describes. `check
 --production` also reads the exact package input closure and points an unpaired
 context provider back to its authored `description` with the `provider pair`
 recovery command. It writes no package and contacts no runtime dependency. `plan` reads

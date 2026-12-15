@@ -6,27 +6,16 @@
 
 #![cfg(unix)]
 
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Output},
-};
+use std::{fs, path::Path, process::Output};
 
 use serde_json::Value;
 
+#[path = "support/ctl_report.rs"]
+mod ctl_report;
 #[path = "support/executable.rs"]
 mod executable;
 
-const SUCCESS: i32 = 0;
-const DOMAIN_REFUSAL: i32 = 1;
-const USAGE: i32 = 2;
-const OPERATIONAL_FAILURE: i32 = 3;
-
-fn evidencectl() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_evidencectl"));
-    command.env_remove("BREGCTL_BIN");
-    command
-}
+use ctl_report::{evidencectl, DOMAIN_REFUSAL, OPERATIONAL_FAILURE, SUCCESS, USAGE};
 
 /// A stub `evidence` binary that answers the version handshake with this
 /// build's version and accepts every delegated check, so the envelope is
@@ -61,91 +50,19 @@ exit 0
 
 /// Assert the envelope contract on one run and return its report.
 fn conforming(output: &Output, command: &str, exit: i32, status: &str) -> Value {
-    let stdout = String::from_utf8(output.stdout.clone()).expect("utf8 stdout");
-    assert_eq!(
-        output.status.code(),
-        Some(exit),
-        "{command}: stdout {stdout} stderr {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        output.stderr.is_empty(),
-        "{command} wrote to stderr under --format json: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        stdout.trim_end().lines().count(),
-        1,
-        "{command} must write exactly one report line: {stdout}"
-    );
-    let expected_head = format!(
-        r#"{{"ok":{},"command":{},"status":{},"#,
-        exit == SUCCESS,
-        Value::String(command.to_owned()),
-        Value::String(status.to_owned())
-    );
-    assert!(
-        stdout.starts_with(&expected_head),
-        "{command} report must open with {expected_head}: {stdout}"
-    );
-    let report: Value = serde_json::from_str(&stdout).expect("one JSON report");
-    assert_camel_case(&report, "$");
+    let report = ctl_report::assert_envelope(output, command, exit, status);
     if exit != SUCCESS {
-        let diagnostics = report["diagnostics"]
+        for diagnostic in report["diagnostics"]
             .as_array()
-            .filter(|diagnostics| !diagnostics.is_empty())
-            .unwrap_or_else(|| panic!("{command}: a refusal carries diagnostics: {stdout}"));
-        for diagnostic in diagnostics {
-            for key in ["severity", "code", "artifact", "path", "message"] {
-                assert!(diagnostic.get(key).is_some(), "{command}: no {key}");
-            }
+            .expect("refusal diagnostics checked by assert_envelope")
+        {
             assert!(
-                diagnostic["suggestedAction"]
-                    .as_str()
-                    .is_some_and(|action| !action.is_empty()),
-                "{command}: every refusal names the next step"
+                diagnostic.get("artifact").is_some(),
+                "{command}: no artifact"
             );
         }
     }
     report
-}
-
-fn assert_camel_case(value: &Value, path: &str) {
-    // Authored map keys and JSON Schema properties retain their own vocabulary.
-    // The surrounding report fields remain camelCase.
-    if matches!(
-        path.rsplit('.').next(),
-        Some(
-            "properties"
-                | "facts"
-                | "outputs"
-                | "lookups"
-                | "accessProfiles"
-                | "parameters"
-                | "profiles"
-                | "fields"
-        )
-    ) {
-        return;
-    }
-    match value {
-        Value::Object(members) => {
-            for (key, member) in members {
-                assert!(
-                    key.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-                        && key.chars().all(|c| c.is_ascii_alphanumeric()),
-                    "{path}.{key} is not a camelCase key"
-                );
-                assert_camel_case(member, &format!("{path}.{key}"));
-            }
-        }
-        Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                assert_camel_case(item, &format!("{path}[{index}]"));
-            }
-        }
-        _ => {}
-    }
 }
 
 fn scaffold(root: &Path) -> std::path::PathBuf {
@@ -167,6 +84,13 @@ fn usage_errors_use_the_envelope_and_exit_two() {
         .args(["--format", "json", "check"])
         .output()
         .expect("run check");
+    let report = conforming(&output, "usage", USAGE, "usage-error");
+    assert_eq!(report["diagnostics"][0]["code"], "evidencectl.usage");
+
+    let output = evidencectl()
+        .args(["--format", "json", "status"])
+        .output()
+        .expect("run status without --runtime-config");
     let report = conforming(&output, "usage", USAGE, "usage-error");
     assert_eq!(report["diagnostics"][0]["code"], "evidencectl.usage");
 
@@ -220,21 +144,13 @@ fn init_check_and_explain_share_the_envelope() {
             .expect("run refused command");
         let refused = conforming(&output, command, DOMAIN_REFUSAL, "domain-refusal");
         assert_eq!(refused["outcome"], "refused", "{command}");
-        let keys = |report: &Value| {
-            report
-                .as_object()
-                .expect("object")
-                .keys()
-                .cloned()
-                .collect::<std::collections::BTreeSet<_>>()
-        };
-        let mut expected_refused_keys = keys(passing);
+        let mut expected_refused_keys = ctl_report::object_keys(passing);
         assert!(
-            expected_refused_keys.insert("outcome".to_owned()),
+            expected_refused_keys.insert("outcome"),
             "{command} successful report unexpectedly carried an outcome"
         );
         assert_eq!(
-            keys(&refused),
+            ctl_report::object_keys(&refused),
             expected_refused_keys,
             "{command} key sets diverge"
         );
@@ -320,14 +236,94 @@ fn refusals_name_the_command_that_refused() {
 
 #[test]
 fn the_retired_project_flag_is_refused() {
+    const CANARY: &str = "retired-project-canary";
+    const SELECTOR_CANARY: &str = "person-canary-123";
     let workspace = tempfile::tempdir().expect("workspace");
-    let project = scaffold(workspace.path());
-    let output = evidencectl()
-        .args(["--format", "json", "tooling", "editor", "--project"])
-        .arg(&project)
-        .output()
-        .expect("run tooling editor");
-    assert_eq!(output.status.code(), Some(2));
+    let root = workspace.path().join(CANARY);
+    fs::create_dir_all(&root).expect("canary root");
+    let project = scaffold(&root);
+    let runtime = root.join("runtime.yaml");
+    let profile = root.join("client.json");
+    let export = root.join("export");
+    let target = root.join("target");
+    let (runtime, profile, export, target_str) = (
+        runtime.to_str().expect("runtime path"),
+        profile.to_str().expect("profile path"),
+        export.to_str().expect("export path"),
+        target.to_str().expect("target path"),
+    );
+    let evidence_url = format!("http://{}:1", std::net::Ipv4Addr::LOCALHOST);
+
+    let cases: &[(&str, &[&str])] = &[
+        ("tooling editor", &["tooling", "editor"]),
+        ("access profile list", &["access", "profile", "list"]),
+        (
+            "request prepare (definition)",
+            &[
+                "request",
+                "prepare",
+                "--definition",
+                "adult-status",
+                "--purpose",
+                "age-check",
+                "--subject",
+                "person_id=person-canary-123",
+                "--name",
+                "req",
+                "--evidence-url",
+                &evidence_url,
+                "--header",
+                "@headers",
+                "--runtime-config",
+                runtime,
+            ],
+        ),
+        (
+            "request prepare (profile)",
+            &[
+                "request",
+                "prepare",
+                "--profile",
+                profile,
+                "--requirement",
+                "urn:example:requirement",
+                "--name",
+                "req",
+            ],
+        ),
+        ("source diff", &["source", "diff", "--export", export]),
+        ("source import", &["source", "import", "--export", export]),
+        ("source update", &["source", "update", "--export", export]),
+        (
+            "target new (--local)",
+            &["target", "new", target_str, "--local"],
+        ),
+        ("doctor", &["doctor", "--runtime-config", runtime]),
+    ];
+
+    for &(case, prefix) in cases {
+        let output = evidencectl()
+            .args(["--format", "json"])
+            .args(prefix)
+            .arg("--project")
+            .arg(&project)
+            .output()
+            .expect("run evidencectl");
+        let report = conforming(&output, "usage", USAGE, "usage-error");
+        assert_eq!(
+            report["diagnostics"][0]["code"], "evidencectl.usage",
+            "{case}: expected parser usage refusal"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !stdout.contains(CANARY) && !stdout.contains(SELECTOR_CANARY),
+            "{case}: usage refusal echoed input value"
+        );
+    }
+    assert!(
+        !target.exists(),
+        "refused target new invocation must not create target directory"
+    );
 }
 
 #[test]

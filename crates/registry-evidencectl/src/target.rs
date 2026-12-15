@@ -38,7 +38,7 @@ pub(crate) struct NewArgs {
     /// Evidence project directory; defaults to the current directory with --local.
     ///
     /// This command needs an editable project holding evidence.yaml.
-    #[arg(long, requires = "local")]
+    #[arg(value_name = "PROJECT", requires = "local")]
     pub project: Option<PathBuf>,
     /// Generate a complete disposable local target from the EvidenceProject ceilings.
     #[arg(long)]

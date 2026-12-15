@@ -1,13 +1,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Transport } from '../core.ts'
-import { Client } from '../generated/casework.ts'
+import { Client, type Operations } from '../generated/casework.ts'
 
 const id = '00000000-0000-4000-8000-000000000001'
 const request = { requestId: id }
 const ask = { ...request, askId: id }
 const traceId = '0123456789abcdef0123456789abcdef'
 const traceparent = '00-' + traceId + '-0123456789abcdef-01'
+
+type SupervisionQuery = Operations['listSupervisoryReviewTasks']['input']['query']
+const filter = { requestId: id, queue: 'licensing' }
+void ([
+  filter,
+  { ...filter, state: 'open' },
+  { ...filter, state: 'held' },
+  { ...filter, state: 'decided' },
+  // @ts-expect-error Supervision accepts only the three task states.
+  { ...filter, state: 'pending' },
+] satisfies SupervisionQuery[])
 
 function client(status: number, body: BodyInit | null = null, headers: HeadersInit = { traceparent }) {
   return new Client(new Transport({
@@ -137,4 +148,30 @@ test('deciding a task surfaces the required answer as a typed refusal', async ()
     idempotencyKey: 'fixture',
     body: { decision: { type: 'approve', outcome: 'approved' } },
   }), { kind: 'refused', status: 409, problem, outcomeUnknown: false })
+})
+
+test('approveReviewTaskGrant accepts only the declared request.invalid details', async () => {
+  for (const [detail, kind] of [
+    ['The task grant assertion exceeds the 32768-byte exchange limit. Choose a template with fewer permissions, scopes or subject fields.', 'refused'],
+    ['The Casework request is invalid.', 'refused'],
+    ['Unrelated text.', 'unexpected'],
+  ] as const) {
+    const problem = {
+      type: 'https://id.registrystack.org/problems/registry-casework/request/invalid',
+      title: 'Invalid request', detail, code: 'request.invalid', status: 400, traceId,
+    }
+    const casework = client(400, JSON.stringify(problem), {
+      'content-type': 'application/problem+json', traceparent,
+      'Registry-Casework-Validation-Path': '$.assertion',
+      'Registry-Casework-Validation-Reason': 'maximum-bytes-exceeded',
+    })
+    await assert.rejects(casework.call('approveReviewTaskGrant', {
+      path: { taskId: id },
+      headers: { 'If-Match': '"3"' },
+      idempotencyKey: 'fixture',
+      body: { templateId: 'review', templateVersion: '1' },
+    }), kind === 'refused'
+      ? { kind, status: 400, problem, detail, outcomeUnknown: false }
+      : { kind, status: 400, problem: undefined })
+  }
 })

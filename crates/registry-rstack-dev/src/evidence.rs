@@ -116,13 +116,12 @@ fn serve_jwks(mut stream: TcpStream, body: &[u8]) {
 impl ProductRunner<'_> {
     /// Prepares the project for a run and returns the runtime configuration
     /// `evidence serve` reads. The project is copied so the run never writes
-    /// into the adopter's tree. A project's own `local-target.yaml` and the
-    /// authority it names are copied into the run's target, with development
-    /// secrets generated for every secret it references. A project without one
-    /// gets `evidencectl target new --local`, which derives a target and
-    /// authority from the definitions' ceilings. The target is pointed at the
-    /// run's listener, issuer and key set, and the package and authority are
-    /// built and activated the way a deployment would.
+    /// into the adopter's tree. The project must supply `local-target.yaml`;
+    /// that target and the authority it names are passed to `evidencectl
+    /// target new --settings`, with development secrets generated for every
+    /// secret it references. The target is pointed at the run's listener,
+    /// issuer and key set, and the package and authority are built and
+    /// activated the way a deployment would.
     pub(super) fn activate_evidence(
         &mut self,
         entry: &plan::ProductPlan,
@@ -145,18 +144,24 @@ impl ProductRunner<'_> {
         // `target new` prints no JSON report, so it runs without `--format json`.
         self.ensure_active()?;
         let secrets = work.join(".generated").join("secrets");
+        plan::require_file_inside(
+            &work,
+            Path::new(AUTHORED_TARGET_FILE),
+            "/products",
+            "Evidence local target (local-target.yaml)",
+        )?;
         let authored_target = work.join(AUTHORED_TARGET_FILE);
-        let mut new_target: Vec<&std::ffi::OsStr> =
-            vec!["target".as_ref(), "new".as_ref(), target_dir.as_os_str()];
-        if authored_target.try_exists()? {
-            if let Some(bindings) = &mut self.bindings {
-                bindings.configure_evidence(&authored_target, &secrets)?;
-            }
-            self.generate_authored_secrets(&authored_target, &work, &secrets)?;
-            new_target.extend(["--settings".as_ref(), authored_target.as_os_str()]);
-        } else {
-            new_target.extend(["--local".as_ref(), "--project".as_ref(), work.as_os_str()]);
+        if let Some(bindings) = &mut self.bindings {
+            bindings.configure_evidence(&authored_target, &secrets)?;
         }
+        self.generate_authored_secrets(&authored_target, &work, &secrets)?;
+        let new_target = [
+            "target".as_ref(),
+            "new".as_ref(),
+            target_dir.as_os_str(),
+            "--settings".as_ref(),
+            authored_target.as_os_str(),
+        ];
         run_logged_tool(
             &self.input.binaries[&Product::Evidence].tool,
             &new_target,

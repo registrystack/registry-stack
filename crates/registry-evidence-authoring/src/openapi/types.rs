@@ -325,7 +325,7 @@ pub struct DraftFile {
 pub struct DraftArtifacts {
     pub source_id: String,
     pub files: Vec<DraftFile>,
-    /// Editable local-authoring source document written by `--project`.
+    /// Editable local-authoring source document written when positional `PROJECT` is given.
     pub authoring_source: String,
     /// A deliberately incomplete `sources.<id>` YAML block containing only
     /// facts mechanically established by the OpenAPI selection.

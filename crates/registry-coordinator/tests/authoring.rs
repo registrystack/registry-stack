@@ -548,7 +548,7 @@ fn snapshot_restore_refuses_the_v1_interpreter_that_lacked_the_string_and_number
     assert!(value["interpreterAbi"]
         .as_str()
         .unwrap()
-        .starts_with("coordinator/pure-rhai-1.27.0/v3;"));
+        .starts_with("coordinator/pure-rhai-1.27.0/v4;"));
     value["interpreterAbi"] = json!(
         "coordinator/pure-rhai-1.27.0/v1;named-input-object;raw-arithmetic-logic-string-array-map-iterator-instant;ops=100000;calls=32;expr=64;string=16384;array=256;map=256;source=65536;json=131072;depth=32"
     );
@@ -564,6 +564,28 @@ fn snapshot_restore_refuses_the_v2_interpreter_that_allowed_curry() {
     let mut value: Value = serde_json::from_str(&snapshot).unwrap();
     value["interpreterAbi"] = json!(
         "coordinator/pure-rhai-1.27.0/v2;named-input-object;raw-arithmetic-logic-string-more-string-deterministic-math-array-map-iterator-instant;ops=100000;calls=32;expr=64;string=16384;array=256;map=256;source=65536;json=131072;depth=32"
+    );
+    assert_eq!(
+        refused(Definition::from_snapshot(&value.to_string())).code,
+        "definition.abi"
+    );
+}
+
+#[test]
+fn snapshot_restore_refuses_the_v3_interpreter_that_used_host_pow() {
+    let snapshot = fixture().snapshot().unwrap();
+    let mut value: Value = serde_json::from_str(&snapshot).unwrap();
+    let current = value["interpreterAbi"].as_str().unwrap();
+    assert!(
+        current.starts_with("coordinator/pure-rhai-1.27.0/v4;"),
+        "{current}"
+    );
+    assert!(
+        current.contains("deterministic-math-pow-int-binary"),
+        "{current}"
+    );
+    value["interpreterAbi"] = json!(
+        "coordinator/pure-rhai-1.27.0/v3;named-input-object;raw-arithmetic-logic-string-more-string-deterministic-math-array-map-iterator-instant;ops=100000;calls=32;expr=64;string=16384;array=256;map=256;source=65536;json=131072;depth=32"
     );
     assert_eq!(
         refused(Definition::from_snapshot(&value.to_string())).code,
@@ -1203,4 +1225,99 @@ fn a_workflow_review_block_is_refused_without_a_compatibility_shim() {
         message.contains("`review` is not a member of this mapping"),
         "{message}"
     );
+}
+
+fn invalid_workflow_ids() -> [String; 6] {
+    [
+        "follow_Up".into(),
+        "1flow".into(),
+        "-flow".into(),
+        "_flow".into(),
+        "a".repeat(65),
+        "flöw".into(),
+    ]
+}
+
+#[test]
+fn workflow_id_accepts_local_id_bounds_and_preserves_non_local_version() {
+    let max_local_id = format!("a-_0{}", "b".repeat(60));
+    assert_eq!(max_local_id.len(), 64);
+    let non_local_version = "1_Release-A";
+
+    for valid_id in ["a", max_local_id.as_str()] {
+        let mut authored = authored_value(WORKFLOW);
+        authored["project"]["id"] = json!(valid_id);
+        authored["project"]["version"] = json!(non_local_version);
+        let definition = load(&authored.to_string(), SOURCE).unwrap();
+        assert_eq!(definition.workflow.id, valid_id);
+        assert_eq!(definition.workflow.version, non_local_version);
+
+        let snapshot = definition.snapshot().unwrap();
+        let restored = Definition::from_snapshot(&snapshot).unwrap();
+        assert_eq!(restored.workflow.id, valid_id);
+        assert_eq!(restored.workflow.version, non_local_version);
+    }
+
+    let original: Value = serde_json::from_str(&fixture().snapshot().unwrap()).unwrap();
+    for valid_id in ["a", max_local_id.as_str()] {
+        let mut value = original.clone();
+        value["workflow"]["id"] = json!(valid_id);
+        value["workflow"]["version"] = json!(non_local_version);
+        let restored = Definition::from_snapshot(&canonical(&value)).unwrap();
+        assert_eq!(restored.workflow.id, valid_id);
+        assert_eq!(restored.workflow.version, non_local_version);
+    }
+
+    for invalid_id in invalid_workflow_ids() {
+        let mut authored = authored_value(WORKFLOW);
+        authored["project"]["id"] = json!(invalid_id);
+        let error = refused(load(&authored.to_string(), SOURCE));
+        assert_eq!(
+            error.code, "config.invalid-value",
+            "{invalid_id}: {error:?}"
+        );
+        assert!(
+            error.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == "config.invalid-value" && diagnostic.path == "/project/id"
+            }),
+            "{invalid_id}: {:?}",
+            error.diagnostics
+        );
+    }
+}
+
+#[test]
+fn workflow_id_snapshot_restore_refuses_non_local_ids() {
+    let original: Value = serde_json::from_str(&fixture().snapshot().unwrap()).unwrap();
+    for invalid_id in invalid_workflow_ids() {
+        let mut value = original.clone();
+        value["workflow"]["id"] = json!(invalid_id);
+        let error = refused(Definition::from_snapshot(&canonical(&value)));
+        assert_eq!(error.code, "definition.shape", "{invalid_id}: {error:?}");
+        assert_eq!(
+            error.file.as_deref().map(std::path::PathBuf::as_path),
+            Some(std::path::Path::new("workflow.yaml")),
+            "{invalid_id}: {error:?}"
+        );
+        assert_eq!(
+            error.field.as_deref(),
+            Some("project.id"),
+            "{invalid_id}: {error:?}"
+        );
+        assert!(
+            error.message.contains("not a valid local identifier"),
+            "{invalid_id}: {error:?}"
+        );
+        assert!(
+            !error.message.contains(&invalid_id),
+            "{invalid_id}: {error:?}"
+        );
+        assert!(
+            error
+                .suggested_action
+                .as_deref()
+                .is_some_and(|action| action.contains("project.id") && action.contains("repackage")),
+            "{invalid_id}: {error:?}"
+        );
+    }
 }

@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     fs,
     net::TcpListener,
     os::unix::fs::{symlink, PermissionsExt as _},
@@ -38,9 +39,12 @@ fn public_help_exposes_only_the_adopter_request_and_verify_inputs() {
         .output()
         .expect("request help");
     assert_success(&request);
-    let request = String::from_utf8_lossy(&request.stdout);
+    let request = String::from_utf8_lossy(&request.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     for visible in [
-        "[DEFINITION]",
+        "--definition <ID>",
         "--profile",
         "--requirement",
         "--purpose",
@@ -51,11 +55,21 @@ fn public_help_exposes_only_the_adopter_request_and_verify_inputs() {
         "--header",
         "--runtime-config",
         "--format",
+        "[PROJECT]",
+        "[default: .]",
+        ".evidence/requests",
     ] {
-        assert!(request.contains(visible), "missing {visible}: {request}");
+        assert!(request.contains(visible), "missing help token {visible}");
     }
-    for hidden in ["--project", "--evidence-bin"] {
-        assert!(!request.contains(hidden), "test seam leaked: {request}");
+    for hidden in ["[DEFINITION]", "--project", "--evidence-bin"] {
+        assert!(!request.contains(hidden), "unexpected help token {hidden}");
+    }
+    let request_lower = request.to_ascii_lowercase();
+    for forbidden in ["editable project", "deployment project"] {
+        assert!(
+            !request_lower.contains(forbidden),
+            "unexpected help text {forbidden}"
+        );
     }
 
     let verify = command()
@@ -98,19 +112,14 @@ fn owner_only_subjects_file_keeps_selector_values_out_of_command_arguments() {
         .args([
             "request",
             "prepare",
+            "--definition",
             "adult-status",
             "--purpose",
             "age-check",
             "--subjects-file",
         ])
         .arg(&subjects)
-        .args([
-            "--name",
-            "subjects-file",
-            "--project",
-            ".",
-            "--evidence-url",
-        ])
+        .args(["--name", "subjects-file", "--evidence-url"])
         .arg(&fixture.server.origin)
         .arg("--header")
         .arg(format!("@{}", fixture.header.display()))
@@ -153,19 +162,14 @@ fn owner_only_subjects_file_keeps_selector_values_out_of_command_arguments() {
         .args([
             "request",
             "prepare",
+            "--definition",
             "adult-status",
             "--purpose",
             "age-check",
             "--subjects-file",
         ])
         .arg(&unsafe_subjects)
-        .args([
-            "--name",
-            "unsafe-subjects-file",
-            "--project",
-            ".",
-            "--evidence-url",
-        ])
+        .args(["--name", "unsafe-subjects-file", "--evidence-url"])
         .arg(&fixture.server.origin)
         .arg("--header")
         .arg(format!("@{}", fixture.header.display()))
@@ -479,6 +483,7 @@ fn request_prepare_uses_the_given_header_file() {
         .args([
             "request",
             "prepare",
+            "--definition",
             "adult-status",
             "--purpose",
             "age-check",
@@ -486,8 +491,6 @@ fn request_prepare_uses_the_given_header_file() {
             "person_id=person-123",
             "--name",
             "header-file",
-            "--project",
-            ".",
             "--evidence-url",
         ])
         .arg(&fixture.server.origin)
@@ -518,6 +521,7 @@ fn request_prepare_uses_the_given_header_file() {
         .args([
             "request",
             "prepare",
+            "--definition",
             "adult-status",
             "--purpose",
             "age-check",
@@ -525,8 +529,6 @@ fn request_prepare_uses_the_given_header_file() {
             "person_id=person-123",
             "--name",
             "wrong-header",
-            "--project",
-            ".",
             "--evidence-url",
         ])
         .arg(&fixture.server.origin)
@@ -586,6 +588,7 @@ fn the_header_must_be_an_owner_only_bearer_file() {
             .args([
                 "request",
                 "prepare",
+                "--definition",
                 "adult-status",
                 "--purpose",
                 "age-check",
@@ -593,8 +596,6 @@ fn the_header_must_be_an_owner_only_bearer_file() {
                 "person_id=person-123",
                 "--name",
                 "refused-header",
-                "--project",
-                ".",
                 "--evidence-url",
             ])
             .arg(&fixture.server.origin)
@@ -615,6 +616,7 @@ fn the_header_must_be_an_owner_only_bearer_file() {
         .args([
             "request",
             "prepare",
+            "--definition",
             "adult-status",
             "--purpose",
             "age-check",
@@ -835,6 +837,237 @@ fn failed_client_verification_removes_the_unpublished_output() {
         .all(|name| !name.starts_with(".verify-")));
 }
 
+#[test]
+fn request_prepare_accepts_optional_and_explicit_output_base_for_definition_and_profile() {
+    let fixture = Fixture::new();
+    fixture.write_procedure(&[
+        "adult-status",
+        "--purpose",
+        "age-check",
+        "--subject",
+        "person_id=person-123",
+    ]);
+    let default_base = tempfile::tempdir().expect("default output base");
+    let caller_dir = tempfile::tempdir().expect("caller directory");
+    let explicit_base = tempfile::tempdir().expect("explicit output base");
+
+    for (case, workdir, output_base, explicit_arg) in [
+        (
+            "default-base",
+            default_base.path(),
+            default_base.path(),
+            None,
+        ),
+        (
+            "explicit-base",
+            caller_dir.path(),
+            explicit_base.path(),
+            Some(explicit_base.path()),
+        ),
+    ] {
+        let mut cmd = command();
+        cmd.current_dir(workdir).args([
+            "request",
+            "prepare",
+            "--definition",
+            "adult-status",
+            "--name",
+            case,
+        ]);
+        fixture.push_local_prepare_args(&mut cmd, true);
+        if let Some(project) = explicit_arg {
+            cmd.arg(project);
+        }
+        let prepared = cmd.output().expect("run definition request prepare");
+        assert!(
+            prepared.status.success(),
+            "{case}: request prepare failed (exit {:?})",
+            prepared.status.code()
+        );
+        let retained = output_base.join(".evidence/requests").join(case);
+        assert_mode(&output_base.join(".evidence/requests"), 0o700);
+        assert_eq!(
+            sorted_names(&retained),
+            ["authorization.curl", "request.json", "verification.json"],
+            "{case}"
+        );
+        assert!(!output_base.join("evidence.yaml").exists(), "{case}");
+    }
+    assert!(!caller_dir.path().join(".evidence").exists());
+
+    // An empty owner-only profile carries no URLs, so progressive preparation cannot
+    // contact any outside service.
+    let profile = caller_dir.path().join("client.json");
+    private_file(&profile, b"{}", 0o600);
+    let profile_text = profile.to_string_lossy();
+    let explicit_text = explicit_base.path().to_string_lossy();
+    let requests_before_profile = fixture.server.request_count();
+
+    for (case, workdir, explicit_arg) in [
+        ("progressive-default", default_base.path(), None),
+        (
+            "progressive-explicit",
+            caller_dir.path(),
+            Some(explicit_base.path()),
+        ),
+    ] {
+        let mut cmd = command();
+        cmd.current_dir(workdir)
+            .args(["request", "prepare", "--profile"])
+            .arg(&profile)
+            .args(["--name", case]);
+        if let Some(project) = explicit_arg {
+            cmd.arg(project);
+        }
+        let output = cmd.output().expect("run profile request prepare");
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{case}: expected domain refusal after CLI parsing"
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("progressive preparation requires a public Requirement URI"),
+            "{case}: expected progressive requirement refusal"
+        );
+        assert!(
+            !stdout.contains(profile_text.as_ref()) && !stderr.contains(profile_text.as_ref()),
+            "{case}: leaked profile path"
+        );
+        assert!(
+            !stdout.contains(explicit_text.as_ref()) && !stderr.contains(explicit_text.as_ref()),
+            "{case}: leaked output base path"
+        );
+        assert!(
+            !default_base
+                .path()
+                .join(".evidence/requests")
+                .join(case)
+                .exists(),
+            "{case}"
+        );
+        assert!(
+            !explicit_base
+                .path()
+                .join(".evidence/requests")
+                .join(case)
+                .exists(),
+            "{case}"
+        );
+    }
+    assert_eq!(fixture.server.request_count(), requests_before_profile);
+
+    for (case, explicit_arg, expected_project) in [
+        ("progressive-default", None, Path::new(".")),
+        (
+            "progressive-explicit",
+            Some("output-base"),
+            Path::new("output-base"),
+        ),
+    ] {
+        let mut args = vec![
+            "evidencectl",
+            "request",
+            "prepare",
+            "--profile",
+            "client.json",
+            "--requirement",
+            "urn:example:requirement",
+            "--name",
+            case,
+        ];
+        if let Some(project) = explicit_arg {
+            args.push(project);
+        }
+        let matches = registry_evidencectl::command()
+            .try_get_matches_from(args)
+            .unwrap_or_else(|_| panic!("{case}: profile mode must parse"));
+        let prepare = matches
+            .subcommand_matches("request")
+            .and_then(|request| request.subcommand_matches("prepare"))
+            .expect("request prepare subcommand matches");
+        assert_eq!(
+            prepare.get_one::<PathBuf>("project").map(PathBuf::as_path),
+            Some(expected_project),
+            "{case}: unexpected parsed output base"
+        );
+    }
+}
+
+#[test]
+fn request_prepare_enforces_exactly_one_source_and_refuses_legacy_syntax() {
+    let fixture = Fixture::new();
+    let explicit_base = tempfile::tempdir().expect("explicit output base");
+    // An empty owner-only profile carries no URLs, so it cannot contact any outside service.
+    let profile = fixture.root.join("client.json");
+    private_file(&profile, b"{}", 0o600);
+    let explicit_text = explicit_base.path().to_string_lossy();
+    let profile_text = profile.to_string_lossy();
+    let redacted = [
+        ("token", TOKEN),
+        ("definition", "adult-status"),
+        ("output-base", explicit_text.as_ref()),
+        ("profile-path", profile_text.as_ref()),
+    ];
+
+    let cases: [(&str, bool, Vec<&OsStr>); 5] = [
+        (
+            "old-project-definition",
+            true,
+            vec![
+                OsStr::new("--definition"),
+                OsStr::new("adult-status"),
+                OsStr::new("--project"),
+                explicit_base.path().as_os_str(),
+            ],
+        ),
+        (
+            "old-project-profile",
+            false,
+            vec![
+                OsStr::new("--profile"),
+                profile.as_os_str(),
+                OsStr::new("--requirement"),
+                OsStr::new("urn:example:requirement"),
+                OsStr::new("--project"),
+                explicit_base.path().as_os_str(),
+            ],
+        ),
+        ("bare-definition", true, vec![OsStr::new("adult-status")]),
+        ("missing-source", true, vec![]),
+        (
+            "both-sources",
+            false,
+            vec![
+                OsStr::new("--definition"),
+                OsStr::new("adult-status"),
+                OsStr::new("--profile"),
+                profile.as_os_str(),
+                OsStr::new("--requirement"),
+                OsStr::new("urn:example:requirement"),
+            ],
+        ),
+    ];
+
+    for (case, with_local_args, extra) in cases {
+        let mut cmd = command();
+        cmd.current_dir(&fixture.root)
+            .args(["request", "prepare"])
+            .args(extra)
+            .args(["--name", case]);
+        if with_local_args {
+            fixture.push_local_prepare_args(&mut cmd, false);
+        }
+        let output = cmd.output().expect("run rejected request prepare");
+        assert_usage_refusal(case, &output, &redacted);
+        assert_no_request_artifacts(&fixture.root, case);
+    }
+
+    assert_eq!(fixture.server.request_count(), 0);
+    assert!(!explicit_base.path().join(".evidence").exists());
+}
+
 /// A stand-in for a running Registry Evidence: it answers the discovery route
 /// for the one bearer in the header file and refuses everything else.
 struct EvidenceServer {
@@ -967,6 +1200,7 @@ fn definitions_document() -> Value {
                 "selector": {
                     "profile": profile,
                     "valueOrigin": "request",
+                    "maximumAggregateBytes": 200,
                     "fields": [{"type": "string", "name": field, "minimumBytes": 1, "maximumBytes": 200}]
                 }
             })).collect::<Vec<_>>(),
@@ -1165,14 +1399,33 @@ impl Fixture {
         self.prepare_with_posture(inputs, name, "default")
     }
 
+    fn push_local_prepare_args(&self, command: &mut Command, include_evidence_bin: bool) {
+        command
+            .args([
+                "--purpose",
+                "age-check",
+                "--subject",
+                "person_id=person-123",
+                "--evidence-url",
+            ])
+            .arg(&self.server.origin)
+            .arg("--header")
+            .arg(format!("@{}", self.header.display()))
+            .arg("--runtime-config")
+            .arg(&self.runtime);
+        if include_evidence_bin {
+            command.arg("--evidence-bin").arg(&self.evidence);
+        }
+    }
+
     fn prepare_with_posture(&self, inputs: &[&str], name: &str, mode: &str) -> Output {
         self.write_procedure(inputs);
         let mut command = command();
         command
             .current_dir(&self.root)
-            .args(["request", "prepare"])
+            .args(["request", "prepare", "--definition"])
             .args(inputs)
-            .args(["--name", name, "--project", ".", "--evidence-url"])
+            .args(["--name", name, "--evidence-url"])
             .arg(&self.server.origin)
             .arg("--header")
             .arg(format!("@{}", self.header.display()))
@@ -1318,4 +1571,26 @@ fn assert_success(output: &Output) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn assert_usage_refusal(case: &str, output: &Output, redacted: &[(&str, &str)]) {
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{case}: expected usage exit 2"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("error[evidencectl.usage]"),
+        "{case}: expected standard usage refusal on stderr"
+    );
+    assert!(
+        stdout.is_empty(),
+        "{case}: human usage refusal wrote to stdout"
+    );
+    for &(label, value) in redacted {
+        assert!(!stdout.contains(value), "{case}: stdout leaked {label}");
+        assert!(!stderr.contains(value), "{case}: stderr leaked {label}");
+    }
 }

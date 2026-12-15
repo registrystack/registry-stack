@@ -62,6 +62,7 @@ pub enum RequestCommand {
 ))]
 pub struct PrepareArgs {
     /// AssertionDefinition ID declared by the active local project.
+    #[arg(long, value_name = "ID")]
     definition: Option<String>,
 
     /// Owner-only progressive client profile.
@@ -129,8 +130,11 @@ pub struct PrepareArgs {
     )]
     format: PreparedResponseFormat,
 
-    /// Project root. Defaults to the current directory.
-    #[arg(long, default_value = ".", hide = true)]
+    /// Directory under which `.evidence/requests/<name>` is written; defaults to the current directory.
+    ///
+    /// Prepared requests and verification files are written under `.evidence/requests/<name>`
+    /// in this directory; no `evidence.yaml` or runtime file is required here.
+    #[arg(value_name = "PROJECT", default_value = ".")]
     project: PathBuf,
 
     #[arg(long, hide = true)]

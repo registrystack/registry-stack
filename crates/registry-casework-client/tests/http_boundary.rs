@@ -16,7 +16,7 @@ use registry_casework_client::{
     ReviewCaseloadMoveRequest, ReviewClockRecomputeApplyRequest, ReviewClockRecomputeRequest,
     ReviewContext, ReviewCreateRequest, ReviewHistoryAudience, ReviewNoteRequest,
     ReviewRequestAccepted, ReviewTaskContextData, ReviewTaskDraftInput, ReviewValidationReason,
-    SourceContextBinding,
+    SourceContextBinding, SupervisoryReviewTaskQuery, SupervisoryReviewTaskState,
 };
 use registry_casework_core::{
     ReviewContextPolicy, ReviewNegativeDecisionMode, ReviewOutcomePolicy, ReviewOutcomeSettlement,
@@ -674,6 +674,7 @@ async fn review_tasks_refuses_an_oversized_response_page() {
         "revision": 1,
         "eligibleProfiles": ["staff"],
         "state": "open",
+        "heldByCaller": false,
     });
     let app = Router::new()
         .route("/v1/review-tasks", get(review_task_fixture_response))
@@ -724,6 +725,7 @@ async fn review_tasks_refuses_a_page_outside_the_requested_inbox() {
         "revision": 1,
         "eligibleProfiles": ["staff"],
         "state": "open",
+        "heldByCaller": false,
     });
     let foreign_profile = json!({
         "taskId": Uuid::from_u128(10),
@@ -734,6 +736,7 @@ async fn review_tasks_refuses_a_page_outside_the_requested_inbox() {
         "revision": 1,
         "eligibleProfiles": ["supervisor"],
         "state": "open",
+        "heldByCaller": false,
     });
     let app = Router::new()
         .route("/v1/review-tasks", get(review_task_fixture_response))
@@ -812,11 +815,12 @@ async fn review_task_discovery_forwards_ownership_and_supervision_without_expand
     let page = client
         .supervisory_review_tasks(
             CaseworkAuth::new(&token, "supervisor").with_source_profile("reviewer"),
-            &registry_casework_client::SupervisoryReviewTaskQuery {
+            &SupervisoryReviewTaskQuery {
                 queue: Some("reviews".to_owned()),
                 request_id: Some(Uuid::from_u128(9)),
                 cursor: Some(Uuid::from_u128(8)),
                 limit: Some(10),
+                ..Default::default()
             },
         )
         .await
@@ -830,11 +834,48 @@ async fn review_task_discovery_forwards_ownership_and_supervision_without_expand
         page.value.items[0].accountability_event_id,
         Some(Uuid::from_u128(11))
     );
+    // The fixture always returns an open task matching both other filters.
+    for (state, wire) in [
+        (SupervisoryReviewTaskState::Open, "open"),
+        (SupervisoryReviewTaskState::Held, "held"),
+        (SupervisoryReviewTaskState::Decided, "decided"),
+    ] {
+        let result = client
+            .supervisory_review_tasks(
+                CaseworkAuth::new(&token, "supervisor"),
+                &SupervisoryReviewTaskQuery {
+                    queue: Some("reviews".to_owned()),
+                    request_id: Some(Uuid::from_u128(9)),
+                    state: Some(state),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert_eq!(
+            observations.lock().unwrap().last().unwrap().0,
+            format!("/v1/review-tasks/supervision?queue=reviews&requestId=00000000-0000-0000-0000-000000000009&state={wire}&accessProfile=supervisor")
+        );
+        if state == SupervisoryReviewTaskState::Open {
+            assert_eq!(
+                result.expect("matching state").value.items,
+                page.value.items
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(CaseworkClientError::Protocol {
+                    status: 200,
+                    failure: CaseworkProtocolFailure::Body,
+                    ..
+                })
+            ));
+        }
+    }
     assert!(matches!(
         client
             .supervisory_review_tasks(
                 CaseworkAuth::new(&token, "supervisor"),
-                &registry_casework_client::SupervisoryReviewTaskQuery {
+                &SupervisoryReviewTaskQuery {
                     request_id: Some(Uuid::from_u128(10)),
                     ..Default::default()
                 },
@@ -850,11 +891,10 @@ async fn review_task_discovery_forwards_ownership_and_supervision_without_expand
         client
             .supervisory_review_tasks(
                 CaseworkAuth::new(&token, "supervisor"),
-                &registry_casework_client::SupervisoryReviewTaskQuery {
+                &SupervisoryReviewTaskQuery {
                     queue: Some("leaky".to_owned()),
-                    request_id: None,
-                    cursor: None,
                     limit: Some(10),
+                    ..Default::default()
                 },
             )
             .await,
@@ -1168,6 +1208,84 @@ async fn review_task_grant_revocation_requires_the_selected_invalidated_grant() 
 }
 
 #[tokio::test]
+async fn review_task_grant_approval_preserves_only_confirmed_assertion_limit_advice() {
+    const LIMIT: &str = "The task grant assertion exceeds the 32768-byte exchange limit. Choose a template with fewer permissions, scopes or subject fields.";
+    const GENERIC: &str = "The Casework request is invalid.";
+    let token = BearerToken::new("fixture-token").unwrap();
+    let task_id = Uuid::from_u128(7);
+    let approval = TaskApprovalRequest {
+        template_id: "review".into(),
+        template_version: "1".into(),
+    };
+    for (detail, path, reason, expected) in [
+        (LIMIT, "$.assertion", "maximum-bytes-exceeded", LIMIT),
+        (GENERIC, "$.assertion", "maximum-bytes-exceeded", GENERIC),
+        (
+            "remote-canary",
+            "$.assertion",
+            "maximum-bytes-exceeded",
+            GENERIC,
+        ),
+        (LIMIT, "$.templateId", "maximum-bytes-exceeded", GENERIC),
+        (LIMIT, "$.assertion", "schema-mismatch", GENERIC),
+    ] {
+        let refusal = move || async move {
+            (
+                StatusCode::BAD_REQUEST,
+                [
+                    ("content-type", "application/problem+json"),
+                    ("traceparent", TRACEPARENT),
+                    ("registry-casework-validation-path", path),
+                    ("registry-casework-validation-reason", reason),
+                ],
+                json!({
+                    "type": "https://id.registrystack.org/problems/registry-casework/request/invalid",
+                    "title": "Invalid request", "status": 400, "detail": detail,
+                    "code": "request.invalid", "traceId": "0123456789abcdef0123456789abcdef"
+                }).to_string(),
+            )
+        };
+        let fixture = FixtureServer::start(Router::new().route(
+            "/v1/review-tasks/{task}/task-grants",
+            post(refusal).get(refusal),
+        ))
+        .await;
+        let auth = CaseworkAuth::new(&token, "staff");
+        let Err(error) = fixture
+            .client
+            .approve_review_task_grant(auth, task_id, 3, "fixture", &approval)
+            .await
+        else {
+            panic!("expected approval refusal")
+        };
+        assert!(!error.is_outcome_unknown());
+        assert!(!format!("{error:?}").contains("remote-canary"));
+        let CaseworkClientError::Problem {
+            status: 400,
+            code: CaseworkProblemCode::RequestInvalid,
+            detail: Some(actual),
+            validation: Some(validation),
+            ..
+        } = error
+        else {
+            panic!("expected a validation refusal")
+        };
+        assert_eq!(actual, expected);
+        assert_eq!(validation.path, path);
+        if expected == LIMIT {
+            assert_eq!(
+                validation.reason,
+                ReviewValidationReason::MaximumBytesExceeded
+            );
+            assert!(matches!(
+                fixture.client.list_review_task_grants(CaseworkAuth::new(&token, "staff"), task_id).await,
+                Err(CaseworkClientError::Problem { detail: Some(text), .. }) if text == GENERIC
+            ));
+        }
+    }
+}
+
+#[tokio::test]
 async fn review_task_grant_approval_requires_the_selected_active_template() {
     let task_id = Uuid::from_u128(7);
     let approval = TaskApprovalRequest {
@@ -1472,6 +1590,7 @@ async fn exact_claim_and_release_refuse_a_response_for_another_task() {
         "revision": 2,
         "eligibleProfiles": ["staff"],
         "state": "open",
+        "heldByCaller": false,
     });
     let app = Router::new()
         .route("/v1/review-tasks/{task}", get(review_task_fixture_response))
@@ -1543,6 +1662,7 @@ async fn claim_refuses_a_response_that_left_the_task_open() {
         "revision": 2,
         "eligibleProfiles": ["staff"],
         "state": "open",
+        "heldByCaller": false,
     });
     let app = Router::new()
         .route(
@@ -1588,6 +1708,7 @@ async fn release_refuses_a_response_that_left_the_task_held() {
         "revision": 2,
         "eligibleProfiles": ["staff"],
         "state": {"held": {"holder": {"issuer": "https://issuer.example.test", "subject": "someone"}}},
+        "heldByCaller": true,
     });
     let app = Router::new()
         .route(
@@ -1633,6 +1754,7 @@ async fn exact_assignment_and_delegation_refuse_a_response_for_another_task() {
         "revision": 2,
         "eligibleProfiles": ["staff"],
         "state": "open",
+        "heldByCaller": false,
     });
     let app = Router::new()
         .route(
@@ -1712,6 +1834,7 @@ async fn assignment_and_delegation_refuse_a_response_that_did_not_advance_the_re
         "revision": 1,
         "eligibleProfiles": ["staff"],
         "state": "open",
+        "heldByCaller": false,
     });
     let app = Router::new()
         .route(
@@ -2149,7 +2272,7 @@ async fn accountability_receipts_must_match_the_retained_action_and_time() {
 #[tokio::test]
 async fn decided_by_caller_appears_only_on_a_single_decided_task_read() {
     let task_id = Uuid::from_u128(7);
-    let task = |state: Value, decided_by_caller: Option<bool>| {
+    let task = |state: Value, held_by_caller: bool, decided_by_caller: Option<bool>| {
         let mut task = json!({
             "taskId": task_id,
             "requestId": Uuid::from_u128(9),
@@ -2159,6 +2282,7 @@ async fn decided_by_caller_appears_only_on_a_single_decided_task_read() {
             "revision": 2,
             "eligibleProfiles": ["staff"],
             "state": state,
+            "heldByCaller": held_by_caller,
         });
         if let Some(decided) = decided_by_caller {
             task["decidedByCaller"] = json!(decided);
@@ -2207,23 +2331,23 @@ async fn decided_by_caller_appears_only_on_a_single_decided_task_read() {
         )
     }
 
-    let mut decided_by_caller = task(json!("decided"), Some(true));
+    let mut decided_by_caller = task(json!("decided"), false, Some(true));
     decided_by_caller["decisionReceipt"] = receipt("approve", Some("approved"));
-    let mut receipt_for_other_caller = task(json!("decided"), Some(false));
+    let mut receipt_for_other_caller = task(json!("decided"), false, Some(false));
     receipt_for_other_caller["decisionReceipt"] = receipt("reject", Some("declined"));
-    let mut approve_without_outcome = task(json!("decided"), Some(true));
+    let mut approve_without_outcome = task(json!("decided"), false, Some(true));
     approve_without_outcome["decisionReceipt"] = receipt("approve", None);
-    let mut reject_without_outcome = task(json!("decided"), Some(true));
+    let mut reject_without_outcome = task(json!("decided"), false, Some(true));
     reject_without_outcome["decisionReceipt"] = receipt("reject", None);
     for (read, accepted) in [
         (decided_by_caller, true),
-        (task(json!("decided"), Some(false)), true),
-        (task(json!("decided"), None), false),
+        (task(json!("decided"), false, Some(false)), true),
+        (task(json!("decided"), false, None), false),
         (receipt_for_other_caller, false),
         (approve_without_outcome, false),
         (reject_without_outcome, false),
-        (task(json!("open"), Some(false)), false),
-        (task(held.clone(), Some(true)), false),
+        (task(json!("open"), false, Some(false)), false),
+        (task(held.clone(), true, Some(true)), false),
     ] {
         let (client, server) = serve(
             Router::new()
@@ -2254,7 +2378,7 @@ async fn decided_by_caller_appears_only_on_a_single_decided_task_read() {
         Router::new()
             .route("/v1/review-tasks", get(review_task_fixture_response))
             .with_state({
-                let mut listed = task(json!("open"), None);
+                let mut listed = task(json!("open"), false, None);
                 listed["decisionReceipt"] = receipt("approve", Some("approved"));
                 json!({"items": [listed], "status": "complete"})
             }),
@@ -2283,7 +2407,7 @@ async fn decided_by_caller_appears_only_on_a_single_decided_task_read() {
                 post(review_task_fixture_response),
             )
             .with_state({
-                let mut mutated = task(held, None);
+                let mut mutated = task(held, true, None);
                 mutated["decisionReceipt"] = receipt("approve", Some("approved"));
                 mutated
             }),
@@ -4024,6 +4148,7 @@ fn asked_body(task_id: Uuid, revision: i64, marker: Option<&str>, ask_state: &st
         "revision": revision,
         "eligibleProfiles": ["staff"],
         "state": {"held": {"holder": {"issuer": "https://issuer.example.test", "subject": "someone"}}},
+        "heldByCaller": true,
     });
     if let Some(marker) = marker {
         task["marker"] = json!(marker);
@@ -4474,4 +4599,335 @@ async fn omitted_profile_sends_no_access_profile_query_or_header() {
     assert!(observations[0].1.get("registry-casework-profile").is_none());
     assert!(observations[0].1.get("registry-review-profile").is_none());
     server.abort();
+}
+
+struct FixtureServer {
+    client: CaseworkClient,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl FixtureServer {
+    async fn start(app: Router) -> Self {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve fixture");
+        });
+        let client = CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(
+            Url::parse(&format!("http://{address}/")).expect("fixture URL"),
+        ))
+        .expect("client");
+        Self { client, server }
+    }
+}
+
+impl Drop for FixtureServer {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+fn explicit_review_task(
+    task_id: Uuid,
+    title: Option<&str>,
+    deadline_at: Option<&str>,
+    state: Value,
+    held_by_caller: Option<Value>,
+) -> Value {
+    let mut task = json!({
+        "taskId": task_id,
+        "requestId": Uuid::from_u128(9),
+        "subject": {
+            "source": "registry",
+            "type": "record",
+            "id": "record-1",
+            "version": "1",
+            "digest": ContentDigest::for_bytes(b"record-1"),
+        },
+        "requesterReference": "record-1",
+        "deadlineAt": deadline_at,
+        "createdAt": "2026-10-14T00:00:00Z",
+        "stageIndex": 0,
+        "stageId": "review",
+        "queue": "reviews",
+        "revision": 3,
+        "eligibleProfiles": ["staff"],
+        "state": state,
+    });
+    if let Some(title) = title {
+        task["title"] = json!(title);
+    }
+    if let Some(held) = held_by_caller {
+        task["heldByCaller"] = held;
+    }
+    task
+}
+
+#[tokio::test]
+async fn review_task_preserves_title_and_held_by_caller_values() {
+    let task_id = Uuid::from_u128(7);
+    let held_self = json!({"held": {"holder": {"issuer": "https://issuer.example.test", "subject": "current-reviewer"}}});
+    let held_colleague = json!({"held": {"holder": {"issuer": "https://issuer.example.test", "subject": "colleague-reviewer"}}});
+    let cases = [
+        (
+            explicit_review_task(
+                task_id,
+                Some("Verify business licence"),
+                Some("2026-10-20T00:00:00Z"),
+                held_self,
+                Some(json!(true)),
+            ),
+            Some("Verify business licence"),
+            true,
+        ),
+        (
+            explicit_review_task(
+                task_id,
+                Some("Verify business licence"),
+                Some("2026-10-20T00:00:00Z"),
+                held_colleague,
+                Some(json!(false)),
+            ),
+            Some("Verify business licence"),
+            false,
+        ),
+        (
+            explicit_review_task(task_id, None, None, json!("open"), Some(json!(false))),
+            None,
+            false,
+        ),
+    ];
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    for (body, expected_title, expected_held) in cases {
+        let fixture = FixtureServer::start(Router::new().route(
+            "/v1/review-tasks/{task}",
+            get(move || {
+                let body = body.clone();
+                async move { json_fixture_response(body) }
+            }),
+        ))
+        .await;
+        let returned = fixture
+            .client
+            .review_task(CaseworkAuth::new(&token, "staff"), task_id)
+            .await
+            .expect("conforming review task")
+            .value;
+        assert_eq!(returned.title.as_deref(), expected_title);
+        assert_eq!(returned.held_by_caller, expected_held);
+        let round_tripped = serde_json::to_value(&returned).expect("serialize review task");
+        assert_eq!(round_tripped["heldByCaller"], json!(expected_held));
+        assert_eq!(
+            round_tripped.get("title").and_then(Value::as_str),
+            expected_title
+        );
+    }
+}
+
+#[tokio::test]
+async fn review_tasks_mixed_inbox_distinguishes_caller_and_colleague_holdings() {
+    let caller_task_id = Uuid::from_u128(101);
+    let colleague_task_id = Uuid::from_u128(102);
+    let page = json!({
+        "items": [
+            explicit_review_task(
+                caller_task_id,
+                Some("Claimed by current reviewer"),
+                Some("2026-10-20T00:00:00Z"),
+                json!({"held": {"holder": {"issuer": "https://issuer.example.test", "subject": "current-reviewer"}}}),
+                Some(json!(true)),
+            ),
+            explicit_review_task(
+                colleague_task_id,
+                Some("Claimed by colleague"),
+                Some("2026-10-21T00:00:00Z"),
+                json!({"held": {"holder": {"issuer": "https://issuer.example.test", "subject": "colleague-reviewer"}}}),
+                Some(json!(false)),
+            ),
+        ],
+        "status": "complete",
+    });
+    let fixture = FixtureServer::start(Router::new().route(
+        "/v1/review-tasks",
+        get(move || {
+            let page = page.clone();
+            async move { json_fixture_response(page) }
+        }),
+    ))
+    .await;
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    let returned = fixture
+        .client
+        .review_tasks(CaseworkAuth::new(&token, "staff"), &Default::default())
+        .await
+        .expect("mixed inbox page")
+        .value;
+    assert_eq!(returned.items.len(), 2);
+    assert_eq!(returned.items[0].task_id, caller_task_id);
+    assert_eq!(
+        returned.items[0].title.as_deref(),
+        Some("Claimed by current reviewer")
+    );
+    assert!(returned.items[0].held_by_caller);
+    assert_eq!(
+        returned.items[0].state,
+        registry_casework_client::ReviewTaskState::Held {
+            holder: IssuerPrincipal {
+                issuer: "https://issuer.example.test".to_owned(),
+                subject: "current-reviewer".to_owned(),
+            },
+        }
+    );
+    assert_eq!(returned.items[1].task_id, colleague_task_id);
+    assert_eq!(
+        returned.items[1].title.as_deref(),
+        Some("Claimed by colleague")
+    );
+    assert!(!returned.items[1].held_by_caller);
+    assert_eq!(
+        returned.items[1].state,
+        registry_casework_client::ReviewTaskState::Held {
+            holder: IssuerPrincipal {
+                issuer: "https://issuer.example.test".to_owned(),
+                subject: "colleague-reviewer".to_owned(),
+            },
+        }
+    );
+}
+
+#[tokio::test]
+async fn review_task_wire_refuses_missing_held_by_caller() {
+    let task_id = Uuid::from_u128(7);
+    let held_state = json!({"held": {"holder": {"issuer": "https://issuer.example.test", "subject": "current-reviewer"}}});
+    let missing_held = explicit_review_task(
+        task_id,
+        Some("Verify business licence"),
+        Some("2026-10-20T00:00:00Z"),
+        held_state.clone(),
+        None,
+    );
+    let mut ask_body = asked_body(task_id, 3, Some("waiting"), "open");
+    ask_body["task"]
+        .as_object_mut()
+        .expect("task object")
+        .remove("heldByCaller");
+    let single_body = missing_held.clone();
+    let page_body = json!({"items": [missing_held.clone()], "status": "complete"});
+    let fixture = FixtureServer::start(
+        Router::new()
+            .route(
+                "/v1/review-tasks/{task}",
+                get(move || {
+                    let single_body = single_body.clone();
+                    async move { json_fixture_response(single_body) }
+                }),
+            )
+            .route(
+                "/v1/review-tasks",
+                get(move || {
+                    let page_body = page_body.clone();
+                    async move { json_fixture_response(page_body) }
+                }),
+            )
+            .route(
+                "/v1/review-tasks/{task}/asks",
+                post(move || {
+                    let ask_body = ask_body.clone();
+                    async move { json_fixture_response(ask_body) }
+                }),
+            ),
+    )
+    .await;
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+
+    let assert_body_refusal = |label: &str, result: Result<(), CaseworkClientError>| {
+        assert!(
+            matches!(
+                result,
+                Err(CaseworkClientError::Protocol {
+                    status: 200,
+                    failure: CaseworkProtocolFailure::Body,
+                    ..
+                })
+            ),
+            "{label} must fail decode with a protocol body error"
+        );
+    };
+
+    assert_body_refusal(
+        "review_task",
+        fixture
+            .client
+            .review_task(CaseworkAuth::new(&token, "staff"), task_id)
+            .await
+            .map(|_| ()),
+    );
+    assert_body_refusal(
+        "review_tasks",
+        fixture
+            .client
+            .review_tasks(CaseworkAuth::new(&token, "staff"), &Default::default())
+            .await
+            .map(|_| ()),
+    );
+    assert_body_refusal(
+        "ask_applicant",
+        fixture
+            .client
+            .ask_applicant(
+                CaseworkAuth::new(&token, "staff"),
+                task_id,
+                2,
+                "ask-1",
+                &the_ask(),
+            )
+            .await
+            .map(|_| ()),
+    );
+
+    let enriched = FixtureServer::start(
+        Router::new()
+            .route("/v1/review-tasks/{task}", get(review_task_fixture_response))
+            .with_state(missing_held),
+    )
+    .await;
+    assert_body_refusal(
+        "enriched review_task without heldByCaller",
+        enriched
+            .client
+            .review_task(CaseworkAuth::new(&token, "staff"), task_id)
+            .await
+            .map(|_| ()),
+    );
+
+    for (label, invalid_value) in [
+        ("null heldByCaller", Value::Null),
+        ("string heldByCaller", json!("true")),
+    ] {
+        let invalid_body = explicit_review_task(
+            task_id,
+            Some("Verify business licence"),
+            None,
+            held_state.clone(),
+            Some(invalid_value),
+        );
+        let invalid = FixtureServer::start(Router::new().route(
+            "/v1/review-tasks/{task}",
+            get(move || {
+                let invalid_body = invalid_body.clone();
+                async move { json_fixture_response(invalid_body) }
+            }),
+        ))
+        .await;
+        assert_body_refusal(
+            label,
+            invalid
+                .client
+                .review_task(CaseworkAuth::new(&token, "staff"), task_id)
+                .await
+                .map(|_| ()),
+        );
+    }
 }

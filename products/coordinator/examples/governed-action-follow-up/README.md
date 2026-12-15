@@ -8,8 +8,8 @@ deterministic fixtures and runtime template form one complete project.
 From the repository root, run the offline authoring commands:
 
 ```sh
-coordinatorctl check --project products/coordinator/examples/governed-action-follow-up --explain
-coordinatorctl test --project products/coordinator/examples/governed-action-follow-up
+coordinatorctl check products/coordinator/examples/governed-action-follow-up --explain
+coordinatorctl test products/coordinator/examples/governed-action-follow-up
 ```
 
 The run starts at once and has a `deadlineSeconds` of 300:

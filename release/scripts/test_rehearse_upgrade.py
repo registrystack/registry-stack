@@ -1675,7 +1675,7 @@ class EvidencePackageTest(unittest.TestCase):
             dump_json(evidence.target / "authority.yaml", {"accessProfiles": {}})
             evidence.deployment_target = lambda document: document
             evidence.package = unittest.mock.Mock()
-            side = unittest.mock.Mock()
+            side = unittest.mock.Mock(release=None)
             with unittest.mock.patch.object(MODULE, "evidence_production_target",
                                             return_value={"authority": "authority.yaml"}):
                 evidence.author(side)
@@ -2290,6 +2290,42 @@ class EvidenceGrammarTest(unittest.TestCase):
         side.run.assert_called_once_with(
             "evidencectl", "init", "--transport", "sqlite-extract", "--profile", "local",
             "/srv/project")
+
+    def test_target_authoring_matches_the_side_release_grammar(self) -> None:
+        historical = (
+            "evidencectl", "target", "new", "--local", "--project",
+            "/srv/project", "/srv/target",
+        )
+        current = (
+            "evidencectl", "target", "new", "/srv/target", "/srv/project",
+            "--local",
+        )
+        cases = (
+            ((0, 48, 0), historical),
+            ((0, 59, 0), historical),
+            ((0, 60, 0), current),
+            (None, current),
+        )
+        for release, expected_target_new in cases:
+            with self.subTest(release=release):
+                evidence = MODULE.Evidence.__new__(MODULE.Evidence)
+                evidence.project = Path("/srv/project")
+                evidence.target = Path("/srv/target")
+                side = MODULE.Side("from", Path("/srv/bin"), Path("/srv/ca.pem"), release)
+                with unittest.mock.patch.object(
+                    side,
+                    "run",
+                    side_effect=[None, Error("stop after target creation")],
+                ) as run:
+                    with self.assertRaisesRegex(Error, "stop after target creation"):
+                        evidence.author(side)
+                self.assertEqual(run.call_args_list, [
+                    unittest.mock.call(
+                        "evidencectl", "init", "--transport", "sqlite-extract", "--profile",
+                        "local", "/srv/project",
+                    ),
+                    unittest.mock.call(*expected_target_new),
+                ])
 
     def test_the_runtime_file_is_named_the_way_each_binary_reads_it(self) -> None:
         runtime = Path("/srv/runtime.yaml")

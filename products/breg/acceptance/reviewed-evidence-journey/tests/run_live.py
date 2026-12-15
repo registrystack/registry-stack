@@ -471,12 +471,12 @@ def activate_evidence(h, source_project, source, origin):
         "evidence-init",
         "init",
         project,
-        "--starter",
+        "--template-dir",
         ROOT / "products/breg/evidence/offline-starter",
         "--profile",
         "local",
     )
-    h.ctl("evidencectl", "source-import", "source", "import", exported, "--project", project)
+    h.ctl("evidencectl", "source-import", "source", "import", "--export", exported, project)
     model = yaml.safe_load((project / "evidence.yaml").read_text())
     fragment = yaml.safe_load((ROOT / "products/breg/evidence/starter/definitions.yaml.fragment").read_text())
     # Keep the imported HTTP Source and the teaching fragment's Derivation.
@@ -502,7 +502,7 @@ def activate_evidence(h, source_project, source, origin):
     target_dir = h.output / "target"
     h.run(
         "evidence-target",
-        [h.binaries["evidencectl"], "target", "new", target_dir, "--local", "--project", project],
+        [h.binaries["evidencectl"], "target", "new", target_dir, project, "--local"],
     )
     target = yaml.safe_load((target_dir / "target.yaml").read_text())
     target["package"]["root"] = str(h.output / "evidence-installed")
@@ -610,7 +610,6 @@ def consume(h, project, profile, label, expected):
             "subject:code=SYNTHETIC-LIVE",
             "--name",
             label,
-            "--project",
             project,
         ],
     )

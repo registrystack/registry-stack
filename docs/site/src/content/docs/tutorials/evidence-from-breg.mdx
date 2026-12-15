@@ -60,7 +60,7 @@ The archive also holds `offline-starter`, a complete Evidence project, and `star
 of assertion definitions. Start the project from the first:
 
 ```sh
-rstack evidence init ./evidence --starter ./teaching-inputs/offline-starter --profile local
+rstack evidence init ./evidence --template-dir ./teaching-inputs/offline-starter --profile local
 rstack evidence test ./evidence --target ./evidence/local-target.yaml --posture development
 ```
 
@@ -100,7 +100,7 @@ target binds below; the pack and the target must name the same authentication ty
 Import it into the project:
 
 ```sh
-rstack evidence source import ./registry-status-export --project ./evidence
+rstack evidence source import --export ./registry-status-export ./evidence
 ```
 
 ```json test-excerpt
@@ -152,7 +152,7 @@ in this project, not anything the registry granted.
 Create a target for the project:
 
 ```sh
-rstack evidence target new ./configured-target --local --project ./evidence
+rstack evidence target new ./configured-target ./evidence --local
 ```
 
 ```text test-expect

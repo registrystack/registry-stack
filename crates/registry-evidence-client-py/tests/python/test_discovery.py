@@ -57,6 +57,7 @@ DEFINITIONS_DOCUMENT = {
                     "selector": {
                         "profile": "record-lookup-v1",
                         "valueOrigin": "request",
+                        "maximumAggregateBytes": 200,
                         "fields": [
                             {
                                 "type": "string",
@@ -98,6 +99,7 @@ def _two_channel_document() -> dict:
                     "selector": {
                         "profile": "session-reference-v1",
                         "valueOrigin": "request",
+                        "maximumAggregateBytes": 128,
                         "fields": [
                             {
                                 "type": "string",
@@ -143,6 +145,12 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(
             document["definitions"][0]["configurationRevision"], "test-revision-1"
         )
+        self.assertEqual(
+            document["definitions"][0]["subjects"][0]["selector"][
+                "maximumAggregateBytes"
+            ],
+            200,
+        )
 
     def test_discover_carries_the_channel_and_the_alternatives_of_a_two_channel_definition(
         self,
@@ -155,6 +163,9 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(
             definition["subjects"][0]["selector"]["profile"], "record-lookup-v1"
         )
+        self.assertEqual(
+            definition["subjects"][0]["selector"]["maximumAggregateBytes"], 200
+        )
         self.assertEqual(len(definition["alternatives"]), 1)
         alternative = definition["alternatives"][0]
         self.assertEqual(alternative["channel"], "holder-presented")
@@ -162,12 +173,42 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(
             alternative["subjects"][0]["selector"]["profile"], "session-reference-v1"
         )
+        self.assertEqual(
+            alternative["subjects"][0]["selector"]["maximumAggregateBytes"], 128
+        )
 
     def test_discover_omits_the_channel_members_of_a_source_only_definition(self):
         self._serve_definitions()
         definition = self._client().discover()["definitions"][0]
         self.assertNotIn("channel", definition)
         self.assertNotIn("alternatives", definition)
+
+    def test_discover_refuses_a_definitions_document_missing_maximum_aggregate_bytes(
+        self,
+    ):
+        missing_primary = copy.deepcopy(DEFINITIONS_DOCUMENT)
+        del missing_primary["definitions"][0]["subjects"][0]["selector"][
+            "maximumAggregateBytes"
+        ]
+
+        missing_alternative = _two_channel_document()
+        del missing_alternative["definitions"][0]["alternatives"][0]["subjects"][0][
+            "selector"
+        ]["maximumAggregateBytes"]
+
+        for label, document in (
+            ("primary selector", missing_primary),
+            ("alternative selector", missing_alternative),
+        ):
+            with self.subTest(selector=label):
+                self._serve_definitions(document)
+                calls = len(self.server.requests)
+                with self.assertRaises(revc.ProtocolError) as raised:
+                    self._client().discover()
+                self.assertEqual(raised.exception.kind, "protocol")
+                self.assertEqual(raised.exception.status, 200)
+                self.assertIsNone(raised.exception.code)
+                self.assertEqual(len(self.server.requests), calls + 1)
 
     def test_the_metadata_bound_governs_discovery_and_the_response_bound_does_not(self):
         """The two bounds answer different questions.

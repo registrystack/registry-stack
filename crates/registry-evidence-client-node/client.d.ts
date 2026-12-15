@@ -236,23 +236,35 @@ export interface EvidenceExchangeRemoteSourceConfig {
   trustedRootCertificates?: string
 }
 
+/**
+ * Context-bound RFC 8693 exchange authorization. A `firstParty` source uses a
+ * host-verified person context with no `grantId`; a `remote` authority source
+ * requires a `grantId` on its context.
+ */
 export type EvidenceExchangeAuthorizationConfig = {
   client: EvidenceExchangeClientConfig
-  context: EvidenceExchangeContext
 } & (
-  | { firstParty: { key: Readonly<Record<string, unknown>>, attributes: Readonly<Record<string, unknown>> }, remote?: never }
-  | { firstParty?: never, remote: EvidenceExchangeRemoteSourceConfig }
+  | {
+      context: Omit<EvidenceExchangeContext, 'grantId'> & { grantId?: never }
+      firstParty: { key: Readonly<Record<string, unknown>>, attributes: Readonly<Record<string, unknown>> }
+      remote?: never
+    }
+  | {
+      context: Omit<EvidenceExchangeContext, 'grantId'> & { grantId: string }
+      firstParty?: never
+      remote: EvidenceExchangeRemoteSourceConfig
+    }
 )
 
-/** The configuration `new EvidenceClient(...)` reads. */
-export interface EvidenceClientConfig {
+/**
+ * The configuration `new EvidenceClient(...)` reads. Configure exactly one of
+ * `token` or `authorization`.
+ */
+export type EvidenceClientConfig = {
   baseUrl: string
   refuseDevelopmentPeer?: boolean
   trustedJwks: TrustedJwks
   revokedKeyIds: ReadonlyArray<string>
-  /** Configure exactly one of `token` or `authorization`. */
-  token?: EvidenceTokenConfig
-  authorization?: { exchange: EvidenceExchangeAuthorizationConfig }
   attemptTimeoutMilliseconds?: number
   connectTimeoutMilliseconds?: number
   userAgent?: string
@@ -260,7 +272,16 @@ export interface EvidenceClientConfig {
   trustedRootCertificates?: string
   maximumResponseBytes?: number
   maxMetadataBytes?: number
-}
+} & (
+  | {
+      token: EvidenceTokenConfig
+      authorization?: never
+    }
+  | {
+      token?: never
+      authorization: { exchange: EvidenceExchangeAuthorizationConfig }
+    }
+)
 
 /**
  * The client `client.js` exports, which subclasses the generated one so every

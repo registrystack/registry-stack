@@ -531,6 +531,68 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn project_schema_publishes_inbox_continuation_floor_and_defaults() {
+        let documents = project_documents().unwrap();
+        let document: Value = serde_json::from_str(&documents[PROJECT_SCHEMA_FILE]).unwrap();
+        let inbox = &document["$defs"]["InboxPolicy"]["properties"];
+        for (field, min, max, default) in [
+            ("defaultPageSize", 1, 100, 25),
+            ("maximumCandidateScan", 2, 10_000, 100),
+            ("maximumSourceReads", 2, 10_000, 25),
+            ("maximumConcurrentSourceReads", 1, 32, 4),
+            ("pageDeadlineMilliseconds", 100, 30_000, 2_000),
+        ] {
+            assert_eq!(inbox[field]["minimum"], min, "{field} minimum");
+            assert_eq!(inbox[field]["maximum"], max, "{field} maximum");
+            assert_eq!(inbox[field]["default"], default, "{field} default");
+        }
+
+        let schema = compiled(&document);
+        let authored =
+            include_str!("../../../products/casework/examples/stage-outcomes/casework.yaml");
+        let base = crate::CaseworkProject::read("casework.yaml", authored.as_bytes())
+            .unwrap()
+            .document
+            .to_json_value();
+        assert!(schema.is_valid(&base));
+
+        for valid_inbox in [
+            serde_json::json!({
+                "defaultPageSize": 1,
+                "maximumCandidateScan": 2,
+                "maximumSourceReads": 2,
+            }),
+            serde_json::json!({
+                "defaultPageSize": 100,
+                "maximumCandidateScan": 10_000,
+                "maximumSourceReads": 10_000,
+            }),
+        ] {
+            let mut candidate = base.clone();
+            candidate["inbox"] = valid_inbox;
+            assert!(schema.is_valid(&candidate));
+        }
+
+        for (field, invalid) in [
+            ("maximumSourceReads", 0),
+            ("maximumSourceReads", 1),
+            ("maximumSourceReads", 10_001),
+            ("maximumCandidateScan", 0),
+            ("maximumCandidateScan", 1),
+            ("maximumCandidateScan", 10_001),
+            ("defaultPageSize", 0),
+            ("defaultPageSize", 101),
+        ] {
+            let mut candidate = base.clone();
+            candidate["inbox"] = serde_json::json!({ field: invalid });
+            assert!(
+                !schema.is_valid(&candidate),
+                "schema should reject inbox.{field} = {invalid}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

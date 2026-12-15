@@ -215,8 +215,8 @@ fn curated_source_recipes_cover_the_source_import_lifecycle() {
         assert_success(&evidencectl([
             OsStr::new("source"),
             OsStr::new("import"),
+            OsStr::new("--export"),
             export.as_os_str(),
-            OsStr::new("--project"),
             project.as_os_str(),
         ]));
 
@@ -259,8 +259,8 @@ fn curated_source_recipes_cover_the_source_import_lifecycle() {
             OsStr::new("json"),
             OsStr::new("source"),
             OsStr::new("diff"),
+            OsStr::new("--export"),
             next.as_os_str(),
-            OsStr::new("--project"),
             project.as_os_str(),
         ]);
         assert_success(&diff);
@@ -296,11 +296,11 @@ fn curated_source_recipes_cover_the_source_import_lifecycle() {
         assert_success(&evidencectl([
             OsStr::new("source"),
             OsStr::new("update"),
+            OsStr::new("--export"),
             next.as_os_str(),
-            OsStr::new("--project"),
-            project.as_os_str(),
             OsStr::new("--resolutions"),
             resolutions.as_os_str(),
+            project.as_os_str(),
         ]));
         assert_eq!(
             fs::read_to_string(&function).expect("retained customization"),
@@ -320,8 +320,8 @@ fn curated_source_recipes_cover_the_source_import_lifecycle() {
         let refused = evidencectl([
             OsStr::new("source"),
             OsStr::new("update"),
+            OsStr::new("--export"),
             export.as_os_str(),
-            OsStr::new("--project"),
             project.as_os_str(),
         ]);
         assert!(!refused.status.success());
@@ -355,8 +355,8 @@ fn curated_source_recipes_refuse_checksum_tampering_without_project_changes() {
         let output = evidencectl([
             OsStr::new("source"),
             OsStr::new("import"),
+            OsStr::new("--export"),
             export.as_os_str(),
-            OsStr::new("--project"),
             project.as_os_str(),
         ]);
         assert!(!output.status.success());
@@ -435,8 +435,8 @@ fn source_review_commands_use_local_target(recording: bool) {
             assert_success(&evidencectl([
                 OsStr::new("source"),
                 OsStr::new("import"),
+                OsStr::new("--export"),
                 recipe.as_os_str(),
-                OsStr::new("--project"),
                 project.as_os_str(),
             ]));
             let definition =
@@ -475,12 +475,11 @@ esac
             };
             let mut command = Command::new(env!("CARGO_BIN_EXE_evidencectl"));
             command
-                .args(["source", name])
+                .args(["source", name, "--export"])
                 .arg(&recipe)
-                .arg("--project")
-                .arg(&project)
                 .arg("--target")
                 .arg(&target)
+                .arg(&project)
                 .env("EVIDENCE_BIN", &evidence)
                 .env("EVIDENCE_RECORDED_CALLS", &log)
                 .env_remove("REGISTRY_STACK_POSTURE");
@@ -545,6 +544,126 @@ fn curated_source_recipes_import_check_and_run_the_existing_evaluator() {
     );
 }
 
+#[test]
+fn source_commands_take_one_export_per_flag_with_trailing_project_and_require_export() {
+    let workspace = tempfile::tempdir().expect("temporary recipe workspace");
+    let first = recipe_root(RECIPES[0].0);
+    let second = recipe_root(RECIPES[1].0);
+    let project = workspace.path().join("project");
+    copy_tree(&first.join("fixture-validation"), &project);
+    let other = tempfile::tempdir().expect("unrelated working directory");
+    let state = project.join(".evidence/source-imports/state.json");
+
+    for subcommand in ["diff", "import", "update"] {
+        for (case, arguments) in [
+            (
+                "missing-export",
+                vec![OsStr::new("source"), OsStr::new(subcommand)],
+            ),
+            (
+                "project-without-export",
+                vec![
+                    OsStr::new("source"),
+                    OsStr::new(subcommand),
+                    project.as_os_str(),
+                ],
+            ),
+            (
+                "two-dirs-after-one-export",
+                vec![
+                    OsStr::new("source"),
+                    OsStr::new(subcommand),
+                    OsStr::new("--export"),
+                    first.as_os_str(),
+                    second.as_os_str(),
+                    project.as_os_str(),
+                ],
+            ),
+        ] {
+            let output = evidencectl_in(Some(other.path()), &arguments);
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{subcommand} ({case}): expected usage exit 2"
+            );
+            assert!(
+                output.stdout.is_empty(),
+                "{subcommand} ({case}): human usage refusal wrote to stdout"
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.starts_with("error[evidencectl.usage]"),
+                "{subcommand} ({case}): expected standard usage refusal on stderr"
+            );
+            assert!(
+                !state.exists(),
+                "{subcommand} ({case}): refused invocation wrote import state"
+            );
+        }
+    }
+
+    for subcommand in ["diff", "import", "update"] {
+        let output = evidencectl_in(
+            Some(other.path()),
+            &[
+                OsStr::new("--format"),
+                OsStr::new("json"),
+                OsStr::new("source"),
+                OsStr::new(subcommand),
+                OsStr::new("--export"),
+                first.as_os_str(),
+                OsStr::new("--export"),
+                second.as_os_str(),
+                project.as_os_str(),
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{subcommand}: repeated --export with trailing project failed (exit {:?})",
+            output.status.code()
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{subcommand}: --format json wrote to stderr"
+        );
+        let report: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{subcommand}: source JSON report failed to parse"));
+        assert!(
+            report["ok"] == json!(true),
+            "{subcommand}: expected ok true in JSON report"
+        );
+        assert!(
+            report["command"] == json!(format!("source {subcommand}")),
+            "{subcommand}: unexpected command in JSON report"
+        );
+        assert!(
+            report["sources"] == json!(["dhis2-tracker", "opencrvs-event-search"]),
+            "{subcommand}: expected both repeated --export sources"
+        );
+        match subcommand {
+            "diff" => assert!(!state.exists(), "diff must not write import state"),
+            "import" => {
+                assert!(state.is_file(), "import must write import state");
+                for (_, source_id) in RECIPES {
+                    assert!(
+                        project
+                            .join("adapter-packs")
+                            .join(source_id)
+                            .join("pack.yaml")
+                            .is_file(),
+                        "import must install both exported packs into the trailing project"
+                    );
+                }
+            }
+            "update" => assert!(
+                report["noOp"] == json!(true),
+                "unchanged repeated --export update must be a no-op"
+            ),
+            _ => unreachable!(),
+        }
+    }
+}
+
 fn source_recipe_catalog() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/source-recipes")
 }
@@ -554,10 +673,15 @@ fn recipe_root(recipe: &str) -> PathBuf {
 }
 
 fn evidencectl<const N: usize>(arguments: [&OsStr; N]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_evidencectl"))
-        .args(arguments)
-        .output()
-        .expect("run evidencectl")
+    evidencectl_in(None, &arguments)
+}
+
+fn evidencectl_in(current_dir: Option<&Path>, arguments: &[&OsStr]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_evidencectl"));
+    if let Some(directory) = current_dir {
+        command.current_dir(directory);
+    }
+    command.args(arguments).output().expect("run evidencectl")
 }
 
 fn assert_success(output: &Output) {

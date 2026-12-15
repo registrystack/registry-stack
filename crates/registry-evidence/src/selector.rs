@@ -1943,4 +1943,236 @@ mod tests {
             ))
         );
     }
+
+    #[test]
+    fn selector_aggregate_preflight_agrees_with_the_runtime() {
+        fn set_read_only(path: &std::path::Path) {
+            use std::os::unix::fs::PermissionsExt as _;
+            let metadata = std::fs::symlink_metadata(path).expect("tree metadata");
+            if metadata.is_dir() {
+                for entry in std::fs::read_dir(path).expect("read tree") {
+                    set_read_only(&entry.expect("tree entry").path());
+                }
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555))
+                    .expect("set directory read-only");
+            } else if metadata.is_file() {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444))
+                    .expect("set file read-only");
+            }
+        }
+        fn set_writable(path: &std::path::Path) {
+            use std::os::unix::fs::PermissionsExt as _;
+            if let Ok(metadata) = std::fs::symlink_metadata(path) {
+                if metadata.is_dir() {
+                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+                    if let Ok(entries) = std::fs::read_dir(path) {
+                        for entry in entries.flatten() {
+                            set_writable(&entry.path());
+                        }
+                    }
+                } else if metadata.is_file() {
+                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+                }
+            }
+        }
+        struct RestoreWritable(std::path::PathBuf);
+        impl Drop for RestoreWritable {
+            fn drop(&mut self) {
+                set_writable(&self.0);
+            }
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir for parity bundle");
+        let _restore = RestoreWritable(temp.path().to_path_buf());
+        crate::bundle::tests::copy_acceptance_bundle("all-definitions", temp.path());
+        set_read_only(temp.path());
+        let bundle = Bundle::load(temp.path()).expect("parity bundle loads");
+
+        let to_client_values = |values: &std::collections::BTreeMap<String, SelectorValue>| {
+            values
+                .iter()
+                .map(|(k, v)| {
+                    let mapped = match v {
+                        SelectorValue::String(s) => {
+                            registry_evidence_client::SelectorValue::String(s.clone())
+                        }
+                        SelectorValue::Integer(i) => {
+                            registry_evidence_client::SelectorValue::Integer(*i)
+                        }
+                        SelectorValue::Boolean(b) => {
+                            registry_evidence_client::SelectorValue::Boolean(*b)
+                        }
+                    };
+                    (k.clone(), mapped)
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+
+        // Case 1: two string fields each allowed up to 8192 under an 8192 ceiling.
+        let two_field_profile: SelectorProfile = serde_json::from_value(serde_json::json!({
+            "maximumAggregateBytes": 8192,
+            "fields": {
+                "first": {"type": "string", "minimumBytes": 1, "maximumBytes": 8192},
+                "second": {"type": "string", "minimumBytes": 1, "maximumBytes": 8192}
+            }
+        }))
+        .expect("two-field profile parses");
+        let two_field_client: registry_evidence_client::DefinitionSelector =
+            serde_json::from_value(serde_json::json!({
+                "profile": "two-field-v1",
+                "valueOrigin": "request",
+                "maximumAggregateBytes": 8192,
+                "fields": [
+                    {"type": "string", "name": "first", "minimumBytes": 1, "maximumBytes": 8192},
+                    {"type": "string", "name": "second", "minimumBytes": 1, "maximumBytes": 8192}
+                ]
+            }))
+            .expect("two-field client selector parses");
+
+        for (label, first, second, expected) in [
+            (
+                "5000 + 5000 refused",
+                "a".repeat(5_000),
+                "b".repeat(5_000),
+                false,
+            ),
+            (
+                "4096 + 4096 accepted",
+                "a".repeat(4_096),
+                "b".repeat(4_096),
+                true,
+            ),
+            (
+                "4096 + 4097 refused",
+                "a".repeat(4_096),
+                "b".repeat(4_097),
+                false,
+            ),
+            (
+                "utf8 4096 + 4096 accepted",
+                "\u{00e9}".repeat(2_048),
+                "\u{00e9}".repeat(2_048),
+                true,
+            ),
+            (
+                "utf8 4096 + 4097 refused",
+                "\u{00e9}".repeat(2_048),
+                format!("{}x", "\u{00e9}".repeat(2_048)),
+                false,
+            ),
+        ] {
+            let runtime_values = std::collections::BTreeMap::from([
+                ("first".to_owned(), SelectorValue::String(first)),
+                ("second".to_owned(), SelectorValue::String(second)),
+            ]);
+            let client_values = to_client_values(&runtime_values);
+            let runtime_ok = validate_values(&bundle, &two_field_profile, &runtime_values).is_ok();
+            let client_ok = two_field_client.accepts_request_values(&client_values);
+            assert_eq!(runtime_ok, expected, "runtime mismatch on {label}");
+            assert_eq!(
+                client_ok, runtime_ok,
+                "preflight/runtime parity mismatch on {label}"
+            );
+        }
+
+        // Case 2: all six scalar types combined at exact ceiling and ceiling - 1.
+        // -1234 (5) + true (1) + uuid (36) + date (10) + controlled-code "RR-A" (4) + string "a\u{00e9}\u{1f600}" (7) = 63 bytes
+        let mixed_pair = |ceiling: u64| {
+            let profile: SelectorProfile = serde_json::from_value(serde_json::json!({
+                "maximumAggregateBytes": ceiling,
+                "fields": {
+                    "signed_count": {"type": "integer", "minimum": -10000, "maximum": 10000},
+                    "confirmed": {"type": "boolean"},
+                    "subject_uuid": {"type": "uuid"},
+                    "recorded_on": {"type": "date"},
+                    "registry_region": {
+                        "type": "controlled-code",
+                        "codelist": "codelists/professional-registry-regions.yaml",
+                        "codelistVersion": "1",
+                        "maximumBytes": 16
+                    },
+                    "label": {"type": "string", "minimumBytes": 1, "maximumBytes": 32}
+                }
+            }))
+            .expect("mixed profile parses");
+            let client: registry_evidence_client::DefinitionSelector =
+                serde_json::from_value(serde_json::json!({
+                    "profile": "mixed-v1",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": ceiling,
+                    "fields": [
+                        {"type": "integer", "name": "signed_count", "minimum": -10000, "maximum": 10000},
+                        {"type": "boolean", "name": "confirmed"},
+                        {"type": "uuid", "name": "subject_uuid"},
+                        {"type": "date", "name": "recorded_on"},
+                        {"type": "controlled-code", "name": "registry_region", "scheme": "urn:example:fixture:codelist:registry-regions", "version": "1", "maximumBytes": 16},
+                        {"type": "string", "name": "label", "minimumBytes": 1, "maximumBytes": 32}
+                    ]
+                }))
+                .expect("mixed client selector parses");
+            (profile, client)
+        };
+
+        let base_mixed = std::collections::BTreeMap::from([
+            ("signed_count".to_owned(), SelectorValue::Integer(-1234)),
+            ("confirmed".to_owned(), SelectorValue::Boolean(true)),
+            (
+                "subject_uuid".to_owned(),
+                SelectorValue::String("12345678-1234-1234-1234-123456789abc".to_owned()),
+            ),
+            (
+                "recorded_on".to_owned(),
+                SelectorValue::String("2026-09-30".to_owned()),
+            ),
+            (
+                "registry_region".to_owned(),
+                SelectorValue::String("RR-A".to_owned()),
+            ),
+            (
+                "label".to_owned(),
+                SelectorValue::String("a\u{00e9}\u{1f600}".to_owned()),
+            ),
+        ]);
+
+        let mut positive_int = base_mixed.clone();
+        positive_int.insert("signed_count".to_owned(), SelectorValue::Integer(1234));
+
+        let mut zero_and_false = base_mixed.clone();
+        zero_and_false.insert("signed_count".to_owned(), SelectorValue::Integer(0));
+        zero_and_false.insert("confirmed".to_owned(), SelectorValue::Boolean(false));
+
+        for (label, ceiling, values, expected) in [
+            ("all six types exact ceiling 63", 63, &base_mixed, true),
+            ("all six types over ceiling 62", 62, &base_mixed, false),
+            (
+                "positive integer saves minus byte at 62",
+                62,
+                &positive_int,
+                true,
+            ),
+            ("positive integer over ceiling 61", 61, &positive_int, false),
+            (
+                "zero integer and false boolean exact 59",
+                59,
+                &zero_and_false,
+                true,
+            ),
+            (
+                "zero integer and false boolean over 58",
+                58,
+                &zero_and_false,
+                false,
+            ),
+        ] {
+            let (profile, client) = mixed_pair(ceiling);
+            let client_values = to_client_values(values);
+            let runtime_ok = validate_values(&bundle, &profile, values).is_ok();
+            let client_ok = client.accepts_request_values(&client_values);
+            assert_eq!(runtime_ok, expected, "runtime mismatch on {label}");
+            assert_eq!(
+                client_ok, runtime_ok,
+                "preflight/runtime parity mismatch on {label}"
+            );
+        }
+    }
 }

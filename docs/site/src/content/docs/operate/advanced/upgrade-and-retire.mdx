@@ -978,8 +978,8 @@ Rerun Casework JSON report producers with the matching tools and update their co
 including `rstack dev facts`. See [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
 
 Keep the Coordinator's sealed packages, operation IDs, and retained run snapshots. After the
-applicable Review drain, run `coordinatorctl check --project DIR` and `coordinatorctl test --project DIR`
-on the edited sources. Build a successor with `coordinatorctl package --project DIR --output NEW_DIR`,
+applicable Review drain, run `coordinatorctl check DIR` and `coordinatorctl test DIR`
+on the edited sources. Build a successor with `coordinatorctl package DIR --output NEW_DIR`,
 update the runtime pin, then plan and apply. See [Deploy Registry Coordinator](../../coordinator/).
 
 ### Evidence and Discovery

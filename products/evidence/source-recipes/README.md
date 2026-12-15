@@ -20,9 +20,9 @@ provider deployment before relying on it.
 Import and maintain a recipe with the normal local lifecycle:
 
 ```sh
-evidencectl source import ./dhis2-tracker --project ./evidence
-evidencectl source diff ./dhis2-tracker-next --project ./evidence
-evidencectl source update ./dhis2-tracker-next --project ./evidence
+evidencectl source import --export ./dhis2-tracker ./evidence
+evidencectl source diff --export ./dhis2-tracker-next ./evidence
+evidencectl source update --export ./dhis2-tracker-next ./evidence
 evidencectl source detach dhis2-tracker ./evidence
 ```
 

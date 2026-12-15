@@ -141,6 +141,28 @@ test('next, holdings, own decisions and supervision read their own routes', asyn
   ])
 })
 
+for (const state of ['open', 'held', 'decided'] as const) {
+  test(`supervision forwards the ${state} filter across an empty partial page`, async () => {
+    const filter = { queue: open.queue, requestId: open.requestId }
+    const partial = { items: [], nextCursor: 'opaque+/=cursor', status: 'budget-exhausted' }
+    const row = { taskId, requestId: open.requestId, queue: open.queue, revision: 4, state }
+    const complete = { items: [row], nextCursor: null, status: 'complete' }
+    const { commands, seen } = server({
+      'GET /v1/review-tasks/supervision': [json(partial), json(complete)],
+    })
+
+    const first = await commands.supervision({ ...filter, state })
+    assert.deepEqual(first, partial)
+    const second = await commands.supervision({ ...filter, state, cursor: first.nextCursor! })
+    assert.deepEqual(second, complete)
+    assert.deepEqual(seen.map(request => request.query), [
+      { ...filter, state },
+      { ...filter, state, cursor: partial.nextCursor },
+    ])
+    noCredentials(seen)
+  })
+}
+
 test('next sends no sort, page size or cursor, which the register ignores', async () => {
   const { commands, seen } = server({ 'GET /v1/review-tasks/next': json(open) })
   // @ts-expect-error next takes no sort

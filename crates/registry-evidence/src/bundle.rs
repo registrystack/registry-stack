@@ -1206,6 +1206,45 @@ impl Bundle {
             .map_err(crate::authority::AuthorityError::SourceRouteInputs)
     }
 
+    /// Validate one already-read activation against this captured package and
+    /// target using the startup binding checks, returning the snapshot,
+    /// effective configuration, and effective grant digest.
+    fn resolve_target_authority_activation(
+        &self,
+        target: &str,
+        active: crate::authority::AuthorityActivation,
+    ) -> Result<(crate::authority::AuthoritySnapshot, EvidenceConfig, String), BundleError> {
+        let snapshot =
+            crate::authority::bind_activation(active, target, &self.config, self.package_digest())
+                .map_err(|_| {
+                    invalid_artifact(
+                "target authority is unavailable, out of ceiling, or activated for another package",
+            )
+                })?;
+        let digest = snapshot
+            .effective_grant_digest(&self.config)
+            .map_err(|_| invalid_artifact("effective target authority does not canonicalize"))?;
+        let mut effective = self.config.clone();
+        snapshot.apply_to(&mut effective);
+        effective.validate().map_err(|_| {
+            invalid_artifact("effective target authority violates the package contract")
+        })?;
+        validate_source_authority_paths(&effective, &self.source_packs)?;
+        Ok((snapshot, effective, digest))
+    }
+
+    /// Whether an already-read committed activation satisfies the startup
+    /// binding checks for this captured package and target.
+    #[must_use]
+    pub fn activation_binds_package(
+        &self,
+        target: &str,
+        active: &crate::authority::AuthorityActivation,
+    ) -> bool {
+        self.resolve_target_authority_activation(target, active.clone())
+            .is_ok()
+    }
+
     /// Bind exactly one activated target authority before initialization.
     /// The snapshot is immutable for the process lifetime and has its own
     /// revision, separate from the package and definition identities.
@@ -1221,26 +1260,16 @@ impl Bundle {
             }
             return Ok(());
         };
-        let snapshot = crate::authority::load(
-            &binding.root,
-            &binding.target,
-            &self.config,
-            self.package_digest(),
-        )
-        .map_err(|_| {
-            invalid_artifact(
-                "target authority is unavailable, out of ceiling, or activated for another package",
-            )
-        })?;
-        let digest = snapshot
-            .effective_grant_digest(&self.config)
-            .map_err(|_| invalid_artifact("effective target authority does not canonicalize"))?;
-        let mut effective = self.config.clone();
-        snapshot.apply_to(&mut effective);
-        effective.validate().map_err(|_| {
-            invalid_artifact("effective target authority violates the package contract")
-        })?;
-        validate_source_authority_paths(&effective, &self.source_packs)?;
+        let active = crate::authority::history(&binding.root)
+            .ok()
+            .and_then(|mut activations| activations.pop())
+            .ok_or_else(|| {
+                invalid_artifact(
+                    "target authority is unavailable, out of ceiling, or activated for another package",
+                )
+            })?;
+        let (snapshot, effective, digest) =
+            self.resolve_target_authority_activation(&binding.target, active)?;
         self.config = effective;
         self.effective_grant_digest = Some(digest);
         self.authority_snapshot = Some(snapshot);

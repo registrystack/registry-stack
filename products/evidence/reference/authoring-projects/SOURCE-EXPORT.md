@@ -94,15 +94,16 @@ definition revision computation.
 ## Compare and accept
 
 ```sh
-evidencectl source import ./exports/registry-status --project ./evidence
-evidencectl source diff ./exports/registry-status-next --project ./evidence
-evidencectl source update ./exports/registry-status-next --project ./evidence
+evidencectl source import --export ./exports/registry-status ./evidence
+evidencectl source diff --export ./exports/registry-status-next ./evidence
+evidencectl source update --export ./exports/registry-status-next ./evidence
 ```
 
-Pass several export directories together when changing a shared artifact. The
-complete candidate set must agree with every installed owner of that artifact.
-Passing only one of two owners with changed shared bytes reports both owners
-and refuses application until their definitions agree.
+Repeat `--export` once per directory to pass several export directories
+together when changing a shared artifact. The complete candidate set must agree
+with every installed owner of that artifact. Passing only one of two owners
+with changed shared bytes reports both owners and refuses application until
+their definitions agree.
 
 Comparison uses three separate inputs for each normalized artifact identity:
 
@@ -167,10 +168,10 @@ A file written with `formatVersion` is refused with `config.removed-key`:
 ```
 
 ```sh
-evidencectl source diff ./exports/registry-status-next --project ./evidence \
-  --resolutions ./source-resolutions.json
-evidencectl source update ./exports/registry-status-next --project ./evidence \
-  --resolutions ./source-resolutions.json
+evidencectl source diff --export ./exports/registry-status-next \
+  --resolutions ./source-resolutions.json ./evidence
+evidencectl source update --export ./exports/registry-status-next \
+  --resolutions ./source-resolutions.json ./evidence
 ```
 
 `keep` retains the current authored bytes or deliberate absence. `adopt` accepts

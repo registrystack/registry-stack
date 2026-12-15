@@ -615,8 +615,9 @@ pub fn write_into_project(project: &Path, files: &[DraftFile]) -> Result<Vec<Pat
 /// Write one complete editable source draft into an authoring project.
 ///
 /// The authoring project owns this layout. The deployment-shaped print-only
-/// draft remains available without `--project`, but local `dev` consumes this
-/// source directory directly after its explicit review fields are completed.
+/// draft remains available without a positional `PROJECT`, but local `dev`
+/// consumes this source directory directly after its explicit review fields are
+/// completed.
 pub fn write_into_authoring_project(
     project: &Path,
     artifacts: &DraftArtifacts,

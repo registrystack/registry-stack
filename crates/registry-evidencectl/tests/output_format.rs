@@ -39,6 +39,7 @@ const HUMAN_ONLY_COMMANDS: &[(&str, &[&str])] = &[
         &[
             "request",
             "prepare",
+            "--definition",
             "question",
             "--name",
             "request",
@@ -93,11 +94,17 @@ const HUMAN_ONLY_COMMANDS: &[(&str, &[&str])] = &[
     ),
 ];
 
+const TARGET_NEW_SETTINGS: &[&str] = &["target", "new", "target", "--settings", "settings.yaml"];
+
 #[test]
 fn global_json_refuses_every_legacy_human_renderer_before_dispatch() {
     for (command, arguments) in HUMAN_ONLY_COMMANDS {
         assert_json_format_refusal(&[&["--format", "json"], *arguments].concat(), command);
     }
+    assert_json_format_refusal(
+        &[&["--format", "json"], TARGET_NEW_SETTINGS].concat(),
+        "target new",
+    );
 }
 
 #[test]
@@ -106,6 +113,14 @@ fn a_json_format_after_a_human_only_command_is_the_same_refusal() {
         assert_json_format_refusal(&[*arguments, &["--format", "json"]].concat(), command);
         assert_json_format_refusal(&[*arguments, &["--format=json"]].concat(), command);
     }
+    assert_json_format_refusal(
+        &[TARGET_NEW_SETTINGS, &["--format", "json"]].concat(),
+        "target new",
+    );
+    assert_json_format_refusal(
+        &[TARGET_NEW_SETTINGS, &["--format=json"]].concat(),
+        "target new",
+    );
 }
 
 /// A human-only command's help advertises only the output it renders.
@@ -221,9 +236,8 @@ fn source_comparison_failures_emit_exactly_one_json_document() {
         let export = malformed_source_export(directory.path());
 
         let output = Command::new(env!("CARGO_BIN_EXE_evidencectl"))
-            .args(["--format", "json", "source", command])
+            .args(["--format", "json", "source", command, "--export"])
             .arg(&export)
-            .arg("--project")
             .arg(&project)
             .output()
             .expect("run evidencectl source comparison");
@@ -304,7 +318,6 @@ fn legacy_json_flags_fail_with_one_json_document() {
     let cases: &[&[&str]] = &[
         &["target", "explain", "missing", "--json"],
         &["fixtures", "run", "missing", "--json"],
-        &["doctor", "--project", "missing", "--json"],
     ];
     let directory = tempfile::tempdir().expect("temporary working directory");
     for arguments in cases {
@@ -335,7 +348,6 @@ fn legacy_json_flags_render_usage_errors_as_json() {
     let cases: &[&[&str]] = &[
         &["target", "explain", "--json", "--bogus"],
         &["fixtures", "run", "--json", "--bogus"],
-        &["doctor", "--json", "--bogus"],
     ];
     let directory = tempfile::tempdir().expect("temporary working directory");
     for arguments in cases {
@@ -363,6 +375,74 @@ fn legacy_json_flags_render_usage_errors_as_json() {
         .expect("run evidencectl");
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty(), "check has no legacy --json flag");
+}
+
+#[test]
+fn retired_doctor_json_flag_is_refused_and_does_not_enable_json_output() {
+    const CANARY: &str = "doctor-json-canary";
+    let runtime = "/nonexistent/doctor-json-canary/runtime.yaml";
+    let project = "doctor-json-canary-project";
+    let directory = tempfile::tempdir().expect("temporary working directory");
+    let run = |arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_evidencectl"))
+            .args(arguments)
+            .current_dir(directory.path())
+            .output()
+            .expect("run evidencectl")
+    };
+
+    for (case, arguments) in [
+        (
+            "with-runtime-config",
+            &["doctor", "--runtime-config", runtime, "--json"][..],
+        ),
+        ("parse-error", &["doctor", "--json", "--bogus"][..]),
+        (
+            "legacy-project-and-json",
+            &["doctor", "--project", project, "--json"][..],
+        ),
+    ] {
+        let human = run(arguments);
+        assert_eq!(human.status.code(), Some(2), "{case} (human): exit 2");
+        assert!(
+            human.stdout.is_empty(),
+            "{case} (human): retired doctor --json must not write JSON to stdout"
+        );
+        let stderr = String::from_utf8_lossy(&human.stderr);
+        assert!(
+            stderr.starts_with("error[evidencectl.usage]") && !stderr.contains(CANARY),
+            "{case} (human): unexpected or leaky usage refusal"
+        );
+
+        let json = run(&[&["--format", "json"], arguments].concat());
+        assert_eq!(json.status.code(), Some(2), "{case} (json): exit 2");
+        assert!(
+            json.stderr.is_empty(),
+            "{case} (json): stderr must be empty"
+        );
+        let stdout = String::from_utf8_lossy(&json.stdout);
+        assert!(
+            !stdout.contains(CANARY),
+            "{case} (json): usage refusal echoed input value"
+        );
+        let report: Value = serde_json::from_slice(&json.stdout)
+            .unwrap_or_else(|_| panic!("{case} (json): invalid JSON usage report"));
+        assert_eq!(
+            (
+                report["ok"].as_bool(),
+                report["command"].as_str(),
+                report["status"].as_str(),
+                report["diagnostics"][0]["code"].as_str(),
+            ),
+            (
+                Some(false),
+                Some("usage"),
+                Some("usage-error"),
+                Some("evidencectl.usage"),
+            ),
+            "{case} (json): unexpected usage envelope"
+        );
+    }
 }
 
 #[test]

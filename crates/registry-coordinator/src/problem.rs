@@ -587,6 +587,7 @@ mod tests {
         "scenario.reply",
         "schema-version",
         "service-invalid",
+        "service-refused",
         "service-required",
         "service-unavailable",
         "signal-unavailable",

@@ -10,7 +10,7 @@ use std::process::Command;
 
 /// The complete top-level subcommand set. Adding a command means adding it
 /// here; the point of the list is that an omission fails rather than passes.
-const TOP_LEVEL_COMMANDS: [&str; 21] = [
+const TOP_LEVEL_COMMANDS: [&str; 22] = [
     "client",
     "access",
     "keygen",
@@ -22,6 +22,7 @@ const TOP_LEVEL_COMMANDS: [&str; 21] = [
     "types",
     "test",
     "doctor",
+    "status",
     "target",
     "package",
     "fixtures",
@@ -166,6 +167,59 @@ fn standard_check_option_is_clear_in_help() {
 }
 
 #[test]
+fn status_help_documents_required_flags_and_read_only_boundary() {
+    let help = evidencectl(&["status", "--help"]);
+    let normalized = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for expected in ["--runtime-config <FILE>", "--posture", "/ready"] {
+        assert!(normalized.contains(expected), "{help}");
+    }
+    assert!(
+        normalized.to_ascii_lowercase().contains("next start"),
+        "{help}"
+    );
+
+    let command = registry_evidencectl::command();
+    let status = command
+        .find_subcommand("status")
+        .expect("status subcommand");
+    let public_args: Vec<_> = status
+        .get_arguments()
+        .filter(|arg| !arg.is_hide_set() && arg.get_id() != "help" && arg.get_id() != "version")
+        .collect();
+    let runtime_config = public_args
+        .iter()
+        .copied()
+        .find(|arg| arg.get_long() == Some("runtime-config"))
+        .expect("public --runtime-config");
+    assert!(
+        runtime_config.is_required_set(),
+        "--runtime-config must be required"
+    );
+    assert!(
+        runtime_config
+            .get_value_names()
+            .is_some_and(|names| names.len() == 1 && names[0].as_str() == "FILE"),
+        "--runtime-config must advertise FILE"
+    );
+    let posture = public_args
+        .iter()
+        .copied()
+        .find(|arg| arg.get_long() == Some("posture"))
+        .expect("public --posture");
+    assert!(!posture.is_required_set(), "--posture must be optional");
+    assert!(
+        public_args.iter().all(|arg| {
+            arg.get_index().is_none()
+                && matches!(
+                    arg.get_long(),
+                    Some("runtime-config" | "posture" | "format")
+                )
+        }),
+        "read-only status must expose no other public flags or positionals"
+    );
+}
+
+#[test]
 fn progressive_request_preparation_accepts_no_caller_supplied_selector() {
     registry_evidencectl::command()
         .try_get_matches_from([
@@ -305,21 +359,38 @@ fn check_file_validates_posture_declaration_up_front() {
 }
 
 #[test]
-fn doctor_without_runtime_config_validates_posture_declaration_up_front() {
+fn doctor_validates_posture_declaration_up_front() {
+    let runtime = "/nonexistent/runtime.yaml";
     assert_posture_usage_error(
-        &["--format", "json", "doctor", "--posture", "bogus"],
+        &[
+            "--format",
+            "json",
+            "doctor",
+            "--runtime-config",
+            runtime,
+            "--posture",
+            "bogus",
+        ],
         None,
         "platform.posture.invalid-value",
         None,
     );
     assert_posture_usage_error(
-        &["--format", "json", "doctor"],
+        &["--format", "json", "doctor", "--runtime-config", runtime],
         Some("bogus"),
         "platform.posture.invalid-value",
         None,
     );
     assert_posture_usage_error(
-        &["--format", "json", "doctor", "--posture", "development"],
+        &[
+            "--format",
+            "json",
+            "doctor",
+            "--runtime-config",
+            runtime,
+            "--posture",
+            "development",
+        ],
         Some("production"),
         "platform.posture.conflict",
         None,

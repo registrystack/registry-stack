@@ -54,13 +54,7 @@ fn cli(arguments: &[&str]) -> std::process::Output {
 }
 
 fn check(root: &Path) -> (i32, Value) {
-    let output = cli(&[
-        "--format",
-        "json",
-        "check",
-        "--project",
-        root.to_str().unwrap(),
-    ]);
+    let output = cli(&["--format", "json", "check", root.to_str().unwrap()]);
     let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
         panic!(
             "a JSON check report: {}",
@@ -100,7 +94,7 @@ fn a_command_project_checks_and_explains_its_bound_command() {
     assert_eq!(exit, 0, "{report}");
 
     let directory = root.path().to_str().unwrap();
-    let output = cli(&["--format", "json", "explain", "--project", directory]);
+    let output = cli(&["--format", "json", "explain", directory]);
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     // Explanation never names the runtime destination or command path.

@@ -37,7 +37,7 @@ fn write_project(root: &Path, project: &Value, export: &Value, input: Value, rep
 
 fn cli(root: &Path, command: &str) -> (i32, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args(["--format", "json", command, "--project"])
+        .args(["--format", "json", command])
         .arg(root)
         .env_remove("COORDINATOR_TEST_DATABASE_URL")
         .output()
@@ -447,7 +447,7 @@ fn explain_includes_authored_event_triggers_in_json_and_human_output() {
         "event": trigger["event"], "input": trigger["input"]})
     );
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args(["explain", "--project"])
+        .arg("explain")
         .arg(root.path())
         .output()
         .unwrap();
@@ -460,7 +460,7 @@ fn explain_includes_authored_event_triggers_in_json_and_human_output() {
     project["workflow"]["eventTriggers"]["licence-created"]["label"] = json!("A licence is issued");
     fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-        .args(["explain", "--project"])
+        .arg("explain")
         .arg(root.path())
         .output()
         .unwrap();

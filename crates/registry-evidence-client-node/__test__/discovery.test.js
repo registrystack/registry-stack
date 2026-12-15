@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 
-const { EvidenceClient } = require('..');
+const { EvidenceClient, EvidenceClientError } = require('..');
 const { startStubServer } = require('./helpers/stub-server');
 
 // The golden fixture's key set is public verification material only (no
@@ -38,6 +38,7 @@ const DEFINITIONS_DOCUMENT = {
           selector: {
             profile: 'record-lookup-v1',
             valueOrigin: 'request',
+            maximumAggregateBytes: 200,
             fields: [{ type: 'string', name: 'record_reference', minimumBytes: 1, maximumBytes: 200 }],
           },
         },
@@ -92,6 +93,7 @@ const TWO_CHANNEL_DOCUMENT = {
               selector: {
                 profile: 'session-reference-v1',
                 valueOrigin: 'request',
+                maximumAggregateBytes: 128,
                 fields: [{ type: 'string', name: 'session_reference', minimumBytes: 1, maximumBytes: 128 }],
               },
             },
@@ -113,6 +115,7 @@ test('discover reads a valid definitions document from a stub deployment', async
     // The revision a relying party pins is published per definition, so it
     // reaches the caller from the requirement it belongs to.
     assert.equal(document.definitions[0].configurationRevision, `sha256:${'0'.repeat(64)}`);
+    assert.equal(document.definitions[0].subjects[0].selector.maximumAggregateBytes, 200);
     assert.equal(stub.requests.length, 1);
   } finally {
     await stub.close();
@@ -127,11 +130,13 @@ test('discover carries the channel and the alternatives of a two-channel definit
     const [definition] = document.definitions;
     assert.equal(definition.channel, 'source');
     assert.equal(definition.subjects[0].selector.profile, 'record-lookup-v1');
+    assert.equal(definition.subjects[0].selector.maximumAggregateBytes, 200);
     assert.equal(definition.alternatives.length, 1);
     const [alternative] = definition.alternatives;
     assert.equal(alternative.channel, 'holder-presented');
     assert.deepEqual(alternative.responseFormats, ['signed-jws']);
     assert.equal(alternative.subjects[0].selector.profile, 'session-reference-v1');
+    assert.equal(alternative.subjects[0].selector.maximumAggregateBytes, 128);
   } finally {
     await stub.close();
   }
@@ -145,6 +150,35 @@ test('discover omits the channel members of a source-only definition', async () 
     assert.equal('alternatives' in definition, false);
   } finally {
     await stub.close();
+  }
+});
+
+test('discover refuses a definitions document missing maximumAggregateBytes', async (t) => {
+  const missingPrimary = structuredClone(DEFINITIONS_DOCUMENT);
+  delete missingPrimary.definitions[0].subjects[0].selector.maximumAggregateBytes;
+
+  const missingAlternative = structuredClone(TWO_CHANNEL_DOCUMENT);
+  delete missingAlternative.definitions[0].alternatives[0].subjects[0].selector.maximumAggregateBytes;
+
+  for (const [label, document] of [
+    ['primary selector', missingPrimary],
+    ['alternative selector', missingAlternative],
+  ]) {
+    await t.test(label, async () => {
+      const stub = await definitionsStub(document);
+      try {
+        await assert.rejects(clientAgainst(stub).discover(), (error) => {
+          assert.ok(error instanceof EvidenceClientError);
+          assert.equal(error.kind, 'protocol');
+          assert.equal(error.status, 200);
+          assert.equal(error.code, undefined);
+          return true;
+        });
+        assert.equal(stub.requests.length, 1);
+      } finally {
+        await stub.close();
+      }
+    });
   }
 });
 

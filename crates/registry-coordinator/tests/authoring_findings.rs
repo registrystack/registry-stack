@@ -94,8 +94,8 @@ fn cli(arguments: &[&str]) -> std::process::Output {
 fn refused(root: &Path) -> (Value, Value) {
     let directory = root.to_str().unwrap();
     let mut reports = [
-        cli(&["--format", "json", "check", "--project", directory]),
-        cli(&["--format", "json", "test", "--project", directory]),
+        cli(&["--format", "json", "check", directory]),
+        cli(&["--format", "json", "test", directory]),
     ]
     .into_iter()
     .map(|output| {
@@ -125,10 +125,10 @@ fn replaced(text: &str, replacements: &[(&str, &str)]) -> String {
 fn printed(root: &Path) -> String {
     let directory = root.to_str().unwrap();
     [
-        ["--format", "json", "check", "--project", directory].as_slice(),
-        &["--format", "json", "test", "--project", directory],
-        &["check", "--project", directory],
-        &["test", "--project", directory],
+        ["--format", "json", "check", directory].as_slice(),
+        &["--format", "json", "test", directory],
+        &["check", directory],
+        &["test", directory],
     ]
     .into_iter()
     .map(|arguments| {
@@ -329,7 +329,7 @@ fn a_failing_expectation_names_the_case_and_the_expected_and_observed_state() {
         })
     );
 
-    let text = cli(&["test", "--project", root.to_str().unwrap()]);
+    let text = cli(&["test", root.to_str().unwrap()]);
     assert_eq!(text.status.code(), Some(1));
     let stdout = String::from_utf8(text.stdout).unwrap();
     assert!(
@@ -530,7 +530,7 @@ fn a_case_lists_at_most_twenty_differences_and_counts_the_rest() {
         "scenario case notice-accepted-after-virtual-wait: and 5 more differences"
     );
     assert_eq!(test["failed"], 1);
-    let text = cli(&["test", "--project", root.to_str().unwrap()]);
+    let text = cli(&["test", root.to_str().unwrap()]);
     let stderr = String::from_utf8(text.stderr).unwrap();
     assert!(stderr.contains("and 5 more differences"), "{stderr}");
     assert!(stderr.contains("/expect/output/e19"), "{stderr}");
@@ -599,13 +599,7 @@ fn a_passing_test_reports_each_case_and_the_tally() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     project(&root, ("", ""), ("", ""));
-    let json = cli(&[
-        "--format",
-        "json",
-        "test",
-        "--project",
-        root.to_str().unwrap(),
-    ]);
+    let json = cli(&["--format", "json", "test", root.to_str().unwrap()]);
     assert!(json.status.success());
     let report: Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(report["status"], "passed");
@@ -640,7 +634,7 @@ fn a_passing_test_reports_each_case_and_the_tally() {
             "accepted"
         ])
     );
-    let text = cli(&["test", "--project", root.to_str().unwrap()]);
+    let text = cli(&["test", root.to_str().unwrap()]);
     assert!(text.status.success());
     let stdout = String::from_utf8(text.stdout).unwrap();
     assert!(
@@ -665,13 +659,7 @@ fn checked_value(workflow: Value) -> Vec<Value> {
         serde_json::to_string_pretty(&workflow).unwrap(),
     )
     .unwrap();
-    let output = cli(&[
-        "--format",
-        "json",
-        "check",
-        "--project",
-        root.to_str().unwrap(),
-    ]);
+    let output = cli(&["--format", "json", "check", root.to_str().unwrap()]);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{report}");
     report["diagnostics"].as_array().unwrap().clone()

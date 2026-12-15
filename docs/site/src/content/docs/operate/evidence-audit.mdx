@@ -150,17 +150,100 @@ rather than restarting, which can lose queued entries.
     products/evidence/OPERATOR-CONTRACT.md, "Audit destinations, rotation, and retention" and
     "Ship audit to append-only storage". */}
 
+## Check runtime status
+
+Run `evidencectl status` to inspect the verified package digest a runtime file binds and its
+committed target-authority activation history:
+
+```sh
+evidencectl status --runtime-config FILE
+```
+
+`--runtime-config` accepts a relative or absolute path.
+Pass `--posture development` or `--posture production` to declare a posture explicitly.
+When you omit `--posture`, `evidencectl` reads `REGISTRY_STACK_POSTURE` and defaults to
+`production`.
+Pass global `--format json` for a machine-readable report envelope.
+Run `evidencectl status --help` for the full option list.
+
+`evidencectl status` is read-only and offline.
+It delegates to the version-matched `evidence` binary, resolved the same way as `doctor`.
+Unmanaged installations search `EVIDENCE_BIN`, a sibling binary, and `PATH`, while `rstack` uses
+only its selected generation.
+It reads the runtime file under the declared posture and verifies the package at `package.root`
+to report its actual `packageDigest`.
+It never infers `packageDigest` from activation history or from `package.expectedDigest` alone.
+When the runtime file binds `authority`, it reads `authority-state.json` under the store's
+integrity and ownership checks.
+It performs no dependency probe, takes no locks, writes no audit entry, reads no secrets, and
+opens no network connection.
+Successful reports omit paths, identity values, timestamps (`activatedAt`), and authority
+documents.
+
+The reported shape depends on whether the runtime file binds target authority:
+
+- Unbound runtime: `status` exits `0`, reports `packageDigest` and `authority` as `unbound`, and
+  omits `activations` and `activeBindsPackage`.
+- Bound runtime: `status` exits `0`, reports `packageDigest` and `authority` as `bound`, sets
+  `activeBindsPackage`, and lists `activations` oldest first (ascending `sequence`, newest last)
+  with `sequence`, `revision`, `digest`, and `packageDigest`.
+
+When the runtime is bound, `activeBindsPackage` reports whether the newest committed activation
+passes the startup binding check for the verified package and `authority.target`.
+A `false` result still exits `0`.
+In text output, `status` prints a warning that the newest activation is for another package or
+target and the runtime will not start until an authority is activated for this package.
+
+An activation takes effect at the next start of `evidence serve`, because a running process keeps
+the authority snapshot it loaded at startup.
+`evidencectl status` reads on-disk deployment state offline and never contacts a running process.
+Use `GET /ready` to check whether a running process serves traffic.
+`GET /ready` reports readiness and posture without the active package digest or activation history.
+
+| Exit code | Class | Meaning and next step |
+|---|---|---|
+| `0` | `complete` | Runtime and package verified, and if `activeBindsPackage` is `false`, activate an authority for this package and target before starting `evidence serve`. |
+| `1` | `domain-refusal` | Fix the reported `package.expectedDigest` mismatch, posture refusal, invalid runtime file, corrupt state, or unsafe authority store permissions, then rerun `status`. |
+| `2` | `usage-error` | Fix the invalid arguments, unsupported `--format`, invalid `--posture`, or `REGISTRY_STACK_POSTURE` conflict, which `evidencectl` refuses before running `evidence`. |
+| `3` | `operational-failure` | Restore a missing runtime file or `package.root`, activate or repair an unreadable authority store, verify the matching `evidence` binary, or clear delegated run bounds, then rerun `status`. |
+
+If `package.root` is missing, `status` exits `3` and tells you that
+`evidence authority history --runtime-config FILE` still reads committed history.
+When a bound runtime has no active authority or an unreadable store, `status` exits `3` and
+advises activating an authority and rerunning `status`.
+
+{/* Evidence: crates/registry-evidencectl/src/lib.rs, Command::Status;
+    crates/registry-evidencectl/src/status.rs, StatusArgs, StatusReport, StatusActivation,
+    AuthorityState, ACTIVE_MISMATCH_WARNING, StatusOperationalDiagnostic, and render_human;
+    crates/registry-evidencectl/src/evidence_binary.rs, resolve_matching_within and
+    run_bounded_capture;
+    crates/registry-evidence/src/bundle.rs, preflight_runtime_package and
+    activation_binds_package;
+    crates/registry-evidence/src/authority.rs, history() and AuthorityError;
+    crates/registry-evidence/src/server.rs, ready();
+    crates/registry-evidencectl/tests/status.rs,
+    status_renders_unbound_and_bound_authority_shapes_in_json_and_text,
+    status_fails_operationally_on_missing_or_mismatched_evidence_binary,
+    status_never_leaks_paths_child_identity_or_arbitrary_payload_on_success, and
+    status_distinguishes_runtime_domain_refusals_from_operational_failures_and_preserves_guidance;
+    crates/registry-evidencectl/tests/production_handoff.rs, assert_readonly_status. */}
+
 ## Inspect target authority history
 
 `evidence authority history --runtime-config FILE` validates the runtime configuration and
-its posture, then reads the activation records from the configured authority store. You can
-inspect recorded activations even when their packages have been removed. For a new activation,
-`evidence authority activate` checks the pinned package and its posture before opening the audit
-destination or writing authority state.
+its posture, then reads the activation records from the configured authority store.
+Because `evidencectl status` requires the package at `package.root` to verify `packageDigest`,
+use `evidence authority history --runtime-config FILE` (or the unchanged passthrough
+`evidencectl runtime -- authority history --runtime-config FILE`) when you need to inspect
+committed activations after their packages have been removed.
+For a new activation, `evidence authority activate` checks the pinned package and its posture
+before opening the audit destination or writing authority state.
 
 {/* Evidence: crates/registry-evidence/src/main.rs, AuthorityCommand::History;
     crates/registry-evidence/src/bundle.rs, preflight_runtime_package;
-    crates/registry-evidence/tests/cli.rs, authority_activation_requires_development_for_a_local_bundle. */}
+    crates/registry-evidence/tests/cli.rs,
+    authority_history_preserves_exact_text_columns_before_and_after_package_removal and
+    authority_activation_requires_development_for_a_local_bundle. */}
 
 ## Read what an entry establishes
 
