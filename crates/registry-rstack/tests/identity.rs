@@ -1126,6 +1126,62 @@ sessionExchangeClients:
     assert_eq!(run.status.code(), Some(0));
 }
 
+fn check_with_session_runtime(extra_client: &str) -> Output {
+    let workspace = Workspace::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../registry-thunderid-tooling/fixtures/identity/registers");
+    let deployment = fs::read_to_string(fixture.join("deployment.yaml")).unwrap();
+    fs::write(workspace.deployment(), deployment + extra_client).unwrap();
+    for file in ["service.yaml", "keys/farm-office.jwks.json"] {
+        fs::copy(fixture.join(file), workspace.path("deployment").join(file)).unwrap();
+    }
+    workspace.rstack(
+        &[
+            "--format",
+            "json",
+            "identity",
+            "check",
+            workspace.deployment().to_str().unwrap(),
+            "--facts",
+            fixture.join("facts-farmers.yaml").to_str().unwrap(),
+            "--facts",
+            fixture.join("facts-land.yaml").to_str().unwrap(),
+            "--facts",
+            fixture.join("facts-vehicles.yaml").to_str().unwrap(),
+            "--session-runtime-config",
+            fixture.join("session-runtime.yaml").to_str().unwrap(),
+        ],
+        None,
+    )
+}
+
+#[test]
+fn check_with_the_session_runtime_file_accepts_three_registers_and_one_exchange_client() {
+    let run = check_with_session_runtime("");
+    assert_eq!(run.status.code(), Some(0));
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert!(report["diagnostics"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn check_with_the_session_runtime_file_still_refuses_an_unused_exchange_client() {
+    let run = check_with_session_runtime(
+        "
+  - id: orphan-exchange
+    identityProvider: https://other.example/issuer
+    products: [farmers]
+    roles: []
+",
+    );
+    assert_eq!(run.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    let error = &diagnostics[0];
+    assert_eq!(error["code"], "identity.session.exchange-grant-unused");
+    assert_eq!(error["path"], "/sessionExchangeClients/1/id");
+}
+
 #[test]
 fn check_reads_no_secret() {
     let workspace = Workspace::new();
