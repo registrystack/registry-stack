@@ -2974,11 +2974,12 @@ pub(super) fn issuer_url(value: &str) -> bool {
         })
 }
 
-fn validate_mock_connection(
+/// One mock serves every endpoint of the connection with one optional token.
+pub(super) fn validate_mock_connection(
     target: &Value,
     connection: &LocalId,
     field: &str,
-) -> SemanticResult<()> {
+) -> SemanticResult<Option<SecretReference>> {
     let Some(endpoints) = target["connections"][connection.as_str()]["endpoints"]
         .as_object()
         .filter(|endpoints| !endpoints.is_empty())
@@ -2989,7 +2990,8 @@ fn validate_mock_connection(
             "Name a connection with HTTP endpoints in the Evidence project's local-target.yaml.",
         );
     };
-    for endpoint in endpoints.values() {
+    let mut shared_token = None;
+    for (index, endpoint) in endpoints.values().enumerate() {
         if !endpoint["origin"].as_str().is_some_and(source_mock_origin) {
             return Err(SemanticRefusal {
                 code: "rstack.dev.source-mock-target",
@@ -3004,22 +3006,37 @@ fn validate_mock_connection(
             });
         }
         let auth = &endpoint["authentication"];
-        let supported = match auth["type"].as_str() {
-            Some("none") => true,
-            Some("static-authorization") => auth["tokenRef"].as_str().is_some_and(|token| {
-                SecretReference::parse(token)
-                    .is_ok_and(|reference| reference.provider() == SecretProvider::File)
-            }),
-            _ => false,
+        let token = if auth["type"] == "static-authorization" {
+            auth["tokenRef"]
+                .as_str()
+                .and_then(|token| SecretReference::parse(token).ok())
+                .filter(|reference| reference.provider() == SecretProvider::File)
+        } else {
+            None
         };
         require(
-            supported,
+            auth["type"] == "none" || token.is_some(),
             field,
             "A source mock requires static-authorization with a file token or no authentication.",
             "In local-target.yaml use static-authorization with a secret:file/ tokenRef or type none for each endpoint.",
         )?;
+        if index == 0 {
+            shared_token = token;
+        } else if token != shared_token {
+            return Err(SemanticRefusal {
+                code: "rstack.dev.source-mock-authentication",
+                field: field.to_owned(),
+                reason: format!(
+                    "dev.yaml serves a source mock for connection {connection}, but its \
+                     endpoints in local-target.yaml do not share one authentication. Give every \
+                     endpoint of {connection} the same tokenRef, or no authentication, or \
+                     delete {connection} under sourceMocks in dev.yaml."
+                ),
+                remedy: "Set the same tokenRef or type none on every endpoint.".into(),
+            });
+        }
     }
-    Ok(())
+    Ok(shared_token)
 }
 
 fn source_mock_origin(value: &str) -> bool {
@@ -5296,6 +5313,51 @@ journeys: []
         assert!(diagnostic.message.contains("connection other,"));
     }
 
+    // Start needs a loaded plan before it can create a run or launch a child.
+    fn assert_start_refusal(root: &Path, diagnostic: registry_platform_yaml::Diagnostic) {
+        let refusal = load_for_start(root, &AtomicBool::new(false), false)
+            .err()
+            .expect("start must refuse the plan before launching anything")
+            .downcast::<Report>()
+            .unwrap();
+        assert_eq!(refusal.diagnostics(), &[diagnostic]);
+    }
+
+    #[test]
+    fn source_mocks_refuse_endpoints_with_different_authentication() {
+        let project = tempfile::tempdir().unwrap();
+        let root = &canonical(&project);
+        let mut dev = evidence_dev_plan(root);
+        dev["sourceMocks"] = source_mocks();
+        let origin = format!("http://{}:8081", Ipv4Addr::LOCALHOST);
+        let none = json!({"type": "none"});
+        let token = json!({"type": "static-authorization", "tokenRef": "secret:file/source-token"});
+        let other = json!({"type": "static-authorization", "tokenRef": "secret:file/other-token"});
+        let endpoints = |first: &Value, second: &Value| {
+            json!({
+                "first": {"origin": origin, "authentication": first},
+                "second": {"origin": origin, "authentication": second}
+            })
+        };
+        for shared in [&none, &token] {
+            write_mock_target(root, &endpoints(shared, shared));
+            accept_dev_structure(root, &dev);
+        }
+        for (first, second) in [(&none, &token), (&token, &none), (&token, &other)] {
+            write_mock_target(root, &endpoints(first, second));
+            let diagnostic = check_dev_refusal(root, &dev, "/sourceMocks/synthetic-register");
+            assert_eq!(diagnostic.code, "rstack.dev.source-mock-authentication");
+            assert_eq!(
+                diagnostic.message,
+                "dev.yaml serves a source mock for connection synthetic-register, but its \
+                 endpoints in local-target.yaml do not share one authentication. Give every \
+                 endpoint of synthetic-register the same tokenRef, or no authentication, or \
+                 delete synthetic-register under sourceMocks in dev.yaml."
+            );
+            assert_start_refusal(root, diagnostic);
+        }
+    }
+
     #[test]
     fn source_mocks_refuse_a_connection_pointed_away_from_loopback() {
         let project = tempfile::tempdir().unwrap();
@@ -5332,13 +5394,7 @@ journeys: []
                  set the origin back to a loopback address such as http://127.0.0.1:8081."
             );
 
-            // Start needs a loaded plan before it can create a run or launch a child.
-            let refusal = load_for_start(root, &AtomicBool::new(false), false)
-                .err()
-                .expect("start must refuse the plan before launching anything")
-                .downcast::<Report>()
-                .unwrap();
-            assert_eq!(refusal.diagnostics(), &[diagnostic]);
+            assert_start_refusal(root, diagnostic);
         }
     }
 

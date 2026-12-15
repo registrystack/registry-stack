@@ -403,6 +403,12 @@ impl ProductRunner<'_> {
         target["audit"]["path"] = json!(package.with_file_name("evidence-audit.jsonl"));
         let mut mocks = Vec::new();
         for connection in self.input.plan.source_mocks.keys() {
+            let token_file = plan::validate_mock_connection(
+                &target,
+                connection,
+                &format!("/sourceMocks/{connection}"),
+            )?
+            .map(|reference| secrets.join(reference.name()));
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
                 .context("reserve a loopback listener for the source mock")
                 .map_err(operational)?;
@@ -410,17 +416,8 @@ impl ProductRunner<'_> {
             let endpoints = target["connections"][connection.as_str()]["endpoints"]
                 .as_object_mut()
                 .context("missing Evidence source mock endpoints")?;
-            let mut token_file = None;
             for endpoint in endpoints.values_mut() {
                 endpoint["origin"] = json!(origin);
-                let auth = &endpoint["authentication"];
-                if auth["type"] == "static-authorization" {
-                    let name = auth["tokenRef"]
-                        .as_str()
-                        .and_then(|reference| reference.strip_prefix("secret:file/"))
-                        .context("missing Evidence source mock file token reference")?;
-                    token_file = Some(secrets.join(name));
-                }
             }
             mocks.push(ReservedSourceMock {
                 connection: connection.clone(),
@@ -612,15 +609,16 @@ mod tests {
         let target_file = root.join("target.yaml");
         write_private(&target_file, &generated_yaml(&target).unwrap()).unwrap();
 
-        let (missing, mocks) = runner
-            .point_target_at_run(
+        let point_target = || {
+            runner.point_target_at_run(
                 &target_file,
                 (&bind, &format!("{issuer}/jwks")),
                 &root.join("secrets"),
                 &root.join(PACKAGE_DIRECTORY),
                 audience,
             )
-            .unwrap();
+        };
+        let (missing, mocks) = point_target().unwrap();
 
         let actual = read_yaml(&target_file).unwrap();
         let origin = actual["connections"]["synthetic-register"]["endpoints"]["register"]["origin"]
@@ -648,6 +646,18 @@ mod tests {
         );
         // Key generation refuses to overwrite an existing file.
         assert_eq!(missing.len(), 1);
+
+        // The private copy may differ from the target checked before launch.
+        target["connections"]["synthetic-register"]["endpoints"]["lookup"]["authentication"]
+            ["tokenRef"] = json!("secret:file/other-token");
+        write_private(&target_file, &generated_yaml(&target).unwrap()).unwrap();
+        let refusal = point_target()
+            .err()
+            .expect("the mock must not select one of two different tokens");
+        assert!(refusal
+            .to_string()
+            .contains("do not share one authentication"));
+        assert_eq!(read_yaml(&target_file).unwrap(), target);
     }
 
     #[test]
