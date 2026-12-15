@@ -264,7 +264,8 @@ pub fn run(
         },
         declared,
     );
-    let (path, loader) = if matches!(command, PaymentsCommand::Check { .. }) {
+    let checking = matches!(command, PaymentsCommand::Check { .. });
+    let (path, loader) = if checking {
         (
             crate::check::absolute_runtime_path(file),
             loader.require_trusted_ownership(),
@@ -336,6 +337,9 @@ pub fn run(
         }
     }
     let mut checked = check.report_with(KIND, additional);
+    if checking {
+        crate::check::restore_runtime_path(checked.diagnostics_mut(), &absolute, file);
+    }
     checked.extend(Report::new(companion_diagnostics));
     PaymentCheck {
         value,

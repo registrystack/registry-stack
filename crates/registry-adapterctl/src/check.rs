@@ -890,6 +890,25 @@ pub(crate) fn absolute_runtime_path(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Every finding names the file as the loader read it. Report the caller's
+/// spelling for runtime locations, leaving remedies and companion files alone.
+pub(crate) fn restore_runtime_path(diagnostics: &mut [Diagnostic], absolute: &Path, path: &Path) {
+    let named = absolute.to_string_lossy();
+    let rewrite = |file: &mut String| {
+        if Path::new(file) == Path::new(named.as_ref()) {
+            *file = path.display().to_string();
+        }
+    };
+    for diagnostic in diagnostics {
+        if let Some(source) = &mut diagnostic.source {
+            rewrite(&mut source.file);
+        }
+        for related in &mut diagnostic.related {
+            rewrite(&mut related.file);
+        }
+    }
+}
+
 /// Read and decode the operator runtime configuration the way the runtime
 /// reads it: through the shared loader, whose envelope, byte, and path rules
 /// the served runtime also enforces (CFG-CHECK-1). With `substitute`,
@@ -970,23 +989,6 @@ fn check_runtime_file(
         },
     );
     *files += 1;
-    // Every finding names the file as the loader read it; the report names
-    // files the way the caller gave them, so the path is rewritten back.
-    let named = absolute.display().to_string();
-    let rewrite = |diagnostic: &Diagnostic| {
-        let mut diagnostic = diagnostic.clone();
-        if let Some(source) = &mut diagnostic.source {
-            if source.file == named {
-                source.file.clone_from(&shown);
-            }
-        }
-        for related in &mut diagnostic.related {
-            if related.file == named {
-                related.file.clone_from(&shown);
-            }
-        }
-        diagnostic
-    };
     if check.unavailable {
         // The loader's own finding names what refused the read; the command
         // reports it as the environment failure every other unreadable file
@@ -1002,6 +1004,7 @@ fn check_runtime_file(
             source: io::Error::other(reason),
         });
     }
+    let first = report.diagnostics().len();
     if let Some(loaded) = &check.loaded {
         let issuers = &loaded.config.oidc.set;
         let diagnostics = issuers
@@ -1015,12 +1018,13 @@ fn check_runtime_file(
             ))
             .chain(loaded.config.check_call_context_provider(&check));
         for diagnostic in diagnostics {
-            report.push(rewrite(&diagnostic));
+            report.push(diagnostic);
         }
     }
-    for diagnostic in &check.diagnostics {
-        report.push(rewrite(diagnostic));
+    for diagnostic in check.diagnostics.drain(..) {
+        report.push(diagnostic);
     }
+    restore_runtime_path(&mut report.diagnostics_mut()[first..], &absolute, path);
     if let Some(loaded) = &check.loaded {
         let mut endpoints = registry_platform_config::PostureReport::new(declared);
         registry_adapter_core::record_endpoint_posture(&loaded.config.endpoints, &mut endpoints);
