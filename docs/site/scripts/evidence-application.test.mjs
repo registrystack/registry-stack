@@ -21,7 +21,11 @@ test('the first answer can be repeated without a separate register or caller cre
   const startup = journey.filter((step) => step.runIndex === journey.indexOf(commands[0])).map((step) => step.text).join('\n');
   assert.ok(startup.includes('synthetic-register calls the source mock in mocks/source.yaml'));
   assert.ok(startup.includes('Asked adult-status about adult as caller: yes'));
-  assert.ok(startup.includes('Repeat it with ' + commands[1].code));
+  const { askOnStart } = parse(readFileSync(new URL('../../../products/evidence/examples/standalone/dev.yaml', import.meta.url), 'utf8'));
+  const { definition, subject, as } = askOnStart;
+  assert.ok(startup.includes(`Repeat it with rstack evidence ask ${definition} --subject ${subject} --as ${as}`));
+  assert.equal(commands[1].code, `rstack evidence ask ${definition} --subject minor --as ${as}`);
+  assert.equal(commands[2].exit, 1);
 });
 
 test('the development guide directs other values to a separate question after startup', () => {

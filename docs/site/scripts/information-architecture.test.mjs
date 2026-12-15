@@ -951,31 +951,34 @@ for (const [slug, product] of [['first-breg', 'breg'], ['first-evidence-assertio
   test(`${slug} checks the version after either install path before starting`, () => {
     const source = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/' + slug + '.mdx'), 'utf8');
     const [setup] = source.split(`rstack ${product} init`);
-    const [existing, fresh, shared] = setup.split('```');
-    assert.ok(existing.includes(`rstack install ${product}`));
-    assert.doesNotMatch(existing, /\]\(#start-/);
-    assert.match(existing, /keeps your selected release/);
-    assert.ok(fresh.includes(`bash rstack-install.sh ${product}`));
-    assert.ok(shared.includes(`rstack ${product} --version`));
-    assert.match(shared, /earlier than 0\.60, stop/);
-    assert.match(shared, /if the version picker lists it/);
-    assertOrdered(shared, [
+    assert.doesNotMatch(setup, /\]\(#start-/);
+    assertOrdered(setup, [
+      'rstack components list',
+      '0.60',
       '/crates/registry-rstack/README.md',
       '`rstack update --release <tag> --preview`',
       '`rstack update --release <tag>`',
+      `rstack install ${product}`,
+      `rstack ${product} --version`,
     ], product + ' exact release update');
+    assertOrdered(setup, [
+      '/release/VERIFY.md',
+      `--asset-dir "$PWD" ${product}`,
+      'curl -fsSLO',
+      `bash rstack-install.sh ${product}`,
+      `rstack ${product} --version`,
+    ], product + ' first install');
   });
 }
 
-test('distinguishes the bundled Evidence example from an older starter with its own register', () => {
-  for (const path of [
-    'src/content/docs/tutorials/first-evidence-assertion.mdx',
-    '../../products/evidence/examples/standalone/README.md',
-  ]) {
-    const source = readFileSync(resolve(siteRoot, path), 'utf8').replace(/\s+/g, ' ');
-    assert.match(source, /own register/);
-    assert.match(source, /does not add [^.]*`sourceMocks`[^.]*`askOnStart`/);
-    assert.match(source, /`--starter` does not copy `serve-source\.py`/);
+test('points existing Evidence projects to the starter README for their own register', () => {
+  const page = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/first-evidence-assertion.mdx'), 'utf8');
+  const path = 'products/evidence/examples/standalone/README.md';
+  assert.ok(page.includes(path + '#use-your-own-register'));
+  const source = readFileSync(resolve(siteRoot, '../../' + path), 'utf8')
+    .split('## Use your own register')[1].split('\n## ')[0];
+  for (const key of ['sourceMocks', 'askOnStart', '--starter', 'serve-source.py']) {
+    assert.ok(source.includes(key), key);
   }
 });
 
@@ -1006,7 +1009,6 @@ test('each starter runs from its own directory with one terminal and no copied v
     'rstack evidence init age-check',
     'cd age-check',
     'rstack dev start',
-    'rstack evidence ask adult-status --subject adult --as caller',
     'rstack evidence ask adult-status --subject minor --as caller',
     'rstack evidence ask adult-status --subject missing --as caller',
   ]);
