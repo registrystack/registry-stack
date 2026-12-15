@@ -2,7 +2,7 @@
 apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
 kind: RStackJourneys
 journeys:
-  - id: ask-adult-status
+  - id: adult-status-route
     steps:
       - id: request-adult-status
         product: evidence

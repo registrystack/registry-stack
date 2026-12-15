@@ -4606,7 +4606,7 @@ fn evidence_starter_runs_and_stops_without_a_separate_source() {
     assert!(started.status.success(), "dev start: {}", started.status);
     let report = report.expect("dev start JSON");
     let scenario = &report["scenarios"][0];
-    assert!(scenario["id"] == "ask-adult-status");
+    assert!(scenario["id"] == "adult-status-route");
     assert!(scenario["result"] == "passed");
     assert!(report["askOnStart"]["answer"] == "yes");
     assert!(
@@ -4767,7 +4767,7 @@ fn a_failed_ask_on_start_exits_1_keeps_the_run_and_prints_recovery() {
 }
 
 #[test]
-fn duplicate_evidence_start_explains_how_to_keep_one_ready_run() {
+fn a_second_start_in_one_project_ends_with_the_stop_and_ask_again_line() {
     let scratch = init_evidence_starter();
     let project = scratch.path().join("age-check");
     let state = scratch.path().join("state");
@@ -4849,11 +4849,17 @@ fn duplicate_evidence_start_explains_how_to_keep_one_ready_run() {
         assert!(!text.contains("Bearer "));
     }
     let text = std::str::from_utf8(&duplicate.stdout).unwrap();
+    let recovery = format!(
+        "  Run {second} is still running and this project has more than one live run. List them with rstack dev status . and stop each run you do not want with rstack dev stop RUN_ID. When one is left, run: rstack evidence ask adult-status --subject adult --as caller"
+    );
     let (_, guidance) = text
-        .strip_suffix(&format!("\n{}\n", ready_run_recovery(second)))
+        .strip_suffix(&format!("\n{recovery}\n"))
         .expect("last line must identify the second run")
         .split_once("  Asked adult-status about adult as caller: no verified answer\n")
         .expect("expected an unverified startup ask");
+    assert!(guidance
+        .lines()
+        .any(|line| line == "  Journey adult-status-route passed"));
     let status_hint = guidance.contains("rstack dev status .");
     let stop_hint = guidance.contains("rstack dev stop RUN_ID");
     let missing_cause = guidance.contains("Correct the cause reported above");
