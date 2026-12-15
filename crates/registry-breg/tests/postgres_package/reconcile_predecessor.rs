@@ -1216,6 +1216,159 @@ async fn v059_predecessor_compiled_ddl_apply_rolls_back_hook_privileges_and_func
     fixture.finish().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reproduced_seal_plans_and_applies_a_distinct_successor() {
+    let fixture = V059PredecessorFixture::install_reproduced().await;
+    let before = fixture.status().await;
+    let audit = fixture.database.activation_audit_entries();
+    let plan = fixture
+        .plan()
+        .await
+        .expect("the installed catalog matches the active seal");
+    assert_eq!(plan.activation, PlannedActivation::Successor);
+    assert!(plan.resumes_activation_id.is_none());
+    assert!(plan.active_catalog_finding.is_none());
+    let reasons = registry_breg::unattended::unattended_reasons(
+        &plan,
+        &fixture.target,
+        Some(&fixture.predecessor),
+    );
+    assert!(reasons
+        .iter()
+        .any(|reason| reason.code == "breg.unattended.engine-schema-change"));
+    fixture
+        .assert_before_target_ddl(&before, HookRetentionPrivileges::S3)
+        .await;
+    assert_eq!(fixture.database.activation_audit_entries(), audit);
+
+    let activated = fixture
+        .apply()
+        .await
+        .expect("the additive successor applies");
+    assert_eq!(activated.package_digest, fixture.target.package_digest());
+    assert_eq!(activated.schema_fingerprint, fixture.target_fingerprint);
+    let ready = fixture.status().await;
+    assert_eq!(ready.identity, activated);
+    assert_eq!(ready.maintenance_status, "ready");
+    assert!(ready.maintenance_target_package_digest.is_none());
+    let applied = ready.active_entry().unwrap();
+    assert_eq!(applied.migration_kind, "compiled-additive");
+    assert_eq!(applied.outcome, "applied");
+    assert_eq!(
+        applied.predecessor_package_digest.as_deref(),
+        Some(fixture.predecessor.package_digest())
+    );
+    fixture
+        .assert_target_catalog_and_privileges("runtime retains only function access for pruning")
+        .await;
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reproduced_seal_reverts_an_interruption_before_target_ddl() {
+    let fixture = V059PredecessorFixture::install_reproduced().await;
+    let (activation_id, pinned) = fixture.pin_applying_with_kind("compiled-additive").await;
+    let audit = fixture.database.activation_audit_entries();
+    let reference = "reproduced-seal-revert";
+    let assessed = fixture.reconcile_assess(reference).await.unwrap();
+    fixture.assert_revertible_s0_report(&assessed, "applying", false);
+    assert_eq!(assessed.plan_kind, "compiled-additive");
+    fixture
+        .assert_before_target_ddl(&pinned, HookRetentionPrivileges::S3)
+        .await;
+    assert_eq!(fixture.database.activation_audit_entries(), audit);
+
+    let reverted = fixture.reconcile_execute(reference).await.unwrap();
+    fixture.assert_revertible_s0_report(&reverted, "applying", true);
+    let ready = fixture.status().await;
+    assert_eq!(ready.identity, fixture.current);
+    assert_eq!(ready.maintenance_status, "ready");
+    assert!(ready.maintenance_target_package_digest.is_none());
+    assert_eq!(ready.ledger.len(), 2);
+    assert_eq!(ready.ledger[0], pinned.ledger[0]);
+    let abandoned = &ready.ledger[1];
+    assert_eq!(abandoned.activation_id, activation_id.to_string());
+    assert_eq!(abandoned.outcome, "reverted");
+    assert!(abandoned.completed_at.is_some());
+    assert!(abandoned.applied_at.is_none());
+    fixture
+        .assert_before_target_ddl(&ready, HookRetentionPrivileges::S3)
+        .await;
+    let entries = fixture.database.activation_audit_entries();
+    let [request, response] = &entries[audit.len()..] else {
+        panic!("one reconciliation request and response must follow initial activation");
+    };
+    assert_eq!(request["correlation"], abandoned.activation_id);
+    assert_eq!(response["correlation"], abandoned.activation_id);
+    assert_eq!(response["record"]["action"], "reverted");
+    assert_eq!(response["record"]["activeCatalogVerified"], true);
+    assert_eq!(response["record"]["targetCatalogVerified"], false);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reproduced_seal_refuses_runtime_delete_alongside_the_retention_function() {
+    let fixture = V059PredecessorFixture::install_reproduced().await;
+    let before = fixture.status().await;
+    let initial_audit = fixture.database.activation_audit_entries();
+    grant_runtime_hook_delete(&fixture.migration, fixture.database.runtime_role.as_str()).await;
+    // Neither inventory matches. Keep the historical ownership finding for
+    // the extra function. The target also lacks its second table here.
+    let finding = "managed object ownership differs from the closed catalog";
+    assert_eq!(
+        fixture.plan().await.err(),
+        Some(MigrationError::CatalogRefused(finding))
+    );
+    fixture
+        .assert_before_target_ddl(&before, HookRetentionPrivileges::MIXED)
+        .await;
+    assert_eq!(fixture.database.activation_audit_entries(), initial_audit);
+    assert_eq!(
+        fixture.apply().await.err(),
+        Some(MigrationError::CatalogRefused(finding))
+    );
+    fixture
+        .assert_before_target_ddl(&before, HookRetentionPrivileges::MIXED)
+        .await;
+    let audit = fixture.database.activation_audit_entries();
+    let [request, response] = &audit[initial_audit.len()..] else {
+        panic!("the refused apply must answer its audit request");
+    };
+    assert_eq!(request["record"]["outcome"], "started");
+    assert_eq!(request["correlation"], response["correlation"]);
+    assert_eq!(
+        response["record"]["packageDigest"],
+        fixture.target.package_digest()
+    );
+    assert_eq!(response["record"]["outcome"], "failed");
+
+    let (_, pinned) = fixture.pin_applying_with_kind("compiled-additive").await;
+    let reference = "reproduced-seal-mixed";
+    let assessed = fixture.reconcile_assess(reference).await.unwrap();
+    fixture.assert_reconcile_report_identity(&assessed, "applying");
+    assert_eq!(assessed.outcome, ReconcileOutcome::Unresolvable);
+    assert_eq!(
+        assessed.unresolvable_reason,
+        Some(UNRESOLVABLE_CATALOG_UNMATCHED)
+    );
+    assert_eq!(assessed.active_catalog_finding, Some(finding));
+    assert_eq!(assessed.target_catalog_finding, Some(finding));
+    assert!(!assessed.executed);
+    assert_eq!(
+        fixture.reconcile_execute(reference).await,
+        Err(ReconcileError::Unresolvable {
+            reason: UNRESOLVABLE_CATALOG_UNMATCHED,
+            target_catalog_finding: Some(finding),
+            active_catalog_finding: Some(finding),
+        }),
+    );
+    fixture
+        .assert_before_target_ddl(&pinned, HookRetentionPrivileges::MIXED)
+        .await;
+    assert_eq!(fixture.database.activation_audit_entries(), audit);
+    fixture.finish().await;
+}
+
 struct V059PredecessorFixture {
     database: TestDatabase,
     migration: Client,
@@ -1230,6 +1383,78 @@ struct V059PredecessorFixture {
 }
 
 impl V059PredecessorFixture {
+    async fn install_reproduced() -> Self {
+        let database = TestDatabase::create(1).await;
+        let initial = prepare_proposal_store_package(fingerprint(1), None, |_| {});
+        let active_fingerprint = measure_fresh_compiled_schema(&database, initial.registry()).await;
+        let registry = prepare_proposal_store_package_for_plan(
+            PlanChoice::SecondTable,
+            fingerprint(1),
+            None,
+            |_| {},
+        )
+        .registry()
+        .clone();
+        let target_fingerprint = measure_fresh_compiled_schema(&database, &registry).await;
+        assert_ne!(active_fingerprint, target_fingerprint);
+
+        // Only the seal predates hook retention. Install the reproduced package
+        // through initial apply so the current engine owns the actual catalog.
+        let predecessor_archive = sealed_proposal_package(active_fingerprint, "0.58.0");
+        let root = predecessor_archive.root.path();
+        let context = predecessor_archive.context();
+        let initial = load_package(root, &context).unwrap();
+        let predecessor = load_predecessor_package(root, &context).unwrap();
+        assert_eq!(predecessor.compiler_release(), Some("0.58.0"));
+        let current = apply_package(
+            &database,
+            &initial,
+            ApplyPrecondition::InitialActivation,
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("this release installs the reproduced package");
+        assert_eq!(current.package_digest, predecessor.package_digest());
+        assert_eq!(current.schema_fingerprint, predecessor.schema_fingerprint());
+        assert_eq!(
+            hook_retention_privileges(&database).await,
+            HookRetentionPrivileges::S3
+        );
+        let (target_archive, target) = compiled_additive_successor(
+            &predecessor,
+            PlanChoice::SecondTable,
+            target_fingerprint.clone(),
+        );
+        let (migration, migration_task) = database.connect_migration().await;
+        Self {
+            database,
+            migration,
+            migration_task,
+            registry,
+            target_fingerprint,
+            _predecessor_archive: predecessor_archive,
+            predecessor,
+            current,
+            target_archive,
+            target,
+        }
+    }
+
+    async fn assert_before_target_ddl(
+        &self,
+        expected: &ActivationStatus,
+        privileges: HookRetentionPrivileges,
+    ) {
+        assert_eq!(&self.status().await, expected);
+        assert_eq!(hook_retention_privileges(&self.database).await, privileges);
+        let table = format!(
+            "registry_data.{}",
+            quote_identifier(&self.target.registry().entities()["second-record"].physical_table),
+        );
+        assert_eq!(regclass_name(&self.database, &table).await, None);
+    }
+
     async fn install() -> Self {
         Self::install_with_target_plan(PlanChoice::Schema).await
     }
@@ -1254,7 +1479,8 @@ impl V059PredecessorFixture {
         let predecessor_target_catalog = ExpectedManagedCatalog::compiled(&predecessor_registry);
 
         let provisional_fingerprint = fingerprint(9);
-        let predecessor_archive = v059_sealed_package(provisional_fingerprint.clone());
+        let predecessor_archive =
+            sealed_proposal_package(provisional_fingerprint.clone(), "0.59.0");
         let provisional_predecessor = load_predecessor_package(
             predecessor_archive.root.path(),
             &predecessor_archive.context(),
@@ -1700,6 +1926,10 @@ impl V059PredecessorFixture {
     }
 
     async fn pin_applying(&self) -> (Uuid, ActivationStatus) {
+        self.pin_applying_with_kind("metadata-only").await
+    }
+
+    async fn pin_applying_with_kind(&self, expected_kind: &str) -> (Uuid, ActivationStatus) {
         let activation_id = pin_successor(
             &self.migration,
             &self.database,
@@ -1709,7 +1939,7 @@ impl V059PredecessorFixture {
         )
         .await;
         let (pinned, open_activation_id) = self
-            .assert_unactivated_successor_status("applying", "metadata-only")
+            .assert_unactivated_successor_status("applying", expected_kind)
             .await;
         assert_eq!(open_activation_id, activation_id.to_string());
         (activation_id, pinned)
@@ -1919,7 +2149,7 @@ impl V059PredecessorFixture {
     }
 }
 
-fn v059_sealed_package(schema_fingerprint: String) -> PackageFixture {
+fn sealed_proposal_package(schema_fingerprint: String, release: &str) -> PackageFixture {
     let archive = PackageFixture {
         root: TempRoot::create(),
     };
@@ -1927,7 +2157,7 @@ fn v059_sealed_package(schema_fingerprint: String) -> PackageFixture {
         .publish_to_directory(archive.root.path())
         .unwrap();
     rewrite_unsigned(archive.root.path(), |manifest| {
-        manifest.compiler.release = Some("0.59.0".to_owned());
+        manifest.compiler.release = Some(release.to_owned());
     });
     archive
 }
@@ -2316,6 +2546,18 @@ async fn pin_successor(
     status: &str,
 ) -> Uuid {
     let activation_id = Uuid::new_v4();
+    let checksums = target
+        .manifest()
+        .migration_plan
+        .statements
+        .iter()
+        .map(|statement| format!("sha256:{}", hex(&Sha256::digest(statement.sql.as_bytes()))))
+        .collect::<Vec<_>>();
+    let migration_kind = if checksums.is_empty() {
+        "metadata-only"
+    } else {
+        "compiled-additive"
+    };
     // Seed the durable state directly so the test controls which DDL has run.
     migration
         .execute(
@@ -2324,7 +2566,7 @@ async fn pin_successor(
                  registry_revision, plan_kind, migration_kind, statement_checksums,
                  artifact_paths, artifact_checksums, outcome, completed_at, role_mode,
                  runtime_role, posture
-             ) VALUES ($1, 2, $2, $3, $4, 'successor', 'metadata-only', ARRAY[]::text[],
+             ) VALUES ($1, 2, $2, $3, $4, 'successor', $7, $8,
                        ARRAY[]::text[], ARRAY[]::text[], $6,
                        CASE WHEN $6 = 'failed' THEN transaction_timestamp() END,
                        'split', $5, 'production')",
@@ -2335,6 +2577,8 @@ async fn pin_successor(
                 &target.registry().revision(),
                 &database.runtime_role.as_str(),
                 &status,
+                &migration_kind,
+                &checksums,
             ],
         )
         .await
