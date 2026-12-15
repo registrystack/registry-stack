@@ -26,6 +26,17 @@ fn version_output(args: &[&str]) -> String {
 }
 
 #[test]
+fn check_refuses_retired_project_flag() {
+    let output = Command::new(env!("CARGO_BIN_EXE_schedulingctl"))
+        .args(["check", "--project", "sample"])
+        .output()
+        .expect("run schedulingctl");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unexpected argument --project"), "{stderr}");
+}
+
+#[test]
 fn version_output_is_plain_text_in_human_and_json_formats() {
     let expected = format!(
         "schedulingctl {}\n",
