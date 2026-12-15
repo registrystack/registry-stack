@@ -4893,6 +4893,211 @@ journeys: []
         assert!(error.contains("journeyFile"), "{error}");
     }
 
+    fn evidence_dev_plan(root: &Path) -> Value {
+        fs::create_dir_all(root.join("age-check/mocks")).unwrap();
+        fs::write(root.join("age-check/evidence.yaml"), "fixture").unwrap();
+        fs::write(root.join("age-check/mocks/source.yaml"), "fixture").unwrap();
+        fs::write(root.join("dev-journeys.yaml"), "fixture").unwrap();
+        json!({
+            "apiVersion": API_VERSION, "kind": KIND, "issuer": "run",
+            "products": {"evidence": {"projects": {"evidence": {"path": "age-check"}}}},
+            "audiences": {"evidence": "urn:test:evidence"},
+            "people": {"caller": {"subject": "caller", "client": "caller-client", "roles": ["reader"]}},
+            "journeyFile": "dev-journeys.yaml"
+        })
+    }
+
+    fn source_mocks() -> Value {
+        json!({"synthetic-register": {"configFile": "age-check/mocks/source.yaml"}})
+    }
+
+    fn ask_on_start() -> Value {
+        json!({"definition": "adult-status", "subject": "adult", "as": "caller"})
+    }
+
+    fn write_mock_target(root: &Path, endpoints: &Value) {
+        let target = json!({
+            "apiVersion": "id.registrystack.org/formats/evidence/target/v1alpha1",
+            "kind": "EvidenceTarget",
+            "connections": {"synthetic-register": {"endpoints": endpoints}}
+        });
+        fs::write(root.join("age-check/local-target.yaml"), target.to_string()).unwrap();
+    }
+
+    // Exercise the same checks as read_plan up to the point where it needs product tools.
+    fn accept_dev_structure(root: &Path, dev: &Value) {
+        fs::write(root.join("dev.yaml"), dev.to_string()).unwrap();
+        let (decoded, _) = decode_authored_plan(root, &AtomicBool::new(false)).unwrap();
+        decoded.value.validate_structure(root, false).unwrap();
+    }
+
+    #[track_caller]
+    fn check_dev_refusal(
+        root: &Path,
+        dev: &Value,
+        field: &str,
+    ) -> registry_platform_yaml::Diagnostic {
+        fs::write(root.join("dev.yaml"), dev.to_string()).unwrap();
+        let report = check(root, &AtomicBool::new(false))
+            .err()
+            .expect("invalid development plan was accepted")
+            .downcast::<Report>()
+            .unwrap();
+        let [diagnostic] = report.diagnostics() else {
+            panic!("expected one plan refusal: {report}");
+        };
+        assert!(diagnostic.code.starts_with("rstack.dev."), "{report}");
+        assert!(diagnostic.path.starts_with(field), "{report}");
+        diagnostic.clone()
+    }
+
+    #[test]
+    fn source_mocks_must_name_a_connection_in_local_target() {
+        let project = tempfile::tempdir().unwrap();
+        let root = &canonical(&project);
+        let mut dev = evidence_dev_plan(root);
+        dev["sourceMocks"] = source_mocks();
+        check_dev_refusal(root, &dev, "/sourceMocks");
+
+        let mut endpoints = json!({"register": {"origin": "http://127.0.0.1:8081"}});
+        for authentication in [
+            json!({"type": "static-authorization", "tokenRef": "secret:file/source-token"}),
+            json!({"type": "none"}),
+        ] {
+            endpoints["register"]["authentication"] = authentication;
+            write_mock_target(root, &endpoints);
+            accept_dev_structure(root, &dev);
+        }
+
+        let mut unknown = dev.clone();
+        unknown["sourceMocks"] = json!({"other": {"configFile": "age-check/mocks/source.yaml"}});
+        check_dev_refusal(root, &unknown, "/sourceMocks");
+
+        // A file beside the Evidence project is still inside the development directory.
+        fs::write(root.join("source.yaml"), "fixture").unwrap();
+        let mut outside = dev.clone();
+        outside["sourceMocks"]["synthetic-register"]["configFile"] = json!("source.yaml");
+        check_dev_refusal(root, &outside, "/sourceMocks");
+
+        fs::write(root.join("registry.yaml"), "fixture").unwrap();
+        let mut bound = dev.clone();
+        bound["products"]["breg"] = json!({"projects": {"breg": {"path": "."}}});
+        bound["audiences"]["breg"] = json!("urn:test:breg");
+        bound["people"]["lookup"] =
+            json!({"subject": "lookup", "client": "lookup", "roles": ["lookup"]});
+        bound["bindings"] =
+            json!({"evidenceSource": {"connection": "registry", "identity": "lookup"}});
+        accept_dev_structure(root, &bound);
+        bound["bindings"]["evidenceSource"]["connection"] = json!("synthetic-register");
+        check_dev_refusal(root, &bound, "/sourceMocks");
+
+        for authentication in [
+            json!({"type": "static-authorization", "tokenRef": "secret:env/SOURCE_TOKEN"}),
+            json!({"type": "static-api-key", "valueRef": "secret:file/source-token"}),
+        ] {
+            endpoints["second"] =
+                json!({"origin": "http://127.0.0.1:8081", "authentication": authentication});
+            write_mock_target(root, &endpoints);
+            check_dev_refusal(root, &dev, "/sourceMocks");
+        }
+    }
+
+    #[test]
+    fn source_mocks_refuse_a_connection_pointed_away_from_loopback() {
+        let project = tempfile::tempdir().unwrap();
+        let root = &canonical(&project);
+        let mut dev = evidence_dev_plan(root);
+        dev["sourceMocks"] = source_mocks();
+        let mut endpoints = json!({
+            "register": {"origin": "http://127.0.0.1:8081", "authentication": {"type": "none"}},
+            "second": {"origin": "http://[::1]:8081", "authentication": {"type": "none"}}
+        });
+        write_mock_target(root, &endpoints);
+        accept_dev_structure(root, &dev);
+        for origin in [
+            "http://register.example.invalid:8081",
+            "http://0.0.0.0:8081",
+            "http://localhost:8081",
+            "https://127.0.0.1:8081",
+            "http://127.0.0.1:8081/people",
+        ] {
+            endpoints["second"]["origin"] = json!(origin);
+            write_mock_target(root, &endpoints);
+            let diagnostic = check_dev_refusal(root, &dev, "/sourceMocks");
+            assert_eq!(diagnostic.code, "rstack.dev.source-mock-target");
+            assert_eq!(
+                diagnostic.message,
+                "dev.yaml serves a source mock for connection synthetic-register, but \
+                 local-target.yaml points it away from this computer. To use that register, \
+                 delete synthetic-register under sourceMocks in dev.yaml. To use the mock, \
+                 set the origin back to a loopback address such as http://127.0.0.1:8081."
+            );
+
+            // Start needs a loaded plan before it can create a run or launch a child.
+            let refusal = load_for_start(root, &AtomicBool::new(false), false)
+                .err()
+                .expect("start must refuse the plan before launching anything")
+                .downcast::<Report>()
+                .unwrap();
+            assert_eq!(refusal.diagnostics(), &[diagnostic]);
+        }
+    }
+
+    #[test]
+    fn source_mocks_and_ask_on_start_need_exactly_one_evidence_project() {
+        for (key, value) in [
+            ("sourceMocks", source_mocks()),
+            ("askOnStart", ask_on_start()),
+        ] {
+            let project = tempfile::tempdir().unwrap();
+            let root = &canonical(&project);
+            let mut dev = evidence_dev_plan(root);
+            dev[key] = value;
+            write_mock_target(
+                root,
+                &json!({
+                    "register": {"origin": "http://127.0.0.1:8081", "authentication": {"type": "none"}}
+                }),
+            );
+            accept_dev_structure(root, &dev);
+
+            fs::write(root.join("registry.yaml"), "fixture").unwrap();
+            let mut no_evidence = dev.clone();
+            no_evidence["issuer"] = json!("https://issuer.example.invalid");
+            no_evidence["products"] = json!({"breg": {"projects": {"breg": {"path": "."}}}});
+            no_evidence["audiences"] = json!({"breg": "urn:test:breg"});
+            check_dev_refusal(root, &no_evidence, &format!("/{key}"));
+
+            // Only service.yaml can declare repeated projects of one kind.
+            fs::write(root.join("evidence.yaml"), "fixture").unwrap();
+            fs::copy(
+                root.join("age-check/local-target.yaml"),
+                root.join("local-target.yaml"),
+            )
+            .unwrap();
+            let mut products = dev.as_object_mut().unwrap().remove("products").unwrap();
+            products["evidence"]["projects"]["second"] = json!({"path": "."});
+            let service = json!({
+                "apiVersion": service::SERVICE_API_VERSION, "kind": service::SERVICE_FORMAT.kind,
+                "products": products
+            });
+            fs::write(root.join("service.yaml"), service.to_string()).unwrap();
+            dev["audiences"]["second"] = json!("urn:test:second");
+            check_dev_refusal(root, &dev, &format!("/{key}"));
+        }
+    }
+
+    #[test]
+    fn ask_on_start_must_name_a_declared_person() {
+        let project = tempfile::tempdir().unwrap();
+        let root = &canonical(&project);
+        let mut dev = evidence_dev_plan(root);
+        dev["askOnStart"] = ask_on_start();
+        accept_dev_structure(root, &dev);
+        dev["askOnStart"]["as"] = json!("other");
+        check_dev_refusal(root, &dev, "/askOnStart");
+    }
+
     #[test]
     fn evidence_grant_requires_profile() {
         let root = tempfile::tempdir().unwrap();
