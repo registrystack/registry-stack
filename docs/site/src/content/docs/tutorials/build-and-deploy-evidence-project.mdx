@@ -106,11 +106,12 @@ The trace lists every stage the case reached. Two of them read:
 },
 ```
 
-The trace names fact keys and counts, never a response, fact, derived value, or selector value.
+The stage notes name the fact keys and count the values produced.
+In the case summary, check that `expectedResult` and `observedResult` both list `boolean-true` under `valueClasses`.
 A failed case stops at the stage that ended it and adds its finding codes, so read the last stage
 first.
 
-{/* Evidence: crates/registry-evidence/src/trace.rs, Stage, finding_codes;
+{/* Evidence: crates/registry-evidence/src/trace.rs, Stage, finding_codes, ResultClassification, value_classes;
     crates/registry-evidence/src/main.rs, diagnosticsExclude. */}
 
 ## Write the deployment target
