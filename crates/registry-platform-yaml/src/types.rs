@@ -175,7 +175,7 @@ pub enum LocalizedText {
 /// Locations for a format's diagnostics. No variant carries a text value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalizedTextError<'a> {
-    /// The language count or a text's byte length is outside its bounds.
+    /// The language count or a text's character count is outside its bounds.
     Bounds,
     /// A malformed language key.
     Locale(&'a str),
@@ -185,7 +185,7 @@ pub enum LocalizedTextError<'a> {
     DisplayText(Option<&'a str>),
 }
 
-const MAXIMUM_LOCALIZED_TEXT_BYTES: usize = 256;
+const MAXIMUM_LOCALIZED_TEXT_CHARS: usize = 256;
 const MAXIMUM_LANGUAGES: usize = 32;
 const MAXIMUM_LANGUAGE_TAG_BYTES: usize = 35;
 
@@ -204,11 +204,11 @@ pub fn valid_language_tag(tag: &str) -> bool {
 }
 
 impl LocalizedText {
-    /// Check 1 to 32 distinct languages and 1 to 256 bytes of display text
+    /// Check 1 to 32 distinct languages and 1 to 256 characters of display text
     /// per entry. Language tags compare without case and retain their spelling.
     pub fn validate(&self) -> Result<(), LocalizedTextError<'_>> {
         fn check_text<'a>(tag: Option<&'a str>, text: &str) -> Result<(), LocalizedTextError<'a>> {
-            if !(1..=MAXIMUM_LOCALIZED_TEXT_BYTES).contains(&text.len()) {
+            if !(1..=MAXIMUM_LOCALIZED_TEXT_CHARS).contains(&text.chars().count()) {
                 return Err(LocalizedTextError::Bounds);
             }
             if text.chars().any(is_refused_display_character) {
@@ -969,13 +969,12 @@ mod schema {
         }
 
         fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-            // JSON Schema counts characters. Validation also checks UTF-8 bytes
-            // and case-insensitive uniqueness of the language tags.
+            // Validation also checks case-insensitive uniqueness of the language tags.
             let text = json_schema!({
                 "allOf": [generator.subschema_for::<DisplayText>()],
                 "minLength": 1,
-                "maxLength": MAXIMUM_LOCALIZED_TEXT_BYTES,
-                "description": "Display text of 1 to 256 UTF-8 bytes.",
+                "maxLength": MAXIMUM_LOCALIZED_TEXT_CHARS,
+                "description": "Display text of 1 to 256 characters.",
             });
             json_schema!({
                 "oneOf": [text, {
@@ -1132,18 +1131,17 @@ mod tests {
     }
 
     #[test]
-    fn localized_text_checks_bytes_and_language_count() {
+    fn localized_text_checks_character_and_language_counts() {
         let bounds = Err(LocalizedTextError::Bounds);
-        let maximum = "é".repeat(128);
         for (text, expected) in [
             ("", bounds),
             ("A", Ok(())),
-            (maximum.as_str(), Ok(())),
-            (&format!("{maximum}x"), bounds),
+            (&"ก".repeat(256), Ok(())),
+            (&"ก".repeat(257), bounds),
         ] {
             for label in [
                 LocalizedText::Plain(text.to_owned()),
-                LocalizedText::Localized(BTreeMap::from([("fr".to_owned(), text.to_owned())])),
+                LocalizedText::Localized(BTreeMap::from([("th".to_owned(), text.to_owned())])),
             ] {
                 assert_eq!(label.validate(), expected);
             }
