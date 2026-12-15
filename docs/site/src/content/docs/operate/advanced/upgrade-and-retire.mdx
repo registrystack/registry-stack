@@ -1076,6 +1076,12 @@ definition they can use, even without wallet delivery.
 Review existing labels before you repackage the project.
 Move reviewer notes to `description` and keep each label or translation within 1 to 256 UTF-8 bytes.
 
+The Rust client's default 256 KiB read limit applies to the whole discovery document each
+caller receives.
+Adding translations can make discovery fail even for relying parties that never use wallets.
+If the document exceeds the limit, shorten translations or narrow the caller's grants to the
+definitions it needs.
+
 Update readers that enforce a closed `registry.evidence-definitions/v1` schema.
 Accept optional `issuerDisplay` on the document, `label` and `display` on each definition,
 and `label` and `sdJwtVcClaim` on each concept.
@@ -1096,6 +1102,9 @@ Follow the [coordinated cutover](../../../configure/evidence-oid4vci/#serve) eve
 
 {/* Evidence: crates/registry-evidence/src/runtime.rs, discover, discovery_definition, discovery_concept;
     crates/registry-evidence/src/runtime_tests.rs, discovery_publishes_authored_display_and_omits_it_when_absent;
+    crates/registry-evidence-client/src/config.rs, DEFAULT_MAX_METADATA_BYTES;
+    crates/registry-evidence-client/src/client.rs, discover(), get_json,
+    the_metadata_bound_is_not_the_signed_response_bound;
     products/evidence/contracts/definitions.schema.yaml, issuerDisplay, sdJwtVcClaim;
     crates/registry-evidence-client/src/definitions.rs, EvidenceDefinitionsDocument,
     EvidenceDefinition, DefinitionConcept, a_definitions_document_without_display_still_parses;
