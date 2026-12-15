@@ -460,7 +460,7 @@ fn record_backed_context_includes_the_referenced_proposal_target() {
 }
 
 #[test]
-fn encrypted_writes_require_an_explicit_supported_review_context() {
+fn encrypted_proposal_writes_block_provider_add_even_with_inputs_only_context() {
     let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
         eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
         return;
@@ -690,14 +690,6 @@ fn check_printed_authoring_fragments(bregctl: &Path, variant: &str) {
         .args(["--format", "json", "check"])
         .arg(&incomplete);
     configure_library_path(&mut source_check, &dependency_directory());
-    let checked = source_check.output().unwrap();
-    assert!(
-        checked.status.success(),
-        "{variant} source fixture must compile before composition: stdout={}; stderr={}",
-        String::from_utf8_lossy(&checked.stdout),
-        String::from_utf8_lossy(&checked.stderr)
-    );
-
     let casework = temporary_path.join("review");
     let compose = || {
         caseworkctl(&[
@@ -718,28 +710,73 @@ fn check_printed_authoring_fragments(bregctl: &Path, variant: &str) {
             bregctl.to_str().unwrap(),
         ])
     };
-    let before = files(&incomplete);
-    let mut first = compose();
-    if matches!(
-        variant,
-        "encrypted-write" | "oversized-context" | "oversized-changes"
-    ) {
-        assert!(!first.status.success());
-        let refusal = json(&first);
-        let expected = if variant == "encrypted-write" {
-            "casework.provider-add.encrypted-review-context"
-        } else {
-            "casework.provider-add.review-context-bounds"
-        };
-        assert_eq!(refusal["diagnostics"][0]["code"], expected, "{refusal}");
-        assert_eq!(files(&incomplete), before);
-        assert!(!casework.exists());
+    let write_inputs_only_context = |registry: &mut Value| {
         let action = &mut registry["actions"]["correct-address"];
         action["execution"]["proposal"]["reviewContext"] = json!({
             "id":"explicit-address-context",
             "fields":{"addressLine":{"type":"input","input":"address-line"}}
         });
-        fs::write(&registry_path, serde_norway::to_string(&registry).unwrap()).unwrap();
+        fs::write(&registry_path, serde_norway::to_string(registry).unwrap()).unwrap();
+    };
+    if variant == "encrypted-write" {
+        // BReg refuses the write before it can export a Proposal for Casework to inspect.
+        let mut assert_refused = || {
+            let before = files(&incomplete);
+            let checked = source_check.output().unwrap();
+            assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+            let report = json(&checked);
+            let errors = report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|diagnostic| diagnostic["severity"] == "error")
+                .collect::<Vec<_>>();
+            assert_eq!(errors.len(), 1, "{report}");
+            assert_eq!(
+                errors[0]["code"], "breg.proposal.effect-field-encrypted",
+                "{report}"
+            );
+            let message = errors[0]["message"].as_str().unwrap();
+            assert!(
+                message.contains("correct-address") && message.contains("address-line"),
+                "{report}"
+            );
+
+            let output = compose();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let refusal = json(&output);
+            assert_eq!(
+                refusal["diagnostics"][0]["code"], "casework.provider-add.bregctl-refused",
+                "{refusal}"
+            );
+            assert_eq!(files(&incomplete), before);
+            assert!(!casework.exists());
+        };
+        assert_refused();
+        write_inputs_only_context(&mut registry);
+        assert_refused();
+        return;
+    }
+
+    let checked = source_check.output().unwrap();
+    assert!(
+        checked.status.success(),
+        "{variant} source fixture must compile before composition: stdout={}; stderr={}",
+        String::from_utf8_lossy(&checked.stdout),
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let before = files(&incomplete);
+    let mut first = compose();
+    if matches!(variant, "oversized-context" | "oversized-changes") {
+        assert!(!first.status.success());
+        let refusal = json(&first);
+        assert_eq!(
+            refusal["diagnostics"][0]["code"], "casework.provider-add.review-context-bounds",
+            "{refusal}"
+        );
+        assert_eq!(files(&incomplete), before);
+        assert!(!casework.exists());
+        write_inputs_only_context(&mut registry);
         first = compose();
     }
     assert_eq!(
