@@ -1117,20 +1117,26 @@ fn require_trusted_entry(
     let entry = path.display();
     let shell_path = || format!("'{}'", entry.to_string().replace('\'', "'\\''"));
     if owner != 0 && owner != effective_user {
+        let alternative = if last {
+            ""
+        } else {
+            ", or move the file under a directory that root or the runtime user owns"
+        };
         return Err(RuntimeConfigError::file_level(
             CODE_UNSAFE_FILE,
             format!("`{entry}` is owned by another user"),
             format!(
-                "Run `chown {effective_user} -- {}` (you may need `sudo`), or move the file under a directory that root or the runtime user owns.",
+                "Run `chown {effective_user} -- {}` (you may need `sudo`){alternative}.",
                 shell_path()
             ),
         ));
     }
-    if !root_sticky && mode & mask != 0 {
-        let (who, permission) = if mode & 0o002 != 0 {
-            ("others", "o-w")
-        } else {
-            ("its group", "g-w")
+    let forbidden = mode & mask;
+    if !root_sticky && forbidden != 0 {
+        let (who, permission) = match forbidden {
+            0o022 => ("others", "go-w"),
+            0o002 => ("others", "o-w"),
+            _ => ("its group", "g-w"),
         };
         let shell_path = shell_path();
         let action = if permission == "g-w" && !last {
