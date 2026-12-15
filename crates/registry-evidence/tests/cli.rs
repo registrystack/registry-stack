@@ -396,18 +396,55 @@ fn check_warns_when_the_burst_cannot_hold_the_largest_request_cost() {
         .contains("evidence.bundle.burst-below-largest-request"));
 }
 
-/// The offline check reads no secret material and asks nothing of the file
-/// modes: a project checks before its secrets are mounted and before its
-/// package is sealed, on any machine.
+/// The offline check enforces runtime path permissions but reads no secrets.
+/// The owner can still edit the runtime file and package before sealing them.
 #[test]
 fn check_passes_offline_without_secrets_or_immutable_modes() {
     let deployment = Deployment::stage("all-definitions");
     refresh_package_envelope(&deployment.path("bundle"));
+    let runtime = deployment.path("runtime.yaml");
+    set_mode(&runtime, 0o600);
 
     assert_success(
-        &invoke(&deployment.path("runtime.yaml"), &["check"]),
+        &invoke(&runtime, &["check"]),
         "Evidence package ",
         " passed check (4 requirements)\n",
+    );
+}
+
+#[test]
+fn offline_check_refuses_a_valid_runtime_under_another_name() {
+    let deployment = Deployment::stage("adult-status");
+    refresh_package_envelope(&deployment.path("bundle"));
+    let candidate = deployment.path("candidate.yaml");
+    fs::copy(deployment.path("runtime.yaml"), &candidate).expect("copy staged runtime");
+    set_mode(&candidate, 0o600);
+    assert_runtime_path_refused(&candidate, "runtime.yaml");
+}
+
+#[test]
+fn offline_check_refuses_a_directory_named_runtime_yaml() {
+    let root = tempfile::tempdir().expect("temporary directory");
+    set_mode(root.path(), 0o700);
+    let runtime = root.path().join("runtime.yaml");
+    fs::create_dir(&runtime).expect("stage runtime directory");
+    set_mode(&runtime, 0o700);
+    assert_runtime_path_refused(&runtime, "regular file");
+}
+
+fn assert_runtime_path_refused(runtime: &Path, correction: &str) {
+    let output = invoke(runtime, &["check", "--format", "json"]);
+    assert!(output.stderr.is_empty(), "the JSON form wrote to stderr");
+    let report: Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["severity"], "error", "{report}");
+    assert_eq!(diagnostic["source"]["file"], runtime.display().to_string());
+    assert!(
+        diagnostic["suggestedAction"]
+            .as_str()
+            .is_some_and(|action| action.contains(correction)),
+        "{diagnostic}"
     );
 }
 
@@ -533,6 +570,34 @@ fn offline_check_refuses_a_runtime_file_writable_by_others() {
         1,
         "platform.runtime-config.unsafe-file",
         &format!("`{}` is writable by others", runtime.display()),
+    );
+}
+
+#[test]
+fn offline_check_refuses_a_group_writable_ancestor_only_in_production() {
+    let deployment = Deployment::stage("adult-status");
+    refresh_package_envelope(&deployment.path("bundle"));
+    set_mode(deployment.root.path(), 0o700);
+    let parent = deployment.path("staged runtime");
+    fs::create_dir(&parent).expect("stage runtime directory");
+    let runtime = parent.join("runtime.yaml");
+    fs::copy(deployment.path("runtime.yaml"), &runtime).expect("copy staged runtime");
+    set_mode(&runtime, 0o600);
+    set_mode(&parent, 0o770);
+
+    let development = invoke_with_posture(&runtime, &["check"], "development");
+    assert_success(&development, "Evidence package ", " requirements)\n");
+    let production = invoke_with_posture(&runtime, &["check"], "production");
+    assert_one_check_error(
+        &production,
+        1,
+        "platform.runtime-config.unsafe-file",
+        &format!("`{}` is writable by its group", parent.display()),
+    );
+    let stderr = String::from_utf8_lossy(&production.stderr);
+    assert!(
+        stderr.contains(&format!("chmod g-w -- '{}'", parent.display())),
+        "{stderr}"
     );
 }
 
@@ -7868,13 +7933,15 @@ fn fixture_posture(bundle_config: &Path) -> &'static str {
 }
 
 fn invoke(runtime: &Path, arguments: &[&str]) -> Output {
+    let posture = fixture_posture(&runtime.with_file_name("bundle/evidence.yaml"));
+    invoke_with_posture(runtime, arguments, posture)
+}
+
+fn invoke_with_posture(runtime: &Path, arguments: &[&str], posture: &str) -> Output {
     let (command, rest) = arguments.split_first().expect("a subcommand is named");
     Command::new(env!("CARGO_BIN_EXE_evidence"))
         .arg(command)
-        .args([
-            "--posture",
-            fixture_posture(&runtime.with_file_name("bundle/evidence.yaml")),
-        ])
+        .args(["--posture", posture])
         .env_remove("REGISTRY_STACK_POSTURE")
         .arg("--runtime-config")
         .arg(runtime)
@@ -8370,7 +8437,7 @@ fn standalone_check_reports_explicit_settings_when_accepted_and_refused() {
         "{human_stderr}"
     );
 
-    let missing = deployment.path("nonexistent-runtime.yaml");
+    let missing = deployment.path("missing/runtime.yaml");
     let unavailable = invoke(&missing, &["check", "--format", "json"]);
     assert_eq!(unavailable.status.code(), Some(3));
     let unavailable_report: Value = serde_json::from_slice(&unavailable.stdout).unwrap();
