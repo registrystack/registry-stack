@@ -183,6 +183,7 @@ If an apply stops partway through, inspection and preview refuse to continue.
 Repeat `bregctl prepare-source` on the same run with `--apply` and the same
 Record type, identifier field, readable fields, lookup, client, access profile and row scope.
 For a row boundary, reuse the same field and claim. The recovery message omits the row value.
+If you lost the original value, recover it privately from the recorded plan edit (`plan.after`, stored as bytes) in `source-preparation.json` under the run's state directory.
 Point `--row-value-file` at an owner-only file containing the original JSON string.
 The file path can change.
 
