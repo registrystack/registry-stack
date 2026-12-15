@@ -17,6 +17,10 @@
   If you run the adapter, stop it and discard outstanding offers before
   updating Evidence. Inspect the public metadata before restarting the adapter.
 
+- BREAKING: Evidence reserves `subjectBinding` for the credential's binding mode.
+  If a structured Output uses `subjectBinding` as its `sdJwtVc.claim`, choose
+  another claim name before repackaging and update readers that use that name.
+
 - BREAKING: `GET /v1/evidence-definitions` now requires `maximumAggregateBytes`
   on every primary and alternative selector, with no default. Upgrade Evidence,
   its clients, the wallet adapter and downstream services together. Refresh
