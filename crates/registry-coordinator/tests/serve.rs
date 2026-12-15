@@ -25,6 +25,7 @@ fn run(binary: &Path, capture: &Path, arguments: &[&str]) -> Output {
         .args(arguments)
         .env("COORDINATOR_BIN", binary)
         .env("RUNTIME_CAPTURE", capture)
+        .env_remove("REGISTRY_STACK_POSTURE")
         .env_remove("RSTACK_GENERATION_DIR")
         .output()
         .expect("coordinatorctl starts")
@@ -190,6 +191,8 @@ fn serve_rejects_json_report_format_before_starting_the_runtime() {
             "serve",
             "--runtime-config",
             "/tmp/runtime.yaml",
+            "--posture",
+            "development",
             "--format",
             "json",
         ],
@@ -200,6 +203,10 @@ fn serve_rejects_json_report_format_before_starting_the_runtime() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["ok"], false);
     assert_eq!(report["command"], "usage");
+    assert_eq!(
+        report["posture"],
+        serde_json::json!({"value": "development", "source": "flag"})
+    );
     assert!(!capture.exists(), "the runtime must not start");
 }
 
