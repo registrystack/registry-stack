@@ -1320,6 +1320,9 @@ line-based version checks while JSON reports already carry `version`.
 *Enforced by:* CLI command-tree tests, product CLI tests for `status` and
 `--version` in human and `--format json` modes, and review citing the rule.
 
+A `test` command that offers `--format junit` writes the JUnit document
+Evidence defines, on standard output only.
+
 ## Exceptions
 
 A deviation from a MUST rule is allowed only when it is recorded in

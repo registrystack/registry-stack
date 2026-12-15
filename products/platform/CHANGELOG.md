@@ -293,6 +293,8 @@
   to `verified-tls` to keep the unchanged verified TLS default. Use
   `loopback-plaintext` only for loopback or Unix-socket connections.
 
+- Changed: `rstack` forwards `--format junit` to `breg test` and `casework test`.
+
 ## 0.59.0
 
 - Set `emailVerified` on a native `rstack dev` preview person in `dev.yaml` to

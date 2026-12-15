@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: `caseworkctl test --format junit` writes a JUnit XML report.
+
 - Casework refuses task grant approval if the signed assertion would exceed
   32768 bytes. HTTP `400` `request.invalid` with `maximum-bytes-exceeded` at
   `$.assertion` leaves no new grant. Choose a smaller eligible template or

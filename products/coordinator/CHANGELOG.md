@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: `coordinatorctl --format json` reports use the shared envelope.
+  `status` is the exit class and the former status word is `outcome`.
+  `version` is the `coordinatorctl` version and `workflowVersion` is the authored workflow version.
+  `start`, `status` and `cancel` report the run under `run`.
+
 - BREAKING: Pure Transforms can no longer use `**` or `**=`, and the pure Transform interpreter ABI is now `v4` (`coordinator/pure-rhai-1.27.0/v4` with `deterministic-math-pow-int-binary`) (#2499). Use `pow(base, exponent)` with a whole-number integer exponent (`x = pow(x, n)` for `**=`). Its float result uses the same IEEE 754 binary64 multiplications on every host, so a replayed wait gets the same value. `coordinatorctl check` refuses `**` and `**=` with `coordinator.transform.definition` and suggests `pow(base, exponent)`. Every package and run snapshot sealed by v0.59.0 records `v3` and is refused with `definition.abi`, whether or not it uses `**`: settle or cancel live runs on v0.59.0, then re-check, test, package, and apply on v0.60.0 following [Upgrade from v0.59.0 to v0.60.0](../../docs/site/src/content/docs/operate/coordinator.mdx#upgrade-from-v0590-to-v0600).
 
 - BREAKING: A `wait-for` step declaring `onCancel` must directly follow the `call` step named in `completion.step` as its only incoming transition (#2570). `coordinatorctl check`, `coordinatorctl package`, and snapshot restore refuse an intermediate step, a second incoming route, `workflow.start`, or `workflow.onDeadline` targeting that wait with `coordinator.definition.wait` (restore finding `definition.wait`) at `workflow.steps.<wait>.onCancel` (diagnostic path `steps.<wait>.onCancel`, JSON Pointer `/workflow/steps/<wait>/onCancel`) and suggested action `"Place the wait directly after the call it observes, or remove onCancel."`. A `wait-for` without `onCancel` keeps its dominance rule, and shipped examples (`reviewed-notice`, `standalone-review`, `reservation-review/request-only`) already comply.

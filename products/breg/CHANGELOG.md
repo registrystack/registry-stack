@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: `bregctl test --format junit` writes a JUnit XML report.
+
 - BREAKING: `bregctl history erase`, `bregctl proposal-retention erase`,
   `bregctl evidence-retention erase-expired`,
   `bregctl idempotency-retention erase-expired`, and
