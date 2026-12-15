@@ -797,6 +797,15 @@ fn a_product_runtime_config_needs_its_project() {
 }
 
 #[test]
+fn check_help_explains_how_to_repeat_facts_per_product_instance() {
+    let run = Workspace::new().rstack(&["identity", "check", "--help"], None);
+    assert!(run.status.success());
+    let help = text(&run.stdout);
+    assert!(help.contains("--facts <FILE>"));
+    assert!(help.contains("per product instance"));
+}
+
+#[test]
 fn check_accepts_the_committed_examples() {
     let workspace = Workspace::new();
     for name in ["identity-facts.yaml", "identity-deployment.yaml"] {

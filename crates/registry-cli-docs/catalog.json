@@ -30862,7 +30862,7 @@
                   "name": "thunderid",
                   "invocation": "rstack identity generate thunderid",
                   "about": "Generate ThunderID configuration into a new directory",
-                  "long_about": "Generate ThunderID configuration into a new directory. Runs each selected product's own `generate identity-facts` command and merges the facts with the deployment file. Select every product that admits tokens from the issuer with its flags. Supported services are Base Registry Engine (BReg), Casework, Evidence, Messaging, Scheduling, Document Store, Render, Adapter, Coordinator, Evidence OID4VCI, both Evidence OID4VP roles, Base Registry Engine MCP and Registry MCP.",
+                  "long_about": "Generate ThunderID configuration into a new directory. Include every product instance that admits tokens from the issuer. Use product flags to run a product's own `generate identity-facts` command once per product, or pass its output with --facts. You can combine both sources in one deployment. Supported services are Base Registry Engine (BReg), Casework, Evidence, Messaging, Scheduling, Document Store, Render, Adapter, Coordinator, Evidence OID4VCI, both Evidence OID4VP roles, Base Registry Engine MCP and Registry MCP.",
                   "usage": "rstack identity generate thunderid [OPTIONS] --deployment <FILE> --output <DIR>",
                   "arguments": [],
                   "options": [
@@ -30880,6 +30880,15 @@
                       "description": "New directory to write; an existing path is refused",
                       "always_required": true,
                       "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--facts <FILE>",
+                      "description": "Product identity facts file. Repeat for each additional instance",
+                      "always_required": false,
+                      "repeatable": true,
                       "default_values": [],
                       "possible_values": [],
                       "environment": null
@@ -31557,9 +31566,18 @@
               "options": [
                 {
                   "display": "--facts <FILE>",
-                  "description": "Product facts file to check a deployment against; repeat per product",
+                  "description": "Product facts file to check a deployment against. Repeat per product instance",
                   "always_required": false,
                   "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--session-runtime-config <FILE>",
+                  "description": "Check Session exchange clients against this runtime file. Requires --facts",
+                  "always_required": false,
+                  "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null

@@ -472,7 +472,7 @@ enum IdentityCommand {
     Check {
         /// Identity facts, deployment configuration, or generated receipt.
         file: PathBuf,
-        /// Product facts file to check a deployment against; repeat per product.
+        /// Product facts file to check a deployment against. Repeat per product instance.
         #[arg(long = "facts", value_name = "FILE")]
         facts: Vec<PathBuf>,
         /// Check Session exchange clients against this runtime file. Requires --facts.
